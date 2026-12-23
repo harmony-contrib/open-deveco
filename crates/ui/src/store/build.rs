@@ -72,24 +72,28 @@ pub fn preview_state_label() -> SharedString {
 }
 
 pub fn trigger_sync() {
+    let _ = try_trigger_sync();
+}
+
+fn try_trigger_sync() -> bool {
     if crate::companion::needs_node() {
-        return;
+        return false;
     }
     let services = app_services();
     let req = state().with(|s| configurations::request(s, BuildTask::Build));
     if build_busy() {
-        return;
+        return false;
     }
 
     match services.project.needs_ohpm_migration(&req.workspace_root) {
         Ok(true) => {
             super::transfer::open(super::transfer::Mode::Migrate, None);
-            return;
+            return false;
         }
         Ok(false) => {}
         Err(e) => {
             set_status_custom(e.to_string());
-            return;
+            return false;
         }
     }
     let (job, tx) = execution::Job::channel(Activity::Sync);
@@ -118,6 +122,22 @@ pub fn trigger_sync() {
             debug_session: None,
         });
     });
+    true
+}
+
+/// Chain the creation flow: OHPM/Hvigor Sync runs first and the CMake
+/// configure follow-up is dispatched when that Sync job completes.
+pub(crate) fn sync_after_create(root: &std::path::Path, configure_cpp: bool) {
+    if configure_cpp {
+        state().update(|s| s.sync_follow_up_cpp = Some(root.to_owned()));
+    }
+    if !try_trigger_sync() {
+        let pending = state().with_untracked(|s| s.sync_follow_up_cpp.clone());
+        if let Some(root) = pending {
+            state().update(|s| s.sync_follow_up_cpp = None);
+            super::native::configure_after_create(&root);
+        }
+    }
 }
 
 pub fn trigger_build() {
@@ -467,6 +487,7 @@ pub fn poll_runtime_streams() {
     }
 
     let mut jump_to_paused: Option<(PathBuf, u32, u32)> = None;
+    let mut follow_up_cpp: Option<PathBuf> = None;
 
     super::hilog::append(hilogs);
     if let Some(outcome) = finished.as_ref().filter(|o| o.started_hilog)
@@ -580,6 +601,9 @@ pub fn poll_runtime_streams() {
         }
         if let Some(outcome) = finished {
             s.job = None;
+            if matches!(&outcome.kind, BuildJobKind::Sync) {
+                follow_up_cpp = s.sync_follow_up_cpp.take();
+            }
             if cancelled {
                 if let Some(Ok(snapshot)) = outcome.debug_session {
                     super::debug::release(snapshot.session_id);
@@ -811,6 +835,9 @@ pub fn poll_runtime_streams() {
     }
     if let Some((file, line, col)) = jump_to_paused {
         open_diagnostic_location(file, line, col);
+    }
+    if let Some(root) = follow_up_cpp {
+        super::native::configure_after_create(&root);
     }
 }
 
@@ -1379,3 +1406,176 @@ mod reload_tests {
 
 #[cfg(test)]
 mod workflow_tests;
+
+#[cfg(test)]
+mod sync_after_create_tests {
+    use super::*;
+    use crate::services::set_app_services;
+    use open_deveco_core::cpp::{CMakeTarget, CppAssistant, CppClassTemplate};
+    use open_deveco_core::{
+        AppServices, BuildArtifact, BuildService, BuildTarget, LanguageBuildReport,
+        LanguageBuildRequest, LanguageToolchainReport, LanguageToolchainService, ModuleInfo,
+        ModuleKind, ModuleTargetInfo, ProductInfo, ProjectInfo, TextPosition, WorkspaceEdit,
+    };
+    use std::path::Path;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct SyncMock {
+        syncs: AtomicUsize,
+    }
+
+    impl BuildService for SyncMock {
+        fn name(&self) -> &'static str {
+            "sync-mock"
+        }
+        fn sync_project(&self, _: &Path) -> CoreResult<()> {
+            unreachable!()
+        }
+        fn run_sync_for(&self, _: &BuildRequest) -> CoreResult<BuildReport> {
+            self.syncs.fetch_add(1, Ordering::SeqCst);
+            Ok(BuildReport {
+                success: true,
+                ..Default::default()
+            })
+        }
+        fn build(&self, _: &Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct CppMock {
+        refreshes: AtomicUsize,
+    }
+
+    impl CppAssistant for CppMock {
+        fn targets(&self, _: &Path, _: &Path) -> CoreResult<Vec<CMakeTarget>> {
+            Ok(Vec::new())
+        }
+        fn create(&self, _: &Path, _: &CppClassTemplate) -> CoreResult<WorkspaceEdit> {
+            Err(CoreError::NotImplemented("create"))
+        }
+        fn insert_path(&self, _: &Path, _: &Path, _: TextPosition) -> CoreResult<WorkspaceEdit> {
+            Err(CoreError::NotImplemented("insert"))
+        }
+        fn refresh(&self, _: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            Ok(LanguageBuildReport {
+                success: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    struct CppService(Arc<CppMock>);
+
+    impl LanguageToolchainService for CppService {
+        fn cpp_assistant(&self) -> Option<&dyn CppAssistant> {
+            Some(self.0.as_ref())
+        }
+        fn name(&self) -> &'static str {
+            "cpp-mock"
+        }
+        fn language(&self) -> LanguageId {
+            LanguageId::Cpp
+        }
+        fn detect_toolchain(
+            &self,
+            _: Option<&Path>,
+            _: &ToolchainSettings,
+        ) -> LanguageToolchainReport {
+            unreachable!()
+        }
+        fn build_command_preview(
+            &self,
+            _: &Path,
+            _: &ToolchainSettings,
+        ) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone())
+        }
+    }
+
+    #[component]
+    fn SyncHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+        view().size_full().flex_col().child(
+            nsh_base::button()
+                .test_id("sync-create")
+                .on_press(|| {
+                    let root = std::env::temp_dir().join("open_deveco_sync_after_create");
+                    state().update(|s| {
+                        s.screen = AppScreen::Workspace;
+                        s.project = ProjectInfo {
+                            arkui_x: None,
+                            name: "SyncApp".into(),
+                            root: root.clone(),
+                            bundle_name: Some("org.example.sync".into()),
+                            modules: vec![ModuleInfo {
+                                name: "entry".into(),
+                                kind: ModuleKind::Entry,
+                                root: root.join("entry"),
+                                targets: vec![ModuleTargetInfo {
+                                    name: "default".into(),
+                                    apply_to_products: Vec::new(),
+                                }],
+                                abilities: Vec::new(),
+                                device_types: vec!["phone".into()],
+                            }],
+                            products: vec![ProductInfo {
+                                name: "default".into(),
+                                ..Default::default()
+                            }],
+                            build_modes: vec!["debug".into()],
+                        };
+                        s.profiles = configurations::defaults(&s.project);
+                        s.native_projects = vec![crate::store::native::test_cpp_project(
+                            root.join("entry/src/main/cpp"),
+                        )];
+                        s.files.clear();
+                    });
+                    crate::store::scaffold::sync_after_create(&root, true);
+                })
+                .child(text("Sync after create")),
+        )
+    }
+
+    #[test]
+    fn creation_sync_chains_into_cmake_configuration() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let sync = Arc::new(SyncMock::default());
+        let cpp = Arc::new(CppMock::default());
+        let cpp_service: Arc<dyn LanguageToolchainService> = Arc::new(CppService(cpp.clone()));
+        let build_service: Arc<dyn BuildService> = sync.clone();
+        set_app_services(AppServices {
+            build: build_service,
+            cpp: cpp_service,
+            ..crate::services::test_services()
+        });
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<SyncHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:sync-create")?;
+        app.press("id:sync-create")?;
+        app.wait_until("sync and cmake", Duration::from_secs(3), |_| {
+            sync.syncs.load(Ordering::SeqCst) >= 1 && cpp.refreshes.load(Ordering::SeqCst) >= 1
+        })
+    }
+}

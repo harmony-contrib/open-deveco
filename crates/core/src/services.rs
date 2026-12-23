@@ -1194,6 +1194,78 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add ability"))
     }
+    /// Cancellable variants used by the creation dialogs. Hosts may keep the
+    /// default which delegates to the synchronous method after a cancel check.
+    fn add_module_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewModuleConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_module(root, config)
+    }
+    fn add_page_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewPageConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_page(root, config)
+    }
+    fn add_ability_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewAbilityConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_ability(root, config)
+    }
+    fn add_widget_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewWidgetConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_widget(root, config)
+    }
+    /// Create a Kit helper class such as AVSession in the selected module.
+    fn add_kit(
+        &self,
+        _root: &Path,
+        _config: &crate::NewKitConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add kit"))
+    }
+    fn add_kit_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewKitConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_kit(root, config)
+    }
+    /// Add a Node-API C++ library and its ArkTS declarations to a module.
+    fn add_napi(
+        &self,
+        _root: &Path,
+        _config: &crate::NewNapiConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add napi"))
+    }
+    fn add_napi_with_progress(
+        &self,
+        root: &Path,
+        config: &crate::NewNapiConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        task.check()?;
+        self.add_napi(root, config)
+    }
     fn create_project_with_entry(
         &self,
         _config: &NewProjectConfig,
@@ -1229,6 +1301,24 @@ pub trait ProjectService: Send + Sync {
     }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
+    }
+    /// Cancellable project creation used by the asynchronous wizard.
+    fn create_project_with_progress(
+        &self,
+        config: &NewProjectConfig,
+        task: &crate::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        task.check()?;
+        self.create_project(config)
+    }
+    fn create_project_with_entry_with_progress(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+        task: &crate::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        task.check()?;
+        self.create_project_with_entry(config, source)
     }
     fn search_workspace_text(
         &self,

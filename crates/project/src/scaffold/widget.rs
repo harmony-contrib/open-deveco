@@ -28,20 +28,81 @@ fn validate(c: &NewWidgetConfig) -> CoreResult<()> {
 }
 
 pub(crate) fn add_widget(root: &Path, c: &NewWidgetConfig) -> CoreResult<ScaffoldResult> {
+    add_widget_with_task(root, c, None)
+}
+
+pub(crate) fn add_widget_with_task(
+    root: &Path,
+    c: &NewWidgetConfig,
+    task: Option<&open_deveco_core::TaskContext>,
+) -> CoreResult<ScaffoldResult> {
     validate(c)?;
     let project = scanner::detect_project(root)?;
     let m = project
         .modules
         .iter()
-        .find(|m| m.name == c.module && matches!(m.kind, ModuleKind::Entry | ModuleKind::Feature))
-        .ok_or_else(|| invalid("Widgets require an entry or feature module"))?;
+        .find(|m| {
+            m.name == c.module
+                && if c.standalone {
+                    m.kind == ModuleKind::Hsp
+                } else {
+                    matches!(m.kind, ModuleKind::Entry | ModuleKind::Feature)
+                }
+        })
+        .ok_or_else(|| {
+            invalid(if c.standalone {
+                "Standalone widgets require a shared library (HSP) module"
+            } else {
+                "Widgets require an entry or feature module"
+            })
+        })?;
+    let host = if c.standalone {
+        let selected = c.host_module.as_deref().filter(|name| {
+            project.modules.iter().any(|m| {
+                m.name == *name && matches!(m.kind, ModuleKind::Entry | ModuleKind::Feature)
+            })
+        });
+        let host = selected.map(str::to_owned).or_else(|| {
+            project
+                .modules
+                .iter()
+                .find(|m| matches!(m.kind, ModuleKind::Entry | ModuleKind::Feature))
+                .map(|m| m.name.clone())
+        });
+        host.ok_or_else(|| {
+            invalid("Select an entry or feature host module for the standalone widget")
+        })?
+    } else {
+        String::new()
+    };
     let main = m.root.join("src/main");
     let mut plan = Plan::new(&project.root);
     let mut registration = None;
     plan.edit(main.join("module.json5"), None, |doc| {
+        if c.standalone {
+            doc["module"]["formExtensionModule"] = json!(host.clone());
+        }
         registration = Some(register_widget(doc, &main, &c.ability)?);
         Ok(())
     })?;
+    if c.standalone {
+        let host_root = project
+            .modules
+            .iter()
+            .find(|m| m.name == host)
+            .map(|m| m.root.clone())
+            .ok_or_else(|| invalid("Unknown host module"))?;
+        plan.edit(host_root.join("src/main/module.json5"), None, |doc| {
+            let module = manifest(doc)?;
+            if let Some(existing) = module.get("formWidgetModule")
+                && existing != &json!(c.module)
+            {
+                return Err(invalid("A standalone widget module is already linked"));
+            }
+            module.insert("formWidgetModule".into(), json!(c.module));
+            Ok(())
+        })?;
+    }
     let (profile, provider) = registration.ok_or_else(|| invalid("Missing widget registration"))?;
     if let Some(path) = provider {
         plan.create(path, templates::form(&c.ability))?;
@@ -91,7 +152,10 @@ pub(crate) fn add_widget(root: &Path, c: &NewWidgetConfig) -> CoreResult<Scaffol
         }));
         Ok(())
     })?;
-    plan.commit(file)
+    match task {
+        Some(task) => plan.commit_with_task(file, task),
+        None => plan.commit(file),
+    }
 }
 
 fn form_profile(entry: &Value) -> Option<&str> {

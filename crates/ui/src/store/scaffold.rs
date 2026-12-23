@@ -2,8 +2,9 @@
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig, NewStartupTaskConfig,
-    NewWorkerConfig, PageKind, ProjectInfo, RunConfigurations, ScaffoldResult,
+    ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewKitConfig, NewModuleConfig,
+    NewNapiConfig, NewPageConfig, NewStartupTaskConfig, NewWorkerConfig, PageKind, ProjectInfo,
+    RunConfigurations, ScaffoldResult, TaskContext,
 };
 
 use super::*;
@@ -85,6 +86,8 @@ pub(crate) enum Request {
     Page(NewPageConfig),
     Ability(NewAbilityConfig),
     Widget(open_deveco_core::NewWidgetConfig),
+    Kit(NewKitConfig),
+    Napi(NewNapiConfig),
     Worker(NewWorkerConfig),
     Intent(NewInsightIntentConfig),
     Startup(NewStartupTaskConfig),
@@ -98,10 +101,14 @@ fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
                 || path == project.root.join("build-profile.json5")
                 || path == project.root.join("oh-package.json5");
         }
-        Request::Page(c) if c.kind == PageKind::Component => return false,
+        Request::Page(c) if matches!(c.kind, PageKind::Component | PageKind::Package) => {
+            return false;
+        }
         Request::Page(c) => &c.module,
         Request::Ability(c) => &c.module,
         Request::Widget(c) => &c.module,
+        Request::Kit(c) => &c.module,
+        Request::Napi(c) => &c.module,
         Request::Worker(c) => &c.module,
         Request::Intent(c) => &c.module,
         Request::Startup(c) => &c.module,
@@ -111,8 +118,10 @@ fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
         .iter()
         .find(|m| &m.name == module)
         .is_some_and(|m| {
-            if matches!(request, Request::Worker(_)) {
-                return path == m.root.join("build-profile.json5");
+            if matches!(request, Request::Worker(_) | Request::Napi(_)) {
+                return path == m.root.join("build-profile.json5")
+                    || matches!(request, Request::Napi(_))
+                        && path == m.root.join("oh-package.json5");
             }
             let main = m.root.join("src/main");
             path == main.join("module.json5")
@@ -120,11 +129,27 @@ fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
         })
 }
 
+pub(crate) fn module_needs_cmake(template: ModuleTemplate) -> bool {
+    matches!(
+        template,
+        ModuleTemplate::NativeCpp
+            | ModuleTemplate::NativeEntry(_)
+            | ModuleTemplate::NativeFeature(_)
+            | ModuleTemplate::NativeHar(_)
+            | ModuleTemplate::NativeHsp(_)
+    )
+}
+
 pub(crate) fn submit(
     project: &ProjectInfo,
     request: Request,
+    task: TaskContext,
     done: impl FnOnce(Result<(), String>) + 'static,
 ) {
+    if task.cancelled() {
+        done(Err(nsh_core::t!("status.task_stopped")));
+        return;
+    }
     if !workspace_folders().contains(&project.root) {
         done(Err(nsh_core::t!("scaffold.no_module")));
         return;
@@ -143,17 +168,20 @@ pub(crate) fn submit(
     }
     let root = project.root.clone();
     let service = app_services().project;
-    let new_module = match &request {
-        Request::Module(c) => Some(c.name.clone()),
-        _ => None,
+    let (new_module, sync, cmake) = match &request {
+        Request::Module(c) => (Some(c.name.clone()), true, module_needs_cmake(c.template)),
+        _ => (None, false, false),
     };
     crate::plugins::app_owner().run(|| {
         spawn(async move {
+            let worker = task.clone();
             let result = blocking(move || match request {
-                Request::Module(c) => service.add_module(&root, &c),
-                Request::Page(c) => service.add_page(&root, &c),
-                Request::Ability(c) => service.add_ability(&root, &c),
-                Request::Widget(c) => service.add_widget(&root, &c),
+                Request::Module(c) => service.add_module_with_progress(&root, &c, &worker),
+                Request::Page(c) => service.add_page_with_progress(&root, &c, &worker),
+                Request::Ability(c) => service.add_ability_with_progress(&root, &c, &worker),
+                Request::Widget(c) => service.add_widget_with_progress(&root, &c, &worker),
+                Request::Kit(c) => service.add_kit_with_progress(&root, &c, &worker),
+                Request::Napi(c) => service.add_napi_with_progress(&root, &c, &worker),
                 Request::Worker(c) => service.add_worker(&root, &c),
                 Request::Intent(c) => service.add_insight_intent(&root, &c),
                 Request::Startup(c) => service.add_startup_task(&root, &c),
@@ -161,12 +189,16 @@ pub(crate) fn submit(
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()));
+            if task.cancelled() {
+                done(Err(nsh_core::t!("status.task_stopped")));
+                return;
+            }
             match result {
                 Ok(result) => {
                     if current_screen() == AppScreen::Workspace
                         && workspace_folders().contains(&result.project.root)
                     {
-                        integrate(result, new_module.as_deref());
+                        integrate_with_sync(result, new_module.as_deref(), sync, cmake);
                     }
                     done(Ok(()));
                 }
@@ -195,9 +227,25 @@ fn insert_profile(project: &ProjectInfo, profiles: &mut RunConfigurations, name:
     profiles.items.push(item);
 }
 
+pub(crate) fn sync_after_create(root: &Path, configure_cpp: bool) {
+    if current_screen() == AppScreen::Workspace && current_project_root() == root {
+        super::build::sync_after_create(root, configure_cpp);
+    }
+}
+
 pub(super) fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
+    integrate_with_sync(result, new_module, false, false);
+}
+
+pub(super) fn integrate_with_sync(
+    result: ScaffoldResult,
+    new_module: Option<&str>,
+    sync: bool,
+    cmake: bool,
+) {
     let services = app_services();
     let primary = result.project.root == current_project_root();
+    let root = result.project.root.clone();
     let previous = configurations::active_product();
     let mut save = None;
     state().update(|s| {
@@ -250,6 +298,13 @@ pub(super) fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
     }
     if let Some(profiles) = save {
         configurations::persist(profiles);
+    }
+    if sync
+        && primary
+        && current_screen() == AppScreen::Workspace
+        && workspace_folders().contains(&root)
+    {
+        super::build::sync_after_create(&root, cmake);
     }
 }
 

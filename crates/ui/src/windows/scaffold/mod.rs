@@ -1,9 +1,13 @@
 //! DevEco-style module and source creation dialogs.
 mod files;
-pub(crate) use files::{NewContext, file_window, new_arkts, new_resource, new_resource_dir};
+pub(crate) use files::{NewContext, ScriptKind, file_window};
 mod form;
 mod gallery;
+mod menu;
 mod widget;
+pub(crate) use menu::{
+    Entry as NewMenuEntry, entries as new_menu_entries, run as run_new_menu_entry,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +16,7 @@ use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{
     AbilityKind, ExtensionAbilityTemplateKind as Extension, InsightIntentMode as Mode, ModuleKind,
     ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig,
-    NewStartupTaskConfig, NewWorkerConfig, PageKind, ProjectInfo,
+    NewStartupTaskConfig, NewWorkerConfig, PageKind, ProjectInfo, TaskContext,
 };
 
 use crate::controls::{context_menu_action, primary_button, secondary_button};
@@ -24,7 +28,7 @@ use crate::store::{
     scaffold::{self, Request},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum Kind {
     #[default]
     Module,
@@ -40,13 +44,28 @@ pub(crate) enum Kind {
     Startup,
     StaticWidget,
     DynamicWidget,
+    StandaloneStaticWidget,
+    StandaloneDynamicWidget,
+    SharedPage,
+    PagePackage,
+    MapPage,
+    PaymentPage,
+    IapPage,
+    Napi,
+    AvSession,
 }
 
 impl Kind {
     pub(crate) const WIDGETS: [Self; 2] = [Self::StaticWidget, Self::DynamicWidget];
-    fn is_widget(self) -> bool {
-        Self::WIDGETS.contains(&self)
+    pub(crate) const STANDALONE_WIDGETS: [Self; 2] =
+        [Self::StandaloneStaticWidget, Self::StandaloneDynamicWidget];
+    pub(crate) fn is_widget(self) -> bool {
+        Self::WIDGETS.contains(&self) || Self::STANDALONE_WIDGETS.contains(&self)
     }
+    pub(crate) fn is_standalone_widget(self) -> bool {
+        Self::STANDALONE_WIDGETS.contains(&self)
+    }
+    #[allow(dead_code)]
     pub(crate) const ALL: [Self; 11] = [
         Self::Module,
         Self::Page,
@@ -64,7 +83,7 @@ impl Kind {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Module => "scaffold.module",
-            Self::Page => "scaffold.page",
+            Self::Page => "new_menu.empty_page",
             Self::Navigation => "project_wizard.navigation",
             Self::Component => "scaffold.component",
             Self::Ability => "scaffold.ability",
@@ -72,6 +91,15 @@ impl Kind {
             Self::Form => "scaffold.form",
             Self::StaticWidget => "widget.static",
             Self::DynamicWidget => "widget.dynamic",
+            Self::StandaloneStaticWidget => "widget.standalone_static",
+            Self::StandaloneDynamicWidget => "widget.standalone_dynamic",
+            Self::SharedPage => "new_menu.shared_page",
+            Self::PagePackage => "new_menu.page_package",
+            Self::MapPage => "new_menu.map_page",
+            Self::PaymentPage => "new_menu.payment_page",
+            Self::IapPage => "new_menu.iap_page",
+            Self::Napi => "new_menu.napi",
+            Self::AvSession => "new_menu.avsession",
             Self::Worker => "scaffold.worker",
             Self::Intent => "scaffold.intent",
             Self::Extension => "scaffold.extension",
@@ -82,13 +110,23 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Self::Module => "scaffold.title",
-            Self::Page => "scaffold.page_title",
+            Self::Page => "new_menu.empty_page_title",
             Self::Navigation => "project_wizard.navigation_title",
             Self::Component => "scaffold.component_title",
             Self::Ability => "scaffold.ability_title",
             Self::AbilityStage => "project_wizard.ability_stage_title",
             Self::Form => "scaffold.form_title",
-            Self::StaticWidget | Self::DynamicWidget => "widget.title",
+            Self::StaticWidget
+            | Self::DynamicWidget
+            | Self::StandaloneStaticWidget
+            | Self::StandaloneDynamicWidget => "widget.title",
+            Self::SharedPage => "new_menu.shared_page_title",
+            Self::PagePackage => "new_menu.page_package_title",
+            Self::MapPage => "new_menu.map_page_title",
+            Self::PaymentPage => "new_menu.payment_page_title",
+            Self::IapPage => "new_menu.iap_page_title",
+            Self::Napi => "new_menu.napi_title",
+            Self::AvSession => "new_menu.avsession_title",
             Self::Worker => "scaffold.worker_title",
             Self::Intent => "scaffold.intent_title",
             Self::Extension => "scaffold.extension_title",
@@ -99,38 +137,67 @@ impl Kind {
     fn icon(self) -> Lucide {
         match self {
             Self::Module => Lucide::PackagePlus,
-            Self::Page | Self::Navigation => Lucide::FileCode,
-            Self::Component => Lucide::Blocks,
-            Self::Ability | Self::AbilityStage => Lucide::AppWindow,
-            Self::StaticWidget | Self::DynamicWidget | Self::Form => Lucide::LayoutGrid,
+            Self::Page | Self::Navigation | Self::SharedPage | Self::MapPage => Lucide::FileCode,
+            Self::Component | Self::PagePackage => Lucide::Blocks,
+            Self::Ability | Self::AbilityStage | Self::Extension => Lucide::AppWindow,
+            Self::PaymentPage | Self::IapPage => Lucide::Package,
+            Self::Napi => Lucide::CodeXml,
+            Self::AvSession => Lucide::Volume2,
+            Self::StaticWidget
+            | Self::DynamicWidget
+            | Self::StandaloneStaticWidget
+            | Self::StandaloneDynamicWidget
+            | Self::Form => Lucide::LayoutGrid,
             Self::Worker | Self::Startup => Lucide::FileCode,
             Self::Intent => Lucide::Blocks,
-            Self::Extension => Lucide::AppWindow,
         }
     }
 
     fn stage(self) -> bool {
         matches!(
             self,
-            Self::Worker | Self::Intent | Self::Extension | Self::Startup
+            Self::Worker
+                | Self::Intent
+                | Self::Extension
+                | Self::Startup
+                | Self::Napi
+                | Self::AvSession
         )
     }
 
-    fn can_use(self, kind: ModuleKind) -> bool {
-        !matches!(
-            self,
-            Self::Ability
-                | Self::AbilityStage
-                | Self::Form
-                | Self::StaticWidget
-                | Self::DynamicWidget
-                | Self::Intent
-                | Self::Startup
-                | Self::Extension
-        ) || matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+    pub(super) fn can_use(self, kind: ModuleKind) -> bool {
+        match self {
+            Self::Ability | Self::Extension => true,
+            Self::SharedPage => kind == ModuleKind::Hsp,
+            Self::PagePackage => kind == ModuleKind::Har,
+            Self::Page | Self::Navigation | Self::MapPage | Self::PaymentPage | Self::IapPage => {
+                matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+            }
+            Self::StaticWidget | Self::DynamicWidget => {
+                matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+            }
+            Self::StandaloneStaticWidget | Self::StandaloneDynamicWidget => {
+                matches!(
+                    kind,
+                    ModuleKind::Entry | ModuleKind::Feature | ModuleKind::Hsp
+                )
+            }
+            Self::AbilityStage | Self::Form | Self::Intent | Self::Startup => {
+                matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+            }
+            _ => true,
+        }
     }
 
     pub(crate) fn open(self, tree_dir: Option<&str>) {
+        self.open_with_extension(tree_dir, None)
+    }
+
+    pub(crate) fn open_extension(tree_dir: Option<&str>, extension: Extension) {
+        Kind::Extension.open_with_extension(tree_dir, Some(extension))
+    }
+
+    fn open_with_extension(self, tree_dir: Option<&str>, extension: Option<Extension>) {
         if is_open() {
             return;
         }
@@ -142,7 +209,19 @@ impl Kind {
         match context {
             Ok((project, dir, active)) => {
                 let mut d = Draft::start(self, project, &dir, &active, tree_dir.is_some());
-                if matches!(self, Kind::Page | Kind::Navigation) {
+                if let Some(extension) = extension {
+                    d.select_extension(extension);
+                }
+                if matches!(
+                    self,
+                    Kind::Page
+                        | Kind::Navigation
+                        | Kind::SharedPage
+                        | Kind::PagePackage
+                        | Kind::MapPage
+                        | Kind::PaymentPage
+                        | Kind::IapPage
+                ) {
                     d.existing_pages = scaffold::page_sources();
                 }
                 draft().set(d)
@@ -152,39 +231,40 @@ impl Kind {
     }
 }
 
-pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
-    let entry = |kind: Kind| {
-        let dir = dir.clone();
-        context_menu_action(
-            Some(kind.icon()),
-            tr(kind.key()),
+fn render_menu_entry(entry: NewMenuEntry, dir: Option<&str>) -> AnyElement {
+    if entry.is_separator() {
+        return crate::controls::menu_divider().into_element();
+    }
+    let key = entry.key;
+    let icon = entry.icon;
+    if entry.children.is_empty() {
+        let target = dir.map(str::to_owned);
+        return context_menu_action(
+            Some(icon),
+            tr(key),
             None,
             || false,
-            move || kind.open(dir.as_deref()),
+            move || run_new_menu_entry(&entry, target.as_deref()),
         )
-        .into_element()
-    };
-    let context = NewContext::at(dir.as_deref());
-    let mut entries: Vec<_> = Kind::ALL
-        .into_iter()
-        .filter(|k| context.allows(*k))
-        .map(entry)
-        .collect();
-    for (available, key, open) in files::actions(&context) {
-        if available {
-            let target = dir.clone();
-            entries.push(
-                context_menu_action(
-                    Some(Lucide::FileCode),
-                    tr(key),
-                    None,
-                    || false,
-                    move || open(target.as_deref()),
-                )
-                .into_element(),
-            );
-        }
+        .into_element();
     }
+    crate::controls::context_submenu(
+        Some(icon),
+        tr(key),
+        entry
+            .children
+            .into_iter()
+            .map(|child| render_menu_entry(child, dir)),
+    )
+    .into_element()
+}
+
+pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
+    let context = NewContext::at(dir.as_deref());
+    let mut entries: Vec<_> = new_menu_entries(&context)
+        .into_iter()
+        .map(|entry| render_menu_entry(entry, dir.as_deref()))
+        .collect();
     if context.cpp() {
         entries.extend(store::cpp::CREATE.map(|(key, kind)| {
             let dir = dir.clone();
@@ -197,16 +277,6 @@ pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
             )
             .into_element()
         }));
-    }
-    if context.allows(Kind::StaticWidget) {
-        entries.push(
-            crate::controls::context_submenu(
-                Some(Lucide::LayoutGrid),
-                tr("widget.title"),
-                Kind::WIDGETS.map(entry),
-            )
-            .into_element(),
-        );
     }
     entries
 }
@@ -324,20 +394,33 @@ impl Draft {
             relative.to_string_lossy().into_owned()
         } else {
             match kind {
-                Kind::Page | Kind::Navigation => "pages",
+                Kind::Page
+                | Kind::Navigation
+                | Kind::SharedPage
+                | Kind::MapPage
+                | Kind::PaymentPage
+                | Kind::IapPage => "pages",
                 Kind::AbilityStage => "myabilitystage",
-                Kind::Component => "components",
+                Kind::Component | Kind::PagePackage => "components",
                 _ => "",
             }
             .into()
         };
-        if kind.is_widget() {
-            d.init_widget(tr_string("widget.summary")());
-        }
         match kind {
             Kind::Navigation => d.name = "Destination".into(),
             Kind::AbilityStage => d.name = "MyAbilityStage".into(),
             Kind::Page => d.name = "Page".into(),
+            Kind::SharedPage => d.name = "SharedPage".into(),
+            Kind::PagePackage => d.name = "PagePackage".into(),
+            Kind::MapPage => d.name = "Map".into(),
+            Kind::PaymentPage => d.name = "Payment".into(),
+            Kind::IapPage => d.name = "Iap".into(),
+            Kind::Napi => {
+                d.name = selected
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| "napi".into());
+            }
+            Kind::AvSession => d.name = "AvSessionKit".into(),
             Kind::Worker => {
                 d.name = "Worker".into();
                 d.directory = "workers".into();
@@ -363,6 +446,9 @@ impl Draft {
             _ => (),
         }
         d.project = Some(project);
+        if kind.is_widget() {
+            d.init_widget(tr_string("widget.summary")());
+        }
         if kind == Kind::Module {
             d.choose(gallery::Tile::Empty);
         }
@@ -522,8 +608,15 @@ impl Draft {
                 return Some("scaffold.invalid_params");
             }
         }
-        if matches!(self.kind, Kind::Page | Kind::Navigation)
-            && let Some(root) = self.directory_root()
+        if matches!(
+            self.kind,
+            Kind::Page
+                | Kind::Navigation
+                | Kind::SharedPage
+                | Kind::MapPage
+                | Kind::PaymentPage
+                | Kind::IapPage
+        ) && let Some(root) = self.directory_root()
         {
             let pages = root.join("pages");
             let dest = root.join(&self.directory);
@@ -632,26 +725,45 @@ impl Draft {
                     gallery::Tile::Widget => ModuleTemplate::ArkUiWidget,
                 },
             }),
-            Kind::Component | Kind::Navigation | Kind::Page => Request::Page(NewPageConfig {
+            Kind::Component
+            | Kind::Navigation
+            | Kind::Page
+            | Kind::SharedPage
+            | Kind::PagePackage
+            | Kind::MapPage
+            | Kind::PaymentPage
+            | Kind::IapPage => Request::Page(NewPageConfig {
                 module,
                 name,
                 directory,
-                kind: if self.kind == Kind::Navigation {
-                    PageKind::Navigation
-                } else if self.kind == Kind::Page {
-                    PageKind::Page
-                } else {
-                    PageKind::Component
+                kind: match self.kind {
+                    Kind::Navigation => PageKind::Navigation,
+                    Kind::Page => PageKind::Page,
+                    Kind::SharedPage => PageKind::Shared,
+                    Kind::PagePackage => PageKind::Package,
+                    Kind::MapPage => PageKind::Map,
+                    Kind::PaymentPage => PageKind::Payment,
+                    Kind::IapPage => PageKind::Iap,
+                    _ => PageKind::Component,
                 },
             }),
-            Kind::StaticWidget | Kind::DynamicWidget => {
-                Request::Widget(open_deveco_core::NewWidgetConfig {
-                    module,
-                    name,
-                    ability: self.ability_name.clone(),
-                    ..self.widget.clone()
-                })
-            }
+            Kind::Napi => Request::Napi(open_deveco_core::NewNapiConfig { module, name }),
+            Kind::AvSession => Request::Kit(open_deveco_core::NewKitConfig {
+                module,
+                name,
+                template: open_deveco_core::KitTemplateKind::AvSession,
+                directory,
+            }),
+            Kind::StaticWidget
+            | Kind::DynamicWidget
+            | Kind::StandaloneStaticWidget
+            | Kind::StandaloneDynamicWidget => Request::Widget(open_deveco_core::NewWidgetConfig {
+                module,
+                name,
+                ability: self.ability_name.clone(),
+                standalone: self.kind.is_standalone_widget(),
+                ..self.widget.clone()
+            }),
             Kind::Worker => Request::Worker(NewWorkerConfig { module, name }),
             Kind::Startup => Request::Startup(NewStartupTaskConfig {
                 module,
@@ -708,6 +820,10 @@ fn draft() -> Signal<Draft> {
     crate::projects::local::<Draft>()
 }
 
+fn submission() -> Signal<Option<TaskContext>> {
+    crate::projects::local::<Option<TaskContext>>()
+}
+
 fn change(f: impl FnOnce(&mut Draft)) {
     draft().update(|d| {
         if !d.busy {
@@ -722,9 +838,11 @@ pub(crate) fn is_open() -> bool {
 }
 
 fn close() {
-    if !draft().with_untracked(|d| d.busy) {
-        draft().set(Draft::default());
+    if let Some(task) = submission().get_untracked() {
+        task.cancel();
     }
+    submission().set(None);
+    draft().set(Draft::default());
 }
 
 fn advance() {
@@ -740,12 +858,21 @@ fn advance() {
         return;
     };
     change(|d| d.busy = true);
-    scaffold::submit(project, d.request(), |result| match result {
-        Ok(()) => draft().set(Draft::default()),
-        Err(e) => draft().update(|d| {
-            d.error = e;
-            d.busy = false;
-        }),
+    let task = TaskContext::default();
+    submission().set(Some(task.clone()));
+    let worker = task.clone();
+    scaffold::submit(project, d.request(), task, move |result| {
+        if worker.cancelled() {
+            return;
+        }
+        submission().set(None);
+        match result {
+            Ok(()) => draft().set(Draft::default()),
+            Err(e) => draft().update(|d| {
+                d.error = e;
+                d.busy = false;
+            }),
+        }
     });
 }
 
@@ -844,6 +971,8 @@ fn content(kind: Kind) -> impl IntoElement {
                         Kind::Worker => "scaffold.configure_worker",
                         Kind::Startup => "scaffold.configure_startup",
                         Kind::Extension => "scaffold.configure_extension",
+                        Kind::Napi => "new_menu.configure_napi",
+                        Kind::AvSession => "new_menu.configure_avsession",
                         _ => "scaffold.configure_intent",
                     }))
                     .font_weight(FontWeight::MEDIUM)
@@ -875,11 +1004,7 @@ fn content(kind: Kind) -> impl IntoElement {
         )
         .child(
             dialog_footer()
-                .child(
-                    secondary_button(tr("modals.cancel"), close)
-                        .disabled(|| draft().with(|d| d.busy))
-                        .min_w(px(76.)),
-                )
+                .child(secondary_button(tr("modals.cancel"), close).min_w(px(76.)))
                 .child(module.then(|| {
                     secondary_button(tr("modals.previous"), || {
                         change(|d| {

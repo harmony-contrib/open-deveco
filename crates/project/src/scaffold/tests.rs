@@ -988,3 +988,265 @@ fn cpp11_native_modules_do_not_depend_on_designated_initializer_extensions() {
             .contains("CMAKE_CXX_STANDARD 11")
     );
 }
+
+#[test]
+fn har_and_hsp_allow_abilities_shared_pages_page_packages_and_library_extensions() {
+    use open_deveco_core::{
+        ExtensionAbilityTemplateKind as Extension, NewAbilityConfig, NewPageConfig, PageKind,
+        ProjectService,
+    };
+    let tmp = fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    manager
+        .add_module(root, &config("libhar", ModuleTemplate::StaticLibrary))
+        .unwrap();
+    manager
+        .add_module(root, &config("libhsp", ModuleTemplate::SharedLibrary))
+        .unwrap();
+
+    let ability = NewAbilityConfig {
+        module: "libhar".into(),
+        name: "LibraryAbility".into(),
+        kind: AbilityKind::Ui,
+        directory: "ability".into(),
+        exported: true,
+    };
+    let result = manager.add_ability(root, &ability).unwrap();
+    assert!(
+        fs::read_to_string(&result.file)
+            .unwrap()
+            .contains("extends UIAbility")
+    );
+    let har_manifest = read(root.join("modules/libhar/src/main/module.json5"));
+    assert_eq!(
+        har_manifest["module"]["abilities"][0]["name"],
+        "LibraryAbility"
+    );
+
+    for (kind, extension_type) in [
+        (Extension::EmbeddedUi, "embeddedUI"),
+        (Extension::WorkScheduler, "workScheduler"),
+    ] {
+        let extension = NewAbilityConfig {
+            module: "libhar".into(),
+            name: format!("Har{}", kind.class_name()),
+            kind: AbilityKind::Extension(kind),
+            directory: "extensions".into(),
+            exported: false,
+        };
+        manager.add_ability(root, &extension).unwrap();
+        let manifest = read(root.join("modules/libhar/src/main/module.json5"));
+        assert!(
+            manifest["module"]["extensionAbilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["type"] == extension_type)
+        );
+    }
+    let agent = NewAbilityConfig {
+        module: "libhar".into(),
+        name: "HarAgent".into(),
+        kind: AbilityKind::Extension(Extension::Agent),
+        directory: "extensions".into(),
+        exported: false,
+    };
+    assert!(manager.add_ability(root, &agent).is_err());
+
+    let package = NewPageConfig {
+        module: "libhar".into(),
+        name: "Card".into(),
+        kind: PageKind::Package,
+        directory: "components".into(),
+    };
+    let result = manager.add_page(root, &package).unwrap();
+    let source = fs::read_to_string(&result.file).unwrap();
+    assert!(source.contains("@Component") && source.contains("export struct Card"));
+    assert!(
+        !read(root.join("modules/libhar/src/main/module.json5"))["module"]["pages"].is_string()
+    );
+    let shared_on_har = NewPageConfig {
+        module: "libhar".into(),
+        name: "Shared".into(),
+        kind: PageKind::Shared,
+        directory: "pages".into(),
+    };
+    assert!(manager.add_page(root, &shared_on_har).is_err());
+
+    let shared = NewPageConfig {
+        module: "libhsp".into(),
+        name: "Shared".into(),
+        kind: PageKind::Shared,
+        directory: "pages".into(),
+    };
+    let result = manager.add_page(root, &shared).unwrap();
+    assert!(fs::read_to_string(&result.file).unwrap().contains("@Entry"));
+    assert_eq!(
+        read(root.join("modules/libhsp/src/main/resources/base/profile/main_pages.json"))["src"],
+        json!(["pages/Shared"])
+    );
+    let hsp_ability = NewAbilityConfig {
+        module: "libhsp".into(),
+        name: "SharedAbility".into(),
+        kind: AbilityKind::Ui,
+        directory: "ability".into(),
+        exported: false,
+    };
+    manager.add_ability(root, &hsp_ability).unwrap();
+    let package_on_hsp = NewPageConfig {
+        module: "libhsp".into(),
+        name: "Card".into(),
+        kind: PageKind::Package,
+        directory: "components".into(),
+    };
+    assert!(manager.add_page(root, &package_on_hsp).is_err());
+}
+
+#[test]
+fn standalone_widget_links_host_and_shared_library_modules() {
+    use open_deveco_core::{ProjectService, WidgetTemplate};
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    manager
+        .add_module(root, &config("widgets", ModuleTemplate::SharedLibrary))
+        .unwrap();
+    let mut standalone = widget("forecast");
+    standalone.module = "widgets".into();
+    standalone.host_module = Some("entry".into());
+    standalone.standalone = true;
+    standalone.dynamic = true;
+    standalone.template = WidgetTemplate::HelloWorld;
+    let result = manager.add_widget(root, &standalone).unwrap();
+    assert!(result.file.is_file());
+    let library = read(root.join("modules/widgets/src/main/module.json5"));
+    assert_eq!(library["module"]["formExtensionModule"], "entry");
+    assert!(
+        library["module"]["extensionAbilities"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "form"))
+    );
+    let host = read(root.join("modules/entry/src/main/module.json5"));
+    assert_eq!(host["module"]["formWidgetModule"], "widgets");
+    assert!(
+        root.join("modules/widgets/src/main/resources/base/profile/form_config.json")
+            .is_file()
+    );
+    let mut embedded = widget("embedded");
+    embedded.module = "widgets".into();
+    assert!(manager.add_widget(root, &embedded).is_err());
+}
+
+#[test]
+fn kit_avsession_and_napi_templates_generate_declarations_and_build_entries() {
+    use open_deveco_core::{KitTemplateKind, NewKitConfig, NewNapiConfig, ProjectService};
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    let kit = NewKitConfig {
+        module: "entry".into(),
+        name: "AvSessionKit".into(),
+        template: KitTemplateKind::AvSession,
+        directory: "".into(),
+    };
+    let result = manager.add_kit(root, &kit).unwrap();
+    assert!(
+        result
+            .file
+            .ends_with("modules/entry/src/main/ets/AvSessionKit.ets")
+    );
+    assert!(
+        fs::read_to_string(&result.file)
+            .unwrap()
+            .contains("createAVSession")
+    );
+    assert!(manager.add_kit(root, &kit).is_err());
+
+    let napi = NewNapiConfig {
+        module: "entry".into(),
+        name: "hello".into(),
+    };
+    let result = manager.add_napi(root, &napi).unwrap();
+    assert!(result.file.ends_with("src/main/cpp/napi_init.cpp"));
+    let main = root.join("modules/entry/src/main");
+    assert!(
+        fs::read_to_string(main.join("cpp/CMakeLists.txt"))
+            .unwrap()
+            .contains("add_library(hello SHARED napi_init.cpp)")
+    );
+    assert_eq!(
+        read(main.join("cpp/types/libhello/oh-package.json5"))["name"],
+        "libhello.so"
+    );
+    assert!(
+        read(root.join("modules/entry/oh-package.json5"))["dependencies"]["libhello.so"]
+            .as_str()
+            .unwrap()
+            .ends_with("src/main/cpp/types/libhello")
+    );
+    assert_eq!(
+        read(root.join("modules/entry/build-profile.json5"))["buildOption"]["externalNativeOptions"]
+            ["path"],
+        "./src/main/cpp/CMakeLists.txt"
+    );
+    assert!(manager.add_napi(root, &napi).is_err());
+    let second = NewNapiConfig {
+        module: "entry".into(),
+        name: "second".into(),
+    };
+    manager.add_napi(root, &second).unwrap();
+    let cmake = fs::read_to_string(main.join("cpp/CMakeLists.txt")).unwrap();
+    assert!(cmake.contains("add_library(second SHARED second_napi.cpp)"));
+}
+
+#[test]
+fn agent_and_agent_ui_extensions_register_profiles_and_pages() {
+    use open_deveco_core::{
+        ExtensionAbilityTemplateKind as Extension, NewAbilityConfig, ProjectService,
+    };
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    let agent = NewAbilityConfig {
+        module: "entry".into(),
+        name: "WeatherAgent".into(),
+        kind: AbilityKind::Extension(Extension::Agent),
+        directory: "extensions".into(),
+        exported: true,
+    };
+    manager.add_ability(root, &agent).unwrap();
+    let agent_ui = NewAbilityConfig {
+        module: "entry".into(),
+        name: "WeatherAgentUI".into(),
+        kind: AbilityKind::Extension(Extension::AgentUi),
+        directory: "extensions".into(),
+        exported: true,
+    };
+    manager.add_ability(root, &agent_ui).unwrap();
+    let manifest = read(root.join("modules/entry/src/main/module.json5"));
+    let extensions = manifest["module"]["extensionAbilities"].as_array().unwrap();
+    let agent = extensions
+        .iter()
+        .find(|e| e["name"] == "WeatherAgent")
+        .unwrap();
+    assert_eq!(agent["type"], "agent");
+    assert_eq!(agent["metadata"][0]["resource"], "$profile:agent_config");
+    assert!(
+        root.join("modules/entry/src/main/resources/base/profile/agent_config.json")
+            .is_file()
+    );
+    let agent_ui = extensions
+        .iter()
+        .find(|e| e["name"] == "WeatherAgentUI")
+        .unwrap();
+    assert_eq!(agent_ui["type"], "agentUI");
+    let pages = read(root.join("modules/entry/src/main/resources/base/profile/main_pages.json"));
+    assert!(
+        pages["src"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|src| src == "extensions/pages/WeatherAgentUIPage")
+    );
+}

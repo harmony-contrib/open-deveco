@@ -95,36 +95,32 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
     if workspace {
         new.push(Item::separator());
         use crate::windows::scaffold::{
-            Kind, NewContext, new_arkts, new_resource, new_resource_dir,
+            NewContext, NewMenuEntry, new_menu_entries, run_new_menu_entry,
         };
+        fn convert(entry: NewMenuEntry, dir: Option<String>) -> Item {
+            if entry.is_separator() {
+                return Item::separator();
+            }
+            if entry.children.is_empty() {
+                let target = dir;
+                let item = entry.clone();
+                return action(entry.key, move || {
+                    run_new_menu_entry(&item, target.as_deref())
+                });
+            }
+            Item::submenu(
+                tr_string(entry.key)(),
+                entry
+                    .children
+                    .into_iter()
+                    .map(|child| convert(child, dir.clone())),
+            )
+        }
         let directory = store::scaffold::menu_directory();
         let context = NewContext::at(directory.as_deref());
         let target = || directory.clone();
-        let entry = |kind: Kind| {
-            let dir = target();
-            action(kind.key(), move || kind.open(dir.as_deref()))
-        };
-        new.extend(
-            Kind::ALL
-                .into_iter()
-                .filter(|kind| context.allows(*kind))
-                .map(entry),
-        );
-        if context.arkts() {
-            let dir = target();
-            new.push(action("project_wizard.arkts", move || {
-                new_arkts(dir.as_deref())
-            }));
-        }
-        if context.resources() {
-            let dir = target();
-            new.push(action("project_wizard.resource_file", move || {
-                new_resource(dir.as_deref())
-            }));
-            let dir = target();
-            new.push(action("project_wizard.resource_directory", move || {
-                new_resource_dir(dir.as_deref())
-            }));
+        for entry in new_menu_entries(&context) {
+            new.push(convert(entry, directory.clone()));
         }
         if context.cpp() {
             new.extend(store::cpp::CREATE.map(|(key, kind)| {
@@ -141,9 +137,6 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
                 })
             }),
         ));
-        if context.allows(Kind::StaticWidget) {
-            new.push(menu("widget.title", Kind::WIDGETS.into_iter().map(entry)));
-        }
         new.push(Item::separator());
         for (key, is_dir) in [("explorer.new_file", false), ("explorer.new_folder", true)] {
             let dir = target().unwrap_or_default();

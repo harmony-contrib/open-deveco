@@ -265,6 +265,14 @@ fn path_preview() -> impl IntoElement {
             let Some(module) = project.modules.iter().find(|m| m.name == d.module) else {
                 return String::new();
             };
+            if d.kind == Kind::Napi {
+                let path = module.root.join("src/main/cpp/napi_init.cpp");
+                return path
+                    .strip_prefix(&project.root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+            }
             let path = module.root.join("src/main/ets").join(dir);
             let mut relative = path
                 .strip_prefix(&project.root)
@@ -439,19 +447,60 @@ fn stage(kind: Kind) -> View {
         .gap_3()
         .child((!single).then(module_picker));
     if kind == Kind::Extension {
-        form = form.child(picker(
+        let allowed = draft().with_untracked(|d| {
+            d.project
+                .iter()
+                .flat_map(|p| &p.modules)
+                .find(|m| m.name == d.module)
+                .map(|m| Extension::for_module(m.kind))
+                .unwrap_or_else(|| Extension::ALL.to_vec())
+        });
+        let mut extension_picker = picker(
             "scaffold.type",
             Extension::ALL,
             |v| v.class_name().into(),
             |d| d.extension,
             Draft::select_extension,
-        ));
+        );
+        // The picker shows only extensions valid for the selected module.
+        if allowed.len() != Extension::ALL.len() {
+            extension_picker = form_row(
+                "scaffold.type",
+                popup_menu()
+                    .trigger(
+                        select_trigger()
+                            .w_full()
+                            .h(px(28.))
+                            .test_id("scaffold.type")
+                            .child(
+                                text(move || {
+                                    SharedString::from(draft().with(|d| d.extension.class_name()))
+                                })
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(13.)),
+                            )
+                            .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                                color(theme().muted_foreground)
+                            })),
+                    )
+                    .children(allowed.into_iter().map(|item| {
+                        menu_action(item.class_name(), move || {
+                            change(|d| d.select_extension(item))
+                        })
+                        .into_element()
+                    })),
+            );
+        }
+        form = form.child(extension_picker);
     }
     form = form.child(input(
         match kind {
             Kind::Worker => "scaffold.worker_name",
             Kind::Intent => "scaffold.intent_name",
             Kind::Startup => "scaffold.task_name",
+            Kind::Napi => "new_menu.napi_name",
+            Kind::AvSession => "new_menu.avsession_name",
             _ => "scaffold.ability_name",
         },
         true,
@@ -552,6 +601,8 @@ fn stage(kind: Kind) -> View {
                 |d| &d.outputs,
                 |d, v| d.outputs = v.into(),
             )),
+        Kind::Napi => form,
+        Kind::AvSession => form.child(directory_input("scaffold.directory")),
         _ => unreachable!(),
     };
     form.child(form_row("scaffold.location", path_preview()))
@@ -579,17 +630,29 @@ fn source(kind: Kind) -> impl IntoElement {
         .child(
             matches!(
                 kind,
-                Kind::Page | Kind::Navigation | Kind::Ability | Kind::AbilityStage
+                Kind::Page
+                    | Kind::Navigation
+                    | Kind::SharedPage
+                    | Kind::PagePackage
+                    | Kind::MapPage
+                    | Kind::PaymentPage
+                    | Kind::IapPage
+                    | Kind::Ability
+                    | Kind::AbilityStage
             )
             .then(|| form_row("project_wizard.language", text("ArkTS").text_size(px(13.)))),
         )
         .child(path_preview())
         .child(
             text(tr(match kind {
-                Kind::Page => "scaffold.route_hint",
+                Kind::Page
+                | Kind::SharedPage
+                | Kind::MapPage
+                | Kind::PaymentPage
+                | Kind::IapPage => "scaffold.route_hint",
                 Kind::Navigation => "project_wizard.navigation_hint",
                 Kind::AbilityStage => "project_wizard.ability_stage_hint",
-                Kind::Component => "scaffold.component_hint",
+                Kind::Component | Kind::PagePackage => "scaffold.component_hint",
                 Kind::Form => "scaffold.form_hint",
                 _ => "scaffold.ability_hint",
             }))

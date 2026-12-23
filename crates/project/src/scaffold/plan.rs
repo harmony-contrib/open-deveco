@@ -194,10 +194,28 @@ impl Plan {
         self.commit_checked(file, || Ok(()))
     }
 
+    pub(crate) fn commit_with_task(
+        self,
+        file: PathBuf,
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<ScaffoldResult> {
+        task.check()?;
+        self.commit_inner(file, || Ok(()), Some(task))
+    }
+
     pub(crate) fn commit_checked(
+        self,
+        file: PathBuf,
+        validate: impl Fn() -> CoreResult<()>,
+    ) -> CoreResult<ScaffoldResult> {
+        self.commit_inner(file, validate, None)
+    }
+
+    fn commit_inner(
         mut self,
         file: PathBuf,
         validate: impl Fn() -> CoreResult<()>,
+        task: Option<&open_deveco_core::TaskContext>,
     ) -> CoreResult<ScaffoldResult> {
         static WRITER: Mutex<()> = Mutex::new(());
         let _guard = WRITER
@@ -213,8 +231,14 @@ impl Plan {
         let mut dirs = vec![];
         let mut written = 0;
         let result = (|| {
+            if let Some(task) = task {
+                task.check()?;
+            }
             validate()?;
             for c in &self.changes {
+                if let Some(task) = task {
+                    task.check()?;
+                }
                 validate()?;
                 check(&self.root, &c.path)?;
                 let missing: Vec<_> = c
@@ -230,6 +254,9 @@ impl Plan {
                 }
                 replace(&c.path, c.before.as_deref(), Some(&c.after), c.executable)?;
                 written += 1;
+            }
+            if let Some(task) = task {
+                task.check()?;
             }
             validate()?;
             scanner::detect_project(&self.root)

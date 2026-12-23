@@ -137,7 +137,7 @@
 
 ### 服务卡片与清单编辑
 
-在工程树或文件菜单中选择「新建 → 服务卡片」，选择静态或动态卡片。在[模板库](../crates/ui/src/windows/scaffold/widget.rs)中搜索并选中样式，进入下一步设置名称、说明、规格、默认规格、Ability 和目标模块。静态卡片使用 ArkTS，动态卡片还可选择 JS。选中卡片源码后，可在预览器的设备菜单中切换卡片规格。规格按行数乘列数排列。预览器使用对应的画布预设，实际设备布局由系统决定。
+在工程树或文件菜单中选择「新建 → 服务卡片」，选择动态卡片、静态卡片或独立（Standalone）动态/静态卡片。在[模板库](../crates/ui/src/windows/scaffold/widget.rs)中搜索并选中样式，进入下一步设置名称、说明、规格、默认规格、Ability 和目标模块。静态卡片使用 ArkTS，动态卡片还可选择 JS。独立卡片选择 HSP 共享库模块作为目标，并自动关联宿主 Entry/Feature 模块。选中卡片源码后，可在预览器的设备菜单中切换卡片规格。规格按行数乘列数排列。预览器使用对应的画布预设，实际设备布局由系统决定。
 
 打开 `module.json5`、`app.json5`、`form_config.json`、`router_map.json` 或 `syscap.json`，通过[编辑器顶部的文本和表单按钮](../crates/ui/src/editor/manifest/mod.rs)切换视图。在模块表单里，可以筛选权限、选择用途资源、填写使用场景和编辑 Ability 的 Skills 与 URI。授权模式由 SDK 定义。设备能力表单分别管理开发时添加、生产时添加和生产时移除的能力。
 
@@ -414,9 +414,11 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## 新建模块与源文件
 
-从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面和组件沿用所选 `ets` 子目录，显示预期文件路径。回车执行当前主操作，Esc 放弃草稿。
+从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。新建菜单按 DevEco 层级组织为页面、服务卡片、ExtensionAbility、NAPI、JS/HML/CSS 文件、资源文件、资源目录、Image Asset、ArkData、CloudDev 与 Kit 子菜单；HAR/HSP 模块只展示允许的页面、Ability 与 EmbeddedUI/WorkScheduler 扩展。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面、组件、Shared Page、Page Package、Map/Payment/IAP 页面、NAPI、AVSession 与 JS/HML/CSS 文件沿用所选 `ets` 子目录，显示预期文件路径。资源目录向导按 MCC/MNC、语言/文字/地区、横竖屏、设备类型、深浅色与屏幕密度的固定顺序生成合法限定词目录，并同步预览目录名。Image Asset 可从 `New → Image Asset` 或 `media` 目录进入分层图标设计器。CloudDev 的资源项打开对应创建草稿。回车执行当前主操作，Esc 或取消可终止后台创建并放弃草稿。
 
-[状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService`。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+[状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService` 的可取消接口。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择，新建模块后串联触发 OHPM/Hvigor Sync；含 native C++ 模块或工程在 Sync 完成后自动执行 CMake Configure。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+
+[新建项目向导](../crates/ui/src/modals/dialogs/creation.rs) 在后台线程创建工程并可取消；关闭向导会取消任务，失败或取消时由 RAII 守卫清理不完整的工程目录。创建成功后打开首个生成的源文件页签，并按模板串联 OHPM/Hvigor Sync 与 native C++ 的 CMake 配置。
 
 ### Database Inspector 与网络请求
 
@@ -480,7 +482,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 未选择可信的 AGC 适配器时，CloudDev 保留本地资源与云函数请求工具，运维分析显示配置入口。桌面端通过「设置 → 构建、执行、部署 → AppGallery Connect」选择程序。应用设置后，所有项目窗口切换到新的适配器，旧账号信息、报表和待确认的云端操作随之清除。本地函数请求草稿保留。清空路径会恢复启动环境提供的适配器，未提供有效路径时关闭云端操作。
 
-新建 CloudDB ObjectType、DataEntry 与 ArkDataUtd 时使用表格化 Schema 设计器编辑字段类型、主键、非空、加密、索引及角色权限矩阵；表格修改会立即写回下方只读 Schema JSON，生成文件时同时兼容原有字段映射格式。CloudDev 侧栏管理当前工程的云资源。后台任务运行时，仍可单击已索引的文件进行预览，双击将其保留在编辑器中。选择函数会同时打开入口源码和底部请求面板。浏览其他资源不会改变待确认的部署目标。运行前请保存文件。连接 AGC 后选择应用，部署、同步和手动上传映射都需要确认目标。发布映射自动上传仅在当前工程、会话、应用和对应的发布产品下生效。请先创建发布归档，普通 APP 构建缺少配套归档时会提示。关闭自动上传、切换应用、注销或关闭工程会撤销授权，停止后续模块的上传。已发送的内容无法撤回。
+新建 CloudDB ObjectType、DataEntry 与 ArkDataUtd 时使用表格化 Schema 设计器编辑字段类型、主键、非空、加密、索引及角色权限矩阵；表格修改会立即写回下方只读 Schema JSON，生成文件时同时兼容原有字段映射格式。CloudDev 侧栏管理当前工程的云资源。New 菜单或 `CloudProgram` 目录右键菜单可打开云函数、对象类型、数据条目、ArkData UTD 草稿，以及部署程序/资源、同步架构、生成客户端和服务端模型与部署 ArkData 的上下文动作。`New` 菜单或 `CloudProgram` 目录右键菜单可打开云函数、对象类型、数据条目、ArkData UTD 草稿，以及部署程序/资源、同步架构、生成客户端和服务端模型与部署 ArkData 的上下文动作。后台任务运行时，仍可单击已索引的文件进行预览，双击将其保留在编辑器中。选择函数会同时打开入口源码和底部请求面板。浏览其他资源不会改变待确认的部署目标。运行前请保存文件。连接 AGC 后选择应用，部署、同步和手动上传映射都需要确认目标。发布映射自动上传仅在当前工程、会话、应用和对应的发布产品下生效。请先创建发布归档，普通 APP 构建缺少配套归档时会提示。关闭自动上传、切换应用、注销或关闭工程会撤销授权，停止后续模块的上传。已发送的内容无法撤回。
 
 “运维分析”底部面板在连接 AGC 并选择应用后自动查询当前页。只打开 CloudDev 时不会请求运维数据。报告加载时可从 CloudDev 或运维分析切换应用，两个入口同步更新，旧请求的结果会被丢弃。部署、上传或查询审核状态时两个入口均暂时禁用。
 

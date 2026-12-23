@@ -85,6 +85,36 @@ pub(crate) fn arkts_templates() -> Vec<FileTemplate> {
     editor_pref(|p| arkts_choices(&p.customization.file_templates.items))
 }
 
+pub(crate) fn file_templates(extension: &str) -> Vec<FileTemplate> {
+    editor_pref(|p| file_choices(&p.customization.file_templates.items, extension))
+}
+
+fn file_choices(all: &[FileTemplate], extension: &str) -> Vec<FileTemplate> {
+    let mut items = all
+        .iter()
+        .filter(|t| t.file.extension == extension)
+        .cloned()
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        let name = match extension {
+            "js" => "JavaScript File",
+            "hml" => "HML File",
+            "css" => "CSS File",
+            "ets" => "ArkTS File",
+            _ => "File",
+        };
+        items.push(FileTemplate {
+            name: name.into(),
+            file: open_deveco_core::model::TemplateFile {
+                extension: extension.into(),
+                text: String::new(),
+            },
+            ..Default::default()
+        });
+    }
+    items
+}
+
 fn arkts_choices(all: &[FileTemplate]) -> Vec<FileTemplate> {
     let mut items = all
         .iter()

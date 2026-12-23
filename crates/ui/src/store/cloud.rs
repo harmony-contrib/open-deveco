@@ -578,6 +578,118 @@ pub(crate) fn can_create() -> bool {
     })
 }
 
+/// Open the CloudDev draft form for a resource kind from `New` menus.
+pub(crate) fn begin_draft(kind: Kind) {
+    edit(|s| {
+        s.pending = None;
+        s.draft = Some(kind);
+        s.draft_error.clear();
+        s.name = s
+            .selected
+            .as_ref()
+            .filter(|r| {
+                matches!(
+                    (kind, r.kind),
+                    (Kind::InvokeInterface, Kind::Function) | (Kind::DataEntry, Kind::ObjectType)
+                )
+            })
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        s.definition = match kind {
+            Kind::DataEntry => r#"[{"id":1,"name":"Alice"}]"#,
+            Kind::ObjectType => {
+                r#"{"fields":[{"name":"id","type":"number","primaryKey":true,"notNull":true,"encrypted":false,"indexed":true},{"name":"name","type":"string","primaryKey":false,"notNull":false,"encrypted":false,"indexed":false}],"indexes":[],"permissions":[{"role":"owner","read":true,"write":true,"create":true,"delete":true},{"role":"authenticated","read":true,"write":true,"create":false,"delete":false},{"role":"everyone","read":true,"write":false,"create":false,"delete":false}]}"#
+            }
+            Kind::ArkDataUtd => r#"{"description":"","filenameExtensions":[]}"#,
+            _ => "",
+        }
+        .into()
+    });
+    show_cloud_tab();
+}
+
+fn show_cloud_tab() {
+    state().update(|s| s.open_tool(LeftToolTab::Cloud));
+}
+
+/// Context action for a CloudProgram resource. The confirmation sheet still
+/// requires a connected AGC account and selected application.
+pub(crate) fn deploy(resource: Resource) {
+    edit(|s| {
+        s.selected = Some(resource.clone());
+        s.pending = Some(Action::Deploy(resource));
+    });
+    show_cloud_tab();
+}
+
+pub(crate) fn sync_schema() {
+    edit(|s| s.pending = Some(Action::Sync));
+    show_cloud_tab();
+}
+
+pub(crate) fn deploy_arkdata() {
+    let root = current_project_root();
+    let fallback = Resource {
+        kind: Kind::ArkDataUtd,
+        name: "ArkData".into(),
+        path: root.join("CloudProgram/arkdata"),
+    };
+    let resource = get(|s| {
+        s.selected
+            .clone()
+            .filter(|r| r.kind == Kind::ArkDataUtd)
+            .or_else(|| {
+                s.files
+                    .resources
+                    .iter()
+                    .find(|r| r.kind == Kind::ArkDataUtd)
+                    .cloned()
+            })
+            .unwrap_or(fallback)
+    });
+    deploy(resource);
+}
+
+/// Regenerate server and client models from the existing object types.
+pub(crate) fn generate_models() {
+    let root = current_project_root();
+    let module = state().with(|s| configurations::active(s).module_name.clone());
+    let service = app_services().project;
+    let work_root = root.clone();
+    let work_module = module.clone();
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let result = blocking(move || -> Result<Vec<PathBuf>, String> {
+                let cloud = service
+                    .cloud_project()
+                    .ok_or_else(|| "CloudProgram".to_owned())?;
+                cloud
+                    .generate_models(&work_root, &work_module)
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            if current_project_root() != root || current_screen() != AppScreen::Workspace {
+                return;
+            }
+            match result {
+                Ok(Ok(files)) => {
+                    super::refresh_workspace_tree();
+                    edit(|s| s.status = nsh_core::t!("cloud.models_done"));
+                    if let Some(file) = files
+                        .iter()
+                        .find(|p| p.extension().is_some_and(|e| e == "ets"))
+                        .or_else(|| files.first())
+                    {
+                        super::open_diagnostic_location(file.clone(), 1, 1);
+                    }
+                }
+                Ok(Err(e)) => edit(|s| s.status = e),
+                Err(e) => edit(|s| s.status = e.to_string()),
+            }
+        });
+    });
+}
+
 pub(crate) fn create() {
     if !can_create() {
         return;

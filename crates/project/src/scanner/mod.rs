@@ -28,11 +28,11 @@ pub use files::{list_project_files, read_project_file, write_project_file};
 pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
 
-pub use templates::create_project;
 pub(crate) use templates::{
     api as parse_sdk_api, cangjie_sources, native_page, native_sources, rust_sources,
-    sanitize_crate_name, validate as validate_project, with_entry,
+    sanitize_crate_name, validate as validate_project, with_entry, with_entry_progress,
 };
+pub use templates::{create_project, create_project_with_progress};
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;

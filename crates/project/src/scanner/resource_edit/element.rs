@@ -1,34 +1,9 @@
 use super::{CoreResult, ResourceEdit, Value, invalid, json};
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::collections::BTreeSet;
 
 /// Qualifier groups have a fixed priority. A group may occur at most once.
 pub(crate) fn valid_qualifier(name: &str) -> bool {
-    if name == "base" {
-        return true;
-    }
-    static LOCALE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^[a-z]{2,3}(?:_[A-Z][a-z]{3})?(?:_[A-Z]{2}|_[0-9]{3})?$").unwrap()
-    });
-    static MOBILE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^mcc[0-9]{3}(?:_mnc[0-9]{2,3})?$").unwrap());
-    let mut previous = 0;
-    for part in name.split('-') {
-        let group = match part {
-            "vertical" | "horizontal" => 3,
-            "phone" | "tablet" | "tv" | "car" | "wearable" | "liteWearable" | "smartVision"
-            | "2in1" | "pc" => 4,
-            "light" | "dark" => 5,
-            "sdpi" | "mdpi" | "ldpi" | "xldpi" | "xxldpi" | "xxxldpi" => 6,
-            _ if MOBILE.is_match(part) => 1,
-            _ if LOCALE.is_match(part) => 2,
-            _ => return false,
-        };
-        if group <= previous {
-            return false;
-        }
-        previous = group;
-    }
-    true
+    open_deveco_core::ResourceQualifier::from_folder(name).is_some()
 }
 
 pub(super) fn display(value: &Value) -> String {

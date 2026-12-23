@@ -539,6 +539,43 @@ fn move_entry(id: &SharedString, is_dir: bool) {
         tree_ops::begin(id, Edit::Move);
     }
 }
+fn cloud_resource_for_directory(
+    path: &std::path::Path,
+) -> Option<open_deveco_core::cloud::Resource> {
+    use open_deveco_core::cloud::{Kind, Resource};
+    let cloud_root = path.ancestors().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("cloudProgram"))
+    })?;
+    if path == cloud_root {
+        return Some(Resource {
+            kind: Kind::Program,
+            name: "CloudProgram".into(),
+            path: path.to_path_buf(),
+        });
+    }
+    let relative = path.strip_prefix(cloud_root).ok()?;
+    let parts: Vec<_> = relative
+        .components()
+        .filter_map(|part| part.as_os_str().to_str())
+        .collect();
+    match parts.as_slice() {
+        ["cloudfunctions", name] => Some(Resource {
+            kind: Kind::Function,
+            name: name.to_string(),
+            path: path.to_path_buf(),
+        }),
+        ["clouddb", "objecttypes"] => None,
+        ["arkdata", "utd"] => Some(Resource {
+            kind: Kind::ArkDataUtd,
+            name: "ArkData".into(),
+            path: path.to_path_buf(),
+        }),
+        _ => None,
+    }
+}
+
 fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     let file_idx = snapshot.file_index;
     let is_dir = snapshot.is_dir;
@@ -789,6 +826,76 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             )
             .into_element(),
         ]);
+    }
+    if is_dir
+        && path.components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("cloudProgram"))
+        })
+    {
+        let cloud_path = path.clone();
+        let deploy_path = path.clone();
+        let mut actions = vec![
+            context_menu_action(
+                Some(Lucide::Upload),
+                tr("cloud.deploy_program"),
+                None,
+                || false,
+                move || {
+                    store::cloud::deploy(open_deveco_core::cloud::Resource {
+                        kind: open_deveco_core::cloud::Kind::Program,
+                        name: "CloudProgram".into(),
+                        path: deploy_path.clone(),
+                    });
+                },
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Table2),
+                tr("cloud.sync_schema"),
+                None,
+                || false,
+                store::cloud::sync_schema,
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::FileBraces),
+                tr("cloud.generate_models"),
+                None,
+                || false,
+                store::cloud::generate_models,
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Database),
+                tr("cloud.deploy_arkdata"),
+                None,
+                || false,
+                store::cloud::deploy_arkdata,
+            )
+            .into_element(),
+        ];
+        if let Some(resource) = cloud_resource_for_directory(&cloud_path) {
+            let first = actions.remove(0);
+            actions.insert(
+                0,
+                context_menu_action(
+                    Some(Lucide::Upload),
+                    tr("cloud.deploy_resource"),
+                    None,
+                    || false,
+                    move || store::cloud::deploy(resource.clone()),
+                )
+                .into_element(),
+            );
+            // Keep the Cloud Program entry available even on nested folders.
+            actions.insert(1, first);
+        }
+        menu_items.push(
+            context_submenu(Some(Lucide::CloudDownload), tr("cloud.context"), actions)
+                .into_element(),
+        );
     }
     if is_dir && path.ends_with("media") {
         let tree_dir = snapshot.id.to_string();
