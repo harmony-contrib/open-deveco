@@ -48,6 +48,14 @@ pub(super) struct ViewState {
     expanded_extra: HashSet<SharedString>,
 }
 
+pub(crate) fn library_roots(s: &IdeState) -> Vec<(String, PathBuf)> {
+    s.tree_view
+        .libraries
+        .iter()
+        .map(|library| (library.name.clone(), library.root.clone()))
+        .collect()
+}
+
 pub(crate) fn mode() -> Mode {
     state().with(|s| s.tree_view.mode)
 }

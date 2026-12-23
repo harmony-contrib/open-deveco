@@ -534,6 +534,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.maximized_bottom_tab = None;
         super::navigation::install(s, bookmarks);
         s.formats = Default::default();
+        s.config_changes.clear();
+        s.cmake_changes.clear();
+        s.banner_dismissed.clear();
+        s.simplified_editors.clear();
         s.pending_jump = None;
         super::ai::reset();
         s.project = project;
@@ -1777,6 +1781,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         s.plugin_preview = None;
         s.workspace_symbol_results.clear();
         s.reference_results.clear();
+        super::banners::note_watched(s, paths);
         push_log(s, log_owned);
     });
     super::navigation::flush();

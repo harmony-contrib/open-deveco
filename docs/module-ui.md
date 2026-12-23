@@ -52,7 +52,7 @@
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`programming_agent`、`assistant`） |
-| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
+| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、每个编辑窗格顶部的[上下文通知横幅](../crates/ui/src/editor/banner.rs)、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览）。共享 `tab_item` 可单独使用，也可通过 `tab_list` 组成单一 Tab 停靠点的水平 Tablist：左右方向键与 Home/End 移动并同步焦点和选中项，Escape 取消尚未生效的切换且不拦截窗口 Esc。 |
@@ -218,6 +218,19 @@
 - 编辑器右上角的[检查指示器（Inspection Widget）](../crates/ui/src/editor/inspection.rs)实时汇总当前文件的错误、警告、弱警告与拼写错误数量；无问题时显示绿色对勾，语言分析进行中显示旋转指示。点击打开菜单可切换当前文件的高亮等级（所有问题 / 仅语法 / 无），上一处 / 下一处问题跳转，打开问题面板查看检查详情，或进入「设置 → 编辑器 → 代码检查」配置当前文件分析。高亮等级同样作用于编辑器波浪线、标尺标记与 `F2` 诊断导航。
 - 使用 DevEco 键位时，用 `Alt+J`（macOS 用 `Ctrl+G`）追加下一个同名选区，`Ctrl+D`（macOS 用 `⌘D`）复制当前行或选区。使用 VS Code 键位时，用 `Ctrl+D`（macOS 用 `⌘D`）追加选区。按住 Alt 点击可增加光标。代码编辑器按语言处理匹配括号、自动闭合和缩进，并在行号栏显示语言服务提供的折叠范围。
 - 点击[状态栏文件格式](../crates/ui/src/store/format.rs)选择 LF、CRLF 或 CR，或者为 UTF-8 添加、移除 BOM。修改后保存才写入文件。缩进菜单可单独设置当前文件的空格或制表符宽度，选择「使用编辑器设置」恢复默认。锁形按钮控制本次工程会话中该文件的编辑器输入，磁盘权限保持原样。
+
+### 编辑器顶部通知横幅
+
+[编辑器横幅](../crates/ui/src/editor/banner.rs)在每个编辑器分组窗格（主编辑区与分屏各自独立）的面包屑下方保留粘性通知槽位，正文滚动不影响横幅位置。横幅保持单行紧凑样式，按 Info / Warning / Error 使用主题语义色与图标，右侧可同时提供多个动作、会话级关闭按钮，以及在不支持持久关闭的横幅上隐藏的「不再显示」入口。同一窗格按错误与配置优先级排序，最多堆叠三条，其余在末行以 `+N` 提示；会话级关闭随当前工程窗口重置，持久关闭写入[IDE 偏好](../crates/core/src/model/preferences.rs)，跨工程窗口生效。横幅状态与动作由[工作区横幅状态](../crates/ui/src/store/banners.rs)装配，界面层不直接调用 CLI 或语言协议。
+
+| 横幅 | 触发与动作 |
+| :--- | :--- |
+| 配置未同步 | 编辑 `build-profile.json5`、`oh-package.json5`、`hvigorfile.ts` / `hvigorfile.js` 等工程配置后出现「立即同步」「打开工程结构」「忽略」；文件监听发现磁盘改动或同步开始、成功后更新状态。`oh-package-lock.json5` 单独提示生成文件不应手动编辑。 |
+| CMake 已变更 | 编辑或保存 `CMakeLists.txt` / `.cmake` 后提供「重新加载 CMake 更改」，通过原生构建服务刷新 CMake 工程，存在未保存内容时保留提示并先要求保存。 |
+| 资源编辑器 | 打开 `resources/*/element/string.json`、`string.json5` 或 `color.json`（排除 `rawfile`、`resfile` 与 `oh_modules`）时提供「打开资源对照表」，字符串资源同时提供「翻译编辑器」并进入对应编辑器组。 |
+| 只读与外部文件 | 按路径区分 HarmonyOS SDK / NDK、`oh_modules` / `node_modules` 依赖、生成目录（`build`、`.hvigor`、`intermediates` 等）、用户锁定与一般只读文件；说明来源、SDK API 版本或依赖名，并提供「导航到源码」或「解锁文件」。 |
+| 大文件与解析失败 | 文档超过 2 MiB 时提示文件大小并建议简化高亮；诊断中出现 `json5-syntax` 或语法/解析错误时提示简化高亮。两种横幅均可切换当前窗格的简化高亮模式，恢复后重新启用语法装饰。 |
+| C/C++ | 存在 Clang-Tidy 诊断时提供「打开问题面板」「打开 Clangd 设置」；原生调试暂停且栈帧源码缺失时说明缺失文件并提供「选择源文件」；非解析类编译错误提供「AI Fix」与「打开问题面板」。 |
 
 ### 编辑器媒体预览与代码编辑
 

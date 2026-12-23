@@ -411,6 +411,14 @@ pub(crate) fn tab_read_only(index: usize) -> bool {
     state().with(|s| s.files.get(index).is_none_or(|file| read_only(s, file)))
 }
 
+pub(crate) fn user_locked(s: &IdeState, path: &std::path::Path) -> bool {
+    s.formats.get(path).is_some_and(|options| options.locked)
+}
+
+pub(crate) fn set_locked(s: &mut IdeState, path: &std::path::Path, locked: bool) {
+    s.formats.entry(path.to_owned()).or_default().locked = locked;
+}
+
 pub(crate) fn locked(split: bool) -> bool {
     state().with(|s| file(s, split).is_some_and(|f| !is_text(&f.full_path) || read_only(s, f)))
 }

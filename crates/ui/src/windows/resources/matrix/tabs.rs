@@ -83,7 +83,7 @@ fn create(directory: PathBuf) -> Session {
     })
 }
 
-pub(super) fn open(split: bool, directory: PathBuf) {
+pub(crate) fn open(split: bool, directory: PathBuf) {
     let module = strings::module(&directory).to_owned();
     let existing = tabs().with_untracked(|t| {
         t.0[split as usize]
