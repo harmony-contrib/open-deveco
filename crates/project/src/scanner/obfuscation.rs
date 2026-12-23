@@ -469,6 +469,19 @@ mod tests {
         assert!(plan(root, "store").is_err());
     }
     #[test]
+    fn reading_rules_for_display_never_rewrites_project_files() {
+        let (dir, _) = fixture();
+        let root = dir.path();
+        let profile = root.join("entry").join(PROFILE);
+        let before = fs::read(&profile).unwrap();
+        let draft = read(root, "entry", 0).unwrap();
+        assert!(draft.files == [RULES]);
+        assert!(draft.rules.is_empty());
+        assert!(!root.join("entry").join(RULES).exists());
+        assert_eq!(fs::read(&profile).unwrap(), before);
+    }
+
+    #[test]
     fn checks_each_file_and_keeps_custom_paths_and_options() {
         let (dir, svc) = fixture();
         let root = dir.path();

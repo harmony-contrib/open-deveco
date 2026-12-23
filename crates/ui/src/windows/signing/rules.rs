@@ -176,6 +176,9 @@ fn apply() {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct RulesFocus(bool);
+
 pub(crate) fn open_rules() {
     crate::plugins::app_owner().run(reveal)
 }
@@ -186,6 +189,16 @@ fn reveal() {
     let tab = store::RightPanelTab::Obfuscation;
     if !tab.visible() {
         store::select_right_stripe_tab(tab)
+    }
+    crate::projects::local::<RulesFocus>().set(RulesFocus(true));
+}
+fn hide_panel() {
+    let tab = store::RightPanelTab::Obfuscation;
+    if tab.visible() {
+        store::select_right_stripe_tab(tab);
+        if let Some((_, editor)) = crate::editor::editing::target().api() {
+            editor.focus();
+        }
     }
 }
 
@@ -375,6 +388,10 @@ fn rule_names(draft: &Obfuscation) -> Vec<String> {
 }
 
 pub(crate) fn rules_panel() -> impl IntoElement {
+    let panel = element_ref();
+    let focused = signal(false);
+    panel.on_focus_in(move || focused.set(true));
+    panel.on_focus_out(move || focused.set(false));
     effect(|| {
         let root = store::current_project_root();
         if editor().with_untracked(|s| s.root != root) {
@@ -382,6 +399,18 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 root,
                 ..Default::default()
             });
+        }
+    });
+    effect(move || {
+        if focused.get() && !crate::modals::is_open() {
+            crate::modals::dismiss_on_escape(hide_panel);
+        }
+    });
+    let request = crate::projects::local::<RulesFocus>();
+    effect(move || {
+        if request.get().0 {
+            request.set(RulesFocus(false));
+            nsh_core::element::after_render(move || panel.focus());
         }
     });
     let content = view()
@@ -404,6 +433,15 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 },
                 |m| select(m, 0),
             ),
+        ))
+        .child(when(
+            || modules().is_empty(),
+            || {
+                text(tr("release.no_modules"))
+                    .test_id("release.no_modules")
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
+            },
         ))
         .child(form_row(
             "release.mode",
@@ -480,6 +518,9 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                 .text_color(|| theme().muted_foreground),
         );
     view()
+        .test_id("rules-panel")
+        .element_ref(&panel)
+        .focusable(true)
         .w_full()
         .flex_1()
         .min_h(px(0.))
@@ -546,6 +587,7 @@ mod tests {
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EmptyRules>());
         cfg.viewport = nsh_engine::Size::new(px(550.), px(850.));
         let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("No module in this project supports ArkGuard obfuscation rules.")?;
         app.wait_for("id:release.property")?;
         for id in ["id:release.property", "id:release.string_access"] {
             app.press(id)?;
@@ -558,6 +600,59 @@ mod tests {
         )?;
         app.press("id:rules.property.expand")?;
         app.wait_for("id:release.string_access")
+    }
+
+    #[component]
+    fn WorkspaceRulesHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::update_active_content("unsaved".into());
+        let draft = Obfuscation {
+            module: "entry".into(),
+            build_mode: "release".into(),
+            files: vec!["obfuscation-rules.txt".into()],
+            revision: "rev-preserved".into(),
+            ..Default::default()
+        };
+        editor().set(Rules {
+            root: store::current_project_root(),
+            saved: draft.clone(),
+            draft,
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Open rules", open_rules).test_id("workspace.open-rules"))
+            .child(
+                text(|| editor().with(|s| s.draft.revision.clone()))
+                    .test_id("rules-draft-revision"),
+            )
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn opening_reuses_the_panel_preserves_the_draft_and_escape_returns() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkspaceRulesHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("id:workspace.open-rules")?;
+        app.wait_for("rev-preserved")?;
+        app.press("id:workspace.open-rules")?;
+        app.wait_for("id:rules-panel")?;
+        app.wait_for("rev-preserved")?;
+        assert_eq!(app.screen().count("id:rules-panel")?, 1);
+        app.press("id:workspace.open-rules")?;
+        app.wait_for("id:rules-panel")?;
+        app.wait_for("rev-preserved")?;
+        assert_eq!(app.screen().count("id:rules-panel")?, 1);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:rules-panel", std::time::Duration::from_secs(1))
     }
 
     #[component]

@@ -210,7 +210,7 @@ actions! {
         "kit.partner", "", "", always, store::kit::open_partners;
         "kit.ohpm", "", "", always, store::open_ohpm_window;
         "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
-        "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
+        "release.helper", "", "", always, crate::windows::signing::open_rules;
         "tabs.inspector", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Inspector);
         "inspector.bindings_action", "", "", always, crate::panels::inspector::show_bindings;
         "cloud.title", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Cloud);

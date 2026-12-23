@@ -2222,6 +2222,7 @@ release:
   modules: "Modules"
   history: "History"
   choose: "Please select"
+  no_modules: "No module in this project supports ArkGuard obfuscation rules."
   enabled: "Enable ArkGuard for this build mode"
   scenarios: "Scenarios"
   all: "Select all"

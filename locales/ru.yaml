@@ -2222,6 +2222,7 @@ release:
   modules: "Модули"
   history: "История"
   choose: "Выберите"
+  no_modules: "В проекте нет модулей, поддерживающих правила обфускации ArkGuard."
   enabled: "Включить ArkGuard для этого режима сборки"
   scenarios: "Сценарии"
   all: "Выбрать всё"
