@@ -15,11 +15,95 @@ mod cross;
 mod gallery;
 mod settings;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum GalleryCategory {
+    #[default]
+    Application,
+    AtomicService,
+    Ability,
+    ServiceWidget,
+    CloudDev,
+    ArkUiX,
+}
+
+impl GalleryCategory {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Application,
+        Self::AtomicService,
+        Self::Ability,
+        Self::ServiceWidget,
+        Self::CloudDev,
+        Self::ArkUiX,
+    ];
+
+    pub(super) fn label_key(self) -> &'static str {
+        match self {
+            Self::Application => "modals.application",
+            Self::AtomicService => "modals.atomic",
+            Self::Ability => "modals.category_ability",
+            Self::ServiceWidget => "modals.category_service_widget",
+            Self::CloudDev => "modals.category_clouddev",
+            Self::ArkUiX => "modals.category_arkui_x",
+        }
+    }
+
+    pub(super) fn hint_key(self) -> &'static str {
+        match self {
+            Self::Application => "wizard.app_hint",
+            Self::AtomicService => "wizard.service_hint",
+            Self::Ability => "wizard.ability_hint",
+            Self::ServiceWidget => "wizard.widget_hint",
+            Self::CloudDev => "wizard.cloud_hint",
+            Self::ArkUiX => "wizard.cross_hint",
+        }
+    }
+
+    pub(super) fn slug(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::AtomicService => "atomic",
+            Self::Ability => "ability",
+            Self::ServiceWidget => "widget",
+            Self::CloudDev => "clouddev",
+            Self::ArkUiX => "arkui-x",
+        }
+    }
+
+    pub(super) fn of(meta: &ProjectTemplateMeta) -> Self {
+        if cross::is_cross(meta) {
+            Self::ArkUiX
+        } else {
+            match meta.template {
+                ProjectTemplateKind::AtomicService => Self::AtomicService,
+                ProjectTemplateKind::WebAbility => Self::Ability,
+                ProjectTemplateKind::ServiceWidget => Self::ServiceWidget,
+                ProjectTemplateKind::CloudProgram => Self::CloudDev,
+                _ => Self::Application,
+            }
+        }
+    }
+
+    fn default_template(self) -> ProjectTemplateMeta {
+        match self {
+            Self::AtomicService => builtin(ProjectTemplateKind::AtomicService),
+            Self::Ability => builtin(ProjectTemplateKind::WebAbility),
+            Self::ServiceWidget => builtin(ProjectTemplateKind::ServiceWidget),
+            Self::CloudDev => builtin(ProjectTemplateKind::CloudProgram),
+            Self::ArkUiX => cross::templates()
+                .next()
+                .unwrap_or_else(|| builtin(ProjectTemplateKind::EmptyAbility)),
+            Self::Application => builtin(ProjectTemplateKind::EmptyAbility),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Draft {
     config: NewProjectConfig,
     selected: ProjectTemplateMeta,
     additional: Vec<ProjectTemplateMeta>,
+    category: GalleryCategory,
+    device_filter: Vec<ProjectDevice>,
     sdk: Vec<ProjectSdkVersion>,
     missing: Vec<&'static str>,
     error: Option<String>,
@@ -88,6 +172,8 @@ impl Default for Draft {
             },
             selected: builtin(kind),
             additional: vec![],
+            category: GalleryCategory::Application,
+            device_filter: Vec::new(),
             sdk: vec![],
             missing: vec![],
             error: None,
@@ -234,6 +320,20 @@ impl Draft {
         self.error = None;
     }
 
+    fn switch_category(&mut self, category: GalleryCategory) {
+        self.category = category;
+        if GalleryCategory::of(&self.selected) != category {
+            self.select(category.default_template());
+        }
+    }
+    fn toggle_device(&mut self, device: ProjectDevice) {
+        if let Some(index) = self.device_filter.iter().position(|d| *d == device) {
+            self.device_filter.remove(index);
+        } else {
+            self.device_filter.push(device);
+        }
+    }
+
     fn issue(&self) -> Option<&'static str> {
         use ProjectInputError::*;
         let issue = app_services().project.project_input_error(&self.config)?;
@@ -255,6 +355,19 @@ impl Draft {
             Version => "wizard.invalid_version",
         })
     }
+}
+
+fn template_matches(
+    meta: &ProjectTemplateMeta,
+    category: GalleryCategory,
+    device_filter: &[ProjectDevice],
+    term: &str,
+) -> bool {
+    (!device_filter.is_empty() || !term.trim().is_empty() || GalleryCategory::of(meta) == category)
+        && (device_filter.is_empty() || meta.devices.iter().any(|d| device_filter.contains(d)))
+        && (term.is_empty()
+            || meta.name.to_lowercase().contains(term)
+            || meta.id.to_lowercase().contains(term))
 }
 
 fn draft() -> Signal<Draft> {
@@ -376,9 +489,19 @@ fn content() -> impl IntoElement {
     let matches = computed(move || {
         let term = query.get().trim().to_lowercase();
         state.with(|s| {
+            let wearable = ProjectTemplateMeta {
+                id: "wearable_watch_face".into(),
+                name: nsh_core::t!("wizard.tpl_watch"),
+                description: nsh_core::t!("wizard.watch"),
+                template: ProjectTemplateKind::ServiceWidget,
+                devices: vec![ProjectDevice::Wearable],
+                source: "builtin:wearable".into(),
+                greeting: None,
+            };
             ProjectTemplateKind::ALL
                 .into_iter()
                 .map(builtin)
+                .chain(std::iter::once(wearable))
                 .chain(cross::templates())
                 .chain(
                     crate::plugins::catalog()
@@ -387,12 +510,7 @@ fn content() -> impl IntoElement {
                         .filter_map(plugin_preset),
                 )
                 .chain(s.additional.iter().cloned())
-                .filter(|meta| {
-                    meta.atomic() == s.selected.atomic()
-                        && (term.is_empty()
-                            || meta.name.to_lowercase().contains(&term)
-                            || meta.id.to_lowercase().contains(&term))
-                })
+                .filter(|meta| template_matches(meta, s.category, &s.device_filter, &term))
                 .collect::<Vec<_>>()
         })
     });
@@ -550,5 +668,77 @@ mod tests {
             >()))
             .unwrap();
         app.wait_for("compatibility retained")
+    }
+}
+
+#[cfg(test)]
+mod gallery_filter_tests {
+    use super::*;
+
+    fn meta(
+        id: &str,
+        template: ProjectTemplateKind,
+        devices: Vec<ProjectDevice>,
+    ) -> ProjectTemplateMeta {
+        ProjectTemplateMeta {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            template,
+            devices,
+            source: String::new(),
+            greeting: None,
+        }
+    }
+
+    #[test]
+    fn device_pills_reveal_watch_face_and_categories_group_templates() {
+        let watch = meta(
+            "weareable_watch_face",
+            ProjectTemplateKind::ServiceWidget,
+            vec![ProjectDevice::Wearable],
+        );
+        assert_eq!(GalleryCategory::of(&watch), GalleryCategory::ServiceWidget);
+        assert!(template_matches(
+            &watch,
+            GalleryCategory::Application,
+            &[ProjectDevice::Wearable],
+            ""
+        ));
+        assert!(!template_matches(
+            &watch,
+            GalleryCategory::Application,
+            &[ProjectDevice::Phone],
+            ""
+        ));
+        assert!(template_matches(
+            &watch,
+            GalleryCategory::ServiceWidget,
+            &[],
+            ""
+        ));
+        assert!(!template_matches(
+            &watch,
+            GalleryCategory::Application,
+            &[],
+            ""
+        ));
+        let cross = meta(
+            "arkui-x-empty",
+            ProjectTemplateKind::EmptyAbility,
+            vec![ProjectDevice::Phone],
+        );
+        assert!(template_matches(
+            &cross,
+            GalleryCategory::Application,
+            &[],
+            "arkui-x"
+        ));
+        let cloud = meta(
+            "cloud_program",
+            ProjectTemplateKind::CloudProgram,
+            ProjectDevice::ALL.to_vec(),
+        );
+        assert_eq!(GalleryCategory::of(&cloud), GalleryCategory::CloudDev);
     }
 }

@@ -97,12 +97,55 @@ pub(super) fn encode(formats: &Formats, f: &FileEntry, next: SharedString) -> Sh
 }
 fn editorconfig_for(s: &IdeState, f: &FileEntry) -> open_deveco_core::EditorConfigOptions {
     let root = s.project.root.clone();
-    if root.as_os_str().is_empty() || !is_text(&f.full_path) {
+    if !s.preferences.editor_options.editorconfig
+        || root.as_os_str().is_empty()
+        || !is_text(&f.full_path)
+    {
         return open_deveco_core::EditorConfigOptions::default();
     }
     crate::services::app_services()
         .project
         .editorconfig_for_file(&root, &f.full_path)
+}
+
+/// Apply the first matching per-file/directory encoding rule. Patterns are
+/// workspace-relative paths, directory prefixes, `*.ext` suffixes or absolute paths.
+pub(crate) fn encoding_rule_for(
+    rules: &[open_deveco_core::model::FileEncodingRule],
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> Option<FileEncoding> {
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let full = path.to_string_lossy().replace('\\', "/");
+    for rule in rules {
+        let pattern = rule.pattern.trim().replace('\\', "/");
+        if pattern.is_empty() {
+            continue;
+        }
+        let matched = if let Some(suffix) = pattern.strip_prefix("*.") {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(suffix))
+        } else if let Some(prefix) = pattern.strip_suffix("/*") {
+            relative == prefix
+                || relative.starts_with(&format!("{prefix}/"))
+                || full.starts_with(&format!("{prefix}/"))
+        } else if pattern.starts_with('/') || pattern.contains(":/") {
+            full == pattern || full.starts_with(&format!("{pattern}/"))
+        } else {
+            relative == pattern
+                || relative.starts_with(&format!("{pattern}/"))
+                || relative.ends_with(&format!("/{pattern}"))
+        };
+        if matched {
+            return Some(rule.encoding);
+        }
+    }
+    None
 }
 
 pub(crate) fn ending() -> Ending {
@@ -239,6 +282,13 @@ pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding
     s.formats
         .get(path)
         .and_then(|o| o.encoding)
+        .or_else(|| {
+            encoding_rule_for(
+                &s.preferences.editor_options.file_encodings,
+                &s.project.root,
+                path,
+            )
+        })
         .unwrap_or_else(|| {
             if s.formats.get(path).and_then(|o| o.bom).unwrap_or(false) {
                 FileEncoding::Utf8Bom
@@ -446,5 +496,54 @@ mod tests {
         assert_eq!(decode_bytes(&gbk, FileEncoding::Gbk), "中文注释");
         let latin1 = vec![b'h', b'i', 0xE9];
         assert_eq!(decode_bytes(&latin1, FileEncoding::Iso88591), "hié");
+    }
+}
+
+#[cfg(test)]
+mod encoding_rule_tests {
+    use super::*;
+    use open_deveco_core::model::FileEncodingRule;
+
+    #[test]
+    fn file_encoding_rules_match_extensions_directories_and_files_in_order() {
+        let root = std::path::Path::new("/workspace");
+        let rules = vec![
+            FileEncodingRule {
+                pattern: "*.log".into(),
+                encoding: FileEncoding::Gbk,
+            },
+            FileEncodingRule {
+                pattern: "legacy".into(),
+                encoding: FileEncoding::Utf16Le,
+            },
+            FileEncodingRule {
+                pattern: "/workspace/notes/readme.txt".into(),
+                encoding: FileEncoding::Iso88591,
+            },
+        ];
+        assert_eq!(
+            encoding_rule_for(&rules, root, std::path::Path::new("/workspace/a/b/app.log")),
+            Some(FileEncoding::Gbk)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &rules,
+                root,
+                std::path::Path::new("/workspace/legacy/x.txt")
+            ),
+            Some(FileEncoding::Utf16Le)
+        );
+        assert_eq!(
+            encoding_rule_for(
+                &rules,
+                root,
+                std::path::Path::new("/workspace/notes/readme.txt")
+            ),
+            Some(FileEncoding::Iso88591)
+        );
+        assert_eq!(
+            encoding_rule_for(&rules, root, std::path::Path::new("/workspace/other.txt")),
+            None
+        );
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::LanguageId;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorOptions {
     pub general: GeneralOptions,
@@ -12,6 +12,68 @@ pub struct EditorOptions {
     pub smart_keys: SmartKeys,
     pub editor_tabs: EditorTabs,
     pub code_style: CodeStyles,
+    /// Honour `.editorconfig` files when resolving indentation and line endings.
+    pub editorconfig: bool,
+    /// Extension associations applied before built-in language detection.
+    pub file_types: Vec<FileTypeRule>,
+    /// Per-directory or per-file encoding rules, evaluated in order.
+    pub file_encodings: Vec<FileEncodingRule>,
+    /// Inlay hint options keyed by language key. Missing keys use defaults.
+    pub inlay_hint_languages: BTreeMap<String, InlayHintOptions>,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            general: GeneralOptions::default(),
+            auto_import: AutoImportOptions::default(),
+            folding: FoldingOptions::default(),
+            smart_keys: SmartKeys::default(),
+            editor_tabs: EditorTabs::default(),
+            code_style: CodeStyles::default(),
+            editorconfig: true,
+            file_types: Vec::new(),
+            file_encodings: Vec::new(),
+            inlay_hint_languages: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTypeRule {
+    /// Extension without a leading dot, for example "mjs".
+    pub extension: String,
+    /// Portable language name such as "typescript" or "plaintext".
+    pub language: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileEncodingRule {
+    /// A workspace-relative file path, directory prefix or glob-like suffix.
+    pub pattern: String,
+    pub encoding: crate::FileEncoding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InlayHintOptions {
+    pub enabled: bool,
+    pub types: bool,
+    pub parameters: bool,
+    pub return_types: bool,
+}
+
+impl Default for InlayHintOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            types: true,
+            parameters: true,
+            return_types: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +221,7 @@ pub struct LanguageStyle {
     pub trailing_comma: TrailingComma,
     pub bracket_spacing: bool,
     pub brace_next_line: bool,
+    pub import_sort: bool,
     pub line_width: u16,
 }
 impl Default for LanguageStyle {
@@ -171,6 +234,7 @@ impl Default for LanguageStyle {
             trailing_comma: TrailingComma::Keep,
             bracket_spacing: true,
             brace_next_line: false,
+            import_sort: false,
             line_width: 100,
         }
     }
@@ -188,6 +252,8 @@ pub struct CodeStyles {
     pub typescript: Option<LanguageStyle>,
     pub json5: Option<LanguageStyle>,
     pub cpp: Option<LanguageStyle>,
+    pub xml: Option<LanguageStyle>,
+    pub css: Option<LanguageStyle>,
 }
 impl CodeStyles {
     pub fn get(self, language: LanguageId) -> Option<LanguageStyle> {
@@ -196,6 +262,8 @@ impl CodeStyles {
             LanguageId::TypeScript => self.typescript,
             LanguageId::Json5 => self.json5,
             LanguageId::Cpp => self.cpp,
+            LanguageId::Hml => self.xml,
+            LanguageId::Css => self.css,
             _ => None,
         }
         .filter(|s| s.valid())
@@ -205,7 +273,7 @@ impl EditorOptions {
     pub fn valid(&self) -> bool {
         let s = self.code_style;
         (1..=1000).contains(&self.editor_tabs.limit)
-            && [s.arkts, s.typescript, s.json5, s.cpp]
+            && [s.arkts, s.typescript, s.json5, s.cpp, s.xml, s.css]
                 .into_iter()
                 .flatten()
                 .all(LanguageStyle::valid)

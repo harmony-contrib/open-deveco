@@ -1,4 +1,5 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+mod advanced;
 mod arkui_x;
 mod customization;
 mod developer_tools;
@@ -6,6 +7,7 @@ mod editor_options;
 
 pub(crate) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), String> {
     editor_options::validate(&prefs.editor_options)?;
+    advanced::validate(prefs)?;
     customization::validate(&prefs.customization)?;
     developer_tools::validate(&prefs.developer_tools)
 }
@@ -357,6 +359,9 @@ fn preference_page() -> impl IntoElement {
             }
             Ohpm | ExternalTools | Debugger | Hvigor | AutoSync => {
                 Some(page(developer_tools::page(selected)).into_element())
+            }
+            FileTypes | FileEncodings | InlayHints | HotReload | Clangd | MemorySettings => {
+                Some(page(advanced::page(selected)).into_element())
             }
             _ => None,
         })

@@ -311,7 +311,7 @@ fn transfer(root: &Path, entries: &[(PathBuf, PathBuf)], copy: bool) -> CoreResu
                     .to_string_lossy()
                     .into_owned()
                     .into();
-                file.language = LanguageId::from_path(&next, &services.plugins.catalog());
+                file.language = super::editor::language_for_prefs(&next, &s.preferences);
                 if let Some(pref) = s.formats.remove(&old) {
                     s.formats.insert(next.clone(), pref);
                 }

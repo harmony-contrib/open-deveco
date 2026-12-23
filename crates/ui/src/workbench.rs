@@ -314,16 +314,41 @@ actions! {
 }
 
 impl Action {
+    fn eclipse_key(&self) -> Option<&'static str> {
+        Some(match self.id {
+            "workbench.definition" => "f3",
+            "menu.references" => "ctrl+shift+g",
+            "menu.find_in_files" => "ctrl+h",
+            "editing.duplicate" => "ctrl+alt+down",
+            "editing.delete" => "ctrl+d",
+            "menu.code_format" => "ctrl+shift+f",
+            "toolbar.debug" => "f11",
+            "workbench.commands" => "ctrl+3",
+            "navigation.mark" => "ctrl+f11",
+            "source.types" => "ctrl+shift+h",
+            _ => return None,
+        })
+    }
+
+    fn visual_studio_key(&self) -> Option<&'static str> {
+        Some(match self.id {
+            "editing.delete" => "ctrl+shift+l",
+            "menu.code_format" => "ctrl+shift+i",
+            "workbench.definition" => "f12",
+            _ => return None,
+        })
+    }
+
     fn default_key(&self, preset: KeymapPreset, apple: bool) -> &'static str {
-        // DevEco uses F10 on macOS. The VS Code preset reserves F10 for
-        // Step Over, and Option+O produces a printable character.
+        // DevEco uses F10 on macOS. The VS Code and Visual Studio presets
+        // reserve F10 for Step Over, and Option+O produces a printable character.
         if apple && self.id == "cpp.switch" {
             return match preset {
-                KeymapPreset::DevEco => "f10",
-                KeymapPreset::VsCode => "ctrl+alt+shift+o",
+                KeymapPreset::DevEco | KeymapPreset::Eclipse => "f10",
+                KeymapPreset::VsCode | KeymapPreset::VisualStudio => "ctrl+alt+shift+o",
             };
         }
-        if preset == KeymapPreset::VsCode {
+        if matches!(preset, KeymapPreset::VsCode | KeymapPreset::VisualStudio) {
             // F11 belongs to fullscreen on desktop hosts outside macOS.
             if !apple && self.id == "panels.debug_step_into" {
                 return "alt+f11";
@@ -336,7 +361,17 @@ impl Action {
                     _ => {}
                 }
             }
+            if preset == KeymapPreset::VisualStudio
+                && let Some(key) = self.visual_studio_key()
+            {
+                return key;
+            }
             return self.vscode;
+        }
+        if preset == KeymapPreset::Eclipse
+            && let Some(key) = self.eclipse_key()
+        {
+            return key;
         }
         if apple {
             match self.id {
@@ -480,7 +515,7 @@ fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
         .find(|a| a.id == command)?
         .keys(prefs, apple_keys());
     let key = if alternate { keys.last() } else { keys.first() };
-    key.filter(|k| Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none()))
+    key.filter(|k| keymap::usable_binding(k, os(), apple_keys()))
         .map(|k| k.to_string())
 }
 

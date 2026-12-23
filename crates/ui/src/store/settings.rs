@@ -100,6 +100,12 @@ pub enum SettingsPage {
     ActionsOnSave,
     Network,
     Build,
+    FileTypes,
+    FileEncodings,
+    InlayHints,
+    HotReload,
+    Clangd,
+    MemorySettings,
 }
 
 pub fn settings_page() -> SettingsPage {
@@ -283,10 +289,34 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         }),
         CodeStyle => state().with(|s| {
             s.pref_draft.editor_options.code_style != s.preferences.editor_options.code_style
+                || s.pref_draft.editor_options.editorconfig
+                    != s.preferences.editor_options.editorconfig
                 || s.pref_draft.tab_width != s.preferences.tab_width
                 || s.pref_draft.spaces != s.preferences.spaces
                 || s.pref_draft.wrap != s.preferences.wrap
         }),
+        FileTypes => state().with(|s| {
+            s.pref_draft.editor_options.file_types != s.preferences.editor_options.file_types
+        }),
+        FileEncodings => state().with(|s| {
+            s.pref_draft.editor_options.file_encodings
+                != s.preferences.editor_options.file_encodings
+        }),
+        InlayHints => state().with(|s| {
+            s.pref_draft.inlay_hints != s.preferences.inlay_hints
+                || s.pref_draft.editor_options.inlay_hint_languages
+                    != s.preferences.editor_options.inlay_hint_languages
+        }),
+        HotReload => state().with(|s| {
+            s.pref_draft.developer_tools.debugger.hot_swap
+                != s.preferences.developer_tools.debugger.hot_swap
+        }),
+        Clangd => state().with(|s| {
+            s.pref_draft.developer_tools.clangd_index != s.preferences.developer_tools.clangd_index
+                || s.toolchain_draft.clangd != s.toolchain.clangd
+        }),
+        MemorySettings => state()
+            .with(|s| s.pref_draft.developer_tools.memory != s.preferences.developer_tools.memory),
         ActionsOnSave => state().with(|s| s.pref_draft.save_actions != s.preferences.save_actions),
         Git => state().with(|s| {
             s.pref_draft.git != s.preferences.git || s.pref_draft.pull != s.preferences.pull
@@ -866,7 +896,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         folding,
         smart_keys,
         editor_tabs,
-        code_style
+        code_style,
+        editorconfig,
+        file_types,
+        file_encodings,
+        inlay_hint_languages
     );
     page!(customization, colors, live_templates, file_templates, todo);
     page!(developer_tools, debugger, ohpm, hvigor);

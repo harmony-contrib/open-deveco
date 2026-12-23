@@ -136,26 +136,87 @@ fn layout(root: &Path) -> CoreResult<Inventory> {
     Ok(result)
 }
 
-fn model(name: &str, fields: &Value) -> CoreResult<String> {
-    let columns = fields
-        .as_object()
-        .filter(|o| !o.is_empty() && o.len() <= 128)
-        .ok_or_else(|| invalid("Specify a JSON object of field names and field types"))?;
-    let mut result = format!("export class {name} {{\n");
-    for (field, ty) in columns {
+fn field_type(value: &Value) -> Option<&'static str> {
+    match value.as_str() {
+        Some("string") => Some("string"),
+        Some("number") => Some("number"),
+        Some("boolean") => Some("boolean"),
+        _ => None,
+    }
+}
+
+/// ObjectType definitions may use the original field map or the schema
+/// designer's object with a `fields` array. Both describe the same columns.
+fn columns(definition: &Value) -> CoreResult<Vec<(String, String)>> {
+    let mut columns = Vec::new();
+    if let Some(items) = definition.get("fields").and_then(Value::as_array) {
+        if items.is_empty() || items.len() > 128 {
+            return Err(invalid("Specify between 1 and 128 schema fields"));
+        }
+        for item in items {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("Each schema field needs a name"))?;
+            let ty = field_type(item.get("type").unwrap_or(&Value::Null))
+                .ok_or_else(|| invalid("Fields must be string, boolean or number"))?;
+            if !identifier(name) {
+                return Err(invalid("Invalid field name"));
+            }
+            if columns.iter().any(|(existing, _)| existing == name) {
+                return Err(invalid("Field names must be unique"));
+            }
+            columns.push((name.to_owned(), ty.to_owned()));
+        }
+        return Ok(columns);
+    }
+    let fields = match definition.get("fields") {
+        Some(Value::Object(map)) if !map.is_empty() => map,
+        _ => definition
+            .as_object()
+            .filter(|o| !o.is_empty() && o.len() <= 128)
+            .ok_or_else(|| invalid("Specify a JSON object of field names and field types"))?,
+    };
+    if fields.len() > 128 {
+        return Err(invalid("Specify between 1 and 128 schema fields"));
+    }
+    for (field, ty) in fields {
         if !identifier(field) {
             return Err(invalid("Invalid field name"));
         }
+        let ty =
+            field_type(ty).ok_or_else(|| invalid("Fields must be string, boolean or number"))?;
+        columns.push((field.clone(), ty.to_owned()));
+    }
+    Ok(columns)
+}
+
+fn model(name: &str, columns: &[(String, String)]) -> CoreResult<String> {
+    let mut result = format!("export class {name} {{\n");
+    for (field, ty) in columns {
         let value = match ty.as_str() {
-            Some("string") => "\"\"",
-            Some("number") => "0",
-            Some("boolean") => "false",
+            "string" => "\"\"",
+            "number" => "0",
+            "boolean" => "false",
             _ => return Err(invalid("Fields must be string, boolean or number")),
         };
-        result.push_str(&format!("  {field}: {} = {value};\n", ty.as_str().unwrap()));
+        result.push_str(&format!("  {field}: {ty} = {value};\n"));
     }
     result.push_str("}\n");
     Ok(result)
+}
+
+fn schema_document(name: &str, definition: &Value) -> CoreResult<Value> {
+    if definition.get("fields").and_then(Value::as_array).is_some() {
+        let mut doc = definition
+            .as_object()
+            .cloned()
+            .ok_or_else(|| invalid("Specify a JSON schema object"))?;
+        doc.insert("name".into(), Value::String(name.into()));
+        Ok(Value::Object(doc))
+    } else {
+        Ok(json!({ "name": name, "fields": definition }))
+    }
 }
 
 fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
@@ -216,12 +277,14 @@ fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
             )]
         }
         Kind::ObjectType => {
-            let fields = fields()?;
-            let model = model(name, &fields)?;
+            let definition = fields()?;
+            let cols = columns(&definition)?;
+            let model = model(name, &cols)?;
+            let document = schema_document(name, &definition)?;
             vec![
                 (
                     db.join("objecttypes").join(format!("{name}.json")),
-                    json!({"name":name,"fields":fields}).to_string(),
+                    document.to_string(),
                 ),
                 (db.join("models").join(format!("{name}.ts")), model.clone()),
                 (client()?.join(format!("{name}.ets")), model),
@@ -234,20 +297,18 @@ fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
             }
             let doc: Value =
                 serde_json::from_slice(&fs::read(schema).map_err(invalid)?).map_err(invalid)?;
-            let columns = doc["fields"]
-                .as_object()
-                .ok_or_else(|| invalid("Invalid object type"))?;
+            let cols = columns(&doc).map_err(|_| invalid("Invalid object type"))?;
             let rows = fields()?;
             for row in rows
                 .as_array()
                 .filter(|a| !a.is_empty())
                 .ok_or_else(|| invalid("Enter a JSON array of data entries"))?
             {
-                if row.as_object().is_none_or(|o| o.len() != columns.len())
-                    || !columns.iter().all(|(k, v)| match v.as_str() {
-                        Some("number") => row[k].is_number(),
-                        Some("boolean") => row[k].is_boolean(),
-                        Some("string") => row[k].is_string(),
+                if row.as_object().is_none_or(|o| o.len() != cols.len())
+                    || !cols.iter().all(|(k, ty)| match ty.as_str() {
+                        "number" => row[k].is_number(),
+                        "boolean" => row[k].is_boolean(),
+                        "string" => row[k].is_string(),
                         _ => false,
                     })
                 {
@@ -453,6 +514,35 @@ mod tests {
         );
         assert!(!root.join("CloudProgram/clouddb/models/Keep.ts").exists());
     }
+    #[test]
+    fn accepts_schema_designer_object_types_and_data_entries() {
+        let (_temp, project, root) = workspace();
+        let schema = r#"{"fields":[{"name":"id","type":"number","primaryKey":true,"notNull":true,"encrypted":false,"indexed":true},{"name":"title","type":"string","primaryKey":false,"notNull":false,"encrypted":true,"indexed":false}],"indexes":[{"name":"idx_title","fields":["title"],"unique":false}],"permissions":[{"role":"owner","read":true,"write":true,"create":true,"delete":true}]}"#;
+        project
+            .create(&root, &scaffold(Kind::ObjectType, "Book", schema))
+            .unwrap();
+        let stored: Value = serde_json::from_slice(
+            &fs::read(root.join("CloudProgram/clouddb/objecttypes/Book.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["name"], "Book");
+        assert_eq!(stored["fields"][1]["encrypted"], true);
+        assert_eq!(stored["indexes"][0]["name"], "idx_title");
+        let model = fs::read_to_string(root.join("CloudProgram/clouddb/models/Book.ts")).unwrap();
+        assert!(model.contains("title: string = \"\";"));
+        project
+            .create(
+                &root,
+                &scaffold(Kind::DataEntry, "Book", r#"[{"id":1,"title":"Cloud"}]"#),
+            )
+            .unwrap();
+        let rows: Value = serde_json::from_slice(
+            &fs::read(root.join("CloudProgram/clouddb/data/Book.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rows[0]["title"], "Cloud");
+    }
+
     #[cfg(unix)]
     #[test]
     fn rejects_linked_client_module() {
