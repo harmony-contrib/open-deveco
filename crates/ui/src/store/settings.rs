@@ -1004,6 +1004,7 @@ fn right_pins() -> impl Iterator<Item = &'static str> {
         R::Kits,
         R::DeviceFiles,
         R::Hvigor,
+        R::AppAnalyzer,
         R::Previewer,
     ]
     .into_iter()
