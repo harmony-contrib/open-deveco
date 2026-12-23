@@ -61,7 +61,7 @@
 
 ## 工作台设置和会话
 
-[外观模型](../crates/core/src/theme.rs)将工作台的 `ThemeMode` 与编辑器、终端的 `ColorScheme` 分开。工作台默认跟随系统，编辑器默认继承工作台，终端默认继承编辑器。`ProjectService::load_theme` 和 `save_theme` 读写应用级 `ThemeSettings`。旧服务可沿用 `WelcomeSettings.dark` 的读取逻辑。
+[外观模型](../crates/core/src/theme.rs)将工作台的 `ThemeMode` 与编辑器、终端的 `ColorScheme` 分开。工作台默认跟随系统，编辑器默认继承工作台，终端默认继承编辑器。`ProjectService::load_theme` 和 `save_theme` 读写应用级 `ThemeSettings`。旧服务可沿用 `WelcomeSettings.dark` 的读取逻辑。`THEME_BASE_JSON` 和 `THEME_SURFACE_ROLES` 提供内置明暗配色及独立编辑器、终端表面角色，供界面合成与主题文件校验共同使用。
 
 `ProjectService::read_theme` 接收文件路径和可选的上次修改时间、文件长度，返回包含版本信息与 `ThemeDocument` 的 `ThemeUpdate`。版本未变化时返回 `Ok(None)`。`export_theme` 将配色写到用户选定的路径。这些接口不依赖图形平台的颜色类型。
 

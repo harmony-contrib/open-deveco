@@ -7,8 +7,16 @@ use nsh_core::{
     platform::Appearance,
     prelude::*,
 };
-use open_deveco_core::{ColorScheme, ThemeMode, ThemeSettings, ThemeUpdate, plugin::Catalog};
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use open_deveco_core::{
+    ColorScheme, CoreResult, ThemeMode, ThemeSettings, ThemeUpdate, plugin::Catalog,
+};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 #[derive(Clone)]
 struct AppearanceState {
@@ -191,6 +199,41 @@ fn commit(prefs: ThemeSettings) {
     });
     apply_plugin_theme(&plugins::catalog())
 }
+// An import may have replaced the same file while the read ran.
+fn still_current(path: &Path, revision: Option<(SystemTime, u64)>) -> bool {
+    global::<AppearanceState>().with_untracked(|s| {
+        s.current().custom.as_deref() == Some(path)
+            && s.file
+                .as_ref()
+                .filter(|(p, _)| p == path)
+                .map(|(_, v)| v.revision)
+                == revision
+    })
+}
+fn finish_reload(
+    path: PathBuf,
+    revision: Option<(SystemTime, u64)>,
+    update: CoreResult<Option<ThemeUpdate>>,
+) {
+    if !still_current(&path, revision) {
+        return;
+    }
+    let state = global::<AppearanceState>();
+    match update {
+        Ok(Some(value)) => {
+            state.update(|s| {
+                s.file = Some((path.clone(), Arc::new(value)));
+                if s.saved.custom.as_ref() == Some(&path) {
+                    s.saved_file = s.file.clone()
+                }
+            });
+            report("");
+            apply_plugin_theme(&plugins::catalog())
+        }
+        Ok(None) => {}
+        Err(err) => report(err),
+    }
+}
 fn reload(loading: &Rc<Cell<bool>>) {
     let state = global::<AppearanceState>();
     let Some((path, revision)) = state.with_untracked(|s| {
@@ -214,31 +257,13 @@ fn reload(loading: &Rc<Cell<bool>>) {
         let source = path.clone();
         let update = blocking(move || project.read_theme(&source, revision)).await;
         loading.set(false);
-        // An import may have replaced the same file while the read ran.
-        if !state.with_untracked(|s| {
-            s.current().custom.as_ref() == Some(&path)
-                && s.file
-                    .as_ref()
-                    .filter(|(p, _)| p == &path)
-                    .map(|(_, v)| v.revision)
-                    == revision
-        }) {
-            return;
-        }
         match update {
-            Ok(Ok(Some(value))) => {
-                state.update(|s| {
-                    s.file = Some((path.clone(), Arc::new(value)));
-                    if s.saved.custom.as_ref() == Some(&path) {
-                        s.saved_file = s.file.clone()
-                    }
-                });
-                report("");
-                apply_plugin_theme(&plugins::catalog())
+            Ok(update) => finish_reload(path, revision, update),
+            Err(err) => {
+                if still_current(&path, revision) {
+                    report(err);
+                }
             }
-            Ok(Ok(None)) => {}
-            Ok(Err(err)) => report(err),
-            Err(err) => report(err),
         }
     });
 }
@@ -329,6 +354,13 @@ fn apply_import(settings: bool, path: PathBuf, data: ThemeUpdate) {
     let prefs = super::select_external(super::controls::current(settings), Some(path));
     choose(settings, prefs, None)
 }
+fn finish_import(settings: bool, path: PathBuf, result: CoreResult<Option<ThemeUpdate>>) {
+    match result {
+        Ok(Some(data)) => apply_import(settings, path, data),
+        Ok(None) => {}
+        Err(err) => report(err),
+    }
+}
 
 pub(super) fn import(settings: bool) {
     let project = app_services().project;
@@ -357,10 +389,8 @@ pub(super) fn import(settings: bool) {
                 return;
             }
             match result {
-                Ok(Ok(Some(data))) => apply_import(settings, path, data),
-                Ok(Ok(None)) => {}
-                Ok(Err(e)) => report(e),
-                Err(e) => report(e),
+                Ok(update) => finish_import(settings, path, update),
+                Err(err) => report(err),
             }
         })
     });
@@ -502,5 +532,100 @@ mod tests {
         app.wait_for("Other project empty true")?;
         app.press("Dismiss")?;
         app.wait_for("Error cleared true")
+    }
+
+    #[component]
+    fn Preservation() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        plugins::initialize();
+        store::open_preferences();
+        view()
+            .w_full()
+            .flex_col()
+            .child(super::super::selector(true))
+            .child(text(|| {
+                format!(
+                    "State|{}|{}|{}",
+                    name(),
+                    color(palette::role("background")).to_hex(),
+                    issue()
+                )
+            }))
+            .child(secondary_button("Import valid", || {
+                let mut document = open_deveco_core::ThemeDocument {
+                    name: "Marina".into(),
+                    ..Default::default()
+                };
+                document
+                    .colors
+                    .light
+                    .insert("background".into(), "#133A55".into());
+                apply_import(
+                    true,
+                    "ocean.json".into(),
+                    ThemeUpdate {
+                        revision: (SystemTime::UNIX_EPOCH, 42),
+                        document,
+                    },
+                );
+            }))
+            .child(secondary_button("Reject import", || {
+                finish_import(
+                    true,
+                    "typo.json".into(),
+                    Err(open_deveco_core::CoreError::InvalidInput(
+                        "Theme contains no recognized color roles, syntax rules, or ANSI colors; unknown color roles: backgroud".into(),
+                    )),
+                );
+            }))
+            .child(secondary_button("Reject reload", || {
+                finish_reload(
+                    "ocean.json".into(),
+                    Some((SystemTime::UNIX_EPOCH, 42)),
+                    Err(open_deveco_core::CoreError::InvalidInput(
+                        "Theme ANSI palette must contain 16 or 256 #RRGGBB entries".into(),
+                    )),
+                );
+            }))
+            .child(secondary_button("Reload valid", || {
+                let mut document = open_deveco_core::ThemeDocument {
+                    name: "Amber".into(),
+                    ..Default::default()
+                };
+                document
+                    .colors
+                    .light
+                    .insert("background".into(), "#553311".into());
+                finish_reload(
+                    "ocean.json".into(),
+                    Some((SystemTime::UNIX_EPOCH, 42)),
+                    Ok(Some(ThemeUpdate {
+                        revision: (SystemTime::UNIX_EPOCH, 43),
+                        document,
+                    })),
+                );
+            }))
+    }
+
+    #[test]
+    fn failed_import_and_reload_keep_the_last_valid_theme_and_show_the_diagnostic()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Preservation>());
+        cfg.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("State||#FFFFFF|")?;
+        app.press("Import valid")?;
+        app.wait_for("State|Marina|#133A55|")?;
+        app.press("Reject import")?;
+        app.wait_for(
+            "State|Marina|#133A55|invalid input: Theme contains no recognized color roles, syntax rules, or ANSI colors; unknown color roles: backgroud",
+        )?;
+        app.press("Reject reload")?;
+        app.wait_for(
+            "State|Marina|#133A55|invalid input: Theme ANSI palette must contain 16 or 256 #RRGGBB entries",
+        )?;
+        app.press("Reload valid")?;
+        app.wait_for("State|Amber|#553311|")?;
+        Ok(())
     }
 }
