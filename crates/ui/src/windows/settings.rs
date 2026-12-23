@@ -370,6 +370,7 @@ fn preference_page() -> impl IntoElement {
 
 fn page(body: impl IntoElement) -> impl IntoElement {
     scroll()
+        .test_id("settings-page-scroll")
         .flex_1()
         .w_full()
         .min_h(px(0.0))
@@ -682,45 +683,83 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
         )
 }
 
+// The inline hint and three actions need more than the minimum window
+// width at 150% and 200% zoom. Below this effective logical width, the hint
+// moves to its own line and the actions wrap instead of clipping.
+const FOOTER_INLINE_MIN_WIDTH: f32 = 480.0;
+
 fn settings_footer() -> impl IntoElement {
+    let inline = signal(false);
     view()
+        .test_id("settings-footer")
         .w_full()
+        .min_w(px(0.0))
         .flex_shrink_0()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            inline.set(bounds.size.width.0 >= FOOTER_INLINE_MIN_WIDTH)
+        })
         .px_4()
         .py_2p5()
-        .flex_row()
-        .items_center()
-        .gap_3()
         .border_t_1()
         .border_color(|| theme().border)
         .bg(|| theme().sidebar)
         .child(
-            text(move || {
-                if let Some(message) = store::preference_error() {
-                    message
-                } else if store::settings_changed() {
-                    tr("settings.unsaved")()
-                } else if store::settings_page() == SettingsPage::Toolchains {
-                    tr("interaction.footer_hint_text")()
-                } else {
-                    SharedString::default()
-                }
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .truncate()
-            .text_size(px(12.0))
-            .text_color(|| {
-                if store::preference_error().is_some() {
-                    theme().destructive
-                } else {
-                    theme().muted_foreground
-                }
-            }),
+            when(move || inline.get(), settings_footer_inline).otherwise(settings_footer_stacked),
         )
-        .child(secondary_button(tr("modals.cancel"), store::close_settings_modal).min_w(px(72.)))
+}
+
+fn settings_footer_hint(truncate: bool) -> impl IntoElement {
+    let hint = text(move || {
+        if let Some(message) = store::preference_error() {
+            message
+        } else if store::settings_changed() {
+            tr("settings.unsaved")()
+        } else if store::settings_page() == SettingsPage::Toolchains {
+            tr("interaction.footer_hint_text")()
+        } else {
+            SharedString::default()
+        }
+    })
+    .w_full()
+    .min_w(px(0.0))
+    .text_size(px(12.0))
+    .line_height(LineHeight::Normal)
+    .text_color(|| {
+        if store::preference_error().is_some() {
+            theme().destructive
+        } else {
+            theme().muted_foreground
+        }
+    });
+    if truncate {
+        hint.truncate()
+    } else {
+        hint.whitespace_normal()
+    }
+}
+
+fn settings_footer_actions(compact: bool) -> View {
+    let mut row = if compact {
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_2()
+    } else {
+        view().flex_shrink_0().flex_row().items_center().gap_3()
+    };
+    row = row
+        .child(
+            secondary_button(tr("modals.cancel"), store::close_settings_modal)
+                .test_id("settings-cancel")
+                .min_w(px(72.)),
+        )
         .child(
             secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
+                .test_id("settings-apply")
                 .min_w(px(72.))
                 .disabled(|| !store::settings_changed())
                 .style_when(|| !store::settings_changed(), |s| s.opacity(0.48)),
@@ -729,7 +768,34 @@ fn settings_footer() -> impl IntoElement {
             primary_button(tr("prefs.ok"), store::save_toolchain_modal)
                 .test_id("settings-ok")
                 .min_w(px(72.)),
+        );
+    row
+}
+
+fn settings_footer_inline() -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(settings_footer_hint(true)),
         )
+        .child(settings_footer_actions(false))
+}
+
+fn settings_footer_stacked() -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_col()
+        .gap_2()
+        .child(settings_footer_hint(false))
+        .child(settings_footer_actions(true))
 }
 
 fn field_row(
@@ -979,6 +1045,208 @@ mod tests {
             card.right() <= px(925.),
             "theme card overlaps the scroll bar: {card:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_settings_footer_keeps_russian_actions_and_unsaved_hint_visible_at_all_zooms()
+    -> Result<(), String> {
+        fn button_bounds(app: &Headless, id: &str, label: &str) -> Result<Bounds<Points>, String> {
+            let layout = app
+                .screen()
+                .layout(&format!("id:{id}"))?
+                .ok_or_else(|| format!("{id} should have layout"))?;
+            assert!(!layout.hidden, "{id} should be visible");
+            assert!(
+                !layout.clipped,
+                "{id} should not be clipped: {:?}",
+                layout.bounds
+            );
+            assert!(
+                app.screen()
+                    .layout(&format!("id:{id} >> {label}"))?
+                    .is_some(),
+                "{id} should show {label}"
+            );
+            Ok(layout.bounds)
+        }
+
+        fn node_bounds(app: &Headless, test_id: &str) -> Result<Bounds<Points>, String> {
+            app.screen()
+                .layout_nodes()
+                .into_iter()
+                .find(|node| node.test_id.as_deref() == Some(test_id))
+                .map(|node| node.bounds)
+                .ok_or_else(|| format!("missing layout node {test_id}"))
+        }
+
+        fn assert_unchanged(name: &str, before: Bounds<Points>, after: Bounds<Points>) {
+            for (field, old, new) in [
+                ("x", before.origin.x.0, after.origin.x.0),
+                ("y", before.origin.y.0, after.origin.y.0),
+                ("width", before.size.width.0, after.size.width.0),
+                ("height", before.size.height.0, after.size.height.0),
+            ] {
+                assert!(
+                    (old - new).abs() < 0.01,
+                    "{name} {field} moved after scrolling the body: {before:?} -> {after:?}"
+                );
+            }
+        }
+
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).expect("desktop surface");
+        app.wait_for("Open-DevEco")?;
+        app.press("自定义")?;
+        app.wait_for("外观与主题")?;
+        app.press("Русский")?;
+        app.wait_for("Оформление и тема")?;
+
+        for scale in [1.0_f32, 1.5, 2.0] {
+            app.set_environment("desktop zoom", |env| env.ui_scale = scale)?;
+            app.press_key("mod+,")?;
+            app.wait_for("id:settings-search")?;
+            app.set_viewport(Size::new(Points(980.0), Points(750.0)))?;
+            app.wait_for("Отмена")?;
+
+            // Change a draft field so the unsaved notice shows in Russian.
+            app.type_text("id:settings-search", "прокси")?;
+            app.wait_for("id:prefs.proxy")?;
+            app.type_text("id:prefs.proxy", "http://unsaved.invalid")?;
+            app.clear("id:settings-search")?;
+            app.type_text("id:settings-search", "тема")?;
+            app.wait_for("id:appearance.zoom")?;
+            app.clear("id:settings-search")?;
+            app.wait_for("Несохранённые изменения настроек")?;
+
+            // Shrink the focused Settings window to its 460pt minimum width.
+            app.set_viewport(Size::new(Points(460.0), Points(480.0)))?;
+            app.wait_for("id:settings-footer")?;
+            app.wait_for("Несохранённые изменения настроек")?;
+
+            let footer = app
+                .screen()
+                .layout("id:settings-footer")?
+                .ok_or_else(|| "settings footer should have layout".to_owned())?;
+            assert!(
+                !footer.clipped,
+                "settings footer clipped: {:?}",
+                footer.bounds
+            );
+            assert!(
+                footer.bounds.left() >= Points(-0.5)
+                    && footer.bounds.right() <= Points(460.5)
+                    && footer.bounds.bottom() <= Points(480.5),
+                "settings footer exceeds narrow window at {scale}: {:?}",
+                footer.bounds
+            );
+
+            let mut boxes = Vec::new();
+            for (id, label) in [
+                ("settings-cancel", "Отмена"),
+                ("settings-apply", "Применить"),
+                ("settings-ok", "ОК"),
+            ] {
+                let bounds = button_bounds(&app, id, label)?;
+                assert!(
+                    bounds.left() >= Points(-0.5)
+                        && bounds.top() >= Points(-0.5)
+                        && bounds.right() <= Points(460.5)
+                        && bounds.bottom() <= Points(480.5),
+                    "{id} exceeds 460x480 at {scale}: {bounds:?}"
+                );
+                assert!(
+                    bounds.left() >= footer.bounds.left() - px(0.5)
+                        && bounds.right() <= footer.bounds.right() + px(0.5)
+                        && bounds.top() >= footer.bounds.top() - px(0.5)
+                        && bounds.bottom() <= footer.bounds.bottom() + px(0.5),
+                    "{id} leaves the footer at {scale}: {bounds:?} in {:?}",
+                    footer.bounds
+                );
+                assert!(
+                    bounds.size.width.0 + 0.5 >= 72.0 * scale
+                        && bounds.size.height.0 + 0.5 >= 28.0 * scale,
+                    "{id} lost its minimum size at {scale}: {bounds:?}"
+                );
+                assert!(
+                    app.screen().enabled(&format!("id:{id}"))?,
+                    "{id} should be enabled with unsaved changes at {scale}"
+                );
+                boxes.push(bounds);
+            }
+            for (index, first) in boxes.iter().enumerate() {
+                for second in boxes.iter().skip(index + 1) {
+                    let overlap_x = first.left() < second.right() && second.left() < first.right();
+                    let overlap_y = first.top() < second.bottom() && second.top() < first.bottom();
+                    assert!(
+                        !(overlap_x && overlap_y),
+                        "footer buttons overlap at {scale}: {first:?} {second:?}"
+                    );
+                }
+            }
+
+            let scroll = app
+                .screen()
+                .layout_nodes()
+                .into_iter()
+                .find(|node| node.test_id.as_deref() == Some("settings-page-scroll"))
+                .ok_or_else(|| "settings page should scroll".to_owned())?;
+            let content_height = scroll
+                .scroll
+                .as_ref()
+                .and_then(|scroll| scroll.content_size)
+                .map(|size| size.height)
+                .ok_or_else(|| "settings page should report content size".to_owned())?;
+            assert!(
+                content_height > scroll.bounds.size.height,
+                "settings page should overflow at {scale}: {content_height:?} vs {:?}",
+                scroll.bounds.size
+            );
+            assert!(
+                scroll.bounds.bottom() <= footer.bounds.top() + px(0.5),
+                "footer should sit below the scrolling body at {scale}: {:?} {:?}",
+                scroll.bounds,
+                footer.bounds
+            );
+
+            let footer_before = footer.bounds;
+            let buttons_before = boxes.clone();
+            let zoom_before = node_bounds(&app, "appearance.zoom")?;
+            app.scroll("id:settings-page-scroll", px(4000.0))?;
+            let zoom_after = node_bounds(&app, "appearance.zoom")?;
+            assert!(
+                zoom_after.origin.y + px(1.0) <= zoom_before.origin.y,
+                "body did not scroll at {scale}: {zoom_before:?} -> {zoom_after:?}"
+            );
+            let footer_after = app
+                .screen()
+                .layout("id:settings-footer")?
+                .ok_or_else(|| "settings footer should remain after scrolling".to_owned())?;
+            assert_unchanged("footer", footer_before, footer_after.bounds);
+            for ((id, label), before) in [
+                ("settings-cancel", "Отмена"),
+                ("settings-apply", "Применить"),
+                ("settings-ok", "ОК"),
+            ]
+            .into_iter()
+            .zip(buttons_before)
+            {
+                assert_unchanged(id, before, button_bounds(&app, id, label)?);
+            }
+
+            app.press("id:settings-cancel")?;
+            app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+            assert_eq!(app.window_ids()?, ["main"]);
+            app.set_viewport(Size::new(Points(1120.0), Points(800.0)))?;
+        }
+
+        // Restore the shared UI language for the other tests in this binary.
+        app.set_environment("desktop zoom", |env| env.ui_scale = 1.0)?;
+        app.set_viewport(Size::new(Points(1120.0), Points(800.0)))?;
+        app.wait_for("简体中文")?;
+        app.press("简体中文")?;
+        app.wait_for("外观与主题")?;
         Ok(())
     }
 
