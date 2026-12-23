@@ -115,6 +115,7 @@ impl BuildRunner {
             logs,
             elapsed_ms: started.elapsed().as_millis() as u64,
             artifact: None,
+            ..Default::default()
         };
         Ok((report, outputs, exit))
     }
@@ -252,35 +253,105 @@ impl BuildService for BuildRunner {
         if let Some(BuildTarget::ArkUiX(target)) = req.target {
             return crate::arkui_x::sync(self, req, target);
         }
-        let (program, args) = if req.toolchain.build_backend == BuildBackend::Hvigor {
-            (hvigor::wrapper(req)?, hvigor::args(req, None, "init")?)
-        } else {
-            (
-                Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?,
-                arkdown::check_args(req)?,
-            )
-        };
-        let mut report = if req.workspace_root.join("oh-package.json5").is_file() {
-            crate::ohpm_rs::run(
+        let mut report = BuildReport::default();
+        let mut ohpm_report = None;
+        let mut ohpm_error = None;
+        if req.workspace_root.join("oh-package.json5").is_file() {
+            match crate::ohpm_rs::run(
                 self,
                 &req.workspace_root,
                 &OhpmOperation::InstallAll,
                 req.package_registry.as_deref(),
                 req.package_proxy.as_deref(),
-            )?
-        } else {
-            BuildReport::default()
-        };
-        let check = self.execute(
+            ) {
+                Ok(parsed) => {
+                    report.success = parsed.success;
+                    report.logs.extend(parsed.logs.iter().cloned());
+                    report
+                        .diagnostics
+                        .extend(parsed.diagnostics.iter().cloned());
+                    report.append_timings(parsed.task_timings.clone(), parsed.elapsed_ms);
+                    ohpm_report = Some(parsed);
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    report.logs.push(format!("[ohpm-core] {message}"));
+                    ohpm_error = Some(message);
+                }
+            }
+        }
+        let mut check_report = None;
+        let mut check_error = None;
+        let mut check_ran = false;
+        let ohpm_failed = !report.success
+            && (ohpm_error.is_some() || ohpm_report.as_ref().is_some_and(|r| !r.success));
+        let mut cancelled = self.cancel_flag.load(Ordering::SeqCst);
+        let mut success = ohpm_error.is_none() && ohpm_report.as_ref().is_none_or(|r| r.success);
+        if !ohpm_failed {
+            let command = if req.toolchain.build_backend == BuildBackend::Hvigor {
+                hvigor::wrapper(req)
+                    .and_then(|wrapper| hvigor::args(req, None, "init").map(|args| (wrapper, args)))
+            } else {
+                Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)
+                    .and_then(|arkdown| arkdown::check_args(req).map(|args| (arkdown, args)))
+            };
+            match command {
+                Ok((program, args)) => {
+                    check_ran = true;
+                    match self.execute(
+                        &req.workspace_root,
+                        &req.toolchain,
+                        vec![(program, args)],
+                        &req.environment,
+                    ) {
+                        Ok(parsed) => {
+                            report.logs.extend(parsed.logs.iter().cloned());
+                            report
+                                .diagnostics
+                                .extend(parsed.diagnostics.iter().cloned());
+                            report.append_timings(parsed.task_timings.clone(), parsed.elapsed_ms);
+                            success &= parsed.success;
+                            check_report = Some(parsed);
+                        }
+                        Err(error) => {
+                            cancelled = self.cancel_flag.load(Ordering::SeqCst);
+                            let message = error.to_string();
+                            if !message.is_empty() {
+                                report.logs.push(message.clone());
+                            }
+                            check_error = Some(message);
+                            success = false;
+                        }
+                    }
+                }
+                Err(error) => {
+                    check_ran = true;
+                    cancelled = self.cancel_flag.load(Ordering::SeqCst);
+                    check_error = Some(error.to_string());
+                    success = false;
+                }
+            }
+        }
+        if cancelled {
+            success = false;
+        }
+        report.success = success;
+        if report.elapsed_ms == 0 {
+            report.elapsed_ms = ohpm_report
+                .as_ref()
+                .map_or(0, |r| r.elapsed_ms)
+                .saturating_add(check_report.as_ref().map_or(0, |r| r.elapsed_ms));
+        }
+        report.sync = Some(crate::sync::report(
             &req.workspace_root,
-            &req.toolchain,
-            vec![(program, args)],
-            &req.environment,
-        )?;
-        report.success = check.success;
-        report.logs.extend(check.logs);
-        report.append_timings(check.task_timings, check.elapsed_ms);
-        report.diagnostics.extend(check.diagnostics);
+            &req.module_name,
+            ohpm_report.as_ref(),
+            ohpm_error.as_deref(),
+            check_report.as_ref(),
+            check_error.as_deref(),
+            check_ran,
+            cancelled,
+        ));
         Ok(report)
     }
 

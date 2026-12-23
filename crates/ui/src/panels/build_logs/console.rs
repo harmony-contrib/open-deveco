@@ -76,6 +76,36 @@ fn detail(m: Model, lines: Vec<SharedString>) -> Vec<SharedString> {
                 return result;
             }
         }
+        Selection::SyncPhase(index) if m.tree.get() => {
+            if let Some((depth, phase)) = summary
+                .sync
+                .as_ref()
+                .and_then(|report| report.flattened().get(index).map(|(d, p)| (*d, *p)))
+            {
+                let pad = "  ".repeat(depth);
+                let mut result = vec![format!("{pad}{}", sync_phase_title(phase)).into()];
+                if let Some(failure) = phase.failure {
+                    result.push(failure_label(failure).into());
+                }
+                if !phase.detail.is_empty() {
+                    result.push(phase.detail.clone().into());
+                }
+                if let Some(location) = &phase.location {
+                    result.push(
+                        format!(
+                            "{}  {}",
+                            tr_string("build_sync.location")(),
+                            location_label(location)
+                        )
+                        .into(),
+                    );
+                }
+                if phase.elapsed_ms > 0 {
+                    result.push(format!("{} ms", phase.elapsed_ms).into());
+                }
+                return result;
+            }
+        }
         _ => {}
     }
     lines
@@ -105,6 +135,107 @@ fn current_color(tone: Tone) -> AdaptiveColor {
     } else {
         tone.color()
     }
+}
+
+fn sync_detail_bar(m: Model) -> View {
+    if m.page != Page::Sync {
+        return view();
+    }
+    let summary = m.summary.get();
+    let Some(report) = summary.sync.as_ref() else {
+        return view();
+    };
+    let selected = match m.selection.get() {
+        Selection::SyncPhase(index) => report.flattened().get(index).map(|&(_, phase)| phase),
+        _ => report
+            .flattened()
+            .into_iter()
+            .find(|(_, phase)| phase.status.is_issue())
+            .map(|(_, phase)| phase),
+    };
+    if selected.is_none() && report.repairs().is_empty() && report.message.is_empty() {
+        return view();
+    }
+    let mut bar = view()
+        .test_id("build-sync-detail")
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted);
+    if let Some(phase) = selected {
+        bar = bar.child(sync_phase_icon(phase.status)).child(
+            text(sync_phase_title(phase))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        );
+        if let Some(failure) = phase.failure {
+            bar = bar.child(
+                text(failure_label(failure))
+                    .text_size(px(11.5))
+                    .text_color(|| theme().destructive),
+            );
+        }
+        if !phase.detail.is_empty() {
+            bar = bar.child(
+                text(phase.detail.clone())
+                    .max_w(px(320.))
+                    .truncate()
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                        phase.detail.clone(),
+                    )))
+                    .text_size(px(11.5))
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
+        if let Some(location) = &phase.location {
+            let target = location.clone();
+            bar = bar.child(
+                button()
+                    .test_id("build-location")
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(22.))
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .on_press(move || open_location(&target))
+                    .child(lucide_icon(Lucide::FileCode, 12., || color(theme().ring)))
+                    .child(
+                        text(location_label(location))
+                            .max_w(px(160.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().foreground),
+                    ),
+            );
+        }
+        for action in &phase.repairs {
+            bar = bar.child(repair_button(action, "build-repair"));
+        }
+    } else {
+        if !report.message.is_empty() {
+            bar = bar.child(
+                text(report.message.clone())
+                    .max_w(px(320.))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(|| theme().destructive),
+            );
+        }
+        for action in report.repairs() {
+            bar = bar.child(repair_button(&action, "build-repair"));
+        }
+    }
+    bar
 }
 
 pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
@@ -187,15 +318,24 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
         .h_full()
         .w_full()
         .min_w(px(0.))
-        .child(console::output_with(
-            shown,
-            controls,
-            move |i| {
-                let tone = shown.with(|v| v.get(i).map_or(Tone::Neutral, |line| tone(line)));
-                current_color(tone)
-            },
-            menu,
-        ))
+        .child(
+            view()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(dynamic(move || sync_detail_bar(m).into_element()))
+                .child(console::output_with(
+                    shown,
+                    controls,
+                    move |i| {
+                        let tone =
+                            shown.with(|v| v.get(i).map_or(Tone::Neutral, |line| tone(line)));
+                        current_color(tone)
+                    },
+                    menu,
+                )),
+        )
         .child(
             scroll()
                 .w(px(35.))

@@ -455,6 +455,8 @@ pub struct BuildReport {
     pub logs: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub elapsed_ms: u64,
+    /// Structured sync phase tree with failure explanations and repair actions.
+    pub sync: Option<crate::BuildSyncReport>,
 }
 
 impl BuildReport {

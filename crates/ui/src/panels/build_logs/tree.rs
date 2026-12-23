@@ -1,16 +1,26 @@
 use super::*;
 use crate::{
-    controls::{FloatingMenuItem, rows::Rows, semantic_icon, show_floating_context_menu},
+    controls::{
+        FloatingMenuItem, icon_menu_check_action, popup_menu, rows::Rows, scope_chip,
+        semantic_icon, show_floating_context_menu,
+    },
     i18n::diagnostic_message,
     icons::{Tone, diagnostic_icon},
 };
-use open_deveco_core::{Diagnostic, DiagnosticSeverity};
+use open_deveco_core::{BuildTaskStatus, BuildTaskTiming, Diagnostic, DiagnosticSeverity};
 
 pub(super) fn visible(m: Model, i: usize) -> bool {
     m.summary.with(|s| {
-        s.diagnostics
-            .get(i)
-            .is_some_and(|d| d.severity != DiagnosticSeverity::Warning || m.warnings.get())
+        s.diagnostics.get(i).is_some_and(|d| {
+            let warnings_ok = d.severity != DiagnosticSeverity::Warning || m.warnings.get();
+            let issues_ok = !issues_only(m)
+                || matches!(
+                    d.severity,
+                    DiagnosticSeverity::Error | DiagnosticSeverity::Warning
+                );
+            let module_ok = module_matches(m, module_of_path(&d.file).as_deref().unwrap_or(""));
+            warnings_ok && issues_ok && module_ok
+        })
     })
 }
 
@@ -156,7 +166,12 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
         .enumerate()
         .filter(|(i, _)| visible(m, *i))
         .collect();
-    let has_children = !issues.is_empty() || !summary.tasks.is_empty();
+    let has_children = !issues.is_empty()
+        || !summary.tasks.is_empty()
+        || summary
+            .sync
+            .as_ref()
+            .is_some_and(|report| !report.phases.is_empty());
     let toggle_root = move || {
         rows.restore_after_render(0);
         m.expanded.update(|v| *v = !*v);
@@ -393,45 +408,409 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
         }
     }
     let offset = rank + 1;
-    for (i, task) in summary.tasks.iter().enumerate() {
-        let key = Selection::Task(i);
-        let item = rows
-            .leaf(move || offset + i, 1)
-            .on_press(move || m.selection.set(key));
-        let mut line = row(m, item, key)
-            .test_id(&format!("build-task-{i}"))
-            .h(px(if m.page == Page::Sync { 40. } else { 24. }))
-            .child(if m.page == Page::Sync {
-                status_icon(
-                    if summary.status == Status::Success || i + 1 < summary.tasks.len() {
-                        Status::Success
-                    } else {
-                        summary.status
-                    },
-                )
-            } else {
-                lucide_icon(Lucide::Hammer, 13., || color(theme().muted_foreground)).into_element()
-            })
-            .child(label(phase(m.page, task)));
-        if task.cached {
-            line = line.child(
-                text(tr("analysis.cached"))
-                    .text_size(px(11.))
-                    .text_color(|| theme().muted_foreground),
-            );
+    let project_root = store::current_project_root();
+    if m.page == Page::Sync
+        && let Some(report) = summary.sync.as_ref()
+    {
+        let mut position = offset;
+        for (flat_index, (depth, phase)) in report.flattened().into_iter().enumerate() {
+            if !sync_phase_visible(m, phase) {
+                continue;
+            }
+            let key = Selection::SyncPhase(flat_index);
+            let slot = position;
+            position += 1;
+            let item = rows
+                .leaf(move || slot, depth + 1)
+                .on_press(move || m.selection.set(key));
+            let mut line = row(m, item, key)
+                .test_id(&format!("build-sync-{flat_index}"))
+                .h(px(if depth == 0 { 34. } else { 28. }))
+                .pl(px(22. + depth as f32 * 14.))
+                .child(sync_phase_icon(phase.status))
+                .child(label(SharedString::from(sync_phase_title(phase))));
+            if phase.status.is_issue() && !phase.detail.is_empty() {
+                let detail = if let Some(failure) = phase.failure {
+                    format!("{}\n{}", failure_label(failure), phase.detail)
+                } else {
+                    phase.detail.clone()
+                };
+                line = line.tooltip(crate::controls::hint_tooltip(SharedString::from(detail)));
+            }
+            if phase.location.is_some() {
+                line = line.child(
+                    view()
+                        .flex_shrink_0()
+                        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                            phase
+                                .location
+                                .as_ref()
+                                .map(location_label)
+                                .unwrap_or_default(),
+                        )))
+                        .child(lucide_icon(Lucide::FileCode, 12., || {
+                            color(theme().muted_foreground)
+                        })),
+                );
+            }
+            if phase.elapsed_ms > 0 {
+                line = line.child(time(phase.elapsed_ms));
+            }
+            list = list.child(line);
         }
-        list = list.child(line.child(time(task.elapsed_ms)));
+    }
+    if !(m.page == Page::Sync && summary.sync.is_some()) {
+        for (i, task) in summary.tasks.iter().enumerate() {
+            let key = Selection::Task(i);
+            let item = rows
+                .leaf(move || offset + i, 1)
+                .on_press(move || m.selection.set(key));
+            let status = if m.page == Page::Sync {
+                Some(legacy_task_status(&summary, i, task, &project_root))
+            } else {
+                None
+            };
+            let mut line = row(m, item, key)
+                .test_id(&format!("build-task-{i}"))
+                .h(px(if m.page == Page::Sync { 40. } else { 24. }))
+                .child(if let Some(status) = status {
+                    sync_phase_icon(status)
+                } else {
+                    lucide_icon(Lucide::Hammer, 13., || color(theme().muted_foreground))
+                        .into_element()
+                })
+                .child(label(phase(m.page, task)));
+            if task.cached {
+                line = line.child(
+                    text(tr("analysis.cached"))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            list = list.child(line.child(time(task.elapsed_ms)));
+        }
     }
     list
 }
 
+fn diagnostic_mentions_task(
+    d: &Diagnostic,
+    task: &BuildTaskTiming,
+    root: &std::path::Path,
+) -> bool {
+    if !task.module.is_empty() {
+        if super::module_of_path_in(root, &d.file).as_deref() == Some(task.module.as_str()) {
+            return true;
+        }
+        if d.message.contains(&format!(":{}", task.module))
+            || d.message.contains(&format!("{}:", task.module))
+        {
+            return true;
+        }
+    } else if d.file.as_os_str().is_empty() {
+        return true;
+    }
+    if !task.task.is_empty() {
+        let bare = task.task.rsplit('@').next().unwrap_or(&task.task);
+        if d.message.contains(&task.task) || d.message.contains(bare) {
+            return true;
+        }
+    }
+    false
+}
+
+fn legacy_task_status(
+    summary: &Summary,
+    index: usize,
+    task: &BuildTaskTiming,
+    root: &std::path::Path,
+) -> BuildSyncStatus {
+    if task.effective_status() == BuildTaskStatus::Failed {
+        return BuildSyncStatus::Failed;
+    }
+    let has_error = summary.diagnostics.iter().any(|d| {
+        d.severity == DiagnosticSeverity::Error && diagnostic_mentions_task(d, task, root)
+    });
+    if has_error {
+        return BuildSyncStatus::Failed;
+    }
+    let has_warning = summary.diagnostics.iter().any(|d| {
+        d.severity == DiagnosticSeverity::Warning && diagnostic_mentions_task(d, task, root)
+    });
+    if has_warning {
+        return BuildSyncStatus::Warning;
+    }
+    let last = index + 1 == summary.tasks.len();
+    match summary.status {
+        Status::Cancelled if last => BuildSyncStatus::Cancelled,
+        Status::Cancelled => BuildSyncStatus::Pending,
+        Status::Failed if last => BuildSyncStatus::Failed,
+        Status::Failed if !last => BuildSyncStatus::Pending,
+        Status::Running => BuildSyncStatus::Pending,
+        Status::Idle => BuildSyncStatus::Pending,
+        _ => BuildSyncStatus::Success,
+    }
+}
+
+fn sync_phase_visible(m: Model, phase: &BuildSyncPhase) -> bool {
+    if !module_matches(m, &phase.module) {
+        return false;
+    }
+    !issues_only(m) || phase.has_issue()
+}
+
+fn sync_modules(summary: &Summary) -> Vec<String> {
+    let mut modules = Vec::new();
+    if let Some(report) = &summary.sync {
+        modules.extend(report.modules());
+    }
+    for task in &summary.tasks {
+        if !task.module.is_empty() {
+            modules.push(task.module.clone());
+        }
+    }
+    for diagnostic in &summary.diagnostics {
+        if let Some(module) = module_of_path(&diagnostic.file) {
+            modules.push(module);
+        }
+    }
+    modules.sort();
+    modules.dedup();
+    modules
+}
+
+fn sync_header(m: Model) -> View {
+    let summary = m.summary.get();
+    let modules = sync_modules(&summary);
+    let selected_label = m.module.with(|selected| {
+        selected
+            .clone()
+            .unwrap_or_else(|| tr_string("build_sync.all_modules")())
+    });
+    let mut module_menu = popup_menu().trigger(
+        view()
+            .test_id("build-sync-module")
+            .accessible(true)
+            .focusable(true)
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .h(px(24.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(|| theme().border)
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .child(
+                text(selected_label)
+                    .max_w(px(110.))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(lucide_icon(Lucide::ChevronDown, 12., || {
+                color(theme().muted_foreground)
+            })),
+    );
+    module_menu = module_menu.child(icon_menu_check_action(
+        move || m.module.with(|selected| selected.is_none()),
+        tr("build_sync.all_modules"),
+        move || m.module.set(None),
+    ));
+    for module in modules {
+        let name = module.clone();
+        let label = module.clone();
+        module_menu = module_menu.child(icon_menu_check_action(
+            move || {
+                m.module
+                    .with(|selected| selected.as_deref() == Some(name.as_str()))
+            },
+            SharedString::from(label),
+            move || m.module.set(Some(module.clone())),
+        ));
+    }
+    let mut bar = view()
+        .test_id("build-sync-toolbar")
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .py_1()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            icon_button(
+                Lucide::RotateCw,
+                tr("build_view.rerun"),
+                || false,
+                output::rerun,
+            )
+            .test_id("build-sync-rerun")
+            .disabled(|| !output::can_rerun()),
+        )
+        .child(
+            scope_chip(
+                tr("build_sync.issues_only"),
+                move || issues_only(m),
+                move || m.issues_only.update(|value| *value = !*value),
+            )
+            .test_id("build-issues-only"),
+        )
+        .child(module_menu);
+    let report = summary.sync.as_ref();
+    let selected_location = match m.selection.get() {
+        Selection::SyncPhase(index) => report
+            .and_then(|report| report.flattened().get(index).map(|(_, phase)| *phase))
+            .and_then(|phase| phase.location.clone()),
+        _ => report
+            .and_then(|report| {
+                report
+                    .flattened()
+                    .into_iter()
+                    .find(|(_, phase)| phase.status == BuildSyncStatus::Failed)
+            })
+            .and_then(|(_, phase)| phase.location.clone()),
+    };
+    if let Some(location) = selected_location {
+        let target = location.clone();
+        bar = bar.child(
+            button()
+                .test_id("build-sync-location")
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(24.))
+                .px_1p5()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .on_press(move || open_location(&target))
+                .child(lucide_icon(Lucide::FileCode, 12., || color(theme().ring)))
+                .child(
+                    text(location_label(&location))
+                        .max_w(px(150.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().foreground),
+                ),
+        );
+    }
+    if let Some(report) = report {
+        for action in report.repairs().into_iter().take(4) {
+            bar = bar.child(repair_button(&action, "build-sync-repair"));
+        }
+    }
+    bar
+}
+
 pub(super) fn panel(m: Model) -> impl IntoElement {
     let rows = Rows::new();
-    scroll()
-        .test_id("build-tree")
+    view()
         .w_full()
         .h_full()
+        .flex_col()
         .child(dynamic(move || {
-            list(m, m.summary.get(), rows).into_element()
+            if m.page == Page::Sync {
+                sync_header(m).into_element()
+            } else {
+                view().into_element()
+            }
         }))
+        .child(
+            scroll()
+                .test_id("build-tree")
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    list(m, m.summary.get(), rows).into_element()
+                })),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diagnostic(file: &str, severity: DiagnosticSeverity, message: &str) -> Diagnostic {
+        Diagnostic {
+            file: file.into(),
+            line: 1,
+            column: 1,
+            severity,
+            code: None,
+            message: message.into(),
+            range: None,
+        }
+    }
+
+    #[test]
+    fn legacy_sync_tasks_map_real_errors_warnings_and_cancellation() {
+        let tasks = vec![
+            BuildTaskTiming {
+                module: "entry".into(),
+                task: "ohpm-core install".into(),
+                elapsed_ms: 10,
+                ..Default::default()
+            },
+            BuildTaskTiming {
+                module: "entry".into(),
+                task: "init".into(),
+                elapsed_ms: 20,
+                ..Default::default()
+            },
+            BuildTaskTiming {
+                module: "entry".into(),
+                task: "check".into(),
+                elapsed_ms: 30,
+                state: BuildTaskStatus::Executed,
+                ..Default::default()
+            },
+        ];
+        let warning = Summary {
+            status: Status::Success,
+            tasks: tasks.clone(),
+            diagnostics: vec![diagnostic(
+                "entry/src/Main.ets",
+                DiagnosticSeverity::Warning,
+                "deprecated API",
+            )],
+            ..Default::default()
+        };
+        assert_eq!(
+            legacy_task_status(&warning, 1, &tasks[1], std::path::Path::new("")),
+            BuildSyncStatus::Warning
+        );
+        let error = Summary {
+            status: Status::Failed,
+            tasks: tasks.clone(),
+            diagnostics: vec![diagnostic(
+                "entry/src/Main.ets",
+                DiagnosticSeverity::Error,
+                "compile failed",
+            )],
+            ..Default::default()
+        };
+        assert_eq!(
+            legacy_task_status(&error, 0, &tasks[0], std::path::Path::new("")),
+            BuildSyncStatus::Failed
+        );
+        let cancelled = Summary {
+            status: Status::Cancelled,
+            tasks: tasks.clone(),
+            diagnostics: vec![],
+            ..Default::default()
+        };
+        assert_eq!(
+            legacy_task_status(&cancelled, 2, &tasks[2], std::path::Path::new("")),
+            BuildSyncStatus::Cancelled
+        );
+        assert_eq!(
+            legacy_task_status(&cancelled, 0, &tasks[0], std::path::Path::new("")),
+            BuildSyncStatus::Pending
+        );
+    }
 }
