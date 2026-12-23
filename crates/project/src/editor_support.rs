@@ -531,6 +531,10 @@ struct CompiledTodo {
     regex: Regex,
 }
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 fn compile_todos(patterns: &[TodoPattern]) -> CoreResult<Vec<CompiledTodo>> {
     patterns
         .iter()
@@ -542,7 +546,17 @@ fn compile_todos(patterns: &[TodoPattern]) -> CoreResult<Vec<CompiledTodo>> {
             let expr = if p.regex {
                 trimmed.to_owned()
             } else {
-                format!(r"(?i)\b{}\b", regex::escape(trimmed))
+                // `\b` only matches between a word character and a non-word
+                // character, so punctuation at either end of a literal marker
+                // (for example `CHECK:` or `[REVIEW]`) cannot use a boundary.
+                let leading = trimmed.chars().next().is_some_and(is_word_char);
+                let trailing = trimmed.chars().next_back().is_some_and(is_word_char);
+                format!(
+                    "(?i){}{}{}",
+                    if leading { r"\b" } else { "" },
+                    regex::escape(trimmed),
+                    if trailing { r"\b" } else { "" },
+                )
             };
             let regex = Regex::new(&expr).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
             Ok(CompiledTodo {
@@ -956,6 +970,58 @@ mod tests {
         assert!(scan_todos_in_file(&path, &patterns).unwrap().is_empty());
         save_todo_patterns(root, &[]).unwrap();
         assert!(load_todo_patterns(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn literal_todo_markers_accept_punctuation_and_keep_word_boundaries() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("Review.ets");
+        fs::write(
+            &file,
+            "// CHECK: review\n// [REVIEW] cleanup\n// TODO: plain\n// TODOS: not a marker\n// check: lower\n// BUG-42 fix\n// #TODO tagged\n",
+        )
+        .unwrap();
+        let patterns = vec![
+            TodoPattern {
+                name: "CHECK".into(),
+                pattern: "CHECK:".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "REVIEW".into(),
+                pattern: "[REVIEW]".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "TAG".into(),
+                pattern: "#TODO".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "TODO".into(),
+                pattern: "TODO".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "BUG".into(),
+                pattern: r"BUG-\d+".into(),
+                regex: true,
+            },
+        ];
+        save_todo_patterns(dir.path(), &patterns).unwrap();
+        let found = scan_todos(dir.path(), &patterns).unwrap();
+        let lines: Vec<(u32, &str)> = found.iter().map(|m| (m.line, m.name.as_str())).collect();
+        assert_eq!(
+            lines,
+            vec![
+                (1, "CHECK"),
+                (2, "REVIEW"),
+                (3, "TODO"),
+                (5, "CHECK"),
+                (6, "BUG"),
+                (7, "TAG"),
+            ]
+        );
     }
 
     #[test]
