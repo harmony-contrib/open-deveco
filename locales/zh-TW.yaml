@@ -283,6 +283,7 @@ hvigor:
   add_before_launch: "加入啟動前工作"
   added_before_launch: "已加入啟動前工作"
   build_variants: "建置變體"
+  no_configurations: "尚無 Hvigor 工作組態"
 run_config:
   invalid_port: "請輸入介於 1 和 65535 之間的連接埠號碼。"
   asan_help: "檢查原生程式碼中的越界存取和釋放後使用。"
