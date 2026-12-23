@@ -6,12 +6,12 @@ use crate::{
 };
 use nsh_base::{
     editor::{
-        EditorCommand, EditorDecoration, EditorGutterMark, EditorGutterPlacement, EditorPosition,
-        EditorRange,
+        EditorCommand, EditorDecoration, EditorGutterMark, EditorGutterPlacement,
+        EditorOverviewRulerLane, EditorOverviewRulerMark, EditorPosition, EditorRange,
     },
     theme,
 };
-use nsh_core::prelude::*;
+use nsh_core::{element::StyleRefinement, prelude::*};
 
 #[derive(Default, Clone, PartialEq)]
 struct Destination(Option<String>);
@@ -138,9 +138,13 @@ pub(super) fn marks(split: bool) -> Vec<EditorDecoration> {
             let mut gutter = EditorGutterMark::default();
             gutter.placement = EditorGutterPlacement::Lines;
             gutter.class = Some("bg-blue-500".into());
+            let mut ruler = EditorOverviewRulerMark::default();
+            ruler.lane = EditorOverviewRulerLane::Right;
+            ruler.style = Some(StyleRefinement::default().bg(crate::theme::link()).into());
             let mut decoration = EditorDecoration::default();
             decoration.range = EditorRange::new(pos, pos);
             decoration.gutter = Some(gutter);
+            decoration.overview_ruler = Some(ruler);
             decoration
         })
         .collect()

@@ -12,6 +12,49 @@ pub(crate) use semantic::{semantic_decorations, watch_semantics};
 mod auto_import;
 pub(crate) use auto_import::request_auto_import;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct AnalysisPending {
+    focused: bool,
+    companion: bool,
+}
+
+fn analysis_pending_state() -> Signal<AnalysisPending> {
+    crate::projects::local::<AnalysisPending>()
+}
+
+/// Whether the editor pane's document analysis request is still running.
+/// The Inspection Widget shows its analyzing indicator while this is true.
+pub(crate) fn analysis_pending(split: bool) -> bool {
+    let focused = super::split_focused();
+    analysis_pending_state().with(|pending| {
+        if split == focused {
+            pending.focused
+        } else {
+            pending.companion
+        }
+    })
+}
+
+fn set_analysis_pending(focused: bool, pending: bool) {
+    let slot = analysis_pending_state();
+    let current = slot.with_untracked(|state| {
+        if focused {
+            state.focused
+        } else {
+            state.companion
+        }
+    });
+    if current != pending {
+        slot.update(|state| {
+            if focused {
+                state.focused = pending;
+            } else {
+                state.companion = pending;
+            }
+        });
+    }
+}
+
 #[derive(Default, Clone)]
 struct Hints([Vec<InlayHint>; 2]);
 pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
@@ -665,14 +708,17 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
 pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
     let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
         Query::Analysis.cancel();
+        set_analysis_pending(true, false);
         return;
     };
     if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
         Query::Analysis.cancel();
+        set_analysis_pending(true, false);
         return;
     }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
+        set_analysis_pending(true, false);
         return;
     };
     let plugin = file.language == LanguageId::Plugin;
@@ -691,6 +737,7 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
                 .language_for_path(&file.full_path)
                 .is_some_and(has_symbols));
     let words = dictionary(s);
+    set_analysis_pending(true, true);
     request(
         Query::Analysis,
         services.clone(),
@@ -722,31 +769,34 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
             };
             Ok((diagnostics, ranges, outline))
         },
-        |result| match result {
-            Ok((diagnostics, ranges, symbols)) => state().update(|s| {
-                match diagnostics {
-                    Ok(items) => s.diagnostics = items,
-                    Err(err) => push_log(
-                        s,
-                        format!("[lsp] {}: {err}", nsh_core::t!("activity.diagnostics")),
-                    ),
-                }
-                match ranges {
-                    Ok(items) => s.folding_ranges = items,
-                    Err(err) => push_log(
-                        s,
-                        format!("[lsp] {}: {err}", nsh_core::t!("activity.folding")),
-                    ),
-                }
-                match symbols {
-                    Ok(items) => s.outline = items,
-                    Err(err) => push_log(
-                        s,
-                        format!("[lsp] {}: {err}", nsh_core::t!("activity.outline")),
-                    ),
-                }
-            }),
-            Err(err) => log::warn!("Document analysis failed: {err}"),
+        |result| {
+            set_analysis_pending(true, false);
+            match result {
+                Ok((diagnostics, ranges, symbols)) => state().update(|s| {
+                    match diagnostics {
+                        Ok(items) => s.diagnostics = items,
+                        Err(err) => push_log(
+                            s,
+                            format!("[lsp] {}: {err}", nsh_core::t!("activity.diagnostics")),
+                        ),
+                    }
+                    match ranges {
+                        Ok(items) => s.folding_ranges = items,
+                        Err(err) => push_log(
+                            s,
+                            format!("[lsp] {}: {err}", nsh_core::t!("activity.folding")),
+                        ),
+                    }
+                    match symbols {
+                        Ok(items) => s.outline = items,
+                        Err(err) => push_log(
+                            s,
+                            format!("[lsp] {}: {err}", nsh_core::t!("activity.outline")),
+                        ),
+                    }
+                }),
+                Err(err) => log::warn!("Document analysis failed: {err}"),
+            }
         },
     );
 }
@@ -777,8 +827,10 @@ pub(crate) fn watch_companion() {
         untracked(move || {
             Query::CompanionAnalysis.cancel();
             let Some((path, content, _)) = doc else {
+                set_analysis_pending(false, false);
                 return;
             };
+            set_analysis_pending(false, true);
             state().update(|s| {
                 s.groups.other_diagnostics.clear();
                 s.groups.other_folds.clear();
@@ -800,19 +852,22 @@ pub(crate) fn watch_companion() {
                         .map_err(|e| e.to_string())?;
                     Ok((diagnostics, folds))
                 },
-                move |result| match result {
-                    Ok((diagnostics, folds)) => state().update(|s| {
-                        if s.split_file_index
-                            .and_then(|i| s.files.get(i))
-                            .is_some_and(|f| {
-                                f.full_path == expected && f.content.as_ref() == Some(&revision)
-                            })
-                        {
-                            s.groups.other_diagnostics = diagnostics;
-                            s.groups.other_folds = folds;
-                        }
-                    }),
-                    Err(error) => log::warn!("Companion analysis: {error}"),
+                move |result| {
+                    set_analysis_pending(false, false);
+                    match result {
+                        Ok((diagnostics, folds)) => state().update(|s| {
+                            if s.split_file_index
+                                .and_then(|i| s.files.get(i))
+                                .is_some_and(|f| {
+                                    f.full_path == expected && f.content.as_ref() == Some(&revision)
+                                })
+                            {
+                                s.groups.other_diagnostics = diagnostics;
+                                s.groups.other_folds = folds;
+                            }
+                        }),
+                        Err(error) => log::warn!("Companion analysis: {error}"),
+                    }
                 },
             );
         });

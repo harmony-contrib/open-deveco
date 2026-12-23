@@ -21,7 +21,7 @@ use nsh_core::{
     element::{ImageSrc, Style, StyleRefinement},
     prelude::*,
 };
-use open_deveco_core::{FoldingRange, MediaKind, ResourceEntry};
+use open_deveco_core::{FoldingRange, MediaKind, ResourceEntry, TextPosition};
 use regex::Regex;
 
 use crate::{
@@ -52,14 +52,14 @@ pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {
 }
 
 #[derive(Clone, PartialEq)]
-struct Viewport {
-    first: u32,
-    last: u32,
-    folded: Vec<EditorFoldRange>,
-    offset: Point<Points>,
-    row: Points,
-    gutter: Points,
-    caret: Points,
+pub(super) struct Viewport {
+    pub(super) first: u32,
+    pub(super) last: u32,
+    pub(super) folded: Vec<EditorFoldRange>,
+    pub(super) offset: Point<Points>,
+    pub(super) row: Points,
+    pub(super) gutter: Points,
+    pub(super) caret: Points,
 }
 
 fn row(api: &EditorApi, line: u32) -> Option<Bounds<Points>> {
@@ -480,6 +480,9 @@ pub(crate) fn overlay(
     handle: Handle,
     focused: Signal<bool>,
     syntax: Signal<(u32, u32)>,
+    display: Memo<SharedString>,
+    markers: Memo<Vec<super::overview::RulerMarker>>,
+    cursor: Signal<TextPosition>,
 ) -> impl IntoElement {
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
@@ -573,6 +576,15 @@ pub(crate) fn overlay(
                 }))
                 .into_element()
         }))
+        .child(super::overview::layer(
+            split,
+            handle,
+            focused,
+            viewport_state,
+            display,
+            markers,
+            cursor,
+        ))
         .child(dynamic(move || {
             let Some((headers, height, gutter)) = headers.get() else {
                 return view();

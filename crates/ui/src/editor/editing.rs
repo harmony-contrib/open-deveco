@@ -156,7 +156,8 @@ pub(crate) fn diagnostic(next: bool) {
     let Some(cursor) = api.selections().last().map(|s| s.head) else {
         return;
     };
-    if let Some(to) = destination(&store::focused_file_diagnostics(), cursor, next) {
+    let diagnostics = super::inspection::filter_current(store::focused_file_diagnostics());
+    if let Some(to) = destination(&diagnostics, cursor, next) {
         api.focus();
         api.set_selections(vec![EditorSelection::caret(to)]);
     }

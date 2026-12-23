@@ -877,6 +877,26 @@ fn code_editor_pane(
     });
     // The parser sees normalized editor text, including in BOM/CRLF files.
     let display = computed(move || store::format::display(source.get()));
+    let diagnostics = computed(move || {
+        let level = path
+            .get()
+            .map(|path| super::inspection::highlight_level(&path))
+            .unwrap_or_default();
+        super::inspection::filter_diagnostics(store::pane_diagnostics(split), level)
+    });
+    let search_matches = computed(move || {
+        super::find::query(target)
+            .map(|search| super::overview::search_matches(&display.get(), &search))
+            .unwrap_or_default()
+    });
+    let ruler_markers = computed(move || {
+        let text = display.get();
+        let diagnostics = diagnostics.get();
+        let search = search_matches.get();
+        let bookmarks = store::navigation::bookmarks(split);
+        let info = store::git::editor_info(split);
+        super::overview::markers(&text, &diagnostics, &search, &bookmarks, &info.changes)
+    });
     let syntax_viewport = signal((0, 127));
     let syntax = target.syntax(display, syntax_viewport);
     let todo = computed(move || {
@@ -1079,7 +1099,7 @@ fn code_editor_pane(
                         .min_h(px(0.0))
                         .value(move || Some(display.get()))
                         .language(move || Some(store::pane_language(split)))
-                        .diagnostics(move || to_editor_diagnostics(store::pane_diagnostics(split)))
+                        .diagnostics(move || to_editor_diagnostics(diagnostics.get()))
                         .decorations(move || {
                             let (breakpoints, paused_line) = debug_marks.get();
                             let mut decorations = coverage.get();
@@ -1103,6 +1123,11 @@ fn code_editor_pane(
                                 }));
                             }
                             decorations.extend(store::git::decorations(split));
+                            decorations
+                                .extend(super::overview::search_decorations(&search_matches.get()));
+                            decorations.extend(super::overview::diagnostic_decorations(
+                                &diagnostics.get(),
+                            ));
                             decorations.extend(hint_labels(split));
                             decorations.extend(inline_debug_labels(split));
                             decorations.extend(store::vision::decorations(split));
@@ -1294,6 +1319,13 @@ fn code_editor_pane(
                     editor_ref,
                     focused,
                     syntax_viewport,
+                    display,
+                    ruler_markers,
+                    cursor,
+                ))
+                .child(when(
+                    move || !store::ai::edit::active(split) && !store::ai::question::active(split),
+                    move || super::inspection::widget(split, diagnostics),
                 )),
         )
         .child(when(
