@@ -46,6 +46,24 @@ fn compact(mut path: Vec<Entry>, members: Vec<Entry>, width: f32) -> Vec<Entry> 
     path
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Directory,
+    File,
+    Symbols,
+    Collapsed,
+}
+
+#[derive(Clone, PartialEq)]
+struct View {
+    folder: Option<SharedString>,
+    scope: Scope,
+    symbol_parent: Option<usize>,
+    entries: Vec<Entry>,
+    current: Option<Target>,
+}
+
 #[derive(Clone, Copy)]
 struct Picker {
     split: bool,
@@ -55,41 +73,67 @@ struct Picker {
     open: Signal<bool>,
     returning: Signal<bool>,
     folder: Signal<Option<SharedString>>,
+    scope: Signal<Scope>,
+    symbol_parent: Signal<Option<usize>>,
     entries: Signal<Vec<Entry>>,
     search: Signal<String>,
     selected: Signal<usize>,
+    history: Signal<Vec<View>>,
     path: Memo<Vec<Entry>>,
     symbols: Signal<Vec<BreadcrumbSymbol>>,
 }
 
 impl Picker {
-    fn show(self, dir: Option<SharedString>, entries: Vec<Entry>, current: Option<&Target>) {
-        let selected = entries
+    fn snapshot(self) -> View {
+        let selected = self.selected.get_untracked();
+        let current = self
+            .entries
+            .with_untracked(|entries| entries.get(selected).map(|entry| entry.target.clone()));
+        View {
+            folder: self.folder.get_untracked(),
+            scope: self.scope.get_untracked(),
+            symbol_parent: self.symbol_parent.get_untracked(),
+            entries: self.entries.get_untracked(),
+            current,
+        }
+    }
+
+    fn show_view(self, view: View, push: bool) {
+        if push {
+            let current = self.snapshot();
+            self.history.update(|history| {
+                history.push(current);
+                if history.len() > 32 {
+                    history.remove(0);
+                }
+            });
+        }
+        let selected = view
+            .entries
             .iter()
-            .position(|e| Some(&e.target) == current)
+            .position(|entry| view.current.as_ref() == Some(&entry.target))
             .unwrap_or_default();
         self.selected.set(selected);
         self.search.set(String::new());
-        self.folder.set(dir);
-        self.entries.set(entries);
+        self.folder.set(view.folder);
+        self.scope.set(view.scope);
+        self.symbol_parent.set(view.symbol_parent);
+        self.entries.set(view.entries);
         self.open.set(true);
         after_render(move || self.field.focus());
     }
 
-    fn directory(self, dir: SharedString, current: Option<&Target>) {
-        let children = crumbs::children(&dir);
-        self.show(Some(dir), children, current);
-    }
-
-    fn parent(self) {
-        if let Some(dir) = self.folder.get_untracked()
-            && let Some(parent) = crumbs::parent(&dir)
-        {
-            self.directory(parent, Some(&Target::Directory(dir)));
+    fn directory_view(self, dir: SharedString, current: Option<Target>) -> View {
+        View {
+            folder: Some(dir.clone()),
+            scope: Scope::Directory,
+            symbol_parent: None,
+            entries: crumbs::children(&dir),
+            current,
         }
     }
 
-    fn siblings(self, include_symbols: bool) {
+    fn file_view(self, include_symbols: bool) -> View {
         let path = self.path.get_untracked();
         let folder = path.iter().rev().find_map(|entry| match &entry.target {
             Target::Directory(dir) => Some(dir.clone()),
@@ -97,51 +141,215 @@ impl Picker {
         });
         let mut entries = folder.as_deref().map(crumbs::children).unwrap_or_default();
         if include_symbols && crumbs::members() {
-            // Language plugins can provide a document outline without precise
-            // scope extents. Retain their jump targets in the file menu.
-            self.symbols.with_untracked(|all| {
-                if all.is_empty() {
-                    entries.extend(store::outline_symbols().into_iter().map(|symbol| Entry {
-                        label: symbol.name.into(),
-                        target: Target::Member(TextPosition {
-                            line: symbol.line.saturating_sub(1),
-                            column: 0,
-                        }),
-                    }));
-                } else {
-                    entries.extend(all.iter().map(Entry::member));
-                }
-            });
+            entries.extend(self.symbol_list(None));
         }
-        self.show(folder, entries, path.last().map(|e| &e.target));
+        View {
+            folder,
+            scope: Scope::File,
+            symbol_parent: None,
+            entries,
+            current: path.last().map(|entry| entry.target.clone()),
+        }
+    }
+
+    fn symbol_list(self, parent: Option<usize>) -> Vec<Entry> {
+        let symbols = self.symbols.get_untracked();
+        if symbols.is_empty() {
+            return if parent.is_none() {
+                crumbs::outline_entries(&store::outline_symbols())
+            } else {
+                Vec::new()
+            };
+        }
+        match parent {
+            Some(index) => crumbs::symbol_children(&symbols, index),
+            None => crumbs::root_symbols(&symbols),
+        }
+    }
+
+    fn current_dir_for(self, target: &Target) -> Option<Target> {
+        let path = self.path.get_untracked();
+        path.iter()
+            .position(|entry| entry.target == *target)
+            .and_then(|position| path.get(position + 1))
+            .map(|entry| entry.target.clone())
+    }
+
+    fn siblings(self, include_symbols: bool) {
+        self.history.set(Vec::new());
+        self.show_view(self.file_view(include_symbols), false);
+    }
+
+    fn parent_directory(self) {
+        if let Some(dir) = self.folder.get_untracked()
+            && let Some(parent) = crumbs::parent(&dir)
+        {
+            self.show_view(
+                self.directory_view(parent, Some(Target::Directory(dir))),
+                false,
+            );
+        }
+    }
+
+    fn go_left(self) {
+        let previous = {
+            let mut previous: Option<View> = None;
+            self.history.update(|history| previous = history.pop());
+            previous
+        };
+        if let Some(view) = previous {
+            self.show_view(view, false);
+            return;
+        }
+        match self.scope.get_untracked() {
+            Scope::Directory | Scope::File => self.parent_directory(),
+            Scope::Collapsed => self.show_view(self.file_view(false), false),
+            Scope::Symbols => {
+                let symbols = self.symbols.get_untracked();
+                let parent = self.symbol_parent.get_untracked();
+                if let Some(index) = parent {
+                    let scope_parent = crumbs::parent_symbol(&symbols, index);
+                    let current = symbols.get(index).map(|symbol| Target::Symbol {
+                        index,
+                        range: symbol.range,
+                    });
+                    let entries = crumbs::symbol_siblings(&symbols, index);
+                    self.show_view(
+                        View {
+                            folder: None,
+                            scope: Scope::Symbols,
+                            symbol_parent: scope_parent,
+                            entries,
+                            current,
+                        },
+                        false,
+                    );
+                } else {
+                    self.show_view(self.file_view(false), false);
+                }
+            }
+        }
+    }
+
+    fn can_left(self) -> bool {
+        !self.history.with(|history| history.is_empty())
+            || self
+                .folder
+                .with(|dir| dir.as_deref().and_then(crumbs::parent).is_some())
+            || !matches!(self.scope.get(), Scope::Directory | Scope::File)
+    }
+
+    fn activate_symbol(self, index: usize) {
+        let symbols = self.symbols.get_untracked();
+        let Some(symbol) = symbols.get(index) else {
+            self.siblings(true);
+            return;
+        };
+        let parent = crumbs::symbol_siblings(&symbols, index);
+        let scope_parent = crumbs::parent_symbol(&symbols, index);
+        let current = Some(Target::Symbol {
+            index,
+            range: symbol.range,
+        });
+        self.history.set(vec![self.file_view(false)]);
+        self.show_view(
+            View {
+                folder: None,
+                scope: Scope::Symbols,
+                symbol_parent: scope_parent,
+                entries: parent,
+                current,
+            },
+            false,
+        );
     }
 
     fn choose(self, target: &Target) {
         match target {
             Target::Directory(dir) => {
-                let current = self.path.with_untracked(|path| {
-                    let pos = path.iter().position(|entry| entry.target == *target)?;
-                    path.get(pos + 1).map(|e| e.target.clone())
-                });
-                self.directory(dir.clone(), current.as_ref());
+                let current = self.current_dir_for(target);
+                self.show_view(self.directory_view(dir.clone(), current), true);
             }
-            Target::Collapsed(entries) => self.show(None, entries.clone(), None),
+            Target::Collapsed(entries) => self.show_view(
+                View {
+                    folder: None,
+                    scope: Scope::Collapsed,
+                    symbol_parent: None,
+                    entries: entries.clone(),
+                    current: None,
+                },
+                true,
+            ),
             Target::File(index) => {
                 self.dismiss();
                 store::focus_group(self.split);
                 store::keep_tab(self.split, *index);
                 super::activate_file(*index);
             }
-            Target::Member(pos) => {
-                self.dismiss();
-                store::focus_group(self.split);
-                store::navigation::jump(pos.line + 1, pos.column + 1);
+            Target::Member(_) | Target::Symbol { .. } => {
+                if let Some(pos) = target.position() {
+                    self.dismiss();
+                    store::focus_group(self.split);
+                    store::navigation::jump(pos.line + 1, pos.column + 1);
+                }
             }
+        }
+    }
+
+    fn drill(self, target: &Target) {
+        match target {
+            Target::Directory(_) => self.choose(target),
+            Target::Collapsed(_) => self.choose(target),
+            Target::File(index) => {
+                let active =
+                    self.path
+                        .get_untracked()
+                        .last()
+                        .and_then(|entry| match &entry.target {
+                            Target::File(index) => Some(*index),
+                            _ => None,
+                        });
+                if active != Some(*index) {
+                    self.choose(target);
+                    return;
+                }
+                let view = View {
+                    folder: None,
+                    scope: Scope::Symbols,
+                    symbol_parent: None,
+                    entries: self.symbol_list(None),
+                    current: None,
+                };
+                if view.entries.is_empty() {
+                    self.choose(target);
+                } else {
+                    self.show_view(view, true);
+                }
+            }
+            Target::Symbol { index, .. } => {
+                let symbols = self.symbols.get_untracked();
+                let children = crumbs::symbol_children(&symbols, *index);
+                if children.is_empty() {
+                    return;
+                }
+                self.show_view(
+                    View {
+                        folder: None,
+                        scope: Scope::Symbols,
+                        symbol_parent: Some(*index),
+                        entries: children,
+                        current: None,
+                    },
+                    true,
+                );
+            }
+            Target::Member(_) => {}
         }
     }
 
     fn dismiss(self) {
         self.open.set(false);
+        self.history.set(Vec::new());
         crumbs::dismiss(self.split);
     }
 
@@ -163,7 +371,7 @@ fn icon(entry: &Entry, root: bool) -> AnyElement {
         Target::Directory(_) if root => Lucide::FolderRoot,
         Target::Directory(_) => Lucide::Folder,
         Target::Collapsed(_) => Lucide::Ellipsis,
-        Target::Member(_) => Lucide::Braces,
+        Target::Member(_) | Target::Symbol { .. } => Lucide::Braces,
     };
     lucide_icon(symbol, 14., move || {
         color(if root {
@@ -216,7 +424,7 @@ fn options(picker: Picker, placement: Placement) -> impl IntoElement {
         let query = picker.search.get().to_lowercase();
         picker.entries.with(|rows| {
             rows.iter()
-                .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+                .filter(|row| crate::plugins::fuzzy_score(&query, &row.label).is_some())
                 .cloned()
                 .collect::<Vec<_>>()
         })
@@ -229,20 +437,22 @@ fn options(picker: Picker, placement: Placement) -> impl IntoElement {
                 .update(|i| *i = (*i + if down { 1 } else { n - 1 }) % n);
         });
     }
-    let choose = move |directory_only: bool| {
+    let choose = move |drill: bool| {
         let target = entries.with_untracked(|rows| {
             rows.get(picker.selected.get_untracked())
                 .map(|e| e.target.clone())
         });
-        if let Some(target) = target
-            && (!directory_only || matches!(target, Target::Directory(_)))
-        {
-            picker.choose(&target);
+        if let Some(target) = target {
+            if drill {
+                picker.drill(&target);
+            } else {
+                picker.choose(&target);
+            }
         }
     };
     effect(move || {
         if picker.search.with(String::is_empty) {
-            popup_key("left", move || picker.parent());
+            popup_key("left", move || picker.go_left());
             popup_key("right", move || choose(true));
         }
     });
@@ -272,17 +482,13 @@ fn options(picker: Picker, placement: Placement) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .child(when(
-                            move || {
-                                picker
-                                    .folder
-                                    .with(|dir| dir.as_deref().and_then(crumbs::parent).is_some())
-                            },
+                            move || picker.can_left(),
                             move || {
                                 crate::controls::icon_button(
                                     Lucide::ArrowLeft,
                                     tr("navigation.back"),
                                     || false,
-                                    move || picker.parent(),
+                                    move || picker.go_left(),
                                 )
                             },
                         ))
@@ -331,10 +537,18 @@ fn options(picker: Picker, placement: Placement) -> impl IntoElement {
 fn activate(picker: Picker, anchor: ElementRef, target: &Target) {
     store::focus_group(picker.split);
     picker.anchor.set(anchor);
-    if matches!(target, Target::File(_)) {
-        picker.siblings(true);
-    } else {
-        picker.choose(target);
+    match target {
+        Target::File(_) => {
+            picker.siblings(true);
+        }
+        Target::Symbol { index, .. } => picker.activate_symbol(*index),
+        Target::Member(_) => {
+            let mut view = picker.file_view(true);
+            view.current = Some(target.clone());
+            picker.history.set(Vec::new());
+            picker.show_view(view, false);
+        }
+        _ => picker.choose(target),
     }
 }
 
@@ -343,7 +557,7 @@ fn segment(picker: Picker, entry: Entry, root: bool, anchor: ElementRef) -> impl
     let id = match &entry.target {
         Target::Collapsed(_) => "collapsed".to_owned(),
         Target::Directory(_) if root => "root".to_owned(),
-        Target::Member(_) => format!("symbol-{}", entry.label),
+        Target::Member(_) | Target::Symbol { .. } => format!("symbol-{}", entry.label),
         _ => entry.label.to_string(),
     };
     let tip: SharedString = match &entry.target {
@@ -441,9 +655,12 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
         open: signal(false),
         returning: signal(false),
         folder: signal(None),
+        scope: signal(Scope::Directory),
+        symbol_parent: signal(None),
         entries: signal(Vec::new()),
         search: signal(String::new()),
         selected: signal(0usize),
+        history: signal(Vec::new()),
     };
     let focused = signal(false);
     bar.on_focus_in(move || focused.set(true));
@@ -734,6 +951,100 @@ mod tests {
         app.press_key("escape")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:split-workspace-path", TIMEOUT)
+    }
+
+    #[component]
+    fn SymbolHarness() -> impl IntoElement {
+        use open_deveco_core::TextRange;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::projects::test_scope();
+        store::seed_plugin_editor_arkts(
+            "@Component\nstruct Index {\n  build() {\n    Column() {\n      Text('a')\n    }\n  }\n  load() {\n    Row() {}\n  }\n}",
+        );
+        let range = |start: (u32, u32), end: (u32, u32)| TextRange {
+            start: TextPosition {
+                line: start.0,
+                column: start.1,
+            },
+            end: TextPosition {
+                line: end.0,
+                column: end.1,
+            },
+        };
+        let symbol = |name: &str, start: (u32, u32), end: (u32, u32)| BreadcrumbSymbol {
+            name: name.to_owned(),
+            range: range(start, end),
+        };
+        crumbs::seed_symbols(vec![
+            symbol("Index", (1, 0), (10, 0)),
+            symbol("build()", (2, 0), (7, 0)),
+            symbol("Column", (3, 0), (6, 0)),
+            symbol("Text('a')", (4, 0), (4, 15)),
+            symbol("load()", (7, 0), (10, 0)),
+            symbol("Row()", (8, 0), (9, 0)),
+        ]);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| store::navigation::jump(5, 7))
+                    .child(text("Move to Text")),
+            )
+            .child(text(|| {
+                let (line, column) = store::editor_cursor_pos();
+                format!("Cursor {line}:{column}")
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    fn start_symbols() -> Headless {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SymbolHarness>());
+        config.viewport = nsh_engine::Size::new(px(920.), px(640.));
+        config.environment.os = Os::MacOs;
+        Headless::start(config).unwrap()
+    }
+
+    #[test]
+    fn symbol_segments_open_siblings_and_filter_with_fuzzy_search() -> Result<(), String> {
+        let mut app = start_symbols();
+        app.wait_for("id:workspace-path")?;
+        app.press("Move to Text")?;
+        app.wait_for("Cursor 5:7")?;
+        app.wait_for("id:crumb-symbol-Column")?;
+        app.press("id:crumb-symbol-build()")?;
+        app.wait_for("id:crumb-option-load()")?;
+        app.wait_for("id:crumb-option-build()")?;
+        app.type_text("id:crumb-search", "load")?;
+        app.wait_for_gone("id:crumb-option-build()", TIMEOUT)?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:crumb-search", TIMEOUT)?;
+        app.wait_for("Cursor 8:1")
+    }
+
+    #[test]
+    fn keyboard_drill_down_enters_symbol_children_and_left_restores_history() -> Result<(), String>
+    {
+        let mut app = start_symbols();
+        app.wait_for("id:workspace-path")?;
+        app.press("Move to Text")?;
+        app.wait_for("id:crumb-symbol-Index")?;
+        app.press("id:crumb-symbol-Index")?;
+        app.wait_for("id:crumb-option-Index")?;
+        app.press_key("right")?;
+        app.wait_for("id:crumb-option-build()")?;
+        app.wait_for("id:crumb-option-load()")?;
+        app.press_key("right")?;
+        app.wait_for("id:crumb-option-Column")?;
+        app.press_key("left")?;
+        app.wait_for("id:crumb-option-build()")?;
+        app.press_key("left")?;
+        app.wait_for("id:crumb-option-Index")?;
+        Ok(())
     }
 
     #[test]

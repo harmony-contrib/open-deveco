@@ -16,6 +16,7 @@ mod form;
 mod manager;
 mod marketplace;
 mod search;
+pub(crate) use search::score as fuzzy_score;
 mod settings;
 mod tools;
 pub(crate) mod vcs;

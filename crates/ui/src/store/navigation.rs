@@ -1,7 +1,9 @@
 //! Navigation uses paths, not transient indices in the project tree. History
 //! and bookmarks are scoped to the current project and use one-based locations.
 use super::{IdeState, state};
-use std::collections::{BTreeSet, VecDeque};
+use crate::services::app_services;
+use open_deveco_core::{BOOKMARK_MNEMONICS, Bookmark, bookmark_mnemonic};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -11,16 +13,57 @@ struct Location {
     column: u32,
 }
 
+const SNIPPET_RADIUS: usize = 4;
+const RECENT_LOCATION_LIMIT: usize = 50;
+
+/// A code position captured for the Recent Locations switcher with a
+/// snapshot of up to four surrounding lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecentLocation {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+    pub changed: bool,
+    pub lines: Vec<(u32, String)>,
+    pub target: usize,
+    pub seq: u64,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
-    marks: BTreeSet<(PathBuf, u32)>,
+    marks: Vec<Bookmark>,
     recent: VecDeque<PathBuf>,
     cycling: Vec<PathBuf>,
     last_edit: Option<Location>,
+    recent_locations: VecDeque<RecentLocation>,
+    recent_seq: u64,
+    dirty: bool,
     pub(super) arriving: bool,
 }
+
+fn snippet(content: Option<&str>, line1: u32) -> (Vec<(u32, String)>, usize) {
+    let Some(content) = content else {
+        return (vec![(line1.max(1), String::new())], 0);
+    };
+    let lines: Vec<&str> = content.split('\n').collect();
+    let target_idx = (line1.saturating_sub(1) as usize).min(lines.len().saturating_sub(1));
+    let start = target_idx.saturating_sub(SNIPPET_RADIUS);
+    let end = (target_idx + SNIPPET_RADIUS + 1).min(lines.len());
+    let rows = lines[start..end]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            (
+                (start + i + 1) as u32,
+                line.trim_end_matches('\r').to_owned(),
+            )
+        })
+        .collect();
+    (rows, target_idx - start)
+}
+
 impl Navigation {
     /// Reconcile only after a successful rescan has added supplemental files.
     /// A new file at a previously removed path must not inherit its bookmarks.
@@ -29,17 +72,63 @@ impl Navigation {
             return;
         }
         let paths: std::collections::HashSet<_> = files.collect();
+        let before = self.marks.len();
         self.marks
-            .retain(|(path, _)| paths.contains(path.as_path()));
+            .retain(|bookmark| paths.contains(bookmark.path.as_path()));
+        if self.marks.len() != before {
+            self.dirty = true;
+        }
+        self.recent_locations
+            .retain(|location| paths.contains(location.path.as_path()));
         self.back.retain(|p| paths.contains(p.path.as_path()));
         self.forward.retain(|p| paths.contains(p.path.as_path()));
     }
 
-    fn next_mark(&self, here: Option<&(PathBuf, u32)>) -> Option<&(PathBuf, u32)> {
+    fn sort_marks(&mut self) {
+        self.marks
+            .sort_by(|a, b| (a.path.as_path(), a.line).cmp(&(b.path.as_path(), b.line)));
+        self.marks
+            .dedup_by(|a, b| a.path == b.path && a.line == b.line);
+    }
+
+    fn next_mark(&self, here: Option<&(PathBuf, u32)>) -> Option<&Bookmark> {
+        let after = |bookmark: &&Bookmark| match here {
+            Some((path, line)) => {
+                (bookmark.path.as_path(), bookmark.line) > (path.as_path(), *line)
+            }
+            None => true,
+        };
+        self.marks.iter().find(after).or_else(|| self.marks.first())
+    }
+
+    fn previous_mark(&self, here: Option<&(PathBuf, u32)>) -> Option<&Bookmark> {
+        let before = |bookmark: &&Bookmark| match here {
+            Some((path, line)) => {
+                (bookmark.path.as_path(), bookmark.line) < (path.as_path(), *line)
+            }
+            None => true,
+        };
         self.marks
             .iter()
-            .find(|mark| Some(*mark) > here)
-            .or_else(|| self.marks.first())
+            .rev()
+            .find(before)
+            .or_else(|| self.marks.last())
+    }
+
+    fn record_recent(&mut self, mut location: RecentLocation) {
+        if self
+            .recent_locations
+            .iter()
+            .any(|item| item.path == location.path && item.line == location.line && item.changed)
+        {
+            location.changed = true;
+        }
+        self.recent_seq = self.recent_seq.wrapping_add(1);
+        location.seq = self.recent_seq;
+        self.recent_locations
+            .retain(|item| !(item.path == location.path && item.line == location.line));
+        self.recent_locations.push_front(location);
+        self.recent_locations.truncate(RECENT_LOCATION_LIMIT);
     }
 
     pub(super) fn visit_tab(&mut self, path: &Path) {
@@ -60,16 +149,27 @@ impl Navigation {
                 p.path = new.to_path_buf();
             }
         }
-        self.marks = std::mem::take(&mut self.marks)
-            .into_iter()
-            .map(|(path, line)| {
-                if path == old {
-                    (new.to_path_buf(), line)
-                } else {
-                    (path, line)
-                }
-            })
-            .collect();
+        if let Some(edit) = self.last_edit.as_mut()
+            && edit.path == old
+        {
+            edit.path = new.to_path_buf();
+        }
+        let mut changed = false;
+        for bookmark in &mut self.marks {
+            if bookmark.path == old {
+                bookmark.path = new.to_path_buf();
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty = true;
+            self.sort_marks();
+        }
+        for location in &mut self.recent_locations {
+            if location.path == old {
+                location.path = new.to_path_buf();
+            }
+        }
     }
 }
 
@@ -149,7 +249,7 @@ pub(super) fn remember(s: &mut IdeState) {
         s.navigation.forward.clear();
     }
 }
-pub(super) fn moved(s: &mut IdeState, line: u32) {
+pub(super) fn moved(s: &mut IdeState, line: u32) -> bool {
     // Caret events from mounting a new buffer and applying a pending jump
     // are part of the same navigation. Typing on adjacent lines is not a jump.
     if s.pending_jump.is_none()
@@ -157,7 +257,30 @@ pub(super) fn moved(s: &mut IdeState, line: u32) {
         && s.editor_cursor_line.abs_diff(line) >= 5
     {
         remember(s);
+        return true;
     }
+    false
+}
+
+pub(super) fn record_current_location(s: &mut IdeState) {
+    let Some(file) = s.active_file_index.and_then(|i| s.files.get(i)) else {
+        return;
+    };
+    let path = file.full_path.clone();
+    let content = file.content.clone();
+    let line = s.editor_cursor_line.max(1);
+    let column = s.editor_cursor_col.max(1);
+    let (lines, target) = snippet(content.as_deref(), line);
+    let location = RecentLocation {
+        path,
+        line,
+        column,
+        changed: false,
+        lines,
+        target,
+        seq: 0,
+    };
+    s.navigation.record_recent(location);
 }
 
 // Stacks are pruned once on refresh. Menu and shortcut predicates need
@@ -211,6 +334,26 @@ fn travel(forward: bool) {
 }
 
 pub(super) fn request(s: &mut IdeState, line: u32, column: u32) {
+    let location = s
+        .active_file_index
+        .and_then(|i| s.files.get(i))
+        .map(|file| {
+            let path = file.full_path.clone();
+            let content = file.content.clone();
+            let (lines, target) = snippet(content.as_deref(), line.max(1));
+            RecentLocation {
+                path,
+                line: line.max(1),
+                column: column.max(1),
+                changed: false,
+                lines,
+                target,
+                seq: 0,
+            }
+        });
+    if let Some(location) = location {
+        s.navigation.record_recent(location);
+    }
     s.navigation.arriving = true;
     s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
     s.editor_cursor_line = line;
@@ -263,16 +406,90 @@ pub(crate) fn parse_target(value: &str, at: u32, text: &str) -> Option<(u32, u32
     Some((line, column))
 }
 
+fn persist_if_dirty() {
+    let pending = state().with_untracked(|s| {
+        s.navigation
+            .dirty
+            .then(|| (s.project.root.clone(), s.navigation.marks.clone()))
+    });
+    let Some((root, bookmarks)) = pending else {
+        return;
+    };
+    state().update(|s| s.navigation.dirty = false);
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    if let Err(error) = app_services().project.save_bookmarks(&root, &bookmarks) {
+        log::warn!("Could not save bookmarks: {error}");
+    }
+}
+
+/// Flush bookmark mutations performed inside another state update (for example
+/// line offsets from an editor edit or a file rename).
+pub(crate) fn flush() {
+    persist_if_dirty();
+}
+
+pub(super) fn install(s: &mut IdeState, mut bookmarks: Vec<Bookmark>) {
+    bookmarks.sort_by(|a, b| (a.path.as_path(), a.line).cmp(&(b.path.as_path(), b.line)));
+    bookmarks.dedup_by(|a, b| a.path == b.path && a.line == b.line);
+    let mut mnemonics = BTreeSet::new();
+    for bookmark in &mut bookmarks {
+        bookmark.mnemonic = bookmark
+            .mnemonic
+            .and_then(bookmark_mnemonic)
+            .filter(|ch| mnemonics.insert(*ch));
+    }
+    s.navigation = Navigation {
+        marks: bookmarks,
+        ..Default::default()
+    };
+}
+
+/// Load persisted bookmarks for the current project root into state.
+#[cfg(test)]
+pub(crate) fn reload_bookmarks() {
+    let root = state().with_untracked(|s| s.project.root.clone());
+    let bookmarks = match app_services().project.load_bookmarks(&root) {
+        Ok(bookmarks) => bookmarks,
+        Err(error) => {
+            log::warn!("Could not load bookmarks: {error}");
+            Vec::new()
+        }
+    };
+    state().update(|s| install(s, bookmarks));
+}
+
+fn current_bookmark(s: &IdeState) -> Option<Bookmark> {
+    let location = current(s)?;
+    s.navigation
+        .marks
+        .iter()
+        .find(|bookmark| bookmark.same_location(&location.path, location.line))
+        .cloned()
+}
+
 pub(crate) fn toggle_bookmark() {
     state().update(|s| {
         if let Some(point) = current(s) {
-            let mark = (point.path, point.line);
-            if !s.navigation.marks.remove(&mark) {
-                s.navigation.marks.insert(mark);
+            let nav = &mut s.navigation;
+            if let Some(index) = nav
+                .marks
+                .iter()
+                .position(|mark| mark.same_location(&point.path, point.line))
+            {
+                nav.marks.remove(index);
+            } else {
+                nav.marks
+                    .push(Bookmark::new(point.path, point.line, point.column));
+                nav.sort_marks();
             }
+            nav.dirty = true;
         }
     });
+    flush();
 }
+
 pub(crate) fn bookmarks(split: bool) -> Vec<u32> {
     state().with(|s| {
         let idx = s.pane_index(split);
@@ -282,7 +499,7 @@ pub(crate) fn bookmarks(split: bool) -> Vec<u32> {
         s.navigation
             .marks
             .iter()
-            .filter_map(|(p, line)| (p == &file.full_path).then_some(*line))
+            .filter_map(|mark| (mark.path == file.full_path).then_some(mark.line))
             .collect()
     })
 }
@@ -290,13 +507,306 @@ pub(crate) fn has_marks() -> bool {
     state().with(|s| !s.navigation.marks.is_empty())
 }
 pub(crate) fn next_bookmark() {
-    if let Some((p, l)) = state().with_untracked(|s| {
+    if let Some(bookmark) = state().with_untracked(|s| {
         let here = current(s).map(|c| (c.path, c.line));
         s.navigation.next_mark(here.as_ref()).cloned()
     }) {
-        super::open_diagnostic_location(p, l, 1);
+        super::open_diagnostic_location(bookmark.path, bookmark.line, bookmark.column);
     }
 }
+pub(crate) fn previous_bookmark() {
+    if let Some(bookmark) = state().with_untracked(|s| {
+        let here = current(s).map(|c| (c.path, c.line));
+        s.navigation.previous_mark(here.as_ref()).cloned()
+    }) {
+        super::open_diagnostic_location(bookmark.path, bookmark.line, bookmark.column);
+    }
+}
+
+pub(crate) fn cursor_location() -> Option<(PathBuf, u32, u32)> {
+    state().with(|s| current(s).map(|location| (location.path, location.line, location.column)))
+}
+
+pub(crate) fn bookmarks_all() -> Vec<Bookmark> {
+    state().with(|s| s.navigation.marks.clone())
+}
+
+/// Groups bookmarks by their list. The empty key is the project's default list.
+pub(crate) fn bookmark_groups() -> Vec<(String, Vec<Bookmark>)> {
+    state().with(|s| {
+        let mut groups: BTreeMap<String, Vec<Bookmark>> = BTreeMap::new();
+        groups.entry(String::new()).or_default();
+        for bookmark in &s.navigation.marks {
+            groups
+                .entry(bookmark.list.trim().to_owned())
+                .or_default()
+                .push(bookmark.clone());
+        }
+        let default = groups.remove("").unwrap_or_default();
+        let mut out = vec![(String::new(), default)];
+        out.extend(groups);
+        out
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn bookmark_description(path: &Path, line: u32) -> Option<String> {
+    state().with(|s| {
+        s.navigation
+            .marks
+            .iter()
+            .find(|bookmark| bookmark.same_location(path, line))
+            .map(|bookmark| bookmark.description.clone())
+    })
+}
+
+pub(crate) fn set_bookmark_description(path: &Path, line: u32, description: &str) -> bool {
+    let mut changed = false;
+    state().update(|s| {
+        let Some(bookmark) = s
+            .navigation
+            .marks
+            .iter_mut()
+            .find(|bookmark| bookmark.same_location(path, line))
+        else {
+            return;
+        };
+        if bookmark.description == description {
+            return;
+        }
+        bookmark.description = description.to_owned();
+        s.navigation.dirty = true;
+        changed = true;
+    });
+    if changed {
+        flush();
+    }
+    changed
+}
+
+pub(crate) fn remove_bookmark(path: &Path, line: u32) -> bool {
+    let mut removed = false;
+    state().update(|s| {
+        let before = s.navigation.marks.len();
+        s.navigation
+            .marks
+            .retain(|bookmark| !bookmark.same_location(path, line));
+        removed = s.navigation.marks.len() != before;
+        if removed {
+            s.navigation.dirty = true;
+        }
+    });
+    if removed {
+        flush();
+    }
+    removed
+}
+
+#[cfg(test)]
+pub(crate) fn toggle_bookmark_with_mnemonic(key: char, description: &str) -> bool {
+    toggle_bookmark_with_mnemonic_inner(key, description, false)
+}
+
+fn toggle_bookmark_with_mnemonic_inner(key: char, description: &str, close_modal: bool) -> bool {
+    let Some(mnemonic) = bookmark_mnemonic(key) else {
+        return false;
+    };
+    let mut updated = false;
+    let mut saved = None;
+    state().update(|s| {
+        if close_modal {
+            s.show_mnemonic_modal = false;
+        }
+        let Some(point) = current(s) else {
+            return;
+        };
+        let nav = &mut s.navigation;
+        let existing = nav
+            .marks
+            .iter()
+            .position(|mark| mark.same_location(&point.path, point.line));
+        if let Some(index) = existing {
+            if nav.marks[index].mnemonic == Some(mnemonic) {
+                nav.marks.remove(index);
+            } else {
+                for bookmark in &mut nav.marks {
+                    if bookmark.mnemonic == Some(mnemonic) {
+                        bookmark.mnemonic = None;
+                    }
+                }
+                nav.marks[index].mnemonic = Some(mnemonic);
+                nav.marks[index].description = description.trim().to_owned();
+            }
+        } else {
+            for bookmark in &mut nav.marks {
+                if bookmark.mnemonic == Some(mnemonic) {
+                    bookmark.mnemonic = None;
+                }
+            }
+            let mut bookmark = Bookmark::new(point.path, point.line, point.column);
+            bookmark.description = description.trim().to_owned();
+            bookmark.mnemonic = Some(mnemonic);
+            nav.marks.push(bookmark);
+        }
+        nav.sort_marks();
+        nav.dirty = true;
+        updated = true;
+        if close_modal {
+            saved = Some((s.project.root.clone(), s.navigation.marks.clone()));
+        }
+    });
+    if let Some((root, bookmarks)) = saved {
+        if !root.as_os_str().is_empty()
+            && let Err(error) = app_services().project.save_bookmarks(&root, &bookmarks)
+        {
+            log::warn!("Could not save bookmarks: {error}");
+        }
+    } else if updated {
+        flush();
+    }
+    updated
+}
+
+pub(crate) fn bookmark_for_mnemonic(key: char) -> Option<Bookmark> {
+    let mnemonic = bookmark_mnemonic(key)?;
+    state().with(|s| {
+        s.navigation
+            .marks
+            .iter()
+            .find(|bookmark| bookmark.mnemonic == Some(mnemonic))
+            .cloned()
+    })
+}
+
+pub(crate) fn mnemonic_slots() -> Vec<(char, Option<Bookmark>)> {
+    state().with(|s| {
+        BOOKMARK_MNEMONICS
+            .chars()
+            .map(|key| {
+                let bookmark = s
+                    .navigation
+                    .marks
+                    .iter()
+                    .find(|bookmark| bookmark.mnemonic == Some(key))
+                    .cloned();
+                (key, bookmark)
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn jump_to_mnemonic(key: char) -> bool {
+    let Some(bookmark) = bookmark_for_mnemonic(key) else {
+        return false;
+    };
+    super::open_diagnostic_location(bookmark.path, bookmark.line, bookmark.column);
+    true
+}
+
+pub(crate) fn mnemonic_open() -> bool {
+    state().with(|s| s.show_mnemonic_modal)
+}
+pub(crate) fn open_mnemonic_modal() {
+    state().update(|s| {
+        s.mnemonic_description = current_bookmark(s)
+            .map(|bookmark| bookmark.description)
+            .unwrap_or_default();
+        s.show_mnemonic_modal = true;
+    });
+}
+pub(crate) fn close_mnemonic_modal() {
+    state().update(|s| s.show_mnemonic_modal = false);
+}
+pub(crate) fn mnemonic_description() -> String {
+    state().with(|s| s.mnemonic_description.clone())
+}
+pub(crate) fn set_mnemonic_description(value: String) {
+    state().update(|s| s.mnemonic_description = value);
+}
+pub(crate) fn choose_mnemonic(key: char) {
+    let description = mnemonic_description();
+    toggle_bookmark_with_mnemonic_inner(key, &description, true);
+}
+
+pub(crate) fn recent_locations_open() -> bool {
+    state().with(|s| s.show_recent_locations_modal)
+}
+pub(crate) fn open_recent_locations() {
+    state().update(|s| {
+        s.show_recent_locations_modal = true;
+        s.recent_locations_query.clear();
+        s.recent_locations_changed_only = false;
+        s.recent_locations_selected = 0;
+    });
+}
+pub(crate) fn close_recent_locations() {
+    state().update(|s| s.show_recent_locations_modal = false);
+}
+pub(crate) fn recent_locations_query() -> String {
+    state().with(|s| s.recent_locations_query.clone())
+}
+pub(crate) fn set_recent_locations_query(value: String) {
+    state().update(|s| {
+        s.recent_locations_query = value;
+        s.recent_locations_selected = 0;
+    });
+}
+pub(crate) fn recent_locations_changed_only() -> bool {
+    state().with(|s| s.recent_locations_changed_only)
+}
+pub(crate) fn toggle_recent_locations_changed_only() {
+    state().update(|s| {
+        s.recent_locations_changed_only = !s.recent_locations_changed_only;
+        s.recent_locations_selected = 0;
+    });
+}
+
+pub(crate) fn recent_locations() -> Vec<RecentLocation> {
+    let query = recent_locations_query().trim().to_lowercase();
+    state().with(|s| {
+        s.navigation
+            .recent_locations
+            .iter()
+            .filter(|location| !s.recent_locations_changed_only || location.changed)
+            .filter(|location| {
+                query.is_empty()
+                    || crate::plugins::fuzzy_score(&query, location.path.to_string_lossy().as_ref())
+                        .is_some()
+                    || location
+                        .lines
+                        .get(location.target)
+                        .is_some_and(|(_, line)| {
+                            crate::plugins::fuzzy_score(&query, line).is_some()
+                        })
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+pub(crate) fn recent_locations_selected() -> usize {
+    state().with(|s| s.recent_locations_selected)
+}
+pub(crate) fn move_recent_locations_selection(delta: isize) {
+    let len = recent_locations().len();
+    if len == 0 {
+        return;
+    }
+    state().update(|s| {
+        let current = s.recent_locations_selected.min(len - 1) as isize;
+        let next = (current + delta).rem_euclid(len as isize) as usize;
+        s.recent_locations_selected = next;
+    });
+}
+pub(crate) fn choose_recent_location(index: usize) -> bool {
+    let Some(location) = recent_locations().get(index).cloned() else {
+        return false;
+    };
+    close_recent_locations();
+    super::open_diagnostic_location(location.path, location.line, location.column);
+    true
+}
+
 pub(crate) fn can_last_edit() -> bool {
     state().with(|s| s.navigation.last_edit.is_some())
 }
@@ -311,12 +821,23 @@ pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
         .zip(new.split('\n'))
         .take_while(|(a, b)| a == b)
         .count() as u32;
+    let line = equal.saturating_add(1);
     nav.last_edit = Some(Location {
         path: path.to_path_buf(),
-        line: equal.saturating_add(1),
+        line,
         column: 1,
     });
-    if !nav.marks.iter().any(|(p, _)| p == path) {
+    let (lines, target) = snippet(Some(new), line);
+    nav.record_recent(RecentLocation {
+        path: path.to_path_buf(),
+        line,
+        column: 1,
+        changed: true,
+        lines,
+        target,
+        seq: 0,
+    });
+    if !nav.marks.iter().any(|mark| mark.path == path) {
         return;
     }
     let old_count = old.split('\n').count() as u32;
@@ -330,19 +851,24 @@ pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
         .take((old_count.min(count) - equal) as usize)
         .take_while(|(a, b)| a == b)
         .count() as u32;
-    nav.marks = std::mem::take(&mut nav.marks)
-        .into_iter()
-        .map(|(p, line)| {
-            let line = if p != path || line <= equal {
-                line
-            } else if line > old_count - tail {
-                count.saturating_sub(old_count.saturating_sub(line))
-            } else {
-                line.min(count - tail).max(1)
-            };
-            (p, line)
-        })
-        .collect();
+    let mut changed = false;
+    for mark in &mut nav.marks {
+        let next = if mark.path != path || mark.line <= equal {
+            mark.line
+        } else if mark.line > old_count - tail {
+            count.saturating_sub(old_count.saturating_sub(mark.line))
+        } else {
+            mark.line.min(count - tail).max(1)
+        };
+        if next != mark.line {
+            mark.line = next;
+            changed = true;
+        }
+    }
+    if changed {
+        nav.dirty = true;
+        nav.sort_marks();
+    }
 }
 
 #[cfg(test)]
@@ -454,10 +980,20 @@ mod tests {
         let a = Path::new("A.ets");
         let b = Path::new("B.ets");
         let c = Path::new("C.ets");
-        nav.marks.extend([(b.into(), 4), (c.into(), 7)]);
+        nav.marks
+            .extend([Bookmark::new(b, 4, 1), Bookmark::new(c, 7, 1)]);
         nav.retain_files([a, c].into_iter());
-        assert_eq!(nav.next_mark(Some(&(a.into(), 1))), Some(&(c.into(), 7)));
-        assert_eq!(nav.next_mark(Some(&(c.into(), 9))), Some(&(c.into(), 7)));
+        let at = |path: &str, line: u32| (PathBuf::from(path), line);
+        assert_eq!(
+            nav.next_mark(Some(&at("A.ets", 1)))
+                .map(|m| (m.path.clone(), m.line)),
+            Some(at("C.ets", 7))
+        );
+        assert_eq!(
+            nav.next_mark(Some(&at("C.ets", 9)))
+                .map(|m| (m.path.clone(), m.line)),
+            Some(at("C.ets", 7))
+        );
         nav.retain_files([a].into_iter());
         assert!(nav.marks.is_empty());
         nav.retain_files([a, b, c].into_iter());
@@ -465,13 +1001,105 @@ mod tests {
     }
 
     #[test]
-    fn bookmarks_track_inserted_and_removed_lines() {
+    fn bookmarks_track_inserted_and_removed_lines_and_keep_metadata() {
         let path = PathBuf::from("source.ets");
         let mut nav = Navigation::default();
-        nav.marks.insert((path.clone(), 2));
+        let mut mark = Bookmark::new(path.clone(), 2, 4);
+        mark.description = "entry".into();
+        mark.mnemonic = Some('A');
+        mark.list = "Review".into();
+        nav.marks.push(mark);
         edited(&mut nav, &path, "a\nb\nc", "a\nx\nb\nc");
-        assert!(nav.marks.contains(&(path.clone(), 3)));
+        let mark = nav.marks.first().unwrap();
+        assert_eq!(mark.line, 3);
+        assert_eq!(mark.description, "entry");
+        assert_eq!(mark.mnemonic, Some('A'));
+        assert_eq!(mark.list, "Review");
         edited(&mut nav, &path, "a\nx\nb\nc", "a\nb\nc");
-        assert!(nav.marks.contains(&(path, 2)));
+        assert_eq!(nav.marks.first().unwrap().line, 2);
+        assert!(nav.recent_locations.front().unwrap().changed);
+    }
+
+    #[test]
+    fn mnemonic_assignment_moves_unique_keys_and_previous_wraps() {
+        let mut nav = Navigation::default();
+        let a = Bookmark {
+            path: "A.ets".into(),
+            line: 3,
+            column: 1,
+            description: "first".into(),
+            mnemonic: Some('1'),
+            list: String::new(),
+        };
+        let b = Bookmark {
+            path: "B.ets".into(),
+            line: 5,
+            column: 1,
+            description: "second".into(),
+            mnemonic: Some('A'),
+            list: "Review".into(),
+        };
+        nav.marks = vec![a, b];
+        nav.sort_marks();
+        assert_eq!(
+            nav.previous_mark(Some(&(PathBuf::from("B.ets"), 5)))
+                .map(|m| m.mnemonic),
+            Some(Some('1'))
+        );
+        assert_eq!(
+            nav.previous_mark(Some(&(PathBuf::from("A.ets"), 3)))
+                .map(|m| m.mnemonic),
+            Some(Some('A'))
+        );
+        assert_eq!(
+            nav.next_mark(Some(&(PathBuf::from("B.ets"), 9)))
+                .map(|m| m.mnemonic),
+            Some(Some('1'))
+        );
+    }
+
+    #[test]
+    fn recent_location_snippets_include_four_surrounding_lines_and_filter() {
+        let content = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10";
+        let (lines, target) = snippet(Some(content), 5);
+        assert_eq!(lines.len(), 9);
+        assert_eq!(lines[0].0, 1);
+        assert_eq!(lines[4], (5, "l5".into()));
+        assert_eq!(target, 4);
+        let (edge, target) = snippet(Some(content), 1);
+        assert_eq!(edge.len(), 5);
+        assert_eq!(target, 0);
+        let mut nav = Navigation::default();
+        nav.record_recent(RecentLocation {
+            path: "src/a.ets".into(),
+            line: 5,
+            column: 1,
+            changed: true,
+            lines: lines.clone(),
+            target,
+            seq: 0,
+        });
+        nav.record_recent(RecentLocation {
+            path: "src/b.ets".into(),
+            line: 2,
+            column: 1,
+            changed: false,
+            lines: lines.clone(),
+            target,
+            seq: 0,
+        });
+        nav.record_recent(RecentLocation {
+            path: "src/a.ets".into(),
+            line: 5,
+            column: 1,
+            changed: true,
+            lines,
+            target,
+            seq: 0,
+        });
+        assert_eq!(nav.recent_locations.len(), 2);
+        assert_eq!(nav.recent_locations[0].path, PathBuf::from("src/a.ets"));
+        assert_eq!(nav.recent_locations[1].path, PathBuf::from("src/b.ets"));
+        assert!(nav.recent_locations[0].seq > nav.recent_locations[1].seq);
     }
 }

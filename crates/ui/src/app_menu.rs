@@ -260,10 +260,19 @@ fn edit(workspace: bool) -> Item {
                 "menu.bookmarks",
                 [
                     action("navigation.mark", store::navigation::toggle_bookmark),
+                    action(
+                        "navigation.mark_mnemonic",
+                        store::navigation::open_mnemonic_modal,
+                    ),
                     action_if(
                         store::navigation::has_marks(),
                         "navigation.next",
                         store::navigation::next_bookmark,
+                    ),
+                    action_if(
+                        store::navigation::has_marks(),
+                        "navigation.previous",
+                        store::navigation::previous_bookmark,
                     ),
                 ],
             ),
@@ -308,6 +317,7 @@ fn view_menu() -> Item {
         store::select_left_stripe_tab(LeftToolTab::Project)
     })];
     for tab in [
+        LeftToolTab::Bookmarks,
         LeftToolTab::Structure,
         LeftToolTab::Cloud,
         LeftToolTab::Resource,
@@ -672,9 +682,23 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                     store::navigation::toggle_bookmark,
                 ),
                 action_if(
+                    document,
+                    "navigation.mark_mnemonic",
+                    store::navigation::open_mnemonic_modal,
+                ),
+                action_if(
                     store::navigation::has_marks(),
                     "navigation.next",
                     store::navigation::next_bookmark,
+                ),
+                action_if(
+                    store::navigation::has_marks(),
+                    "navigation.previous",
+                    store::navigation::previous_bookmark,
+                ),
+                action(
+                    "navigation.recent_locations",
+                    store::navigation::open_recent_locations,
                 ),
                 action_if(
                     store::navigation::can_last_edit(),

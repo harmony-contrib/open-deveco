@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use open_deveco_core::{
-    AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
-    DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-    LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
-    OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService, ProjectInfo,
-    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SdkDownloadProgress,
-    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SdkService, TerminalService,
-    ToolchainSettings,
+    AppServices, Bookmark, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult,
+    DapService, DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic,
+    LanguageId, LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService,
+    LspService, OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
+    ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SdkService,
+    TerminalService, ToolchainSettings,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -96,6 +96,10 @@ impl LspService for FallbackStub {
     }
 }
 
+#[cfg(test)]
+#[derive(Default, Clone)]
+struct FallbackBookmarks(std::collections::HashMap<PathBuf, Vec<Bookmark>>);
+
 impl ProjectService for FallbackStub {
     fn name(&self) -> &'static str {
         "fallback-project"
@@ -174,6 +178,26 @@ impl ProjectService for FallbackStub {
     }
     fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
         // The fallback host keeps settings for the lifetime of its IdeState.
+        Ok(())
+    }
+    fn load_bookmarks(&self, root: &Path) -> CoreResult<Vec<Bookmark>> {
+        #[cfg(test)]
+        let result = Ok(nsh_core::element::global::<FallbackBookmarks>()
+            .with_untracked(|store| store.0.get(root).cloned().unwrap_or_default()));
+        #[cfg(not(test))]
+        let result = {
+            let _ = root;
+            Ok(Vec::new())
+        };
+        result
+    }
+    fn save_bookmarks(&self, root: &Path, bookmarks: &[Bookmark]) -> CoreResult<()> {
+        #[cfg(test)]
+        nsh_core::element::global::<FallbackBookmarks>().update(|store| {
+            store.0.insert(root.to_path_buf(), bookmarks.to_vec());
+        });
+        #[cfg(not(test))]
+        let _ = (root, bookmarks);
         Ok(())
     }
     fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {

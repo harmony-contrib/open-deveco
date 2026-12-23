@@ -104,6 +104,10 @@ pub fn left_explorer_panel() -> View {
             || store::active_left_tab() == LeftToolTab::OhpmIndex,
             super::ohpm_index::body,
         ))
+        .child(when(
+            || store::active_left_tab() == LeftToolTab::Bookmarks,
+            super::bookmarks::panel,
+        ))
 }
 
 fn view_key(mode: Mode) -> &'static str {

@@ -160,7 +160,7 @@ impl Row {
 
 // Prefer exact matches, then prefixes, substrings and finally compact
 // subsequences. A name match should beat the same text deep in a path.
-fn score(query: &str, text: &str) -> Option<usize> {
+pub(crate) fn score(query: &str, text: &str) -> Option<usize> {
     if query.is_empty() {
         return Some(0);
     }

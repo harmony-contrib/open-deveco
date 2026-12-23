@@ -3,6 +3,7 @@
 mod analyzer;
 pub(crate) mod application_agent;
 pub(crate) mod assistant;
+pub(crate) mod bookmarks;
 pub mod build_logs;
 pub(crate) mod cloud;
 pub(crate) mod codescanner;

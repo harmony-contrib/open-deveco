@@ -2,7 +2,7 @@
 //! syntax ranges from the same immutable snapshots as the two editors.
 use super::{requests::Query, *};
 pub(crate) use open_deveco_core::BreadcrumbPosition as Position;
-use open_deveco_core::{BreadcrumbSymbol, TextPosition};
+use open_deveco_core::{BreadcrumbSymbol, OutlineSymbol, TextPosition, TextRange};
 
 pub(crate) fn position() -> Position {
     editor_pref(|prefs| prefs.breadcrumbs)
@@ -43,7 +43,18 @@ pub(crate) enum Target {
     Directory(SharedString),
     File(usize),
     Member(TextPosition),
+    Symbol { index: usize, range: TextRange },
     Collapsed(Vec<Entry>),
+}
+
+impl Target {
+    pub(crate) fn position(&self) -> Option<TextPosition> {
+        match self {
+            Self::Member(position) => Some(*position),
+            Self::Symbol { range, .. } => Some(range.start),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,10 +64,13 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub(crate) fn member(symbol: &BreadcrumbSymbol) -> Self {
+    pub(crate) fn symbol(index: usize, symbol: &BreadcrumbSymbol) -> Self {
         Self {
             label: symbol.name.clone().into(),
-            target: Target::Member(symbol.range.start),
+            target: Target::Symbol {
+                index,
+                range: symbol.range,
+            },
         }
     }
 }
@@ -202,6 +216,15 @@ pub(crate) fn symbols(split: bool) -> Signal<Vec<BreadcrumbSymbol>> {
     });
     nsh_core::element::cleanup(move || query.cancel());
     effect(move || {
+        #[cfg(test)]
+        {
+            let seeded = crate::projects::local::<SeededSymbols>()
+                .with(|symbols| (!symbols.0.is_empty()).then(|| symbols.0.clone()));
+            if let Some(seeded) = seeded {
+                result.set(seeded);
+                return;
+            }
+        }
         let snapshot = snapshot.get();
         untracked(|| {
             query.cancel();
@@ -234,14 +257,107 @@ pub(crate) fn symbols(split: bool) -> Signal<Vec<BreadcrumbSymbol>> {
     result
 }
 
-pub(crate) fn at_cursor(symbols: &[BreadcrumbSymbol], cursor: TextPosition) -> Vec<Entry> {
-    let point = |p: TextPosition| (p.line, p.column);
+fn point(position: TextPosition) -> (u32, u32) {
+    (position.line, position.column)
+}
+
+fn contains(outer: &TextRange, inner: &TextRange) -> bool {
+    point(outer.start) <= point(inner.start) && point(inner.end) <= point(outer.end)
+}
+
+/// Parent index for each symbol in the document-ordered scope list.
+pub(crate) fn symbol_parents(symbols: &[BreadcrumbSymbol]) -> Vec<Option<usize>> {
+    let mut parents = vec![None; symbols.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        while let Some(&top) = stack.last() {
+            if contains(&symbols[top].range, &symbol.range) {
+                break;
+            }
+            stack.pop();
+        }
+        parents[index] = stack.last().copied();
+        stack.push(index);
+    }
+    parents
+}
+
+pub(crate) fn trail_indices(symbols: &[BreadcrumbSymbol], cursor: TextPosition) -> Vec<usize> {
     symbols
         .iter()
-        .take_while(|s| point(s.range.start) <= point(cursor))
-        .filter(|s| point(cursor) < point(s.range.end))
-        .map(Entry::member)
+        .enumerate()
+        .take_while(|(_, symbol)| point(symbol.range.start) <= point(cursor))
+        .filter(|(_, symbol)| point(cursor) < point(symbol.range.end))
+        .map(|(index, _)| index)
         .collect()
+}
+
+pub(crate) fn at_cursor(symbols: &[BreadcrumbSymbol], cursor: TextPosition) -> Vec<Entry> {
+    trail_indices(symbols, cursor)
+        .into_iter()
+        .filter_map(|index| {
+            symbols
+                .get(index)
+                .map(|symbol| Entry::symbol(index, symbol))
+        })
+        .collect()
+}
+
+pub(crate) fn root_symbols(symbols: &[BreadcrumbSymbol]) -> Vec<Entry> {
+    let parents = symbol_parents(symbols);
+    symbols
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| parents[*index].is_none())
+        .map(|(index, symbol)| Entry::symbol(index, symbol))
+        .collect()
+}
+
+pub(crate) fn symbol_siblings(symbols: &[BreadcrumbSymbol], index: usize) -> Vec<Entry> {
+    let parents = symbol_parents(symbols);
+    let parent = parents.get(index).copied().flatten();
+    symbols
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| parents[*i] == parent)
+        .map(|(i, symbol)| Entry::symbol(i, symbol))
+        .collect()
+}
+
+pub(crate) fn symbol_children(symbols: &[BreadcrumbSymbol], index: usize) -> Vec<Entry> {
+    let parents = symbol_parents(symbols);
+    symbols
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| parents[*i] == Some(index))
+        .map(|(i, symbol)| Entry::symbol(i, symbol))
+        .collect()
+}
+
+pub(crate) fn parent_symbol(symbols: &[BreadcrumbSymbol], index: usize) -> Option<usize> {
+    symbol_parents(symbols).get(index).copied().flatten()
+}
+
+pub(crate) fn outline_entries(outline: &[OutlineSymbol]) -> Vec<Entry> {
+    outline
+        .iter()
+        .map(|symbol| Entry {
+            label: symbol.name.clone().into(),
+            target: Target::Member(TextPosition {
+                line: symbol.line.saturating_sub(1),
+                column: 0,
+            }),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct SeededSymbols(Vec<BreadcrumbSymbol>);
+
+#[cfg(test)]
+pub(crate) fn seed_symbols(symbols: Vec<BreadcrumbSymbol>) {
+    crate::projects::local::<SeededSymbols>().set(SeededSymbols(symbols));
 }
 
 #[cfg(test)]
@@ -273,6 +389,56 @@ mod tests {
             member_kind: None,
             expandable: true,
         }
+    }
+
+    #[test]
+    fn symbol_tree_groups_siblings_and_nested_children() {
+        use open_deveco_core::TextRange;
+        let symbol = |name: &str, start: u32, end: u32| BreadcrumbSymbol {
+            name: name.to_owned(),
+            range: TextRange {
+                start: TextPosition {
+                    line: start,
+                    column: 0,
+                },
+                end: TextPosition {
+                    line: end,
+                    column: 0,
+                },
+            },
+        };
+        let symbols = vec![
+            symbol("Index", 0, 12),
+            symbol("build()", 2, 8),
+            symbol("Column", 3, 6),
+            symbol("Text", 4, 5),
+            symbol("load()", 8, 11),
+            symbol("Helper", 12, 18),
+            symbol("run()", 13, 17),
+        ];
+        let parents = symbol_parents(&symbols);
+        assert_eq!(
+            parents,
+            vec![None, Some(0), Some(1), Some(2), Some(0), None, Some(5)]
+        );
+        let names = |entries: Vec<Entry>| {
+            entries
+                .into_iter()
+                .map(|entry| entry.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(root_symbols(&symbols)), ["Index", "Helper"]);
+        assert_eq!(names(symbol_siblings(&symbols, 1)), ["build()", "load()"]);
+        assert_eq!(names(symbol_children(&symbols, 0)), ["build()", "load()"]);
+        assert_eq!(names(symbol_children(&symbols, 1)), ["Column"]);
+        assert_eq!(names(symbol_children(&symbols, 2)), ["Text"]);
+        assert_eq!(parent_symbol(&symbols, 3), Some(2));
+        let trail = trail_indices(&symbols, TextPosition { line: 4, column: 2 });
+        assert_eq!(trail, vec![0, 1, 2, 3]);
+        assert_eq!(
+            names(at_cursor(&symbols, TextPosition { line: 4, column: 2 })),
+            ["Index", "build()", "Column", "Text"]
+        );
     }
 
     #[test]

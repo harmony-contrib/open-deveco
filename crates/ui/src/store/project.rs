@@ -504,6 +504,13 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             log::warn!("load watches: {e}");
             Vec::new()
         });
+    let bookmarks = services
+        .project
+        .load_bookmarks(&project.root)
+        .unwrap_or_else(|e| {
+            log::warn!("load bookmarks: {e}");
+            Vec::new()
+        });
 
     state().update(|s| {
         if !recent_projects.is_empty() {
@@ -525,7 +532,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.active_bottom_tab = BottomTab::BuildOutput;
         }
         s.maximized_bottom_tab = None;
-        s.navigation = Default::default();
+        super::navigation::install(s, bookmarks);
         s.formats = Default::default();
         s.pending_jump = None;
         super::ai::reset();
@@ -1768,6 +1775,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         s.reference_results.clear();
         push_log(s, log_owned);
     });
+    super::navigation::flush();
     tree_view::refresh_libraries();
     request_tree_members();
     native::prepare(false);

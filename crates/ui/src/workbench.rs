@@ -7,7 +7,7 @@ use crate::{
 };
 use nsh_base::editor::EditorCommand;
 use nsh_core::{keymap::Keystroke, prelude::*};
-use open_deveco_core::{KeymapPreset, KeymapSettings};
+use open_deveco_core::{BOOKMARK_MNEMONICS, KeymapPreset, KeymapSettings};
 
 use crate::store::source::{
     self,
@@ -95,7 +95,10 @@ actions! {
         "navigation.next_error", "f2", "f8", editing::available, || editing::diagnostic(true);
         "navigation.previous_error", "shift+f2", "shift+f8", editing::available, || editing::diagnostic(false);
         "navigation.mark", "ctrl+f11", "", document, store::navigation::toggle_bookmark;
+        "navigation.mark_mnemonic", "ctrl+shift+f11", "", document, store::navigation::open_mnemonic_modal;
         "navigation.next", "", "", store::navigation::has_marks, store::navigation::next_bookmark;
+        "navigation.previous", "", "", store::navigation::has_marks, store::navigation::previous_bookmark;
+        "navigation.recent_locations", "mod+shift+e", "", always, store::navigation::open_recent_locations;
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
         "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
         "workbench.definition", "mod+b", "f12", document, definition;
@@ -197,6 +200,7 @@ actions! {
         "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::split_focused(), -1);
         "editor.reset_font_size", "", "", || editing::available() && store::presentation_controls().reset, store::reset_font_size;
         "tabs.project", "alt+1", "mod+shift+e", always, || store::select_left_stripe_tab(LeftToolTab::Project);
+        "tabs.bookmarks", "mod+2", "", always, || store::select_left_stripe_tab(LeftToolTab::Bookmarks);
         "tabs.terminal", "alt+f12", "ctrl+`", always, || store::select_bottom_stripe_tab(BottomTab::Terminal);
         "tabs.structure", "alt+7", "", always, || store::select_left_stripe_tab(LeftToolTab::Structure);
         "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
@@ -626,6 +630,13 @@ pub(crate) fn bind(welcome: bool) {
                     if (action.enabled)() {
                         (action.run)()
                     }
+                });
+            }
+        }
+        if !welcome {
+            for key in BOOKMARK_MNEMONICS.chars().filter(char::is_ascii_digit) {
+                crate::bind_main_shortcut(&format!("ctrl+{key}"), move || {
+                    store::navigation::jump_to_mnemonic(key);
                 });
             }
         }

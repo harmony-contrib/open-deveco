@@ -370,6 +370,7 @@ fn transfer(root: &Path, entries: &[(PathBuf, PathBuf)], copy: bool) -> CoreResu
             }
         });
     }
+    super::navigation::flush();
     model().update(|s| {
         s.chosen.clear();
         s.anchor = None;

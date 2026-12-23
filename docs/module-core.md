@@ -289,7 +289,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 源码重构与导航
 
-`LspService::breadcrumbs` 根据编辑器的文本快照提供带 UTF-16 范围的 `BreadcrumbSymbol`。由编辑器按光标位置筛选所属符号。导航栏位置和是否显示成员分别保存在 `IdePreferences::breadcrumbs` 和 `breadcrumb_members`。
+`LspService::breadcrumbs` 根据编辑器的文本快照提供带 UTF-16 范围的 `BreadcrumbSymbol`。由编辑器按光标位置筛选所属符号，并根据范围嵌套关系计算兄弟项、子节点和浏览历史。导航栏位置和是否显示成员分别保存在 `IdePreferences::breadcrumbs` 和 `breadcrumb_members`。`Bookmark` 描述工作区书签的位置、描述、唯一助记符与列表，`bookmark_mnemonic` 校验 `0-9`/`A-Z` 键；`ProjectService::load_bookmarks` 和 `save_bookmarks` 负责按工程持久化。
 
 
 [`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。

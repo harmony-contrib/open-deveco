@@ -29,7 +29,7 @@
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
 | [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑、多限定符对照表与删除、媒体预览（栅格/SVG）及分层图标生成 |
 | [image_convert.rs](../crates/project/src/scanner/image_convert.rs) | 纯 Rust WebP/PNG 图片转换：单文件与目录批处理、体积预估与预览、无损/有损质量编码 |
-| [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
+| [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）、`bookmarks`（按工程保存位置、描述、助记符与列表）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
 | [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页（参考 `dove-ohos/ohpm_dashboard`） |
@@ -173,6 +173,8 @@
 ## 工作区会话、命名布局和键盘映射
 
 [ProjectDb](../crates/project/src/db.rs) 在打开 SQLite 数据库时创建 `workspace_sessions` 表，以规范化工程根目录 `workspace_root` 为主键，单次写入替换该工程的 JSON 快照 `snapshot`。已有数据库按需补表。首次打开返回 `None`，与用户关闭了所有标签后保存的空会话区分。
+
+`bookmarks` 表同样以规范化 `workspace_root` 区分工程，条目保存文件路径、从 1 开始的行列、描述、可选助记符 `0-9`/`A-Z` 和所属列表。`ProjectService::load_bookmarks` 按路径与行号排序读取；`save_bookmarks` 在单个 SQLite 事务中替换该工程的完整集合，并拒绝空路径、无效行号、重复位置或重复助记符。界面在切换书签、编辑描述、移动或重命名文件时更新内存集合并回写，工程打开时重新载入。
 
 `ProjectService::load_layouts` 和 `save_layouts` 通过 `settings` 表的 `workbench.layouts` 键读写同一应用配置下各工程共享的命名布局。读写时均检查 ID、名称唯一性和当前选择是否有效。选择内置默认布局时，当前 ID 为 0，命名布局列表可为空。
 
