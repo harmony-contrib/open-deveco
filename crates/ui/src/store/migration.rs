@@ -10,6 +10,7 @@ use open_deveco_core::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -46,6 +47,18 @@ pub(crate) struct Assistant {
     pub migrate_applied: BTreeSet<String>,
     pub migrate_error: Option<String>,
     pub migrate_note: Option<String>,
+    pub model_hvigor: Option<String>,
+    pub model_ohpm: Option<String>,
+    pub model_targets: Vec<String>,
+    pub model_target: Option<String>,
+    pub model_plan: Option<Arc<MigrationPlan>>,
+    pub model_busy: bool,
+    pub model_applying: bool,
+    pub model_confirm: bool,
+    pub model_error: Option<String>,
+    pub model_note: Option<String>,
+    pub model_loaded: bool,
+    pub model_root: Option<PathBuf>,
 }
 impl Assistant {
     pub fn valid(&self) -> bool {
@@ -127,6 +140,11 @@ pub(super) fn reset() {
     Query::Migration.cancel();
     Query::MigrationVersions.cancel();
     Query::MigrationProfile.cancel();
+    Query::Migrate.cancel();
+    Query::MigrateApply.cancel();
+    Query::MigrateModel.cancel();
+    Query::MigrateModelVersions.cancel();
+    Query::MigrateModelApply.cancel();
     assistant().set(Assistant::default());
 }
 
@@ -145,8 +163,8 @@ fn show_migrate() {
 
 pub(crate) fn open_migrate() {
     show_migrate();
-    configure();
     assistant().update(|a| a.migrate_visible = true);
+    configure();
 }
 
 pub(crate) fn migrate_visible() -> bool {
@@ -180,18 +198,23 @@ pub(super) fn inputs_changed() {
     if retire_scan() {
         configure();
     }
+    ensure_model_versions();
 }
 
 // Keep user choices but discard the old SDK catalog, results and pending requests.
 fn retire_scan() -> bool {
     Query::Migration.cancel();
     Query::MigrationVersions.cancel();
+    Query::MigrateModel.cancel();
+    Query::MigrateModelVersions.cancel();
     let old = assistant().get_untracked();
     assistant().set(Assistant {
         memory: old.memory,
         modules: old.modules,
         excluded: old.excluded,
         settings: old.settings,
+        migrate_visible: old.migrate_visible,
+        model_target: old.model_target,
         ..Default::default()
     });
     old.visible
@@ -200,26 +223,29 @@ fn retire_scan() -> bool {
 fn configure() {
     let product = configurations::active_product();
     modules_changed();
+    let project = state().with_untracked(|s| s.project.clone());
     assistant().update(|a| {
         if !a.visible || !a.has_version_pair() {
-            state().with_untracked(|s| a.configure(&s.project, &product))
+            a.configure(&project, &product);
         }
     });
     let lsp = app_services().lsp;
     Query::MigrationVersions.schedule(
         move |_, _| Ok(lsp.api_versions()),
         move |reply| {
+            let project = state().with_untracked(|s| s.project.clone());
             assistant().update(|a| match reply {
                 Ok(versions) => {
                     a.levels.extend(versions);
                     if !a.has_version_pair() && !a.busy {
-                        state().with_untracked(|s| a.configure(&s.project, &product))
+                        a.configure(&project, &product);
                     }
                 }
                 Err(err) => a.error = Some(err),
-            })
+            });
         },
     );
+    ensure_model_versions();
 }
 
 // Scaffolding and profile edits can add/remove modules without changing the
@@ -271,6 +297,10 @@ pub(super) fn profile_changed() {
                     });
                     modules_changed();
                 }
+                if assistant().with_untracked(|a| a.migrate_visible) {
+                    assistant().update(|a| a.model_loaded = false);
+                }
+                ensure_model_versions();
                 return;
             }
             state().update(|s| s.project = updated);
@@ -321,6 +351,7 @@ fn rescan_changed_levels(old: Levels, new: Levels) {
     } else if visible {
         configure();
     }
+    ensure_model_versions();
 }
 
 pub(crate) fn cancel() {
@@ -401,6 +432,7 @@ pub(crate) fn migrate_scan() {
         to_api: settings.to,
         memory_mb: settings.memory.max(1),
         categories: settings.migrate_categories.iter().copied().collect(),
+        to_model_version: settings.model_target.clone().unwrap_or_default(),
     };
     let api_request = ApiMigrationRequest {
         product_name,
@@ -606,6 +638,14 @@ fn assist_migrate_apply(plan: Option<Arc<MigrationPlan>>, selected: BTreeSet<Str
         });
         return;
     }
+    if let Some(files) = dirty_change_files(&changes) {
+        assistant().update(|s| {
+            s.migrate_confirm = false;
+            s.migrate_error =
+                Some(nsh_core::t!("migration.unsaved_files", files = files).to_string());
+        });
+        return;
+    }
     let root = state().with_untracked(|s| s.project.root.clone());
     let project = app_services().project;
     assistant().update(|s| {
@@ -621,6 +661,10 @@ fn assist_migrate_apply(plan: Option<Arc<MigrationPlan>>, selected: BTreeSet<Str
                 .map_err(|e| e.to_string())
         },
         |result| {
+            let files = match &result {
+                Ok(report) => Some(report.files.clone()),
+                Err(_) => None,
+            };
             assistant().update(|s| {
                 s.migrate_applying = false;
                 match result {
@@ -630,6 +674,9 @@ fn assist_migrate_apply(plan: Option<Arc<MigrationPlan>>, selected: BTreeSet<Str
                     Err(error) => s.migrate_error = Some(error),
                 }
             });
+            if let Some(files) = files {
+                super::files_written(&files);
+            }
         },
     );
 }
@@ -641,7 +688,277 @@ fn apply_report(s: &mut Assistant, report: MigrationApplyReport) {
         "migration.applied_summary",
         files = report.files.len()
     ));
-    super::refresh_workspace_tree();
+}
+
+fn change_matches(change: &Path, dirty: &Path, root: &Path) -> bool {
+    if change == dirty {
+        return true;
+    }
+    if let (Ok(change), Ok(dirty)) = (change.canonicalize(), dirty.canonicalize())
+        && change == dirty
+    {
+        return true;
+    }
+    match (change.strip_prefix(root), dirty.strip_prefix(root)) {
+        (Ok(change), Ok(dirty)) if !change.as_os_str().is_empty() => change == dirty,
+        _ => dirty.is_relative() && change.ends_with(dirty),
+    }
+}
+
+fn dirty_change_files(changes: &[MigrationChange]) -> Option<String> {
+    let root = state().with_untracked(|s| s.project.root.clone());
+    state().with_untracked(|s| {
+        let mut files = Vec::new();
+        for file in s.files.iter().filter(|file| file.dirty) {
+            if changes
+                .iter()
+                .any(|change| change_matches(&change.file, &file.full_path, &root))
+            {
+                let label = file
+                    .full_path
+                    .strip_prefix(&root)
+                    .unwrap_or(&file.full_path)
+                    .display()
+                    .to_string();
+                if !files.contains(&label) {
+                    files.push(label);
+                }
+            }
+        }
+        (!files.is_empty()).then(|| files.join(", "))
+    })
+}
+
+fn ensure_model_versions() {
+    let root = super::current_project_root();
+    let (visible, loaded, current_root) =
+        assistant().with_untracked(|a| (a.migrate_visible, a.model_loaded, a.model_root.clone()));
+    if !visible || (loaded && current_root.as_ref() == Some(&root)) {
+        return;
+    }
+    let query_root = root.clone();
+    let finish_root = root;
+    let project = app_services().project;
+    assistant().update(|a| {
+        a.model_error = None;
+    });
+    Query::MigrateModelVersions.schedule(
+        move |_, _| {
+            project
+                .migration_model_versions(&query_root)
+                .map_err(|error| error.to_string())
+        },
+        move |result| {
+            assistant().update(|a| match result {
+                Ok(info) => {
+                    a.model_hvigor = info.hvigor;
+                    a.model_ohpm = info.ohpm;
+                    a.model_targets = info.targets;
+                    a.model_loaded = true;
+                    a.model_root = Some(finish_root.clone());
+                    a.model_error = None;
+                    if !a
+                        .model_target
+                        .as_ref()
+                        .is_some_and(|target| a.model_targets.contains(target))
+                    {
+                        a.model_target = a.model_targets.first().cloned();
+                    }
+                    a.model_plan = None;
+                }
+                Err(error) => {
+                    a.model_loaded = false;
+                    a.model_targets.clear();
+                    a.model_target = None;
+                    a.model_plan = None;
+                    a.model_error = Some(error);
+                }
+            });
+            refresh_model_preview();
+        },
+    );
+}
+
+fn refresh_model_preview() {
+    let settings = assistant().get_untracked();
+    if settings.model_busy || settings.model_applying || !settings.migrate_visible {
+        return;
+    }
+    let Some(target) = settings.model_target.clone() else {
+        assistant().update(|a| a.model_plan = None);
+        return;
+    };
+    if !settings.model_targets.contains(&target) {
+        let error = nsh_core::t!(
+            "migration.model_unsupported_target",
+            target = target.as_str()
+        )
+        .to_string();
+        assistant().update(|a| {
+            a.model_plan = None;
+            a.model_error = Some(error);
+        });
+        return;
+    }
+    let (root, product_name) = state().with_untracked(|s| {
+        (
+            s.project.root.clone(),
+            configurations::active(s).product_name.clone(),
+        )
+    });
+    let request = MigrationPlanRequest {
+        root,
+        product_name,
+        modules: Vec::new(),
+        from_api: 0,
+        to_api: 0,
+        memory_mb: settings.memory.max(1),
+        categories: vec![MigrationCategory::Configuration],
+        to_model_version: target,
+    };
+    let project = app_services().project;
+    assistant().update(|a| {
+        a.model_busy = true;
+        a.model_error = None;
+        a.model_plan = None;
+        a.model_confirm = false;
+    });
+    Query::MigrateModel.schedule(
+        move |_, _| {
+            project
+                .plan_migration(&request)
+                .map_err(|error| error.to_string())
+        },
+        |result| {
+            assistant().update(|a| {
+                a.model_busy = false;
+                match result {
+                    Ok(plan) => {
+                        a.model_plan = Some(Arc::new(plan));
+                    }
+                    Err(error) => {
+                        a.model_plan = None;
+                        a.model_error = Some(error);
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn migrate_model_set_target(target: String) {
+    let current = assistant().get_untracked();
+    if current.model_busy || current.model_applying {
+        return;
+    }
+    if !current.model_targets.contains(&target) {
+        let error = nsh_core::t!(
+            "migration.model_unsupported_target",
+            target = target.as_str()
+        )
+        .to_string();
+        assistant().update(|a| {
+            a.model_plan = None;
+            a.model_error = Some(error);
+        });
+        return;
+    }
+    assistant().update(|a| {
+        a.model_target = Some(target);
+        a.model_plan = None;
+        a.model_error = None;
+        a.model_note = None;
+        a.model_confirm = false;
+    });
+    refresh_model_preview();
+}
+
+pub(crate) fn migrate_model_request_confirm() {
+    let ready = assistant().with_untracked(|a| {
+        !a.model_busy
+            && !a.model_applying
+            && a.model_target.is_some()
+            && a.model_plan
+                .as_ref()
+                .is_some_and(|plan| plan.changes.iter().any(|change| change.applicable()))
+    });
+    if ready {
+        assistant().update(|a| {
+            a.model_confirm = true;
+            a.model_error = None;
+        });
+    }
+}
+
+pub(crate) fn migrate_model_cancel_confirm() {
+    assistant().update(|a| a.model_confirm = false);
+}
+
+pub(crate) fn migrate_model_apply() {
+    let current = assistant().get_untracked();
+    let Some(plan) = current.model_plan else {
+        return;
+    };
+    let changes: Vec<MigrationChange> = plan
+        .changes
+        .iter()
+        .filter(|change| change.applicable())
+        .cloned()
+        .collect();
+    if changes.is_empty() {
+        assistant().update(|s| {
+            s.model_confirm = false;
+            s.model_error = Some(nsh_core::t!("migration.model_up_to_date").to_string());
+        });
+        return;
+    }
+    if let Some(files) = dirty_change_files(&changes) {
+        assistant().update(|s| {
+            s.model_confirm = false;
+            s.model_error =
+                Some(nsh_core::t!("migration.unsaved_files", files = files).to_string());
+        });
+        return;
+    }
+    let root = state().with_untracked(|s| s.project.root.clone());
+    let project = app_services().project;
+    assistant().update(|s| {
+        s.model_confirm = false;
+        s.model_applying = true;
+        s.model_error = None;
+        s.model_note = None;
+    });
+    Query::MigrateModelApply.schedule(
+        move |_, _| {
+            project
+                .apply_migration(&root, &changes)
+                .map_err(|error| error.to_string())
+        },
+        |result| {
+            let files = match &result {
+                Ok(report) => Some(report.files.clone()),
+                Err(_) => None,
+            };
+            assistant().update(|s| {
+                s.model_applying = false;
+                match result {
+                    Ok(report) => {
+                        s.model_loaded = false;
+                        s.model_plan = None;
+                        s.model_note = Some(
+                            nsh_core::t!("migration.applied_summary", files = report.files.len())
+                                .to_string(),
+                        );
+                    }
+                    Err(error) => s.model_error = Some(error),
+                }
+            });
+            if let Some(files) = files {
+                super::files_written(&files);
+                ensure_model_versions();
+            }
+        },
+    );
 }
 
 pub(crate) fn migrate_export(format: MigrationReportFormat, ext: &'static str) {

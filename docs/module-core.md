@@ -53,7 +53,7 @@
 
 ## 迁移计划契约
 
-[migration.rs](../crates/core/src/migration.rs)定义 `MigrationCategory`、`MigrationChange`、`MigrationPlanRequest`、`MigrationPlan`、`MigrationApplyReport` 与 `MigrationReportFormat`。`MigrationChange` 携带完整 `before`/`after` 预览及 `manual` 标记；`manual` 或前后相同的项不可自动应用。`ProjectService::plan_migration` 与 `apply_migration` 默认返回未实现，由工程服务实现计划生成与原子提交；`MigrationPlan::render_report` 生成 Markdown 或 HTML 总结。`ApiMigrationReport.changes` 复用同一变更类型汇总 LSP 生成的代码修复预览。
+[migration.rs](../crates/core/src/migration.rs)定义 `MigrationCategory`、`MigrationChange`、`MigrationPlanRequest`、`MigrationPlan`、`MigrationApplyReport`、`MigrationModelVersions` 与 `MigrationReportFormat`。`MigrationChange` 携带完整 `before`/`after` 预览及 `manual` 标记；`manual` 或前后相同的项不可自动应用。`MODEL_VERSIONS` 列出工具链支持的目标 `modelVersion`，`supported_model_version`、`compare_model_versions` 与 `model_version_targets` 统一校验版本并生成不早于当前清单的目标列表。`MigrationPlanRequest::to_model_version` 指定 Hvigor 与 OHPM 清单的目标版本，空值保留旧调用的默认目标。`ProjectService::migration_model_versions` 返回当前两个清单的版本与可选目标，`plan_migration` 与 `apply_migration` 默认返回未实现，由工程服务实现计划生成与原子提交；`MigrationPlan::render_report` 生成 Markdown 或 HTML 总结。`ApiMigrationReport.changes` 复用同一变更类型汇总 LSP 生成的代码修复预览。
 
 ## 编辑器查询与保存动作
 

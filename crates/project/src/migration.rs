@@ -4,18 +4,20 @@ use crate::{ProjectManager, transfer::write};
 use open_deveco_core::{
     CoreError, CoreResult, DiagnosticSeverity, ProjectService,
     migration::{
-        MigrationApplyReport, MigrationCategory, MigrationChange, MigrationPlan,
-        MigrationPlanRequest,
+        MigrationApplyReport, MigrationCategory, MigrationChange, MigrationModelVersions,
+        MigrationPlan, MigrationPlanRequest, compare_model_versions, model_version_targets,
+        supported_model_version,
     },
 };
 use serde_json::{Value, json};
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
 
-const MODEL_VERSION: &str = "5.0.0";
+const DEFAULT_MODEL_VERSION: &str = "5.0.0";
 
 fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidInput(message.into())
@@ -55,16 +57,68 @@ fn pretty(value: &Value) -> CoreResult<String> {
     Ok(text)
 }
 
-fn version_parts(value: &str) -> Vec<u32> {
-    value
-        .trim()
-        .split('.')
-        .map(|part| part.trim().parse::<u32>().unwrap_or(u32::MAX))
-        .collect()
+fn read_model_version(root: &Path, path: &Path) -> CoreResult<Option<String>> {
+    let Some(raw) = read_text(root, path)? else {
+        return Ok(None);
+    };
+    let value = parse(&raw, path)?;
+    Ok(value
+        .get("modelVersion")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned))
 }
 
-fn model_version_outdated(value: &str) -> bool {
-    version_parts(value) < version_parts(MODEL_VERSION)
+pub(crate) fn model_versions(root: &Path) -> CoreResult<MigrationModelVersions> {
+    let root = root.canonicalize().map_err(io)?;
+    let canonical = root.join("hvigor/hvigor-config.json5");
+    let legacy = root.join("hvigor-config.json5");
+    let hvigor = match read_model_version(&root, &canonical)? {
+        Some(value) => Some(value),
+        None => read_model_version(&root, &legacy)?,
+    };
+    let ohpm = read_model_version(&root, &root.join("oh-package.json5"))?;
+    let targets = model_version_targets([hvigor.as_deref(), ohpm.as_deref()].into_iter().flatten());
+    Ok(MigrationModelVersions {
+        hvigor,
+        ohpm,
+        targets,
+    })
+}
+
+fn check_explicit_target(root: &Path, target: &str) -> CoreResult<()> {
+    let canonical = root.join("hvigor/hvigor-config.json5");
+    let legacy = root.join("hvigor-config.json5");
+    let hvigor_path = if read_text(root, &canonical)?.is_some() {
+        Some(canonical)
+    } else if read_text(root, &legacy)?.is_some() {
+        Some(legacy)
+    } else {
+        None
+    };
+    let Some(hvigor_path) = hvigor_path else {
+        return Err(invalid(
+            "Could not find hvigor-config.json5 file, migrate failed.",
+        ));
+    };
+    if let Some(current) = read_model_version(root, &hvigor_path)?
+        && compare_model_versions(&current, target) == Ordering::Greater
+    {
+        return Err(invalid(format!(
+            "Target modelVersion {target} is older than current hvigor modelVersion {current}."
+        )));
+    }
+    let ohpm_path = root.join("oh-package.json5");
+    if read_text(root, &ohpm_path)?.is_some()
+        && let Some(current) = read_model_version(root, &ohpm_path)?
+        && compare_model_versions(&current, target) == Ordering::Greater
+    {
+        return Err(invalid(format!(
+            "Target modelVersion {target} is older than current ohpm modelVersion {current}."
+        )));
+    }
+    Ok(())
 }
 
 fn ohpm_package_hint(root: &Path, dir: &Path) -> bool {
@@ -127,39 +181,34 @@ fn rel_id(root: &Path, path: &Path) -> String {
     relative(root, path)
 }
 
-fn plan_hvigor(b: &mut Builder<'_>) {
+fn plan_hvigor(b: &mut Builder<'_>, target: &str) -> CoreResult<()> {
     let canonical = b.root.join("hvigor/hvigor-config.json5");
     let legacy = b.root.join("hvigor-config.json5");
-    let existing = match read_text(b.root, &canonical) {
-        Ok(Some(text)) => Some((canonical.clone(), text)),
-        Ok(None) => match read_text(b.root, &legacy) {
-            Ok(Some(text)) => {
+    let existing = match read_text(b.root, &canonical)? {
+        Some(text) => Some((canonical.clone(), text)),
+        None => match read_text(b.root, &legacy)? {
+            Some(text) => {
                 b.notes(
-                    "Legacy hvigor-config.json5 remains; move model settings into hvigor/hvigor-config.json5."
+                    "Legacy hvigor-config.json5 remains; consider moving modelVersion into hvigor/hvigor-config.json5."
                         .into(),
                 );
-                Some((canonical.clone(), text))
+                Some((legacy.clone(), text))
             }
-            Ok(None) => None,
-            Err(_) => None,
+            None => None,
         },
-        Err(_) => None,
     };
     let (path, before) = match existing {
         Some((path, text)) => (path, text),
         None => {
-            let value = json!({"modelVersion": MODEL_VERSION, "dependencies": {}});
-            let after = match pretty(&value) {
-                Ok(text) => text,
-                Err(_) => return,
-            };
+            let value = json!({"modelVersion": target, "dependencies": {}});
+            let after = pretty(&value)?;
             b.push(
                 format!("configuration:{}", rel_id(b.root, &canonical)),
                 MigrationCategory::Configuration,
                 DiagnosticSeverity::Information,
                 ".",
                 "Create Hvigor configuration",
-                format!("Add hvigor/hvigor-config.json5 with modelVersion {MODEL_VERSION}."),
+                format!("Add hvigor/hvigor-config.json5 with modelVersion {target}."),
                 &canonical,
                 1,
                 1,
@@ -169,43 +218,44 @@ fn plan_hvigor(b: &mut Builder<'_>) {
                 "ohos-hvigor-model",
                 false,
             );
-            return;
+            return Ok(());
         }
     };
-    let Ok(old) = parse(&before, &path) else {
-        return;
-    };
-    let Some(map) = old.as_object() else {
-        return;
-    };
-    let current = map
+    let old = parse(&before, &path)?;
+    if old.as_object().is_none() {
+        return Err(invalid(format!(
+            "Expected an object in {}",
+            relative(b.root, &path)
+        )));
+    }
+    let current = old
         .get("modelVersion")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !current.is_empty() && !model_version_outdated(current) {
-        return;
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !current.is_empty() && compare_model_versions(&current, target) != Ordering::Less {
+        return Ok(());
     }
     let mut next = old.clone();
     if let Some(fields) = next.as_object_mut() {
-        fields.insert("modelVersion".into(), Value::String(MODEL_VERSION.into()));
+        fields.insert("modelVersion".into(), Value::String(target.into()));
     }
-    let Ok(after) = patch(&before, &old, &next) else {
-        return;
-    };
+    let after = patch(&before, &old, &next)?;
     if after == before {
-        return;
+        return Ok(());
     }
     let detail = if current.is_empty() {
-        format!("Add modelVersion {MODEL_VERSION}.")
+        format!("Add modelVersion {target} to {}.", relative(b.root, &path))
     } else {
-        format!("Upgrade modelVersion from {current} to {MODEL_VERSION}.")
+        format!("Upgrade hvigor modelVersion from {current} to {target}.")
     };
     b.push(
         format!("configuration:{}", rel_id(b.root, &path)),
         MigrationCategory::Configuration,
         DiagnosticSeverity::Warning,
         ".",
-        "Update Hvigor model version",
+        "Upgrade hvigor modelVersion",
         detail,
         &path,
         1,
@@ -216,41 +266,59 @@ fn plan_hvigor(b: &mut Builder<'_>) {
         "ohos-hvigor-model",
         false,
     );
+    Ok(())
 }
 
 fn migrate_oh_package(
     b: &mut Builder<'_>,
     dir: &Path,
     module: &str,
+    target: &str,
+    explicit: bool,
 ) -> CoreResult<BTreeMap<String, String>> {
     let mut promoted = BTreeMap::new();
     let package_json = dir.join("package.json");
-    let legacy = read_text(b.root, &package_json)?.and_then(|raw| {
-        let value = parse(&raw, &package_json).ok()?;
-        value.as_object()?;
-        Some((raw, value))
-    });
+    let legacy = match read_text(b.root, &package_json)? {
+        Some(raw) => {
+            let value = parse(&raw, &package_json)?;
+            if value.as_object().is_none() {
+                return Err(invalid(format!(
+                    "Expected an object in {}",
+                    relative(b.root, &package_json)
+                )));
+            }
+            Some((raw, value))
+        }
+        None => None,
+    };
     let oh_path = dir.join("oh-package.json5");
     let oh_raw = read_text(b.root, &oh_path)?;
     if let Some(raw) = oh_raw {
         let old = parse(&raw, &oh_path)?;
         let Some(fields) = old.as_object() else {
-            return Ok(promoted);
+            return Err(invalid(format!(
+                "Expected an object in {}",
+                relative(b.root, &oh_path)
+            )));
         };
         let mut next = old.clone();
         let mut changed = false;
         let model = fields
             .get("modelVersion")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        if model.is_empty() || model_version_outdated(model) {
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let model_changed =
+            model.is_empty() || compare_model_versions(&model, target) == Ordering::Less;
+        if model_changed {
             if let Some(map) = next.as_object_mut() {
-                map.insert("modelVersion".into(), Value::String(MODEL_VERSION.into()));
+                map.insert("modelVersion".into(), Value::String(target.into()));
             }
             changed = true;
         }
         if let Some((_, legacy)) = &legacy {
-            for (section, target) in [
+            for (section, target_section) in [
                 ("dependencies", "dependencies"),
                 ("devDependencies", "devDependencies"),
             ] {
@@ -270,7 +338,7 @@ fn migrate_oh_package(
                     let map = next
                         .as_object_mut()
                         .unwrap()
-                        .entry(target)
+                        .entry(target_section)
                         .or_insert_with(|| json!({}));
                     if let Some(map) = map.as_object_mut() {
                         map.insert(name.clone(), version.clone());
@@ -291,6 +359,19 @@ fn migrate_oh_package(
         } else {
             MigrationCategory::Configuration
         };
+        let detail = if legacy.is_some() {
+            format!(
+                "Update modelVersion and dependency declarations in {}.",
+                relative(b.root, &oh_path)
+            )
+        } else if model.is_empty() {
+            format!(
+                "Add ohpm modelVersion {target} to {}.",
+                relative(b.root, &oh_path)
+            )
+        } else {
+            format!("Upgrade ohpm modelVersion from {model} to {target}.")
+        };
         b.push(
             format!("{}:{}", category.id(), rel_id(b.root, &oh_path)),
             category,
@@ -299,12 +380,9 @@ fn migrate_oh_package(
             if legacy.is_some() {
                 "Sync OHPM manifest"
             } else {
-                "Update OHPM model version"
+                "Upgrade ohpm modelVersion"
             },
-            format!(
-                "Update modelVersion and dependency declarations in {}.",
-                relative(b.root, &oh_path)
-            ),
+            detail,
             &oh_path,
             1,
             1,
@@ -324,18 +402,29 @@ fn migrate_oh_package(
         return Ok(promoted);
     };
     if !ohpm_package_hint(b.root, dir) {
+        if explicit && dir == b.root {
+            return Err(invalid(
+                "Could not find oh-package.json5 file, migrate failed.",
+            ));
+        }
         return Ok(promoted);
     }
     let name = legacy["name"].as_str().unwrap_or_default();
     let version = legacy["version"].as_str().unwrap_or_default();
     if name.trim().is_empty() || version.trim().is_empty() {
-        return Ok(promoted);
+        return Err(invalid(format!(
+            "Missing package name or version in {}",
+            relative(b.root, &package_json)
+        )));
     }
     let mut next = legacy.clone();
     let Some(fields) = next.as_object_mut() else {
-        return Ok(promoted);
+        return Err(invalid(format!(
+            "Expected an object in {}",
+            relative(b.root, &package_json)
+        )));
     };
-    fields.insert("modelVersion".into(), Value::String(MODEL_VERSION.into()));
+    fields.insert("modelVersion".into(), Value::String(target.into()));
     for section in ["dependencies", "devDependencies"] {
         if let Some(deps) = fields.get_mut(section).and_then(Value::as_object_mut) {
             let tools: Vec<String> = deps
@@ -521,7 +610,21 @@ pub(crate) fn plan(
     _manager: &ProjectManager,
     req: &MigrationPlanRequest,
 ) -> CoreResult<MigrationPlan> {
+    let requested_target = req.to_model_version.trim();
+    let explicit_target = !requested_target.is_empty();
+    let target = if explicit_target {
+        supported_model_version(requested_target).ok_or_else(|| {
+            invalid(format!(
+                "Unsupported modelVersion target: {requested_target}"
+            ))
+        })?
+    } else {
+        DEFAULT_MODEL_VERSION
+    };
     let root = req.root.canonicalize().map_err(io)?;
+    if explicit_target {
+        check_explicit_target(&root, target)?;
+    }
     let modules: Vec<open_deveco_core::ModuleInfo> = req
         .modules
         .iter()
@@ -537,6 +640,23 @@ pub(crate) fn plan(
             }
         })
         .collect();
+    if explicit_target {
+        let has_manifest = |dir: &Path| -> CoreResult<bool> {
+            Ok(read_text(&root, &dir.join("oh-package.json5"))?.is_some()
+                || read_text(&root, &dir.join("package.json"))?.is_some())
+        };
+        let mut has_ohpm = has_manifest(&root)?;
+        for module in &modules {
+            if !has_ohpm && module.root.starts_with(&root) {
+                has_ohpm = has_manifest(&module.root)?;
+            }
+        }
+        if !has_ohpm {
+            return Err(invalid(
+                "Could not find oh-package.json5 file, migrate failed.",
+            ));
+        }
+    }
     let categories: BTreeSet<MigrationCategory> = if req.categories.is_empty() {
         MigrationCategory::ALL.into_iter().collect()
     } else {
@@ -549,7 +669,7 @@ pub(crate) fn plan(
         notes: Vec::new(),
     };
     if wanted(MigrationCategory::Configuration) {
-        plan_hvigor(&mut builder);
+        plan_hvigor(&mut builder, target)?;
         plan_build_profile(&mut builder, req.to_api);
     }
     if wanted(MigrationCategory::Dependency) || wanted(MigrationCategory::Configuration) {
@@ -562,10 +682,9 @@ pub(crate) fn plan(
         }
         let mut promoted = BTreeMap::new();
         for (dir, module) in &dirs {
-            if let Ok(items) = migrate_oh_package(&mut builder, dir, module) {
-                for (name, version) in items {
-                    promoted.insert(name, version);
-                }
+            let items = migrate_oh_package(&mut builder, dir, module, target, explicit_target)?;
+            for (name, version) in items {
+                promoted.insert(name, version);
             }
         }
         if !promoted.is_empty() {
@@ -576,7 +695,7 @@ pub(crate) fn plan(
                         rel_id(&root, &root.join("hvigor/hvigor-config.json5"))
                     )
             });
-            plan_promoted_hvigor(&mut builder, promoted);
+            plan_promoted_hvigor(&mut builder, promoted, target)?;
         }
     }
     if wanted(MigrationCategory::Permission) {
@@ -615,20 +734,32 @@ pub(crate) fn plan(
     })
 }
 
-fn plan_promoted_hvigor(b: &mut Builder<'_>, promoted: BTreeMap<String, String>) {
+fn plan_promoted_hvigor(
+    b: &mut Builder<'_>,
+    promoted: BTreeMap<String, String>,
+    model_version: &str,
+) -> CoreResult<()> {
     let path = b.root.join("hvigor/hvigor-config.json5");
-    let Ok(Some(raw)) = read_text(b.root, &path) else {
-        return;
+    let Some(raw) = read_text(b.root, &path)? else {
+        return Ok(());
     };
-    let Ok(old) = parse(&raw, &path) else {
-        return;
+    let old = parse(&raw, &path)?;
+    let Some(fields) = old.as_object() else {
+        return Err(invalid(format!(
+            "Expected an object in {}",
+            relative(b.root, &path)
+        )));
     };
-    if old.as_object().is_none() {
-        return;
-    }
     let mut next = old.clone();
     if let Some(target) = next.as_object_mut() {
-        target.insert("modelVersion".into(), Value::String(MODEL_VERSION.into()));
+        let current = fields
+            .get("modelVersion")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if current.is_empty() || compare_model_versions(current, model_version) == Ordering::Less {
+            target.insert("modelVersion".into(), Value::String(model_version.into()));
+        }
         let deps = target.entry("dependencies").or_insert_with(|| json!({}));
         if let Some(deps) = deps.as_object_mut() {
             for (name, version) in promoted {
@@ -637,13 +768,11 @@ fn plan_promoted_hvigor(b: &mut Builder<'_>, promoted: BTreeMap<String, String>)
         }
     }
     if next == old {
-        return;
+        return Ok(());
     }
-    let Ok(after) = patch(&raw, &old, &next) else {
-        return;
-    };
+    let after = patch(&raw, &old, &next)?;
     if after == raw {
-        return;
+        return Ok(());
     }
     if let Some(existing) = b
         .changes
@@ -654,7 +783,7 @@ fn plan_promoted_hvigor(b: &mut Builder<'_>, promoted: BTreeMap<String, String>)
         existing.detail =
             "Move Hvigor tool dependencies from package.json and align modelVersion.".into();
         existing.code = Some("ohos-hvigor-deps".into());
-        return;
+        return Ok(());
     }
     b.push(
         format!("configuration:{}", rel_id(b.root, &path)),
@@ -672,6 +801,7 @@ fn plan_promoted_hvigor(b: &mut Builder<'_>, promoted: BTreeMap<String, String>)
         "ohos-hvigor-deps",
         false,
     );
+    Ok(())
 }
 
 pub(crate) fn apply(
@@ -797,6 +927,7 @@ mod tests {
             to_api: 26,
             memory_mb: 4096,
             categories: vec![],
+            to_model_version: String::new(),
         }
     }
 
@@ -855,5 +986,179 @@ mod tests {
         assert!(root.join("entry/oh-package.json5").is_file());
         let manual = plan.changes.iter().find(|c| c.manual).unwrap();
         assert!(apply(&manager, root, std::slice::from_ref(manual)).is_err());
+    }
+
+    fn model_project() -> tempfile::TempDir {
+        let dir = temp_project();
+        let root = dir.path();
+        fs::write(
+            root.join("oh-package.json5"),
+            "{ // root comment\nmodelVersion:'5.0.0', description:'demo', dependencies:{} }",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn model_request(root: &Path, target: &str) -> MigrationPlanRequest {
+        MigrationPlanRequest {
+            root: root.to_path_buf(),
+            product_name: "default".into(),
+            modules: vec![],
+            from_api: 0,
+            to_api: 0,
+            memory_mb: 0,
+            categories: vec![MigrationCategory::Configuration],
+            to_model_version: target.into(),
+        }
+    }
+
+    #[test]
+    fn model_versions_report_current_manifests_and_selectable_targets() {
+        let dir = model_project();
+        let root = dir.path();
+        let current = model_versions(root).unwrap();
+        assert_eq!(current.hvigor.as_deref(), Some("4.0.0"));
+        assert_eq!(current.ohpm.as_deref(), Some("5.0.0"));
+        assert_eq!(current.targets.first().map(String::as_str), Some("26.0.0"));
+        assert!(current.targets.contains(&"5.1.0".into()));
+        assert!(current.needs_migration("6.1.0"));
+        assert!(!current.needs_migration("4.0.0"));
+        fs::write(
+            root.join("hvigor/hvigor-config.json5"),
+            "{ modelVersion:'6.0.2', dependencies:{} }",
+        )
+        .unwrap();
+        let current = model_versions(root).unwrap();
+        assert_eq!(current.hvigor.as_deref(), Some("6.0.2"));
+        assert!(
+            !current
+                .targets
+                .iter()
+                .any(|target| target.starts_with("5.") || target == "6.0.1")
+        );
+        assert_eq!(current.targets.first().map(String::as_str), Some("26.0.0"));
+        assert!(current.targets.contains(&"6.0.2".into()));
+    }
+
+    #[test]
+    fn explicit_target_previews_and_applies_both_manifest_changes() {
+        let dir = model_project();
+        let root = dir.path();
+        let manager = ProjectManager::with_db_path(root.join("test.sqlite"));
+        let req = model_request(root, "6.1.0");
+        let plan = plan(&manager, &req).unwrap();
+        assert_eq!(plan.changes.len(), 2, "{:?}", plan.changes);
+        let hvigor = plan
+            .changes
+            .iter()
+            .find(|change| change.file.ends_with("hvigor-config.json5"))
+            .unwrap();
+        let ohpm = plan
+            .changes
+            .iter()
+            .find(|change| change.file.ends_with("oh-package.json5"))
+            .unwrap();
+        assert!(hvigor.before.contains("4.0.0"));
+        assert!(hvigor.after.contains("6.1.0"));
+        assert!(
+            hvigor
+                .detail
+                .contains("Upgrade hvigor modelVersion from 4.0.0 to 6.1.0.")
+        );
+        assert!(ohpm.before.contains("5.0.0"));
+        assert!(ohpm.after.contains("6.1.0"));
+        assert!(
+            ohpm.detail
+                .contains("Upgrade ohpm modelVersion from 5.0.0 to 6.1.0.")
+        );
+        // Planning and target selection never write to disk.
+        assert!(
+            fs::read_to_string(root.join("oh-package.json5"))
+                .unwrap()
+                .contains("5.0.0")
+        );
+        let report = apply(&manager, root, &plan.changes).unwrap();
+        assert_eq!(report.files.len(), 2);
+        let hvigor_text = fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap();
+        let ohpm_text = fs::read_to_string(root.join("oh-package.json5")).unwrap();
+        assert!(hvigor_text.contains("6.1.0") && hvigor_text.contains("// keep"));
+        assert!(ohpm_text.contains("6.1.0") && ohpm_text.contains("// root comment"));
+        let refreshed = model_versions(root).unwrap();
+        assert_eq!(refreshed.hvigor.as_deref(), Some("6.1.0"));
+        assert_eq!(refreshed.ohpm.as_deref(), Some("6.1.0"));
+        assert!(!refreshed.needs_migration("6.1.0"));
+    }
+
+    #[test]
+    fn unknown_or_older_target_fails_explicitly_without_writing() {
+        let dir = model_project();
+        let root = dir.path();
+        let manager = ProjectManager::with_db_path(root.join("test.sqlite"));
+        let before_hvigor = fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap();
+        let before_ohpm = fs::read_to_string(root.join("oh-package.json5")).unwrap();
+        let unknown = plan(&manager, &model_request(root, "9.9.9")).unwrap_err();
+        assert!(
+            unknown
+                .to_string()
+                .contains("Unsupported modelVersion target: 9.9.9"),
+            "{unknown}"
+        );
+        fs::write(
+            root.join("hvigor/hvigor-config.json5"),
+            "{ modelVersion:'6.1.0', dependencies:{} }",
+        )
+        .unwrap();
+        let older = plan(&manager, &model_request(root, "5.0.0")).unwrap_err();
+        assert!(older.to_string().contains("older than current"), "{older}");
+        assert_eq!(
+            fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap(),
+            "{ modelVersion:'6.1.0', dependencies:{} }"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("oh-package.json5")).unwrap(),
+            before_ohpm
+        );
+        // Restoring the canonical manifest keeps both files untouched by any rejected plan.
+        fs::write(root.join("hvigor/hvigor-config.json5"), before_hvigor).unwrap();
+        assert!(plan(&manager, &model_request(root, "")).is_ok());
+    }
+
+    #[test]
+    fn malformed_or_changed_manifest_never_half_applies_model_migration() {
+        let dir = model_project();
+        let root = dir.path();
+        let manager = ProjectManager::with_db_path(root.join("test.sqlite"));
+        let planned = plan(&manager, &model_request(root, "6.1.0")).unwrap();
+        let before_hvigor = fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap();
+        // Simulate the OHPM manifest changing after preview: the atomic apply rejects
+        // the batch and leaves both manifests at their original contents.
+        fs::write(root.join("oh-package.json5"), "{ modelVersion:'5.0.1' }").unwrap();
+        let error = apply(&manager, root, &planned.changes).unwrap_err();
+        assert!(
+            error.to_string().contains("File changed since preview"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap(),
+            before_hvigor
+        );
+        // A broken OHPM manifest fails planning before any Hvigor change is offered.
+        fs::write(root.join("oh-package.json5"), "{ modelVersion: ").unwrap();
+        let error = plan(&manager, &model_request(root, "6.1.0")).unwrap_err();
+        assert!(error.to_string().contains("oh-package.json5"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("hvigor/hvigor-config.json5")).unwrap(),
+            before_hvigor
+        );
+        // Missing manifests are reported explicitly for an explicit model target.
+        fs::remove_file(root.join("hvigor/hvigor-config.json5")).unwrap();
+        fs::write(root.join("oh-package.json5"), "{ modelVersion:'5.0.0' }").unwrap();
+        let error = plan(&manager, &model_request(root, "6.1.0")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Could not find hvigor-config.json5 file"),
+            "{error}"
+        );
     }
 }

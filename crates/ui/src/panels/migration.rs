@@ -16,9 +16,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{
     DiagnosticSeverity,
-    migration::{MigrationCategory, MigrationChange, MigrationReportFormat},
+    migration::{MigrationCategory, MigrationChange, MigrationPlan, MigrationReportFormat},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 fn row() -> View {
     view().flex_row().items_center().gap_2().min_w(px(0.))
@@ -451,6 +451,384 @@ fn severity_color(severity: DiagnosticSeverity) -> AdaptiveColor {
     }
 }
 
+fn escape_to(handler: impl Fn() + 'static) {
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            over_focused: nsh_core::keymap::OverFocused::Always,
+            ..Default::default()
+        },
+        move |_| handler(),
+    );
+}
+
+fn model_manifest_change<'a>(
+    plan: &'a MigrationPlan,
+    root: &Path,
+    hvigor: bool,
+) -> Option<&'a MigrationChange> {
+    plan.changes.iter().find(|change| {
+        let relative = change.file.strip_prefix(root).unwrap_or(&change.file);
+        if hvigor {
+            relative == Path::new("hvigor/hvigor-config.json5")
+                || relative == Path::new("hvigor-config.json5")
+        } else {
+            relative == Path::new("oh-package.json5")
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn manifest_block(
+    label_key: &'static str,
+    upgrade_key: &'static str,
+    add_key: &'static str,
+    file: &'static str,
+    current: Option<&str>,
+    target: Option<&str>,
+    change: Option<&MigrationChange>,
+    unified: bool,
+    test_id: &'static str,
+    diff_id: &'static str,
+) -> AnyElement {
+    let applicable = change.filter(|change| change.applicable());
+    let line = match (
+        applicable,
+        current.filter(|value| !value.is_empty()),
+        target,
+    ) {
+        (Some(_), Some(from), Some(to)) if from != to => {
+            nsh_core::t!(upgrade_key, from = from, to = to)
+        }
+        (Some(_), _, Some(to)) => nsh_core::t!(add_key, to = to),
+        (None, _, Some(_)) => nsh_core::t!("migration.model_manifest_unchanged", file = file),
+        _ => nsh_core::t!("migration.model_no_target"),
+    };
+    let mut block = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1()
+        .test_id(test_id)
+        .child(label(tr(label_key)))
+        .child(
+            text(SharedString::from(line))
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground)
+                .whitespace_normal(),
+        );
+    if let Some(change) = applicable {
+        block = block.child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(|| theme().border)
+                .overflow_hidden()
+                .child(code::diff_preview(
+                    diff_id,
+                    change.before.clone(),
+                    change.after.clone(),
+                    unified,
+                    180.,
+                )),
+        );
+    }
+    block.into_element()
+}
+
+fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
+    let current = nsh_core::t!(
+        "migration.model_current",
+        hvigor = a
+            .model_hvigor
+            .clone()
+            .unwrap_or_else(|| nsh_core::t!("migration.model_not_declared").to_string()),
+        ohpm = a
+            .model_ohpm
+            .clone()
+            .unwrap_or_else(|| nsh_core::t!("migration.model_not_declared").to_string())
+    );
+    let selector = popup_menu()
+        .trigger(
+            trigger("migration.model.target", 132., move || {
+                assistant().with(|s| {
+                    s.model_target
+                        .clone()
+                        .map(SharedString::from)
+                        .unwrap_or_else(|| tr("migration.model_no_target")())
+                })
+            })
+            .disabled(|| {
+                assistant().with(|s| s.model_busy || s.model_applying || s.model_targets.is_empty())
+            }),
+        )
+        .child(dynamic(move || {
+            let targets = assistant().with(|s| s.model_targets.clone());
+            targets
+                .into_iter()
+                .map(|version| {
+                    let choose = version.clone();
+                    menu_action(version.clone(), move || {
+                        let choose = choose.clone();
+                        crate::projects::on_project(move || {
+                            migration::migrate_model_set_target(choose);
+                        })
+                    })
+                    .disabled(|| assistant().with(|s| s.model_busy || s.model_applying))
+                    .test_id(&format!("migration.model.target.{version}"))
+                    .into_element()
+                })
+                .collect::<Vec<_>>()
+        }));
+    let migrate_button = primary_button(
+        tr("migration.model_migrate"),
+        migration::migrate_model_request_confirm,
+    )
+    .element_ref(&focus)
+    .test_id("migration.model.migrate")
+    .disabled(|| {
+        assistant().with(|s| {
+            s.model_busy
+                || s.model_applying
+                || !s
+                    .model_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.changes.iter().any(|change| change.applicable()))
+        })
+    });
+    let mut section = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(|| theme().border)
+        .test_id("migration.model.section")
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(tr("migration.model_title"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(SharedString::from(current))
+                        .test_id("migration.model.current")
+                        .text_size(px(12.5))
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(
+            text(tr("migration.model_select_info"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(label(tr("migration.model_target_label")))
+                .child(selector)
+                .child(migrate_button)
+                .child(
+                    text(tr("migration.model_migrate_hint"))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground)
+                        .whitespace_normal(),
+                ),
+        );
+    if let Some(error) = &a.model_error {
+        section = section.child(
+            text(SharedString::from(error.clone()))
+                .test_id("migration.model.error")
+                .text_size(px(12.5))
+                .text_color(|| theme().destructive)
+                .whitespace_normal(),
+        );
+    }
+    if a.model_busy {
+        section = section.child(label(tr("migration.model_busy")));
+    }
+    if a.model_applying {
+        section = section.child(label(tr("migration.model_applying")));
+    }
+    if let Some(note) = &a.model_note {
+        section = section.child(
+            text(SharedString::from(note.clone()))
+                .test_id("migration.model.note")
+                .text_size(px(12.5))
+                .text_color(crate::theme::success)
+                .whitespace_normal(),
+        );
+    }
+    if a.model_loaded && a.model_targets.is_empty() && a.model_error.is_none() {
+        let message = match a.model_hvigor.as_deref().or(a.model_ohpm.as_deref()) {
+            Some(version) => {
+                nsh_core::t!("migration.model_unsupported_current", version = version)
+            }
+            None => nsh_core::t!("migration.model_no_targets"),
+        };
+        section = section.child(
+            text(SharedString::from(message))
+                .test_id("migration.model.error")
+                .text_size(px(12.5))
+                .text_color(|| theme().destructive)
+                .whitespace_normal(),
+        );
+    }
+    if let Some(plan) = &a.model_plan {
+        let applicable = plan.changes.iter().any(|change| change.applicable());
+        if !applicable && !a.model_applying && a.model_error.is_none() && a.model_note.is_none() {
+            section = section.child(label(tr("migration.model_no_need")));
+        }
+        section = section.child(
+            text(tr("migration.model_changes_title"))
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground)
+                .whitespace_normal(),
+        );
+        if applicable {
+            section = section.child(
+                row()
+                    .child(
+                        scope_chip(
+                            tr("compare.split"),
+                            || !assistant().with(|s| s.migrate_unified),
+                            || migration::migrate_set_unified(false),
+                        )
+                        .test_id("migration.model.diff.split"),
+                    )
+                    .child(
+                        scope_chip(
+                            tr("compare.unified"),
+                            || assistant().with(|s| s.migrate_unified),
+                            || migration::migrate_set_unified(true),
+                        )
+                        .test_id("migration.model.diff.unified"),
+                    ),
+            );
+        }
+        let root = store::current_project_root();
+        let hvigor = model_manifest_change(plan, &root, true);
+        let ohpm = model_manifest_change(plan, &root, false);
+        section = section
+            .child(manifest_block(
+                "migration.model_hvigor_manifest",
+                "migration.model_hvigor_upgrade",
+                "migration.model_hvigor_add",
+                "hvigor/hvigor-config.json5",
+                a.model_hvigor.as_deref(),
+                a.model_target.as_deref(),
+                hvigor,
+                a.migrate_unified,
+                "migration.model.hvigor",
+                "migration.model.hvigor.diff",
+            ))
+            .child(manifest_block(
+                "migration.model_ohpm_manifest",
+                "migration.model_ohpm_upgrade",
+                "migration.model_ohpm_add",
+                "oh-package.json5",
+                a.model_ohpm.as_deref(),
+                a.model_target.as_deref(),
+                ohpm,
+                a.migrate_unified,
+                "migration.model.ohpm",
+                "migration.model.ohpm.diff",
+            ));
+    }
+    section
+}
+
+fn model_confirm_modal(focus: ElementRef) -> AnyElement {
+    let cancel = element_ref();
+    nsh_core::element::after_render(move || cancel.focus());
+    escape_to(move || {
+        migration::migrate_model_cancel_confirm();
+        crate::projects::after_render(move || focus.focus());
+    });
+    let (target, count, files) = assistant().with(|a| {
+        let changes = a
+            .model_plan
+            .as_ref()
+            .map(|plan| {
+                plan.changes
+                    .iter()
+                    .filter(|change| change.applicable())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let files = changes
+            .iter()
+            .map(|change| change.file.display().to_string())
+            .collect::<BTreeSet<_>>()
+            .len();
+        (
+            a.model_target.clone().unwrap_or_default(),
+            changes.len(),
+            files,
+        )
+    });
+    modal_backdrop(
+        tr("migration.model_confirm_title"),
+        modal_shell(450.)
+            .test_id("migration.model.confirm")
+            .child(
+                text(tr("migration.model_confirm_title"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.)),
+            )
+            .child(
+                text(tr("migration.model_confirm_warning"))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground)
+                    .whitespace_normal(),
+            )
+            .child(
+                text(SharedString::from(nsh_core::t!(
+                    "migration.model_confirm_body",
+                    target = target,
+                    count = count,
+                    files = files
+                )))
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground)
+                .whitespace_normal(),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .child(
+                        secondary_button(tr("modals.cancel"), move || {
+                            migration::migrate_model_cancel_confirm();
+                            crate::projects::after_render(move || focus.focus());
+                        })
+                        .element_ref(&cancel)
+                        .test_id("migration.model.confirm.cancel"),
+                    )
+                    .child(
+                        primary_button(tr("migration.model_migrate"), || {
+                            crate::projects::on_project(migration::migrate_model_apply)
+                        })
+                        .test_id("migration.model.confirm.apply"),
+                    ),
+            ),
+    )
+    .into_element()
+}
+
 fn migrate_ready() -> bool {
     assistant().with(|a| {
         !a.busy
@@ -548,7 +926,7 @@ fn migrate_steps() -> View {
     bar
 }
 
-fn prepare_step() -> AnyElement {
+fn prepare_step(migrate_focus: ElementRef) -> AnyElement {
     let a = assistant().get();
     let mut categories = view().w_full().flex_row().flex_wrap().gap_1();
     for category in MigrationCategory::ALL {
@@ -563,12 +941,12 @@ fn prepare_step() -> AnyElement {
     }
     let mut body = view()
         .w_full()
-        .flex_1()
-        .min_h(px(0.))
-        .p_3()
-        .gap_2()
         .flex_col()
+        .gap_2()
+        .p_3()
         .test_id("migration.prepare")
+        .child(model_section(&a, migrate_focus));
+    body = body
         .child(label(tr("migration.migrate_hint")))
         .child(label(tr("migration.categories")))
         .child(categories);
@@ -587,7 +965,12 @@ fn prepare_step() -> AnyElement {
             .test_id("migration.review_open"),
         );
     }
-    body.into_element()
+    scroll()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .child(body)
+        .into_element()
 }
 
 fn change_row(change: &MigrationChange, index: usize) -> View {
@@ -1193,6 +1576,7 @@ fn report_step() -> AnyElement {
 }
 
 fn confirm_modal() -> AnyElement {
+    escape_to(migration::migrate_cancel_confirm);
     let (count, files) = assistant().with(|a| {
         let Some(plan) = &a.migrate_plan else {
             return (0, Vec::new());
@@ -1260,6 +1644,7 @@ fn confirm_modal() -> AnyElement {
 
 pub(crate) fn migrate_panel() -> View {
     let collapsed = signal(BTreeSet::new());
+    let model_focus = element_ref();
     view()
         .size_full()
         .min_h(px(0.))
@@ -1292,15 +1677,17 @@ pub(crate) fn migrate_panel() -> View {
         .child(dynamic(migrate_steps))
         .child(dynamic(move || {
             if assistant().with(|a| a.migrate_step) == 0 {
-                return vec![prepare_step()];
+                return vec![prepare_step(model_focus)];
             }
             if assistant().with(|a| a.migrate_step) == 1 {
                 return vec![review_step(collapsed)];
             }
             vec![report_step()]
         }))
-        .child(dynamic(|| {
-            if assistant().with(|a| a.migrate_confirm) {
+        .child(dynamic(move || {
+            if assistant().with(|a| a.model_confirm) {
+                vec![model_confirm_modal(model_focus)]
+            } else if assistant().with(|a| a.migrate_confirm) {
                 vec![confirm_modal()]
             } else {
                 Vec::new()
@@ -1311,9 +1698,23 @@ pub(crate) fn migrate_panel() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::{app_services, set_app_services};
     use nsh_testing::Headless;
-    use open_deveco_core::migration::MigrationPlan;
-    use std::sync::Arc;
+    use open_deveco_core::{
+        AppServices, CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo,
+        ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        migration::{
+            MigrationApplyReport, MigrationModelVersions, MigrationPlan, MigrationPlanRequest,
+        },
+    };
+    use std::{
+        collections::BTreeMap,
+        path::{Path as StdPath, PathBuf},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
 
     fn change(
         id: &str,
@@ -1429,5 +1830,488 @@ mod tests {
             false,
         );
         assert!(cfg.applicable());
+    }
+
+    #[derive(Default)]
+    struct MockModelState {
+        hvigor: String,
+        ohpm: String,
+        files: BTreeMap<PathBuf, String>,
+    }
+
+    struct ModelMock {
+        root: PathBuf,
+        model: Mutex<MockModelState>,
+        plan_calls: AtomicUsize,
+        apply_calls: AtomicUsize,
+        fail_apply: AtomicBool,
+    }
+
+    impl ModelMock {
+        fn new() -> Self {
+            let root = PathBuf::from("/workspace");
+            let mut files = BTreeMap::new();
+            files.insert(
+                root.join("hvigor/hvigor-config.json5"),
+                "{ // hv\nmodelVersion:'4.0.0', dependencies:{} }\n".into(),
+            );
+            files.insert(
+                root.join("oh-package.json5"),
+                "{ // ohpm\nmodelVersion:'5.0.0', dependencies:{} }\n".into(),
+            );
+            Self {
+                root,
+                model: Mutex::new(MockModelState {
+                    hvigor: "4.0.0".into(),
+                    ohpm: "5.0.0".into(),
+                    files,
+                }),
+                plan_calls: AtomicUsize::new(0),
+                apply_calls: AtomicUsize::new(0),
+                fail_apply: AtomicBool::new(false),
+            }
+        }
+        fn content(&self, relative: &str) -> String {
+            self.model
+                .lock()
+                .unwrap()
+                .files
+                .get(&self.root.join(relative))
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn mock_target(text: &str) -> String {
+        text.split("modelVersion:'")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    impl ProjectService for ModelMock {
+        fn name(&self) -> &'static str {
+            "model-migration-mock"
+        }
+        fn detect_project(&self, root: &StdPath) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "ModelMigration".into(),
+                root: if root.as_os_str().is_empty() {
+                    self.root.clone()
+                } else {
+                    root.to_path_buf()
+                },
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &StdPath) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, path: &StdPath) -> CoreResult<String> {
+            Ok(self
+                .model
+                .lock()
+                .unwrap()
+                .files
+                .get(path)
+                .cloned()
+                .unwrap_or_default())
+        }
+        fn write_project_file(&self, path: &StdPath, content: &str) -> CoreResult<()> {
+            self.model
+                .lock()
+                .unwrap()
+                .files
+                .insert(path.to_path_buf(), content.to_owned());
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &StdPath, _: &StdPath) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &StdPath, _: &StdPath, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &StdPath, _: &StdPath) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &StdPath) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &StdPath, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &StdPath) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &StdPath, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn migration_model_versions(&self, _root: &StdPath) -> CoreResult<MigrationModelVersions> {
+            let model = self.model.lock().unwrap();
+            Ok(MigrationModelVersions {
+                hvigor: Some(model.hvigor.clone()),
+                ohpm: Some(model.ohpm.clone()),
+                targets: open_deveco_core::migration::model_version_targets([
+                    model.hvigor.as_str(),
+                    model.ohpm.as_str(),
+                ]),
+            })
+        }
+        fn plan_migration(&self, req: &MigrationPlanRequest) -> CoreResult<MigrationPlan> {
+            self.plan_calls.fetch_add(1, Ordering::SeqCst);
+            let target = req.to_model_version.trim().to_owned();
+            if open_deveco_core::migration::supported_model_version(&target).is_none() {
+                return Err(CoreError::InvalidInput(format!(
+                    "Unsupported modelVersion target: {target}"
+                )));
+            }
+            let model = self.model.lock().unwrap();
+            let mut changes = Vec::new();
+            let mut push = |relative: &str, current: &str, hvigor: bool, detail: String| {
+                if open_deveco_core::migration::compare_model_versions(current, &target)
+                    != std::cmp::Ordering::Less
+                {
+                    return;
+                }
+                let file = self.root.join(relative);
+                let before = model.files.get(&file).cloned().unwrap_or_default();
+                let after = before.replace(
+                    &format!("modelVersion:'{current}'"),
+                    &format!("modelVersion:'{target}'"),
+                );
+                changes.push(MigrationChange {
+                    id: format!("configuration:{relative}"),
+                    category: MigrationCategory::Configuration,
+                    severity: DiagnosticSeverity::Warning,
+                    module: ".".into(),
+                    title: if hvigor {
+                        "Upgrade hvigor modelVersion".into()
+                    } else {
+                        "Upgrade ohpm modelVersion".into()
+                    },
+                    detail,
+                    file,
+                    line: 1,
+                    column: 1,
+                    before,
+                    after,
+                    symbol: "modelVersion".into(),
+                    code: Some(
+                        if hvigor {
+                            "ohos-hvigor-model"
+                        } else {
+                            "ohos-ohpm-model"
+                        }
+                        .into(),
+                    ),
+                    manual: false,
+                });
+            };
+            push(
+                "hvigor/hvigor-config.json5",
+                &model.hvigor,
+                true,
+                format!(
+                    "Upgrade hvigor modelVersion from {} to {target}.",
+                    model.hvigor
+                ),
+            );
+            push(
+                "oh-package.json5",
+                &model.ohpm,
+                false,
+                format!("Upgrade ohpm modelVersion from {} to {target}.", model.ohpm),
+            );
+            drop(push);
+            let files = changes
+                .iter()
+                .map(|change| change.file.clone())
+                .collect::<BTreeSet<_>>()
+                .len();
+            Ok(MigrationPlan {
+                files,
+                changes,
+                notes: Vec::new(),
+            })
+        }
+        fn apply_migration(
+            &self,
+            _root: &StdPath,
+            changes: &[MigrationChange],
+        ) -> CoreResult<MigrationApplyReport> {
+            self.apply_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_apply.load(Ordering::SeqCst) {
+                return Err(CoreError::ProcessFailed("simulated write failure".into()));
+            }
+            let mut model = self.model.lock().unwrap();
+            for change in changes {
+                if model.files.get(&change.file).map(String::as_str) != Some(change.before.as_str())
+                {
+                    return Err(CoreError::InvalidInput(format!(
+                        "File changed since preview: {}",
+                        change.file.display()
+                    )));
+                }
+            }
+            for change in changes {
+                model
+                    .files
+                    .insert(change.file.clone(), change.after.clone());
+                let target = mock_target(&change.after);
+                if change.file.ends_with("hvigor-config.json5") {
+                    model.hvigor = target;
+                } else if change.file.ends_with("oh-package.json5") {
+                    model.ohpm = target;
+                }
+            }
+            Ok(MigrationApplyReport {
+                applied: changes.iter().map(|change| change.id.clone()).collect(),
+                files: changes.iter().map(|change| change.file.clone()).collect(),
+            })
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    fn install(mock: Arc<ModelMock>) -> Restore {
+        let old = app_services();
+        set_app_services(AppServices {
+            project: mock,
+            ..old.clone()
+        });
+        Restore(old)
+    }
+
+    fn setup_model(mock: &ModelMock) {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        store::seed_project_context(mock.root.clone(), "ModelMigration", Vec::new());
+        assistant().set(store::migration::Assistant::default());
+    }
+
+    #[component]
+    fn ModelHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        if !assistant().with_untracked(|a| a.migrate_visible) {
+            setup_model(&ModelMock::new());
+            store::migration::open_migrate();
+        }
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("model-bad-target")
+                    .on_press(|| migration::migrate_model_set_target("9.9.9".into()))
+                    .child(text("Bad target")),
+            )
+            .child(migrate_panel())
+    }
+
+    #[component]
+    fn DirtyModelHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        if !assistant().with_untracked(|a| a.migrate_visible) {
+            setup_model(&ModelMock::new());
+            store::seed_dirty_project_file("oh-package.json5");
+            store::migration::open_migrate();
+        }
+        view().size_full().flex_col().child(migrate_panel())
+    }
+
+    #[component]
+    fn ShortcutModelHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        if !assistant().with_untracked(|a| a.migrate_visible) {
+            setup_model(&ModelMock::new());
+        }
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(store::migration::migrate_visible, migrate_panel))
+    }
+
+    #[test]
+    fn model_migration_previews_both_manifests_updates_target_and_cancels_without_writing()
+    -> Result<(), String> {
+        let mock = Arc::new(ModelMock::new());
+        let _restore = install(mock.clone());
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModelHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:migration.model.section")?;
+        app.wait_for("Current version: Hvigor 4.0.0 · OHPM 5.0.0")?;
+        app.wait_for("id:migration.model.hvigor.diff")?;
+        app.wait_for("id:migration.model.ohpm.diff")?;
+        app.press("id:migration.model.target")?;
+        app.wait_for("id:migration.model.target.6.1.1")?;
+        app.press("id:migration.model.target.6.1.1")?;
+        app.wait_for("Upgrade hvigor modelVersion from 4.0.0 to 6.1.1.")?;
+        app.wait_for("Upgrade ohpm modelVersion from 5.0.0 to 6.1.1.")?;
+        assert!(mock.content("hvigor/hvigor-config.json5").contains("4.0.0"));
+        assert!(mock.content("oh-package.json5").contains("5.0.0"));
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+        // Changing the destination only refreshed the preview.
+        assert!(mock.plan_calls.load(Ordering::SeqCst) >= 2);
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.wait_for("text:/To avoid data loss/")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:migration.model.confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+        assert!(mock.content("hvigor/hvigor-config.json5").contains("4.0.0"));
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.press("id:migration.model.confirm.cancel")?;
+        app.wait_for_gone(
+            "id:migration.model.confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.press("id:migration.model.confirm.apply")?;
+        app.wait_for("Applied changes to 2 file(s).")?;
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 1);
+        assert!(mock.content("hvigor/hvigor-config.json5").contains("6.1.1"));
+        assert!(mock.content("oh-package.json5").contains("6.1.1"));
+        app.wait_for("Current version: Hvigor 6.1.1 · OHPM 6.1.1")?;
+        app.wait_for("No changes for hvigor/hvigor-config.json5.")?;
+        // Unsupported target selection is rejected explicitly.
+        app.press("id:model-bad-target")?;
+        app.wait_for("Unsupported modelVersion target: 9.9.9")?;
+        // A manifest failure after confirmation keeps both files unchanged.
+        app.press("id:migration.model.target")?;
+        app.wait_for("id:migration.model.target.26.0.0")?;
+        app.press("id:migration.model.target.26.0.0")?;
+        app.wait_for("Upgrade hvigor modelVersion from 6.1.1 to 26.0.0.")?;
+        mock.fail_apply.store(true, Ordering::SeqCst);
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.press("id:migration.model.confirm.apply")?;
+        app.wait_for("text:/simulated write failure/")?;
+        assert!(mock.content("hvigor/hvigor-config.json5").contains("6.1.1"));
+        assert!(mock.content("oh-package.json5").contains("6.1.1"));
+        Ok(())
+    }
+
+    #[test]
+    fn model_migration_blocks_when_a_manifest_has_unsaved_edits() -> Result<(), String> {
+        let mock = Arc::new(ModelMock::new());
+        let _restore = install(mock.clone());
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DirtyModelHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:migration.model.hvigor.diff")?;
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.press("id:migration.model.confirm.apply")?;
+        app.wait_for("Save or close unsaved changes before migrating: oh-package.json5")?;
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+        assert!(mock.content("oh-package.json5").contains("5.0.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn model_migration_reports_unsupported_current_version_and_disables_migrate()
+    -> Result<(), String> {
+        let mock = Arc::new(ModelMock::new());
+        mock.model.lock().unwrap().hvigor = "99.0.0".into();
+        let _restore = install(mock);
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ModelHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Current modelVersion 99.0.0 is not supported.")?;
+        assert!(!app.screen().enabled("id:migration.model.migrate")?);
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_shortcut_opens_migrate_assistant_and_escape_cancels_without_writing()
+    -> Result<(), String> {
+        let mock = Arc::new(ModelMock::new());
+        let _restore = install(mock.clone());
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ShortcutModelHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.first_render()?;
+        assert!(!app.screen().shows("id:migration.model.section"));
+        app.press_key("ctrl+alt+shift+m")?;
+        app.wait_for("id:migration.model.section")?;
+        app.wait_for("id:migration.model.hvigor.diff")?;
+        app.press("id:migration.model.migrate")?;
+        app.wait_for("id:migration.model.confirm")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:migration.model.confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:migration.model.section")?;
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
+        assert!(mock.content("oh-package.json5").contains("5.0.0"));
+        Ok(())
     }
 }

@@ -1180,6 +1180,13 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("OHPM version override"))
     }
+    /// Current Hvigor/OHPM modelVersion declarations and supported migration targets.
+    fn migration_model_versions(
+        &self,
+        _root: &Path,
+    ) -> CoreResult<crate::migration::MigrationModelVersions> {
+        Err(crate::CoreError::NotImplemented("migration model versions"))
+    }
     /// Build a reviewable migration plan of configuration, dependency and model changes.
     fn plan_migration(
         &self,

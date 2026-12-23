@@ -252,7 +252,7 @@ actions! {
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
         "migration.title", "", "", always, store::migration::open;
-        "migration.migrate_title", "", "", always, store::migration::open_migrate;
+        "migration.migrate_title", "ctrl+alt+shift+m", "ctrl+alt+shift+m", always, store::migration::open_migrate;
         "maintenance.feedback", "", "", always, crate::maintenance::open_feedback;
         "inspection.hide", "shift+escape", "", || inspection_tab().is_some(), hide_inspection;
         "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);

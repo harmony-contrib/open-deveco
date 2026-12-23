@@ -543,9 +543,9 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## Migrate Assistant
 
-底部面板的 **Migrate Assistant**（`crates/ui/src/panels/migration.rs`）与 **API Change Assistant** 分开，提供三步向导：**准备** 选择模块、API 级别以及变更类别（API、依赖、配置、模型、权限）；**核对变更** 按类别或严重度分组列出可自动应用的批量变更与需要手动处理的提示，逐项显示 Split/Unified Diff 预演并可多选；**迁移总结** 显示已应用、待处理和手动项数量，并可导出 Markdown 或 HTML 总结。
+底部面板的 **Migrate Assistant**（`crates/ui/src/panels/migration.rs`）与 **API Change Assistant** 分开，可从 **工具 → Migrate Assistant**、**更多工具** 或快捷键 `Ctrl+Alt+Shift+M` 打开。**准备** 页顶部显示工程两个清单的当前 `modelVersion`、目标版本下拉框和 **Migrate** 按钮；目标列表来自工程服务提供的受支持版本，切换目标只刷新预览，不写入文件。下方同时为 Hvigor `hvigor/hvigor-config.json5` 与 OHPM `oh-package.json5` 显示原值、新值及 Split/Unified 差异预览；两个清单已是最新或当前版本不受支持时会明确提示并禁用迁移。
 
-确认前会再次核对所选变更数量与目标文件；应用时由工程服务逐个校验文件仍与预览一致，先写入本地历史快照，再原子提交全部变更，冲突或过期时整体失败。迁移计划覆盖 Hvigor `modelVersion`、`compileSdkVersion` 提升、`package.json` 到 `oh-package.json5` 的依赖转换与同步、FA 模块迁移提示和权限理由提示；API 扫描生成的代码预览并入同一变更列表。
+点击 **Migrate** 先显示备份警告确认框；**取消**或 Escape 不会落盘并返回面板。确认后若任一待改清单在编辑器中有未保存修改，迁移会被阻止并列出文件名；应用时由工程服务逐个校验文件仍与预览一致，先写入本地历史快照，再原子提交全部变更，冲突、过期或任一清单失败时整体失败并保留原文件。准备页还保留模块、API 级别与变更类别（API、依赖、配置、模型、权限）的扫描入口；**核对变更** 按类别或严重度分组列出可自动应用的批量变更与需要手动处理的提示，逐项显示 Diff 预演并可多选；**迁移总结** 显示已应用、待处理和手动项数量，并可导出 Markdown 或 HTML 总结。迁移计划覆盖 Hvigor 与 OHPM 的 `modelVersion`、`compileSdkVersion` 提升、`package.json` 到 `oh-package.json5` 的依赖转换与同步、FA 模块迁移提示和权限理由提示；API 扫描生成的代码预览并入同一变更列表。
 
 ## 调试操作入口
 
