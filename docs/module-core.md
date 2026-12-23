@@ -32,7 +32,7 @@
 
 ## 构建分析
 
-[分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
+[分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、图像预览、模块摘要、分类字节数、签名状态与 `.p7b` Profile 摘要。`compare_packages` 对两个报告按归档路径计算 `PackageComparison` 差异，默认组合各宿主的 `analyze_package`；`extract_package_entry` 将单个条目写入目标路径。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
 
 ## 环境与依赖诊断
 

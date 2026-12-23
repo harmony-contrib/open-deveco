@@ -160,6 +160,21 @@ impl BuildService for BuildRunner {
     fn analyze_package(&self, path: &Path) -> CoreResult<open_deveco_core::PackageAnalysisReport> {
         crate::analyzer::analyze(path)
     }
+    fn compare_packages(
+        &self,
+        base: &Path,
+        target: &Path,
+    ) -> CoreResult<open_deveco_core::PackageComparison> {
+        crate::analyzer::compare(base, target)
+    }
+    fn extract_package_entry(
+        &self,
+        archive: &Path,
+        entry: &str,
+        destination: &Path,
+    ) -> CoreResult<u64> {
+        crate::analyzer::extract(archive, entry, destination)
+    }
     fn analyze_trace(&self, path: &Path) -> CoreResult<open_deveco_core::BuildAnalysis> {
         parser::trace(path)
     }

@@ -238,7 +238,7 @@ pub(super) fn archive(path: &Path, config: Option<&SigningConfig>) -> CoreResult
         let mut inner = ZipArchive::new(Cursor::new(&data)).map_err(error)?;
         let manifest = json(&mut inner, "module.json")?;
         check.module(&manifest, &name, true)?;
-        let actual = match crate::analyzer::signature(&data) {
+        let actual = match crate::analyzer::signature(&data).0 {
             PackageSignature::Unsigned => None,
             PackageSignature::Invalid(_) => {
                 return Err(error(format!("{name}: invalid signature")));

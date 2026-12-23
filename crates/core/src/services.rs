@@ -1759,6 +1759,22 @@ pub trait BuildService: Send + Sync {
     fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
         Err(crate::CoreError::NotImplemented("package analysis"))
     }
+    /// Compare two packages leaf by leaf. The default composes the host's
+    /// own analysis so remote build services inherit the behavior.
+    fn compare_packages(&self, base: &Path, target: &Path) -> CoreResult<crate::PackageComparison> {
+        let old = self.analyze_package(base)?;
+        let new = self.analyze_package(target)?;
+        Ok(crate::PackageComparison::between(&old, &new))
+    }
+    /// Write one entry from a package archive to `destination`.
+    fn extract_package_entry(
+        &self,
+        _archive: &Path,
+        _entry: &str,
+        _destination: &Path,
+    ) -> CoreResult<u64> {
+        Err(crate::CoreError::NotImplemented("package entry extraction"))
+    }
     fn build_history(&self, _root: &Path) -> CoreResult<Vec<crate::BuildAnalysis>> {
         Ok(Vec::new())
     }
