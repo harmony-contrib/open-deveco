@@ -8,15 +8,15 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub(super) static WRITER: Mutex<()> = Mutex::new(());
+pub(crate) static WRITER: Mutex<()> = Mutex::new(());
 
-pub(super) struct Edit {
+pub(crate) struct Edit {
     pub path: PathBuf,
     pub old: Option<Vec<u8>>,
     pub next: Option<Vec<u8>>,
 }
 
-pub(super) fn read(root: &Path, path: &Path) -> CoreResult<Option<Vec<u8>>> {
+pub(crate) fn read(root: &Path, path: &Path) -> CoreResult<Option<Vec<u8>>> {
     let suffix = path
         .strip_prefix(root)
         .map_err(|_| invalid("Path outside transfer root"))?;
@@ -122,7 +122,7 @@ fn move_output(
     fs::rename(source, destination).map_err(io)
 }
 
-pub(super) fn commit(
+pub(crate) fn commit(
     root: &Path,
     edits: &[Edit],
     outputs: &[(PathBuf, PathBuf)],

@@ -13,6 +13,7 @@ pub(crate) mod hvigor;
 pub mod inspector;
 pub(crate) mod kit;
 pub(crate) mod migration;
+pub(crate) mod ohpm_index;
 pub mod previewer;
 pub mod problems;
 pub mod profiler;

@@ -10,7 +10,9 @@ use catalog::{Api, Catalog};
 use environment::Environment;
 use open_deveco_core::{
     ApiMigrationReport, ApiMigrationRequest, CodeAction, CoreError, CoreResult, Diagnostic,
-    DiagnosticSeverity, FileEdit, LanguageId, SysCapDiagnostic, TextEdit, TextRange, WorkspaceEdit,
+    DiagnosticSeverity, FileEdit, LanguageId, SysCapDiagnostic, TextEdit, TextPosition, TextRange,
+    WorkspaceEdit,
+    migration::{MigrationCategory, MigrationChange},
 };
 use std::{
     ops::Range,
@@ -252,6 +254,146 @@ impl<'a> Check<'a> {
     }
 }
 
+fn severity_rank(severity: DiagnosticSeverity) -> u8 {
+    match severity {
+        DiagnosticSeverity::Error => 3,
+        DiagnosticSeverity::Warning => 2,
+        DiagnosticSeverity::Information => 1,
+        DiagnosticSeverity::Hint => 0,
+    }
+}
+
+fn migration_changes(
+    module: &str,
+    root: &Path,
+    file: &Path,
+    source: &str,
+    findings: &[SysCapDiagnostic],
+    actions: &[CodeAction],
+) -> Vec<MigrationChange> {
+    let mut candidates = Vec::new();
+    for action in actions {
+        let Some(edit) = &action.edit else {
+            continue;
+        };
+        if edit.file_edits.len() != 1 || edit.file_edits[0].file != file {
+            continue;
+        }
+        let edits = &edit.file_edits[0].edits;
+        if edits.is_empty() {
+            continue;
+        }
+        let Ok(spans) = TextRange::byte_ranges(source, edits.iter().map(|e| e.range)) else {
+            continue;
+        };
+        let start = spans.iter().map(|r| r.start).min().unwrap_or(0);
+        let end = spans.iter().map(|r| r.end).max().unwrap_or(0);
+        candidates.push((start, end, edits.clone(), action.clone()));
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by_key(|(start, end, _, _)| (*start, *end));
+    let mut chosen_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut chosen_edits: Vec<TextEdit> = Vec::new();
+    let mut chosen_titles: Vec<String> = Vec::new();
+    for (start, end, edits, action) in candidates {
+        let span = start..end.max(start);
+        if chosen_ranges.iter().any(|existing| {
+            existing.start < span.end && span.start < existing.end
+                || existing.start == existing.end && existing.start == span.start
+        }) {
+            continue;
+        }
+        chosen_ranges.push(span);
+        chosen_edits.extend(edits);
+        chosen_titles.push(action.title);
+    }
+    if chosen_edits.is_empty() {
+        return Vec::new();
+    }
+    let Ok(after) = TextEdit::apply_all(source, &chosen_edits) else {
+        return Vec::new();
+    };
+    if after == source {
+        return Vec::new();
+    }
+    let file_findings: Vec<&SysCapDiagnostic> = findings
+        .iter()
+        .filter(|f| f.diagnostic.file == file)
+        .collect();
+    let severity = file_findings
+        .iter()
+        .map(|f| f.diagnostic.severity)
+        .max_by_key(|s| severity_rank(*s))
+        .unwrap_or(DiagnosticSeverity::Warning);
+    let category = if !file_findings.is_empty()
+        && file_findings
+            .iter()
+            .all(|f| f.diagnostic.code.as_deref() == Some("ohos-api-permission"))
+    {
+        MigrationCategory::Permission
+    } else {
+        MigrationCategory::Api
+    };
+    let mut detail = String::new();
+    for finding in &file_findings {
+        if !detail.is_empty() {
+            detail.push_str("; ");
+        }
+        detail.push_str(&finding.diagnostic.message);
+    }
+    if detail.is_empty() {
+        detail = chosen_titles.join("; ");
+    }
+    let title = file_findings
+        .first()
+        .map(|f| f.diagnostic.message.clone())
+        .or_else(|| chosen_titles.first().cloned())
+        .unwrap_or_else(|| format!("Update APIs in {}", file.display()));
+    let symbol = file_findings
+        .iter()
+        .map(|f| f.symbol.as_str())
+        .find(|symbol| !symbol.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+    let code = file_findings.iter().find_map(|f| f.diagnostic.code.clone());
+    let first = chosen_ranges.first().cloned().unwrap_or(0..0);
+    let (line, column) = {
+        let before = &source[..first.start.min(source.len())];
+        let line = before.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .encode_utf16()
+            .count() as u32
+            + 1;
+        (line, column)
+    };
+    let relative = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/");
+    vec![MigrationChange {
+        id: format!("api:{relative}"),
+        category,
+        severity,
+        module: module.to_owned(),
+        title,
+        detail,
+        file: file.to_path_buf(),
+        line,
+        column,
+        before: source.to_owned(),
+        after,
+        symbol,
+        code,
+        manual: false,
+    }]
+}
+
 impl LspManager {
     pub(super) fn compatibility(
         &self,
@@ -371,7 +513,38 @@ impl LspManager {
                         "API scan memory limit exceeded".into(),
                     ));
                 }
-                let check = Check::run(&self.api_catalog, &env, &module.name, file, &source, None);
+                let whole = TextRange {
+                    start: Default::default(),
+                    end: TextPosition {
+                        line: u32::MAX,
+                        column: 0,
+                    },
+                };
+                let check = Check::run(
+                    &self.api_catalog,
+                    &env,
+                    &module.name,
+                    file,
+                    &source,
+                    Some(whole),
+                );
+                let changes = migration_changes(
+                    &module.name,
+                    &req.root,
+                    file,
+                    &source,
+                    &check.findings,
+                    &check.actions,
+                );
+                for change in changes {
+                    retained += change.before.len() + change.after.len();
+                    if retained.saturating_add(source.len()) > budget {
+                        return Err(CoreError::InvalidInput(
+                            "API scan memory limit exceeded".into(),
+                        ));
+                    }
+                    report.changes.push(change);
+                }
                 report.files += 1;
                 for f in check.findings {
                     retained += std::mem::size_of::<SysCapDiagnostic>()
@@ -405,6 +578,10 @@ impl LspManager {
                 ))
         });
         report.findings.dedup();
+        report
+            .changes
+            .sort_by(|a, b| (&a.module, &a.file, &a.id).cmp(&(&b.module, &b.file, &b.id)));
+        report.changes.dedup();
         Ok(report)
     }
 }

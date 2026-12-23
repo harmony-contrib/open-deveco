@@ -301,6 +301,9 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 - 使用 **Alt+Enter** 为可独立包裹的表达式添加匹配的 `canIUse` 分支，或按声明中的建议替换同一接收者上的名称。需要更换对象或调用方式时保留迁移提示。保护条件不会消除权限要求或让编译 SDK 支持未来的 API。
 - 原生检查解析包含的 SDK 头文件和直接调用，并读取 NDK 的库与头文件能力映射。安装对应的两个版本时可比较能力变化。宏展开、间接调用和复杂重导出仍需人工核对。
 
+
+API 变更扫描允许在返回 `ApiMigrationReport` 时附带 `changes`：对每个文件中互不重叠的 `canIUse` 包裹与废弃 API 替换快速修复，应用到一个完整文件快照，生成带 `before`/`after` 的 `MigrationChange`。仅权限相关问题归为 `Permission` 类别，其余归为 `API`；共享界面据此提供代码级批量预览与应用。扫描仍遵守内存预算与取消标记，单个文件内重叠的修复会跳过较后项以避免冲突。
+
 ## 原生导航与接口编译
 
 [原生互操作符号](module-interop.md)支持从 ArkTS 跳转至对应实现，以及从实现反查用法。

@@ -8419,6 +8419,7 @@ dependencies = [
  "regex",
  "resvg 0.49.0",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

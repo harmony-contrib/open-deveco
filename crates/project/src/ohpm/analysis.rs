@@ -2,7 +2,8 @@
 //! never proof of a conflict.
 use super::{BTreeMap, BTreeSet, CoreError, CoreResult, Path, PathBuf, Value, fs};
 use open_deveco_core::{
-    OhpmAnalysis, OhpmDependencyNode as Node, OhpmDependencyTree, OhpmVersionConflict,
+    OhpmAdvisory, OhpmAnalysis, OhpmDependencyNode as Node, OhpmDependencyTree, OhpmPackageInfo,
+    OhpmVersionConflict,
 };
 use std::io::Write;
 
@@ -72,6 +73,185 @@ fn edges(v: &Value) -> impl Iterator<Item = (&str, &str)> {
     .filter_map(move |field| v[field].as_object())
     .flatten()
     .filter_map(|(name, version)| Some((name.as_str(), version.as_str()?)))
+}
+
+const README_LIMIT: u64 = 64 << 10;
+const PACKAGE_SIZE_LIMIT: usize = 20_000;
+
+fn safe_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 214
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.contains('\\')
+                && !part.contains('\0')
+        })
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_doc(dir: &Path, names: &[&str]) -> String {
+    for name in names {
+        if let Some(text) = read_bounded(&dir.join(name), README_LIMIT) {
+            return text;
+        }
+    }
+    String::new()
+}
+
+fn directory_size(root: &Path, dir: &Path) -> u64 {
+    let Ok(canonical_root) = root.canonicalize() else {
+        return 0;
+    };
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    while let Some((current, depth)) = stack.pop() {
+        if depth > 32 || seen >= PACKAGE_SIZE_LIMIT {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if seen >= PACKAGE_SIZE_LIMIT {
+                break;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            seen += 1;
+            if kind.is_dir() {
+                stack.push((path, depth + 1));
+            } else if kind.is_file()
+                && path
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.starts_with(&canonical_root))
+            {
+                total = total.saturating_add(entry.metadata().map_or(0, |m| m.len()));
+            }
+        }
+    }
+    total
+}
+
+fn package_manifest(dir: &Path) -> Option<Value> {
+    for name in ["oh-package.json5", "package.json"] {
+        let path = dir.join(name);
+        if let Some(raw) = read_bounded(&path, README_LIMIT)
+            && let Ok(value) = json5::from_str::<Value>(&raw)
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn installed_package_dir(
+    root: &Path,
+    module_dir: &Path,
+    name: &str,
+    version: &str,
+) -> Option<std::path::PathBuf> {
+    if !safe_package_name(name) || !safe_package_name(version) {
+        return None;
+    }
+    let staged = format!("{name}@{version}");
+    for base in [module_dir, root] {
+        for candidate in [
+            base.join("oh_modules").join(name),
+            base.join("oh_modules")
+                .join(".ohpm")
+                .join(&staged)
+                .join("oh_modules")
+                .join(name),
+            base.join("oh_modules/.ohpm").join(&staged),
+        ] {
+            let Ok(canonical) = candidate.canonicalize() else {
+                continue;
+            };
+            if canonical.starts_with(root) && canonical.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct AdvisoryFeed {
+    items: Vec<OhpmAdvisory>,
+}
+
+fn load_advisories(root: &Path) -> AdvisoryFeed {
+    let mut feed = AdvisoryFeed::default();
+    for path in [
+        root.join(".open-deveco/advisories.json"),
+        root.join("ohpm-advisories.json"),
+    ] {
+        let Some(raw) = read_bounded(&path, README_LIMIT) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if value["version"].as_u64() != Some(1) {
+            continue;
+        }
+        for item in value["advisories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(4096)
+        {
+            let (Some(id), Some(package), Some(range)) = (
+                item["id"].as_str(),
+                item["package"].as_str(),
+                item["range"].as_str(),
+            ) else {
+                continue;
+            };
+            feed.items.push(OhpmAdvisory {
+                id: id.into(),
+                package: package.into(),
+                range: range.into(),
+                severity: item["severity"].as_str().unwrap_or("medium").into(),
+                summary: item["summary"].as_str().unwrap_or_default().into(),
+            });
+        }
+        break;
+    }
+    feed
+}
+
+fn advisories_for(feed: &AdvisoryFeed, name: &str, version: &str) -> Vec<OhpmAdvisory> {
+    let parsed = semver::Version::parse(version).ok();
+    feed.items
+        .iter()
+        .filter(|item| item.package == name)
+        .filter(|item| {
+            item.range == "*"
+                || item.range == version
+                || semver::VersionReq::parse(&item.range)
+                    .ok()
+                    .zip(parsed.as_ref())
+                    .is_some_and(|(req, version)| req.matches(version))
+        })
+        .cloned()
+        .collect()
 }
 
 #[derive(Default)]
@@ -152,6 +332,9 @@ impl Graph<'_> {
 pub(crate) fn analyze(root: &Path) -> CoreResult<OhpmAnalysis> {
     let root = root.canonicalize().map_err(|e| invalid(e.to_string()))?;
     let mut all = BTreeMap::<String, Versions>::new();
+    let mut versions_by_name = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut facts = BTreeMap::<String, (String, String, PathBuf)>::new();
+    let advisories = load_advisories(&root);
     let mut result = OhpmAnalysis::default();
     let manifest = root.join("oh-package.json5");
     let package = if manifest.is_file() {
@@ -193,6 +376,13 @@ pub(crate) fn analyze(root: &Path) -> CoreResult<OhpmAnalysis> {
             if name.is_empty() || version.is_empty() {
                 return Err(invalid(format!("Invalid OHPM entry {key}")));
             }
+            versions_by_name
+                .entry(name.to_owned())
+                .or_default()
+                .insert(version.to_owned());
+            facts
+                .entry(format!("{name}@{version}"))
+                .or_insert_with(|| (name.to_owned(), version.to_owned(), dir.to_path_buf()));
             graph
                 .by_name
                 .entry(name.to_owned())
@@ -247,6 +437,47 @@ pub(crate) fn analyze(root: &Path) -> CoreResult<OhpmAnalysis> {
             current_override: current.as_str().map(str::to_owned),
             can_override,
         });
+    }
+    for (key, (name, version, module_dir)) in facts {
+        let versions = versions_by_name
+            .get(&name)
+            .map(|set| set.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut info = OhpmPackageInfo {
+            name: name.clone(),
+            version: version.clone(),
+            versions,
+            vulnerabilities: advisories_for(&advisories, &name, &version),
+            ..Default::default()
+        };
+        if let Some(dir) = installed_package_dir(&root, &module_dir, &name, &version) {
+            info.installed = true;
+            info.size_bytes = directory_size(&root, &dir);
+            if let Some(manifest) = package_manifest(&dir) {
+                info.description = manifest["description"].as_str().unwrap_or_default().into();
+                info.homepage = manifest["homepage"]
+                    .as_str()
+                    .or_else(|| manifest["repository"].as_str())
+                    .unwrap_or_default()
+                    .into();
+                info.license = manifest["license"]
+                    .as_str()
+                    .or_else(|| {
+                        manifest["licenses"]
+                            .as_array()
+                            .and_then(|list| list.first())
+                            .and_then(|v| v.as_str().or_else(|| v["type"].as_str()))
+                    })
+                    .unwrap_or_default()
+                    .into();
+            }
+            info.readme = read_doc(&dir, &["README.md", "README.MD", "readme.md", "README"]);
+            info.changelog = read_doc(
+                &dir,
+                &["CHANGELOG.md", "CHANGELOG.MD", "changelog.md", "CHANGES.md"],
+            );
+        }
+        result.packages.insert(key, info);
     }
     Ok(result)
 }
@@ -327,6 +558,58 @@ mod tests {
         assert!(node.children.iter().any(|n| n.cycle));
         assert!(node.children.iter().any(|n| n.resolved.is_none()));
         assert!(analysis.conflicts.is_empty());
+    }
+
+    #[test]
+    fn collects_installed_package_metadata_versions_advisories_and_readmes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("oh-package.json5"),
+            "{name:'app',dependencies:{'@a/main':'^1'}}",
+        )
+        .unwrap();
+        fs::write(
+            root.join("oh-package-lock.json5"),
+            r#"{
+          specifiers:{'@a/main@^1':'@a/main@1.0.0'},
+          packages:{
+              '@a/main@1.0.0':{name:'@a/main',version:'1.0.0',dependencies:{b:'>=2.0.0'}},
+              'b@2.1.0':{name:'b',version:'2.1.0'},
+              'b@1.5.0':{name:'b',version:'1.5.0'}
+          }
+        }"#,
+        )
+        .unwrap();
+        let pkg = root.join("oh_modules/@a/main");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(
+            pkg.join("oh-package.json5"),
+            "{name:'@a/main',version:'1.0.0',license:'Apache-2.0',description:'Main package'}",
+        )
+        .unwrap();
+        fs::write(pkg.join("README.md"), "# Main\nHello").unwrap();
+        fs::write(pkg.join("CHANGELOG.md"), "## 1.0.0\n- First").unwrap();
+        fs::write(pkg.join("data.txt"), "12345").unwrap();
+        fs::create_dir_all(root.join(".open-deveco")).unwrap();
+        fs::write(
+            root.join(".open-deveco/advisories.json"),
+            r#"{"version":1,"advisories":[{"id":"ADV-1","package":"b","range":"<2.0.0","severity":"high","summary":"Old b"}]}"#,
+        )
+        .unwrap();
+        let analysis = analyze(root).unwrap();
+        let main = &analysis.packages["@a/main@1.0.0"];
+        assert!(main.installed);
+        assert_eq!(main.license, "Apache-2.0");
+        assert_eq!(main.description, "Main package");
+        assert!(main.readme.contains("Hello"));
+        assert!(main.changelog.contains("First"));
+        assert!(main.size_bytes > 5);
+        let b = &analysis.packages["b@1.5.0"];
+        assert_eq!(b.versions, vec!["1.5.0".to_owned(), "2.1.0".to_owned()]);
+        assert_eq!(b.vulnerabilities.len(), 1);
+        assert_eq!(b.vulnerabilities[0].id, "ADV-1");
+        assert!(analysis.packages["b@2.1.0"].vulnerabilities.is_empty());
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub(super) enum Query {
     Hierarchy,
     JumpToSymbol,
     Api,
+    ApiCompare,
+    Migrate,
+    MigrateApply,
     Documentation,
     Actions,
     Workspace,
@@ -72,7 +75,9 @@ impl Query {
             Self::LensesPrimary | Self::LensesSplit => 250,
             Self::LightbulbPrimary | Self::LightbulbSplit => 180,
             Self::Analysis | Self::CompanionAnalysis | Self::Annotations => 90,
-            Self::Workspace | Self::Api => 70,
+            Self::Workspace | Self::Api | Self::ApiCompare | Self::Migrate | Self::MigrateApply => {
+                70
+            }
             Self::Inspection | Self::SearchText => 150,
             Self::InlayPrimary | Self::InlaySplit | Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,

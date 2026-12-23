@@ -223,6 +223,14 @@
 
 选择已解析版本后，工程服务重新核对冲突状态，以增量 JSON5 编辑方式更新根目录 `oh-package.json5` 的 `overrides`。锁文件由 OHPM 安装流程重新生成。涉及本地依赖、Git 源或复杂覆盖规则时应手动检查依赖来源。
 
+分析结果同时按 `name@version` 收集包元数据：从工程内安装的 `oh_modules`（含 `.ohpm` 存储布局）读取 `oh-package.json5`/`package.json` 的 `license`、`description`、`homepage`，只读读取有大小上限的 `README.md` 与 `CHANGELOG.md`，并统计安装目录体积。所有锁文件记录的同名版本合并为版本列表。工程根目录存在 `.open-deveco/advisories.json` 或 `ohpm-advisories.json`（与 OHPM audit feed 相同的 `version: 1` 结构）时，按 semver 范围匹配安全公告并附加到对应包；读取过程不访问网络、不跟随符号链接。
+
+### 迁移计划与应用
+
+`ProjectService::plan_migration` 根据模块、API 范围与类别生成可审阅的 `MigrationPlan`，每个 `MigrationChange` 带有完整文件前后内容、类别、严重度、模块、位置和稳定 ID。配置类变更包括 Hvigor `modelVersion` 升级与 `compileSdkVersion` 提升；依赖类变更把 `package.json` 中的依赖同步到 `oh-package.json5`，或为其生成新的 OHPM 清单并保留原 `package.json`；模型与权限类变更以 `manual` 标记提示 FA 模块迁移和缺失的权限理由，不会被自动应用。
+
+`ProjectService::apply_migration` 要求每个目标文件仍与预览中的 `before` 一致且不存在多个变更写同一文件，先保存本地历史快照，再通过交换模块的原子写入与回滚流程提交。`MigrationPlan::render_report` 输出 Markdown 或 HTML 迁移总结，包含按类别计数、每条变更的已应用/待处理/手动状态和备注。
+
 ### 欢迎页与示例库
 
 最近项目的分组名与路径归属分别保存，移走最后一个项目后仍可继续使用该分组。清理失效记录时，`remove_missing_recent_projects` 重新确认目录状态并在数据库事务内移除记录，保留仍可用的项目和磁盘上的文件。[系统终端入口](../crates/project/src/project_terminal.rs)将工程目录作为启动参数或工作目录传给平台终端，路径不参与命令拼接。

@@ -197,6 +197,7 @@ actions! {
         "tabs.structure", "alt+7", "", always, || store::select_left_stripe_tab(LeftToolTab::Structure);
         "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
         "tabs.search", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Search);
+        "tabs.ohpm_index", "", "", always, || store::select_left_stripe_tab(LeftToolTab::OhpmIndex);
         "tabs.build", "", "", always, || store::select_bottom_stripe_tab(BottomTab::BuildOutput);
         "tabs.run", "alt+4", "", always, ||store::select_bottom_stripe_tab(BottomTab::Run);
         "tabs.debug", "alt+5", "mod+shift+d", always, || store::select_bottom_stripe_tab(BottomTab::Debug);
@@ -220,6 +221,7 @@ actions! {
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
         "migration.title", "", "", always, store::migration::open;
+        "migration.migrate_title", "", "", always, store::migration::open_migrate;
         "inspection.hide", "shift+escape", "", || inspection_tab().is_some(), hide_inspection;
         "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "inspection.linter", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeLinter);

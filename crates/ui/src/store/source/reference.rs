@@ -5,15 +5,60 @@ use open_deveco_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct NavState {
+    pub query: String,
+    pub label: Option<String>,
+    pub index: usize,
+    pub api: Option<u32>,
+}
+
+#[derive(Clone)]
+pub(crate) enum CompareView {
+    Loading {
+        api: u32,
+        label: String,
+    },
+    Ready {
+        api: u32,
+        label: String,
+        entry: Option<Box<ApiEntry>>,
+    },
+    Error {
+        api: u32,
+        label: String,
+        message: String,
+    },
+}
+
+impl CompareView {
+    fn matches(&self, api: u32, label: &str) -> bool {
+        match self {
+            Self::Loading { api: a, label: l }
+            | Self::Ready {
+                api: a, label: l, ..
+            }
+            | Self::Error {
+                api: a, label: l, ..
+            } => *a == api && l == label,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Reference {
     pub query: String,
     pub items: Arc<Vec<ApiEntry>>,
     pub selection: usize,
     pub focus: u64,
-    pub back: Vec<usize>,
-    pub forward: Vec<usize>,
+    pub back: Vec<NavState>,
+    pub forward: Vec<NavState>,
     pub api: Option<u32>,
+    pub api_override: Option<u32>,
+    pub levels: Vec<(u32, String)>,
+    pub compare_api: Option<u32>,
+    pub compare: Option<CompareView>,
+    pending: Option<NavState>,
     pub unavailable: bool,
     pub error: Option<String>,
     pub busy: bool,
@@ -75,6 +120,9 @@ pub(crate) fn open_query(query: String) {
     browser().update(|s| {
         s.focus = s.focus.wrapping_add(1);
         s.query = query;
+        s.back.clear();
+        s.forward.clear();
+        s.pending = None;
     });
 }
 
@@ -82,13 +130,23 @@ pub(crate) fn open_query(query: String) {
 /// including after installing declarations into the same SDK location.
 pub(crate) fn watch() {
     sdk::load_sdk_config(false);
-    let target = computed(|| (sdk::reference_sdk(), show_settings_modal()));
+    let target = computed(|| {
+        (
+            sdk::reference_sdk(),
+            show_settings_modal(),
+            browser().with(|s| s.api_override),
+        )
+    });
     let query = computed(|| browser().with(|s| s.query.clone()));
     effect(move || {
-        let ((root, api), settings) = target.get();
+        let levels = untracked(|| app_services().lsp.api_versions());
+        if browser().with_untracked(|s| s.levels != levels) {
+            browser().update(|s| s.levels = levels);
+        }
+        let ((root, api), settings, override_api) = target.get();
         let text = query.get();
         if !settings {
-            untracked(|| search(text, root, api));
+            untracked(|| search(text, root, override_api.or(api)));
         }
     });
 }
@@ -108,25 +166,60 @@ fn search(query: String, root: Option<PathBuf>, api: Option<u32>) {
         },
         |result| {
             browser().update(|s| {
+                let pending = s.pending.take();
                 s.busy = false;
-                s.selection = 0;
-                s.back.clear();
-                s.forward.clear();
                 s.items = Arc::default();
                 match result {
                     Ok(Some(items)) => s.items = Arc::new(items),
                     Ok(None) => s.unavailable = true,
                     Err(err) => s.error = Some(err),
                 }
-            })
+                if let Some(nav) = pending
+                    && nav.query == s.query
+                    && nav.api == s.api
+                {
+                    s.selection = nav
+                        .label
+                        .as_deref()
+                        .and_then(|label| {
+                            s.items
+                                .iter()
+                                .position(|item| item.site.label.eq_ignore_ascii_case(label))
+                        })
+                        .or_else(|| (nav.index < s.items.len()).then_some(nav.index))
+                        .unwrap_or(0);
+                } else {
+                    s.selection = 0;
+                }
+            });
+            refresh_compare();
         },
     );
 }
 
+fn search_current() {
+    let (root, api) = sdk::reference_sdk();
+    let override_api = browser().with_untracked(|s| s.api_override);
+    let query = browser().with_untracked(|s| s.query.clone());
+    search(query, root, override_api.or(api));
+}
+
 impl Reference {
+    fn snapshot(&self) -> NavState {
+        NavState {
+            query: self.query.clone(),
+            label: self
+                .items
+                .get(self.selection)
+                .map(|item| item.site.label.clone()),
+            index: self.selection,
+            api: self.api,
+        }
+    }
     pub(crate) fn select(&mut self, i: usize) {
         if i != self.selection && i < self.items.len() {
-            self.back.push(self.selection);
+            let current = self.snapshot();
+            self.back.push(current);
             self.selection = i;
             self.forward.clear();
         }
@@ -138,10 +231,206 @@ impl Reference {
         } else {
             (&mut self.forward, &mut self.back)
         };
-        if let Some(i) = from.pop() {
-            to.push(self.selection);
-            self.selection = i;
+        let Some(target) = from.pop() else {
+            return;
+        };
+        let current = NavState {
+            query: self.query.clone(),
+            label: self
+                .items
+                .get(self.selection)
+                .map(|item| item.site.label.clone()),
+            index: self.selection,
+            api: self.api,
+        };
+        to.push(current);
+        let same_items =
+            target.query == self.query && target.api == self.api && !self.items.is_empty();
+        if same_items {
+            self.selection = target
+                .label
+                .as_deref()
+                .and_then(|label| {
+                    self.items
+                        .iter()
+                        .position(|item| item.site.label.eq_ignore_ascii_case(label))
+                })
+                .or_else(|| (target.index < self.items.len()).then_some(target.index))
+                .unwrap_or(0);
+            self.pending = None;
+        } else {
+            self.query = target.query.clone();
+            self.api_override = target.api;
+            self.api = target.api;
+            self.pending = Some(target);
         }
+    }
+}
+
+pub(crate) fn select(index: usize) {
+    browser().update(|s| s.select(index));
+    refresh_compare();
+}
+
+pub(crate) fn set_query(query: String) {
+    browser().update(|s| {
+        if s.query != query {
+            s.query = query;
+            s.back.clear();
+            s.forward.clear();
+            s.pending = None;
+        }
+    });
+}
+
+/// Jump to an internal type/symbol, preserving a Back/Forward history entry.
+pub(crate) fn jump_to(label: String) {
+    let label = label.trim().to_owned();
+    if label.is_empty() {
+        return;
+    }
+    let direct = browser().with_untracked(|s| {
+        s.items
+            .iter()
+            .position(|item| item.site.label.eq_ignore_ascii_case(&label))
+    });
+    if let Some(index) = direct {
+        browser().update(|s| s.select(index));
+        return;
+    }
+    let (root, base_api) = sdk::reference_sdk();
+    let mut should_search = false;
+    browser().update(|s| {
+        let current = s.snapshot();
+        if s.query != label {
+            s.back.push(current);
+            s.forward.clear();
+            s.query = label.clone();
+            should_search = true;
+        }
+        let api = s.api_override.or(base_api);
+        s.pending = Some(NavState {
+            query: label.clone(),
+            label: Some(label),
+            index: 0,
+            api,
+        });
+    });
+    if should_search {
+        search_current();
+    } else {
+        refresh_compare();
+    }
+    let _ = root;
+}
+
+pub(crate) fn set_api(api: Option<u32>) {
+    let changed = browser().with_untracked(|s| s.api_override != api);
+    if !changed {
+        return;
+    }
+    browser().update(|s| {
+        s.api_override = api;
+        s.back.clear();
+        s.forward.clear();
+        s.selection = 0;
+        s.pending = None;
+    });
+    search_current();
+}
+
+pub(crate) fn set_compare_api(api: Option<u32>) {
+    let changed = browser().with_untracked(|s| s.compare_api != api);
+    if !changed {
+        return;
+    }
+    browser().update(|s| {
+        s.compare_api = api;
+        s.compare = None;
+    });
+    refresh_compare();
+}
+
+pub(crate) fn refresh_compare() {
+    let target = browser().with_untracked(|s| {
+        let api = s.compare_api?;
+        let item = s.items.get(s.selection)?;
+        Some((api, item.site.label.clone()))
+    });
+    let Some((api, label)) = target else {
+        browser().update(|s| s.compare = None);
+        return;
+    };
+    let needs = browser().with_untracked(|s| {
+        !s.compare
+            .as_ref()
+            .is_some_and(|view| view.matches(api, &label))
+    });
+    if !needs {
+        return;
+    }
+    let (root, _) = sdk::reference_sdk();
+    browser().update(|s| {
+        s.compare = Some(CompareView::Loading {
+            api,
+            label: label.clone(),
+        })
+    });
+    let lsp = app_services().lsp;
+    let query = label.clone();
+    Query::ApiCompare.schedule(
+        move |_, _| {
+            lsp.api_reference_for(&query, root.as_deref(), Some(api))
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            browser().update(|s| {
+                if !s.compare_api.is_some_and(|current| current == api) {
+                    return;
+                }
+                let entry = match result {
+                    Ok(items) => items.and_then(|items| {
+                        items
+                            .into_iter()
+                            .find(|item| item.site.label.eq_ignore_ascii_case(&label))
+                    }),
+                    Err(message) => {
+                        s.compare = Some(CompareView::Error {
+                            api,
+                            label: label.clone(),
+                            message,
+                        });
+                        return;
+                    }
+                };
+                s.compare = Some(CompareView::Ready {
+                    api,
+                    label: label.clone(),
+                    entry: entry.map(Box::new),
+                });
+            });
+        },
+    );
+}
+
+pub(crate) fn navigate(back: bool) {
+    browser().update(|s| s.navigate(back));
+    let pending = browser().with_untracked(|s| s.pending.is_some());
+    if pending {
+        search_current();
+    } else {
+        refresh_compare();
+    }
+}
+
+pub(crate) fn open_official_docs() {
+    let url = browser().with_untracked(|s| {
+        s.items
+            .get(s.selection)
+            .map(|item| item.official_docs_url())
+    });
+    if let Some(url) = url {
+        drop(nsh_core::element::open_url(url));
     }
 }
 
@@ -163,6 +452,7 @@ pub(crate) fn form() -> Signal<ExportForm> {
 }
 pub(super) fn reset() {
     Query::Api.cancel();
+    Query::ApiCompare.cancel();
     Query::Documentation.cancel();
     browser().set(Reference::default());
     close();

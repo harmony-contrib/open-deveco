@@ -210,6 +210,7 @@ fn KitControls() -> impl IntoElement {
     let snippet = |name: &str, permission: &str| KitSnippet {
         kit: "Example".into(),
         name: name.into(),
+        code: format!("let {name} = 1;"),
         permissions: vec![permission.into()],
         ..Default::default()
     };
@@ -271,6 +272,33 @@ fn permission_reason_is_scoped_to_the_selected_snippet() -> Result<(), String> {
         app.screen().input_text("id:kit-reason")?,
         Some("Take a photo")
     );
+    Ok(())
+}
+
+#[test]
+fn kit_detail_copies_highlighted_code_and_offers_editor_actions() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<KitControls>());
+    config.viewport = nsh_engine::Size::new(px(820.), px(680.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:kit-snippet-code")?;
+    app.wait_for("id:kit-copy")?;
+    app.wait_for("id:kit-insert-now")?;
+    app.press("id:kit-copy")?;
+    assert_eq!(app.screen().clipboard(), Some("let Nearby = 1;"));
+    Ok(())
+}
+
+#[test]
+fn kit_preview_renders_split_and_unified_diff_previews() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LockedScreen>());
+    config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("id:kit-preview-file.0")?;
+    ui.wait_for("id:kit-diff")?;
+    assert!(ui.screen().matches("id:kit-diff-split")?);
+    assert!(ui.screen().matches("id:kit-diff-unified")?);
+    ui.press("id:kit-diff-unified")?;
+    ui.wait_for("id:kit-diff")?;
     Ok(())
 }
 

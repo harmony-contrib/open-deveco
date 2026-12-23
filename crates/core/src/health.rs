@@ -1,5 +1,6 @@
 //! Portable results for environment diagnostics and OHPM resolution.
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -73,10 +74,38 @@ pub struct OhpmVersionConflict {
     pub current_override: Option<String>,
     pub can_override: bool,
 }
+/// 本地 advisory feed 命中的安全公告条目。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmAdvisory {
+    pub id: String,
+    pub package: String,
+    pub range: String,
+    pub severity: String,
+    pub summary: String,
+}
+
+/// 依赖包详情：体积、协议、安全公告与本地 README/Changelog。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmPackageInfo {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub license: String,
+    pub homepage: String,
+    pub size_bytes: u64,
+    pub readme: String,
+    pub changelog: String,
+    pub installed: bool,
+    pub versions: Vec<String>,
+    pub vulnerabilities: Vec<OhpmAdvisory>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OhpmAnalysis {
     pub trees: Vec<OhpmDependencyTree>,
     pub conflicts: Vec<OhpmVersionConflict>,
+    /// 以 `name@version` 为键的包元数据。
+    pub packages: BTreeMap<String, OhpmPackageInfo>,
 }
 
 /// Ordered connection checks. No step restarts the bridge or modifies a target.

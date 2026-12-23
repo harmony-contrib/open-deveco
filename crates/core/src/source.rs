@@ -115,6 +115,28 @@ pub struct ApiEntry {
     pub example: String,
 }
 
+impl ApiEntry {
+    /// 官方 HarmonyOS 参考文档链接。模块名先归一化为 `js-apis-*` 路径段。
+    pub fn official_docs_url(&self) -> String {
+        let module = self
+            .module
+            .rsplit_once(" / ")
+            .map_or(self.module.as_str(), |(_, name)| name);
+        let tail = module
+            .strip_prefix("@ohos.")
+            .or_else(|| module.strip_prefix("@kit."))
+            .unwrap_or_else(|| module.trim_start_matches('@'));
+        let slug: String = tail
+            .chars()
+            .map(|c| match c {
+                '.' | '/' | ' ' => '-',
+                c => c.to_ascii_lowercase(),
+            })
+            .collect();
+        format!("https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-{slug}")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocFormat {
     ArkTsDoc,

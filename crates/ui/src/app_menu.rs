@@ -292,6 +292,7 @@ fn view_menu() -> Item {
         LeftToolTab::Cloud,
         LeftToolTab::Resource,
         LeftToolTab::Search,
+        LeftToolTab::OhpmIndex,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_left_stripe_tab(tab)
@@ -318,6 +319,10 @@ fn view_menu() -> Item {
         }));
     }
     items.push(action("migration.title", store::migration::open));
+    items.push(action(
+        "migration.migrate_title",
+        store::migration::open_migrate,
+    ));
     items.push(registered_action("source.api"));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
@@ -1249,6 +1254,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         crate::windows::signing::open_rules,
                     ),
                     action("migration.title", store::migration::open),
+                    action("migration.migrate_title", store::migration::open_migrate),
                     action("source.docs", store::source::reference::open_export),
                     registered_action("source.api"),
                     action("device_tools.files", crate::windows::device::open_files),

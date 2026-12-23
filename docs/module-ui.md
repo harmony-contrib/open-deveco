@@ -35,11 +35,11 @@
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
-| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
+| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
-| [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单与工作区浮层菜单宿主 `floating_context_menu_layer`） |
+| [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | 工作台外观、编辑器和终端配色、JSON 导入导出与热加载 |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
@@ -490,6 +490,12 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 详情默认显示原始堆栈。选择“还原堆栈”可使用工程发布归档中的映射，点击已确认的工程源码位置即可跳转。切换归档会取消原有解析并清除旧结果。选择“原始堆栈”可立即查看上报内容。所有远程功能通过[宿主提供的接口](module-core.md#端云服务边界)访问。
 
+## OHPM 索引与依赖拓扑
+
+左侧工具条的 **Ohpm Index** 停靠面板（`crates/ui/src/panels/ohpm_index.rs`）与 OHPM 包窗口的依赖图共享同一套拓扑视图。节点按依赖层级排列并绘制连线，可用右上角的缩放按钮调整画布比例；点击节点会选中该包并展开或收起其传递依赖子图。顶部筛选框按包名、声明范围或解析版本过滤，冲突过滤与版本冲突面板保留根清单 `overrides` 的核对和锁定操作。
+
+选中包节点后，下方详情区显示体积、协议和安全公告徽章，并提供三个选项卡：**README** 与 **Versions** 以 Markdown 渲染本地安装目录中的 `README.md` 和 `CHANGELOG.md`，列出锁文件记录的全部版本并标出当前版本；**Why Installed** 从各模块的依赖树反向搜索，按 `模块 → ... → 包@版本` 列出所有引入路径。安全公告读取工程根目录的 `.open-deveco/advisories.json`（或 `ohpm-advisories.json`）版本 1 feed；未提供 feed 时显示无已知漏洞。
+
 ## Kit 助手与合作伙伴 SDK
 
 在 Stage 工程中打开 ArkUI 的 `.ets` 文件，从 **视图 → 工具窗口 → Kit 助手** 打开右侧面板。DevEco 键位方案也支持 Alt+K。按 Kit 名称、导出符号或示例名称搜索，展开分类后选择片段。只列出当前 SDK 提供的 Kit。没有模板的分类仍可查看导出的 API。
@@ -498,7 +504,21 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 当工程模型、设备或 API 范围不适用时，面板显示原因。若预览后修改了任一待编辑文件、切换了活动文件或产品，请重新预览。切换 SDK 后用面板上的刷新按钮重新读取目录。
 
+代码片段以只读语法高亮代码卡片显示，支持一键复制、**插入编辑器** 与拖拽到编辑器；**插入编辑器** 先完成与预览相同的校验和权限理由写入，再直接作为一组未保存编辑打开。预览区为每个受影响文件提供真正的 Split/Unified Diff 预览，并标出增删行数量；权限理由、只读锁定和文件变更校验与原有流程一致。
+
 **合作伙伴 SDK** 窗口读取[用户配置的目录](module-project.md#合作伙伴-sdk-目录)，可从 **工具 → Partner SDK** 或 **视图 → 工具窗口 → Partner SDK** 打开同一目录窗口。选择目标模块，核对发布方、版本、权限和接入指南，再点 **添加到工程**。**OHPM 索引** 可从 **工具 → OHPM Index** 打开，沿用依赖窗口的搜索和作用域设置。若来源尚未配置，窗口会显示仓库地址。确认后才会更新工程的 `.ohpmrc` 并开始安装。取消会保留原配置。
+
+## API Reference
+
+右侧 **API Reference** 面板以 Markdown 排版渲染 SDK 说明，签名与示例代码使用语法高亮代码卡片。`@since`、`@syscap` 和 `@permission` 以独立徽章显示；摘要、签名和参数说明中的类型引用汇总为可点击的类型链接，点击后在当前面板检索该符号并记录导航历史。标题栏的 **Back / Forward** 可跨搜索和类型跳转返回，**Official docs** 打开华为开发者官方参考文档。
+
+工具栏的 API 级别菜单可切换当前检索的 SDK 级别，**Compare** 可选择另一个已安装级别并在详情中对比签名差异（无差异或该级别不可用分别提示）。对比请求和主检索使用独立后台通道，切换级别或选择会丢弃过期结果。
+
+## Migrate Assistant
+
+底部面板的 **Migrate Assistant**（`crates/ui/src/panels/migration.rs`）与 **API Change Assistant** 分开，提供三步向导：**准备** 选择模块、API 级别以及变更类别（API、依赖、配置、模型、权限）；**核对变更** 按类别或严重度分组列出可自动应用的批量变更与需要手动处理的提示，逐项显示 Split/Unified Diff 预演并可多选；**迁移总结** 显示已应用、待处理和手动项数量，并可导出 Markdown 或 HTML 总结。
+
+确认前会再次核对所选变更数量与目标文件；应用时由工程服务逐个校验文件仍与预览一致，先写入本地历史快照，再原子提交全部变更，冲突或过期时整体失败。迁移计划覆盖 Hvigor `modelVersion`、`compileSdkVersion` 提升、`package.json` 到 `oh-package.json5` 的依赖转换与同步、FA 模块迁移提示和权限理由提示；API 扫描生成的代码预览并入同一变更列表。
 
 ## 调试操作入口
 

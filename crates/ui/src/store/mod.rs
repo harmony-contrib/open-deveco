@@ -156,19 +156,22 @@ pub enum LeftToolTab {
     Structure,
     Search,
     Git,
+    OhpmIndex,
 }
 
 impl LeftToolTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Project,
         Self::Git,
         Self::Structure,
         Self::Resource,
         Self::Search,
         Self::Cloud,
+        Self::OhpmIndex,
     ];
 
-    pub const DEFAULT_PINNED: [Self; 3] = [Self::Project, Self::Git, Self::Structure];
+    pub const DEFAULT_PINNED: [Self; 4] =
+        [Self::Project, Self::Git, Self::Structure, Self::OhpmIndex];
 
     pub fn i18n_key(self) -> &'static str {
         match self {
@@ -178,6 +181,7 @@ impl LeftToolTab {
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
             Self::Git => "vcs.commit_tab",
+            Self::OhpmIndex => "tabs.ohpm_index",
         }
     }
 
@@ -204,13 +208,14 @@ pub enum BottomTab {
     Git,
     Reports,
     ApiChange,
+    MigrateAssistant,
     Tests,
     Todo,
     Find,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -228,6 +233,7 @@ impl BottomTab {
         Self::Git,
         Self::Reports,
         Self::ApiChange,
+        Self::MigrateAssistant,
         Self::Todo,
         Self::Find,
     ];
@@ -260,6 +266,7 @@ impl BottomTab {
             Self::References => "tabs.references",
             Self::Git => "vcs.git",
             Self::ApiChange => "migration.title",
+            Self::MigrateAssistant => "migration.migrate_title",
             Self::Reports => "plugin_tools.results",
             Self::Tests => "testing.title",
             Self::Todo => "todo.title",
