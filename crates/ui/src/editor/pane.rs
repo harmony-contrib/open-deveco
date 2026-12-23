@@ -38,6 +38,7 @@ pub fn editor_pane() -> impl IntoElement {
                 super::find::clear_split();
                 diff_tabs::close_group(true);
                 crate::windows::resources::string_tabs::close_group(true);
+                super::compare::close_group(true);
                 store::focus_group(false);
                 crate::projects::after_render(|| EditorTarget::Primary.focus_source());
             });
@@ -47,6 +48,8 @@ pub fn editor_pane() -> impl IntoElement {
         store::active_file_index().is_some()
             || diff_tabs::has_tabs(false)
             || crate::windows::resources::string_tabs::has_tabs(false)
+            || super::compare::has_tabs(false)
+            || super::compare::has_tabs(true)
     });
     effect(move || {
         let _ = active.get();
@@ -172,6 +175,10 @@ fn group_editor(split: bool) -> impl IntoElement {
         .child(when(
             move || diff_tabs::visible(split),
             move || diff_tabs::content(split),
+        ))
+        .child(when(
+            move || super::compare::visible(split),
+            move || super::compare::content(split),
         ))
 }
 

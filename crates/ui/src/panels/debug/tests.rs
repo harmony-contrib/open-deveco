@@ -536,6 +536,18 @@ fn RichPanel() -> impl IntoElement {
         .child(crate::windows::debug_values::dialog())
         .child(crate::windows::debug_threads::dialog())
         .child(crate::editor::compare::compare_modal())
+        .child(
+            row()
+                .child(text(|| {
+                    format!(
+                        "Compare tab: {}",
+                        crate::editor::compare::active_title().unwrap_or_default()
+                    )
+                }))
+                .child(crate::controls::secondary_button("Close compare", || {
+                    store::close_active_tab()
+                })),
+        )
         .child(crate::controls::floating_context_menu_layer())
 }
 
@@ -623,9 +635,9 @@ fn variable_context_menu_copies_formats_viewers_and_evaluate_paths() -> Result<(
     ui.set_clipboard(Some("41".into()));
     ui.right_click(count)?;
     ui.press("Compare Value with Clipboard")?;
-    ui.wait_for("count ↔ Clipboard")?;
-    ui.press_key("escape")?;
-    ui.wait_for_gone("count ↔ Clipboard", Duration::from_secs(1))?;
+    ui.wait_for("Compare tab: count ↔ Clipboard")?;
+    ui.press("Close compare")?;
+    ui.wait_for("Compare tab:")?;
 
     let long = rich_long_text();
     ui.right_click("id:debugger.variable-1-long_text")?;

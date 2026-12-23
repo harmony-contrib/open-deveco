@@ -46,6 +46,7 @@
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
 - **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。`create_project_with_progress` 接受 `TaskContext` 检查取消；根目录创建后由 RAII 守卫保护，任意写入或校验失败都会删除不完整的工程目录，避免残留空目录阻塞重试。
+- **目录对比与同步**：`compare_directories` 递归读取两侧目录，按相对路径比较内容并返回仅左/仅右/修改/相同状态；`sync_comparison_entry` 复制文件或目录树到另一侧并创建缺失父目录；`write_compare_file` 为对比编辑器写回文件，保留普通 `write_project_file` 的日志与错误处理。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。文件开头的 UTF-8 BOM 不计入列号，CR、LF、CRLF 都表示一次换行。替换沿用原文的字节区间，保留文件开头的 BOM 和未匹配的换行符。
 - 搜索结果以短摘要展示。右键“复制当前行”时，`workspace_search_line` 优先核对尚未保存的编辑器内容，否则重新读取对应文件。保留原行缩进、制表符和尾随空白，排除换行与文件开头的 BOM。若原位置已无对应匹配，则提示重新搜索并保留剪贴板内容。
 - `preview_presets` 和 `save_preview_presets` 按工程根目录读写[预览器](module-preview.md)的自定义设备配置，存储在本机设置数据库。

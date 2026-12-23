@@ -1021,6 +1021,7 @@ fn release_workspace_documents(services: &AppServices) {
     crate::panels::search::reset_workspace();
     crate::windows::resources::reset_workspace();
     crate::editor::media::reset_workspace();
+    crate::editor::compare::reset_workspace();
     if super::build_busy() {
         super::cancel_active_build();
     }

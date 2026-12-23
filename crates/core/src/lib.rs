@@ -17,6 +17,8 @@ pub use codescanner::*;
 #[cfg(feature = "ide")]
 pub mod cpp;
 #[cfg(feature = "ide")]
+pub mod diff;
+#[cfg(feature = "ide")]
 pub mod editor_support;
 #[cfg(feature = "ide")]
 pub mod energy;

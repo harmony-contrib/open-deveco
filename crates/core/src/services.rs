@@ -1660,6 +1660,26 @@ pub trait ProjectService: Send + Sync {
     ) -> String {
         String::new()
     }
+    /// Recursively compare two directories by relative path and content.
+    fn compare_directories(
+        &self,
+        _left: &Path,
+        _right: &Path,
+    ) -> CoreResult<crate::diff::DirectoryComparison> {
+        Err(crate::CoreError::NotImplemented("directory comparison"))
+    }
+    /// Copy a compared entry (file or directory tree) to the other side,
+    /// creating parent directories and replacing the destination file.
+    fn sync_comparison_entry(&self, _source: &Path, _target: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "directory comparison sync",
+        ))
+    }
+    /// Write a file from a compare editor, creating its parent directory when
+    /// the entry exists on only one side.
+    fn write_compare_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+        self.write_project_file(path, content)
+    }
     /// Record the actual pre-save contents of an existing editor document.
     fn write_history_document(&self, root: &Path, path: &Path, content: &str) -> CoreResult<()> {
         let relative = crate::path::to_posix_rel_path(Path::new(""), path)

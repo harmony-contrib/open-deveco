@@ -1469,6 +1469,27 @@ impl ProjectService for ProjectManager {
         editor_support::unified_diff(left_label, left, right_label, right)
     }
 
+    fn compare_directories(
+        &self,
+        left: &Path,
+        right: &Path,
+    ) -> CoreResult<open_deveco_core::diff::DirectoryComparison> {
+        editor_support::compare_directories(left, right)
+    }
+
+    fn sync_comparison_entry(&self, source: &Path, target: &Path) -> CoreResult<()> {
+        editor_support::sync_comparison_entry(source, target)
+    }
+
+    fn write_compare_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CoreError::Internal(format!("cannot create {}: {error}", parent.display()))
+            })?;
+        }
+        self.write_project_file(path, content)
+    }
+
     fn write_history_document(&self, root: &Path, path: &Path, content: &str) -> CoreResult<()> {
         history::review::write(self, root, path, content)
     }

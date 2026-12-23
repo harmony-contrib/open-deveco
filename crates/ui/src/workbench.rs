@@ -118,7 +118,7 @@ actions! {
     "menu.file" {
         "menu.new_project", "", "", always, store::open_new_project_modal;
         "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
-        "menu.save_file", "mod+s", "mod+s", document, store::save_active_file;
+        "menu.save_file", "mod+s", "mod+s", || document() || crate::editor::compare::can_save(), crate::editor::compare::save_active_or_source;
         "editor.reopen_tab", "mod+shift+t", "mod+shift+t", store::can_reopen_tab, store::reopen_tab;
         "editor.close_tab", "ctrl+f4", "mod+w", || store::active_file_index().is_some() || crate::editor::covered_active(), store::close_active_tab;
         "menu.back_welcome", "", "", always, store::back_to_welcome;
@@ -136,6 +136,8 @@ actions! {
         "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
         "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
         "lookup.files", "mod+shift+r", "mod+shift+h", always, crate::workspace::replace_in_files;
+        "compare.files", "", "", always, crate::editor::compare::compare_two_files_dialog;
+        "compare.directories", "", "", always, crate::editor::compare::compare_directories_dialog;
     }
     "menu.refactor" {
         "source.this", "ctrl+t", "", source::available, || source::picker(false);

@@ -25,11 +25,13 @@ pub use pane::editor_pane;
 pub(crate) fn covered(split: bool) -> bool {
     crate::plugins::vcs::diff_tabs::visible(split)
         || crate::windows::resources::string_tabs::visible(split)
+        || compare::visible(split)
 }
 
 pub(crate) fn covered_active() -> bool {
     crate::plugins::vcs::diff_tabs::focused()
         || crate::windows::resources::string_tabs::visible(crate::store::split_focused())
+        || compare::focused()
 }
 
 /// Activating a source tab should send the next keystroke to its editor.

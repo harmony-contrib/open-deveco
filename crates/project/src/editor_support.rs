@@ -789,6 +789,19 @@ pub fn unified_diff(left_label: &str, left: &str, right_label: &str, right: &str
     out
 }
 
+/// Recursively compare two directories by relative path and content.
+pub fn compare_directories(
+    left: &Path,
+    right: &Path,
+) -> open_deveco_core::CoreResult<open_deveco_core::diff::DirectoryComparison> {
+    open_deveco_core::diff::compare_directories(left, right)
+}
+
+/// Copy a compared file or directory tree to the other side.
+pub fn sync_comparison_entry(source: &Path, target: &Path) -> open_deveco_core::CoreResult<()> {
+    open_deveco_core::diff::sync_comparison_entry(source, target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

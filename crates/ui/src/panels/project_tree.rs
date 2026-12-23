@@ -454,6 +454,20 @@ fn tree_empty_context_menu() -> Vec<FloatingMenuItem> {
             false,
             crate::workspace::find_in_files,
         ),
+        FloatingMenuItem::action(
+            Some(Lucide::GitCompare),
+            nsh_core::t!("compare.files"),
+            None,
+            false,
+            crate::editor::compare::compare_two_files_dialog,
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::GitCompare),
+            nsh_core::t!("compare.directories"),
+            None,
+            false,
+            crate::editor::compare::compare_directories_dialog,
+        ),
         FloatingMenuItem::submenu(
             Some(Lucide::FolderOpen),
             nsh_core::t!("tab_menu.open_in"),
@@ -580,6 +594,69 @@ fn cloud_resource_for_directory(
     }
 }
 
+fn compare_submenu(path: &std::path::Path, is_dir: bool) -> AnyElement {
+    let selected = path.to_path_buf();
+    let paired = path.to_path_buf();
+    let picker = path.to_path_buf();
+    let clipboard = path.to_path_buf();
+    let mut items = vec![
+        context_menu_action(
+            None,
+            tr("compare.select"),
+            None,
+            || false,
+            move || crate::editor::compare::select_for_compare_kind(selected.clone(), is_dir),
+        )
+        .into_element(),
+    ];
+    if crate::editor::compare::has_selected() {
+        items.push(
+            context_menu_action(
+                None,
+                tr("compare.with_selected"),
+                None,
+                || false,
+                move || crate::editor::compare::compare_with_selected_kind(paired.clone(), is_dir),
+            )
+            .into_element(),
+        );
+    }
+    if is_dir {
+        items.push(
+            context_menu_action(
+                None,
+                tr("compare.with_folder"),
+                None,
+                || false,
+                move || crate::editor::compare::compare_with_picked_folder(picker.clone()),
+            )
+            .into_element(),
+        );
+    } else {
+        items.push(
+            context_menu_action(
+                None,
+                tr("compare.with_file"),
+                None,
+                || false,
+                move || crate::editor::compare::compare_with_picked_file(picker.clone()),
+            )
+            .into_element(),
+        );
+        items.push(
+            context_menu_action(
+                None,
+                tr("compare.with_clipboard"),
+                None,
+                || false,
+                move || crate::editor::compare::compare_with_clipboard(clipboard.clone()),
+            )
+            .into_element(),
+        );
+    }
+    context_submenu(Some(Lucide::GitCompare), tr("compare.title"), items).into_element()
+}
+
 fn menu_items(snapshot: Node) -> Vec<AnyElement> {
     let file_idx = snapshot.file_index;
     let is_dir = snapshot.is_dir;
@@ -589,6 +666,26 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
         return Vec::new();
     };
     let mut menu_items = Vec::new();
+    let selected = crate::editor::compare::selected_compare_paths();
+    if selected.len() == 2 {
+        let all_dirs = selected.iter().all(|(_, is_dir)| *is_dir);
+        let key = if all_dirs {
+            "compare.directories"
+        } else {
+            "compare.files"
+        };
+        menu_items.push(
+            context_menu_action(
+                Some(Lucide::GitCompare),
+                tr(key),
+                None,
+                || false,
+                move || crate::editor::compare::compare_selected_paths(&selected),
+            )
+            .into_element(),
+        );
+        menu_items.push(menu_divider().into_element());
+    }
     if let Some(idx) = file_idx {
         menu_items.extend([
             context_menu_action(
@@ -723,6 +820,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
             });
         }
         menu_items.push(crate::plugins::vcs::directory_menu(&path));
+        menu_items.push(compare_submenu(&path, true));
         menu_items.extend(
             store::transfer::directory_actions(&snapshot.id)
                 .iter()
@@ -759,45 +857,7 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
         menu_items.push(menu_divider().into_element());
         menu_items.push(tree_local_history_submenu(&path, false));
         menu_items.push(crate::plugins::vcs::file_menu(idx));
-        let cmp_path = path.clone();
-        let cmp_sel = path.clone();
-        let cmp_clip = path.clone();
-        let mut compare_items = vec![
-            context_menu_action(
-                None,
-                tr("compare.select"),
-                None,
-                || false,
-                move || crate::editor::compare::select_for_compare(cmp_sel.clone()),
-            )
-            .into_element(),
-        ];
-        if crate::editor::compare::has_selected() {
-            compare_items.push(
-                context_menu_action(
-                    None,
-                    tr("compare.with_selected"),
-                    None,
-                    || false,
-                    move || crate::editor::compare::compare_with_selected(cmp_path.clone()),
-                )
-                .into_element(),
-            );
-        }
-        compare_items.push(
-            context_menu_action(
-                None,
-                tr("compare.with_clipboard"),
-                None,
-                || false,
-                move || crate::editor::compare::compare_with_clipboard(cmp_clip.clone()),
-            )
-            .into_element(),
-        );
-        menu_items.push(
-            context_submenu(Some(Lucide::GitCompare), tr("compare.title"), compare_items)
-                .into_element(),
-        );
+        menu_items.push(compare_submenu(&path, false));
     }
     if !folder_header {
         let rename_id = snapshot.id.clone();

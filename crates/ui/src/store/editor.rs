@@ -424,6 +424,7 @@ pub(super) fn select(index: usize, record: bool) {
     }
     crate::plugins::vcs::diff_tabs::source(super::split_focused());
     crate::windows::resources::string_tabs::source(super::split_focused());
+    crate::editor::compare::source(super::split_focused());
     if let Some(path) = state().with_untracked(|s| {
         let file = &s.files.get(index)?.full_path;
         file.extension()?
@@ -780,6 +781,7 @@ impl ClosePlan {
         if self.mode == Closing::All {
             crate::plugins::vcs::diff_tabs::close_group(self.split);
             crate::windows::resources::string_tabs::close_clean(self.split);
+            crate::editor::compare::close_group(self.split);
         }
         state().update(|s| {
             if !save {
@@ -875,7 +877,8 @@ pub(super) fn discard_preview(index: usize) {
 }
 
 pub fn close_active_tab() {
-    if crate::plugins::vcs::diff_tabs::close_active(super::split_focused())
+    if crate::editor::compare::close_active(super::split_focused())
+        || crate::plugins::vcs::diff_tabs::close_active(super::split_focused())
         || crate::windows::resources::string_tabs::close_active(super::split_focused())
     {
         return;
@@ -2006,6 +2009,60 @@ pub fn invalidate_caches() {
     });
     super::refresh_workspace_tree();
     super::restart_language_servers();
+}
+
+/// Whether a file can be edited from a compare tab without bypassing readonly
+/// rules, media previews or unsupported package archives.
+pub(crate) fn compare_path_editable(path: &Path) -> bool {
+    state().with(|s| super::format::is_text(path) && !super::tree_view::readonly(s, path))
+}
+
+/// Write one side of a compare tab. Open buffers go through the regular save
+/// pipeline so encoding, history and LSP notifications stay consistent;
+/// unindexed files use the project service and may create missing parents.
+pub(crate) fn save_compare_path(path: &Path, text: &str) -> Result<(), String> {
+    let services = app_services();
+    let index = state().with_untracked(|s| s.files.iter().position(|f| f.full_path == path));
+    if let Some(index) = index {
+        if state().with_untracked(|s| {
+            s.files
+                .get(index)
+                .is_some_and(|file| super::format::read_only(s, file))
+        }) {
+            return Err(nsh_core::t!("compare.read_only").to_string());
+        }
+        update_file_content(index, text.to_owned().into());
+        write_file(index, None);
+        if is_tab_dirty(index) {
+            return Err(status_message().to_string());
+        }
+        return Ok(());
+    }
+    if !compare_path_editable(path) {
+        return Err(nsh_core::t!("compare.read_only").to_string());
+    }
+    services
+        .project
+        .write_compare_file(path, text)
+        .map_err(|error| error.to_string())?;
+    crate::plugins::saved(path);
+    super::todo::refresh_file(path);
+    set_status_custom(format!(
+        "{}{}",
+        nsh_core::t!("status.saved_file"),
+        path.display()
+    ));
+    Ok(())
+}
+
+/// Create the secondary editor group for a compare tab when no source tab has
+/// split the workspace yet.
+pub(crate) fn ensure_compare_split(direction: SplitDirection) {
+    state().update(|s| {
+        if s.split_mode.is_none() {
+            s.split_mode = Some(direction);
+        }
+    });
 }
 
 #[cfg(test)]
