@@ -66,6 +66,15 @@ fn menu(key: &'static str, items: impl IntoIterator<Item = Item>) -> Item {
     Item::group(key, items)
 }
 
+fn survey_item() -> Item {
+    let item = registered_action("maintenance.survey");
+    if crate::maintenance::survey_available() {
+        item
+    } else {
+        item.detail(tr_string("maintenance.survey_unavailable")())
+    }
+}
+
 fn application() -> Item {
     Item::submenu(
         "Open-DevEco",
@@ -1207,7 +1216,10 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::can_redo_plugin_workspace_edit(),
                 (plugins::menu_revision(), store::tool_running()),
             ),
-            crate::modals::is_open(),
+            (
+                crate::modals::is_open(),
+                crate::maintenance::survey_available(),
+            ),
         )
     });
     move || {
@@ -1222,7 +1234,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             refactor,
             git,
             _,
-            blocked,
+            (blocked, _),
         ) = context.get();
         let layouts = (workspace && !blocked).then(store::layouts::entries);
         untracked(|| {
@@ -1385,6 +1397,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         action("welcome.learn", crate::welcome::show_learn),
                         action("maintenance.check", crate::maintenance::manual_check),
                         action("maintenance.issue", crate::maintenance::report),
+                        survey_item(),
                         action("maintenance.logs", crate::maintenance::logs),
                         Item::separator(),
                         registered_action("tips.title"),

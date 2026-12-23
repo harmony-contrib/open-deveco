@@ -21,6 +21,13 @@ pub struct MaintenanceSettings {
     pub show_tips_on_startup: bool,
     /// Local feedback keyed by the command demonstrated in each tip.
     pub tip_feedback: std::collections::BTreeMap<String, bool>,
+    /// Optional HTTPS link to this distribution's satisfaction survey.
+    /// Builds without a real survey channel leave this unset; the UI then
+    /// explains that the entry is unavailable instead of linking elsewhere.
+    /// The value is distribution configuration and is not persisted in the
+    /// user's preference file.
+    #[serde(default = "default_survey_url", skip_serializing)]
+    pub satisfaction_survey_url: Option<String>,
 }
 impl Default for MaintenanceSettings {
     fn default() -> Self {
@@ -32,7 +39,39 @@ impl Default for MaintenanceSettings {
             memory_warning_mb: 2048,
             show_tips_on_startup: false,
             tip_feedback: Default::default(),
+            satisfaction_survey_url: default_survey_url(),
         }
+    }
+}
+
+fn default_survey_url() -> Option<String> {
+    option_env!("OPEN_DEVECO_SATISFACTION_SURVEY_URL")
+        .and_then(controlled_survey_url)
+        .map(str::to_owned)
+}
+
+/// Accept only a plain HTTPS endpoint without embedded credentials, spaces or
+/// control characters. This keeps both survey entry points on one controlled
+/// address and rejects malformed distribution settings.
+fn controlled_survey_url(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let rest = value.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    if host.is_empty()
+        || host.contains('@')
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    Some(value)
+}
+
+impl MaintenanceSettings {
+    /// Return the validated satisfaction survey URL for this distribution.
+    pub fn survey_url(&self) -> Option<&str> {
+        controlled_survey_url(self.satisfaction_survey_url.as_deref()?)
     }
 }
 
@@ -182,5 +221,47 @@ impl PortableIdeSettings {
             prefs.breadcrumbs = workspace.breadcrumbs;
             prefs.breadcrumb_members = workspace.breadcrumb_members;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survey_url_requires_a_controlled_https_endpoint() {
+        for invalid in [
+            "",
+            "http://example.test/survey",
+            "https://",
+            "https:///survey",
+            "https://user:pass@example.test/survey",
+            "https://example.test/survey with space",
+            " javascript:alert(1)",
+        ] {
+            let settings = MaintenanceSettings {
+                satisfaction_survey_url: Some(invalid.into()),
+                ..Default::default()
+            };
+            assert_eq!(settings.survey_url(), None, "{invalid}");
+        }
+        let url = "https://example.test/survey?source=ide";
+        let settings = MaintenanceSettings {
+            satisfaction_survey_url: Some(format!("  {url}  ")),
+            ..Default::default()
+        };
+        assert_eq!(settings.survey_url(), Some(url));
+    }
+
+    #[test]
+    fn survey_url_is_not_written_into_saved_preferences() {
+        let settings = MaintenanceSettings {
+            satisfaction_survey_url: Some("https://example.test/survey".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        assert!(!json.contains("example.test"));
+        let restored: MaintenanceSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored.survey_url(), default_survey_url().as_deref());
     }
 }

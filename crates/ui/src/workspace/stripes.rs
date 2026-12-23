@@ -29,6 +29,7 @@ enum Entry {
     Panel(Tool),
     Device,
     Ohpm,
+    Survey,
 }
 
 impl Entry {
@@ -39,6 +40,7 @@ impl Entry {
             Self::Panel(tool) => tool.key(),
             Self::Device => "tabs.device",
             Self::Ohpm => "tabs.ohpm",
+            Self::Survey => "maintenance.survey",
         }
     }
 
@@ -55,6 +57,7 @@ impl Entry {
             Self::Panel(tool) => tool.icon(),
             Self::Device => crate::icons::DEVICE_MANAGER_ICON,
             Self::Ohpm => Lucide::Package,
+            Self::Survey => Lucide::MessageCircleQuestionMark,
         }
     }
 
@@ -63,6 +66,7 @@ impl Entry {
             Self::Panel(tool) => tool.visible(),
             Self::Device => store::show_device_window(),
             Self::Ohpm => store::show_ohpm_window(),
+            Self::Survey => false,
         }
     }
 
@@ -71,25 +75,29 @@ impl Entry {
             Self::Panel(tool) => tool.toggle(),
             Self::Device => store::toggle_device_window(),
             Self::Ohpm => store::toggle_ohpm_window(),
+            Self::Survey => crate::maintenance::open_survey(),
         }
     }
 
     fn in_stripe(self) -> bool {
         match self {
             Self::Panel(tool) => tool.in_stripe(),
+            Self::Survey => true,
             _ => self.visible() || store::stripe_tool_pinned(self.key()),
         }
     }
 
     fn remove(self) {
-        if let Self::Panel(tool) = self {
-            tool.remove();
-        } else {
-            if self.visible() {
-                self.toggle();
-            }
-            if store::stripe_tool_pinned(self.key()) {
-                store::toggle_stripe_pin(self.key());
+        match self {
+            Self::Panel(tool) => tool.remove(),
+            Self::Survey => {}
+            _ => {
+                if self.visible() {
+                    self.toggle();
+                }
+                if store::stripe_tool_pinned(self.key()) {
+                    store::toggle_stripe_pin(self.key());
+                }
             }
         }
     }
@@ -247,6 +255,7 @@ fn search(query: &str) -> Vec<Entry> {
         })
         .map(Entry::Panel)
         .chain(Entry::WINDOWS)
+        .chain([Entry::Survey])
         .filter(|entry| entry.matches(&needle))
         .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| entry.group());
@@ -330,28 +339,30 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                     },
                 )),
         )
-        .child(
-            nsh_base::button()
-                .test_id(&format!("stripe.pin.{key}"))
-                .accessibility_label(move || entry.pin_label())
-                .w(px(24.))
-                .h(px(24.))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|s| s.bg(|| theme().sidebar_primary))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .tooltip(hint_tooltip(move || entry.pin_label()))
-                .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
-                .child(lucide_icon(Lucide::Pin, 13.5, move || {
-                    color(if store::stripe_tool_pinned(key) {
-                        theme().ring
-                    } else {
-                        theme().muted_foreground.opacity(0.45)
-                    })
-                })),
-        )
+        .when(!matches!(entry, Entry::Survey), |row| {
+            row.child(
+                nsh_base::button()
+                    .test_id(&format!("stripe.pin.{key}"))
+                    .accessibility_label(move || entry.pin_label())
+                    .w(px(24.))
+                    .h(px(24.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().sidebar_primary))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .tooltip(hint_tooltip(move || entry.pin_label()))
+                    .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
+                    .child(lucide_icon(Lucide::Pin, 13.5, move || {
+                        color(if store::stripe_tool_pinned(key) {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground.opacity(0.45)
+                        })
+                    })),
+            )
+        })
 }
 
 fn chooser(popup: Chooser) -> View {
@@ -515,8 +526,12 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         .flex_shrink_0()
         .relative()
         .items_center()
-        .justify_center()
-        .child(with_context_menu(button, context_actions(entry)));
+        .justify_center();
+    let row = if matches!(entry, Entry::Survey) {
+        row.child(button)
+    } else {
+        row.child(with_context_menu(button, context_actions(entry)))
+    };
     let row = if let Entry::Panel(tool) = entry {
         row.drag_value(DragValue::new(dock::DockDrag(tool)))
             .drag_preview(
@@ -732,6 +747,8 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
             ))
             .child(segment(Slot::RightBottom, focus))
             .child(segment(Slot::BottomRight, focus))
+            .child(divider())
+            .child(icon(Entry::Survey, None))
     }
 }
 
@@ -1003,6 +1020,99 @@ mod tests {
             project.origin.y.0 + project.size.height.0 * 0.25,
         )?;
         app.wait_for("tabs.structure,tabs.project,tabs.ohpm_index")?;
+        Ok(())
+    }
+
+    const SURVEY: &str = "https://survey.example.test/ide?channel=desktop";
+
+    #[component]
+    fn SurveyHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        crate::store::quick_preference(|prefs| {
+            prefs.maintenance.satisfaction_survey_url = Some(SURVEY.into());
+        });
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("maintenance.survey".into(), "ctrl+alt+6".into());
+        crate::workbench::apply_keymap(keys);
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(crate::maintenance::survey_window())
+    }
+
+    #[component]
+    fn UnconfiguredSurveyHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(crate::maintenance::survey_window())
+    }
+
+    #[test]
+    fn satisfaction_survey_reaches_right_stripe_and_keyboard_entry() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SurveyHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("survey workspace");
+        app.wait_for("id:stripe.tool.maintenance.survey")?;
+        let rail = app.screen().layout("id:stripe.right")?.unwrap().bounds;
+        let entry = app
+            .screen()
+            .layout("id:stripe.tool.maintenance.survey")?
+            .unwrap()
+            .bounds;
+        assert!(entry.origin.x >= rail.origin.x);
+        assert!(entry.right() <= rail.right());
+        app.press("满意度调查")?;
+        app.wait_for("id:survey.confirm")?;
+        assert!(app.screen().opened_urls().is_empty());
+        app.press_key("escape")?;
+        app.wait_for_gone("id:survey.confirm", Duration::from_secs(1))?;
+        app.press_key("ctrl+alt+6")?;
+        app.wait_for("id:survey.confirm")?;
+        assert!(app.screen().opened_urls().is_empty());
+        app.press("取消")?;
+        app.wait_for_gone("id:survey.confirm", Duration::from_secs(1))?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "satisfaction")?;
+        app.wait_for("id:stripe.open.maintenance.survey")?;
+        assert_eq!(app.screen().count("id:stripe.pin.maintenance.survey")?, 0);
+        app.press_key("enter")?;
+        app.wait_for("id:survey.confirm")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        assert!(app.screen().opened_urls().is_empty());
+        app.press("id:survey.confirm")?;
+        app.wait_for_gone("id:survey.confirm", Duration::from_secs(1))?;
+        assert_eq!(app.screen().opened_urls(), [SURVEY]);
+        Ok(())
+    }
+
+    #[test]
+    fn unconfigured_survey_explains_unavailable_from_the_right_stripe() -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<UnconfiguredSurveyHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("unconfigured survey workspace");
+        app.wait_for("id:stripe.tool.maintenance.survey")?;
+        app.press("满意度调查")?;
+        app.wait_for("text:/未配置满意度调查/")?;
+        assert_eq!(app.screen().count("id:survey.confirm")?, 0);
+        assert!(app.screen().opened_urls().is_empty());
+        app.press_key("escape")?;
+        app.wait_for_gone("id:survey.message", Duration::from_secs(1))?;
+        assert!(app.screen().opened_urls().is_empty());
         Ok(())
     }
 

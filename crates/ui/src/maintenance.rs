@@ -4,10 +4,14 @@ mod ide;
 pub(crate) use ide::{export_settings, import_settings, restore_settings};
 mod notices;
 mod snapshot;
+mod survey;
 pub(crate) use about::{about_window, show_about};
 use notices::{Notice, show};
 pub(super) use notices::{notice_window, report};
 pub(crate) use snapshot::{show_snapshot, snapshot_window};
+pub(crate) use survey::{
+    available as survey_available, open as open_survey, window as survey_window,
+};
 
 pub(crate) fn notice_open() -> bool {
     about::is_open() || notices::is_open() || ide::is_open() || snapshot::is_open()
