@@ -2,6 +2,9 @@
 //! may be opened, including paths returned by clangd or a compilation DB.
 mod includes;
 mod members;
+mod napi;
+mod refactor;
+mod tidy;
 
 use crate::{
     LspManager,
@@ -9,8 +12,8 @@ use crate::{
     registry::Adapter,
 };
 use open_deveco_core::{
-    CoreError, CoreResult, LanguageId, TextPosition, WorkspaceEdit,
-    cpp::{CppLanguage, Document, Generate, IncludeHierarchyNode, Record},
+    CoreError, CoreResult, LanguageId, TextPosition, TextRange, WorkspaceEdit,
+    cpp::{CppLanguage, Document, Generate, IncludeHierarchyNode, Record, RefactorKind},
 };
 use serde_json::json;
 use std::{
@@ -60,7 +63,7 @@ pub(crate) fn compilation_dir<'a>(root: &Path, files: &'a [PathBuf]) -> Option<&
         .and_then(|p| p.parent())
 }
 
-fn invalid(message: &str) -> CoreError {
+fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidInput(message.into())
 }
 
@@ -153,7 +156,45 @@ impl CppLanguage for LspManager {
     ) -> CoreResult<WorkspaceEdit> {
         members::generate(header, source, at, kind, fields)
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refactor(
+        &self,
+        root: &Path,
+        path: &Path,
+        files: &[PathBuf],
+        buffers: &[Document<'_>],
+        range: TextRange,
+        kind: RefactorKind,
+        name: &str,
+    ) -> CoreResult<WorkspaceEdit> {
+        refactor::apply(self, root, path, files, buffers, range, kind, name)
+    }
+
+    fn napi_binding(
+        &self,
+        root: &Path,
+        path: &Path,
+        files: &[PathBuf],
+        buffers: &[Document<'_>],
+        at: TextPosition,
+    ) -> CoreResult<WorkspaceEdit> {
+        napi::generate(self, root, path, files, buffers, at)
+    }
+
+    fn clang_tidy_config(
+        &self,
+        root: &Path,
+        path: &Path,
+    ) -> CoreResult<Option<open_deveco_core::cpp::ClangTidyConfig>> {
+        let Some(tool) = self.toolchains.get(&LanguageId::Cpp) else {
+            return Ok(None);
+        };
+        tool.clang_tidy_config(root, path)
+    }
 }
+
+pub(crate) use tidy::{cached as cached_tidy, fixes as tidy_fixes, workspace as workspace_tidy};
 
 #[cfg(test)]
 mod tests;

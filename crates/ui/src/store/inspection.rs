@@ -128,7 +128,7 @@ pub(crate) fn fixable(path: &Path) -> bool {
     path.ends_with("module.json5")
         || matches!(
             LanguageId::builtin(path),
-            Some(LanguageId::ArkTs | LanguageId::TypeScript)
+            Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
         )
         || (matches!(
             path.extension().and_then(|s| s.to_str()),

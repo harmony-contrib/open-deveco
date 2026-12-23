@@ -319,6 +319,29 @@ fn issue(
             )
             .test_id("resource-check.quick"),
         );
+    } else if !inspect && code.starts_with("clang-tidy") {
+        let path = file.clone();
+        let range = d.range.unwrap_or_else(|| {
+            let at = open_deveco_core::TextPosition {
+                line: d.line.saturating_sub(1),
+                column: d.column.saturating_sub(1),
+            };
+            open_deveco_core::TextRange { start: at, end: at }
+        });
+        line_view = line_view.child(
+            icon_button(
+                Lucide::Lightbulb,
+                tr("cpp.clang_tidy_fix"),
+                || false,
+                move || {
+                    store::open_diagnostic_location(path.clone(), line, col);
+                    if store::active_file_snapshot().is_some_and(|(p, _)| p == path) {
+                        store::request_code_actions(range)
+                    }
+                },
+            )
+            .test_id("inspection.clang_tidy_fix"),
+        );
     } else if !inspect
         && matches!(
             code.as_str(),

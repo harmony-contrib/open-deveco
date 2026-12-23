@@ -3408,6 +3408,27 @@ pub trait LanguageToolchainService: Send + Sync {
     ) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("native formatter"))
     }
+
+    /// Discover the nearest `.clang-tidy` for a C/C++ source file. Returning
+    /// `None` means Clang-Tidy checks are not configured for that file.
+    fn clang_tidy_config(
+        &self,
+        _root: &Path,
+        _file: &Path,
+    ) -> CoreResult<Option<crate::cpp::ClangTidyConfig>> {
+        Ok(None)
+    }
+
+    /// Run Clang-Tidy through the language toolchain. Missing executables or
+    /// configuration yield an empty list so inspection remains available.
+    fn clang_tidy(
+        &self,
+        _root: &Path,
+        _file: &Path,
+        _settings: &ToolchainSettings,
+    ) -> CoreResult<Vec<crate::Diagnostic>> {
+        Ok(Vec::new())
+    }
 }
 
 /// SDK Manager 抽象接口（由 `crates/project` 的 `sdk_manager` 实现）。

@@ -106,6 +106,9 @@ impl LspManager {
             return crate::lite::diagnostics(path, kind, source);
         }
         let mut rows = self.compatibility(path, source, None).0;
+        if kind == LanguageId::Cpp {
+            rows.extend(crate::cpp::cached_tidy(self, path, source));
+        }
         if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
             || self.dispatch(path, source).script()
         {
@@ -259,6 +262,7 @@ impl LspManager {
         for (index, (entry, kind)) in files.into_iter().enumerate() {
             task.report(directories + index, total)?;
             let path = entry.path();
+            let opened = open.contains_key(path);
             let text = match open.remove(path) {
                 Some(text) => text,
                 None => fs::read_to_string(path)
@@ -277,6 +281,10 @@ impl LspManager {
                 // A narrowed walk may never enter the sibling resources directory.
                 let rtl = rtl || (under.is_some() && self.rtl_project(path));
                 diagnostics.extend(self.inspect_source(path, kind, &text, policy, rtl));
+                if kind == LanguageId::Cpp && !opened {
+                    task.check()?;
+                    diagnostics.extend(crate::cpp::workspace_tidy(self, root, path));
+                }
             }
         }
         task.report(total, total)?;
@@ -364,5 +372,111 @@ mod progress_tests {
         );
         assert!(server.index_workspace_with_progress(&task).is_err());
         assert!(server.lint_workspace(root.path()).is_ok());
+    }
+
+    struct TidyTool;
+    impl open_deveco_core::LanguageToolchainService for TidyTool {
+        fn name(&self) -> &'static str {
+            "tidy-mock"
+        }
+        fn language(&self) -> LanguageId {
+            LanguageId::Cpp
+        }
+        fn detect_toolchain(
+            &self,
+            _root: Option<&Path>,
+            _toolchain: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::LanguageToolchainReport {
+            open_deveco_core::LanguageToolchainReport {
+                language: LanguageId::Cpp,
+                backend_name: "tidy-mock".into(),
+                available: true,
+                sdk_or_root: None,
+                compiler_path: None,
+                package_manager_path: None,
+                lsp_server_path: None,
+                project_files: Vec::new(),
+                notes: String::new(),
+            }
+        }
+        fn build_command_preview(
+            &self,
+            _root: &Path,
+            _toolchain: &open_deveco_core::ToolchainSettings,
+        ) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn clang_tidy_config(
+            &self,
+            root: &Path,
+            _file: &Path,
+        ) -> CoreResult<Option<open_deveco_core::cpp::ClangTidyConfig>> {
+            Ok(Some(open_deveco_core::cpp::ClangTidyConfig {
+                file: root.join(".clang-tidy"),
+                checks: vec!["modernize-*".into()],
+                ..Default::default()
+            }))
+        }
+        fn clang_tidy(
+            &self,
+            _root: &Path,
+            file: &Path,
+            _settings: &open_deveco_core::ToolchainSettings,
+        ) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![Diagnostic {
+                file: file.to_path_buf(),
+                line: 1,
+                column: 1,
+                severity: open_deveco_core::DiagnosticSeverity::Warning,
+                code: Some("clang-tidy/modernize-use-nullptr".into()),
+                message: "use nullptr".into(),
+                range: None,
+            }])
+        }
+    }
+
+    #[test]
+    fn workspace_inspection_includes_clang_tidy_and_respects_group_selection() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("main.cpp"),
+            "int main() { int x = 0; return x; }\n",
+        )
+        .unwrap();
+        let tool: Arc<dyn open_deveco_core::LanguageToolchainService> = Arc::new(TidyTool);
+        let server = LspManager::new().with_toolchains([tool]);
+        let rows = server.lint_workspace(root.path()).unwrap();
+        assert!(rows.iter().any(|row| {
+            row.code.as_deref() == Some("clang-tidy/modernize-use-nullptr")
+                && row.message == "use nullptr"
+        }));
+        let native_only = server
+            .lint_selection(
+                root.path(),
+                None,
+                &["C/C++ Native".into()],
+                None,
+                &TaskContext::default(),
+            )
+            .unwrap();
+        assert!(!native_only.iter().any(|row| {
+            row.code
+                .as_deref()
+                .is_some_and(|c| c.starts_with("clang-tidy"))
+        }));
+        let tidy_only = server
+            .lint_selection(
+                root.path(),
+                None,
+                &["C/C++ Clang-Tidy".into()],
+                None,
+                &TaskContext::default(),
+            )
+            .unwrap();
+        assert!(
+            tidy_only
+                .iter()
+                .any(|row| row.code.as_deref() == Some("clang-tidy/modernize-use-nullptr"))
+        );
     }
 }

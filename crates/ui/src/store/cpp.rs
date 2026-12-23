@@ -2,9 +2,10 @@
 //! discovery and native RPCs are delegated to the corresponding services.
 use super::*;
 use open_deveco_core::{
-    CoreError, CoreResult, TextPosition, WorkspaceEdit,
+    CoreError, CoreResult, TextPosition, TextRange, WorkspaceEdit,
     cpp::{
         CMakeTarget, CppClassTemplate, Document, FileKind, Generate, IncludeHierarchyNode, Record,
+        RefactorKind,
     },
 };
 use std::path::Path;
@@ -70,6 +71,12 @@ pub(crate) enum Dialog {
         choices: Vec<PathBuf>,
         selected: Option<usize>,
         search: String,
+    },
+    Refactor {
+        kind: RefactorKind,
+        buffer: Buffer,
+        range: TextRange,
+        name: String,
     },
 }
 
@@ -368,12 +375,16 @@ fn lookup(path: PathBuf, task: Task) {
                 (header, Some(current))
             };
             let record = lsp.record(doc(&header), at)?;
-            let checked = record
-                .fields
-                .iter()
-                .filter(|f| f.writable || kind != Generate::Setter)
-                .map(|f| f.name.clone())
-                .collect();
+            let checked = if kind == Generate::CopyMove {
+                Vec::new()
+            } else {
+                record
+                    .fields
+                    .iter()
+                    .filter(|f| f.writable || kind != Generate::Setter)
+                    .map(|f| f.name.clone())
+                    .collect()
+            };
             Ok(ResultView::Dialog(Box::new(Dialog::Generate {
                 header,
                 source,
@@ -426,9 +437,117 @@ pub(crate) fn generate(kind: Generate) {
     generate_at(kind, cursor());
 }
 pub(crate) fn generate_at(kind: Generate, at: TextPosition) {
+    if kind == Generate::NapiBinding {
+        return napi_at(at);
+    }
     if let Some((p, _)) = active_file_snapshot() {
         lookup(p, Task::Generate(kind, at));
     }
+}
+
+fn inventory(root: &Path) -> (Vec<PathBuf>, Vec<Buffer>) {
+    state().with(|s| {
+        let mut files = Vec::new();
+        let mut buffers = Vec::new();
+        for f in &s.files {
+            if f.language != LanguageId::Cpp || !f.full_path.starts_with(root) {
+                continue;
+            }
+            files.push(f.full_path.clone());
+            if let Some(text) = &f.content {
+                buffers.push((f.full_path.clone(), text.clone()));
+            }
+        }
+        (files, buffers)
+    })
+}
+
+fn root_for(path: &Path) -> Option<PathBuf> {
+    workspace_folders()
+        .into_iter()
+        .filter(|r| path.starts_with(r))
+        .max_by_key(|r| r.components().count())
+}
+
+fn selection_range() -> TextRange {
+    crate::plugins::refactor_range().unwrap_or_else(|| {
+        let at = cursor();
+        TextRange { start: at, end: at }
+    })
+}
+
+fn needs_refactor_name(kind: RefactorKind) -> bool {
+    matches!(
+        kind,
+        RefactorKind::ExtractVariable | RefactorKind::ExtractDefine | RefactorKind::AddUsing
+    )
+}
+
+pub(crate) fn refactor(kind: RefactorKind) {
+    refactor_at(kind, selection_range());
+}
+
+pub(crate) fn refactor_at(kind: RefactorKind, range: TextRange) {
+    let Some((path, content)) = active_file_snapshot() else {
+        return;
+    };
+    if needs_refactor_name(kind) {
+        show(Dialog::Refactor {
+            kind,
+            buffer: (path, content),
+            range,
+            name: String::new(),
+        });
+        return;
+    }
+    let Some(root) = root_for(&path) else {
+        return fail(nsh_core::t!("refactor.stale"));
+    };
+    let original: Buffer = (path.clone(), content);
+    let (files, buffers) = inventory(&root);
+    let services = app_services();
+    worker(
+        move || {
+            let lsp = services
+                .lsp
+                .cpp_language()
+                .ok_or(CoreError::NotImplemented("C++"))?;
+            let docs: Vec<_> = buffers.iter().map(doc).collect();
+            lsp.refactor(&root, &path, &files, &docs, range, kind, "")
+        },
+        move |plan| {
+            let originals = [original];
+            let refs: Vec<&Buffer> = originals.iter().collect();
+            apply(Ok(plan), &refs);
+        },
+    );
+}
+
+fn napi_at(at: TextPosition) {
+    let Some((path, content)) = active_file_snapshot() else {
+        return;
+    };
+    let Some(root) = root_for(&path) else {
+        return fail(nsh_core::t!("refactor.stale"));
+    };
+    let original: Buffer = (path.clone(), content);
+    let (files, buffers) = inventory(&root);
+    let services = app_services();
+    worker(
+        move || {
+            let lsp = services
+                .lsp
+                .cpp_language()
+                .ok_or(CoreError::NotImplemented("C++"))?;
+            let docs: Vec<_> = buffers.iter().map(doc).collect();
+            lsp.napi_binding(&root, &path, &files, &docs, at)
+        },
+        move |plan| {
+            let originals = [original];
+            let refs: Vec<&Buffer> = originals.iter().collect();
+            apply(Ok(plan), &refs);
+        },
+    );
 }
 
 pub(crate) fn insert() {
@@ -491,8 +610,11 @@ pub(crate) fn can_submit() -> bool {
                             || t.header_only
                             || t.kind == FileKind::Header)
                 }
-                Some(Dialog::Generate { checked, .. }) => !checked.is_empty(),
+                Some(Dialog::Generate { checked, kind, .. }) => {
+                    *kind == Generate::CopyMove || !checked.is_empty()
+                }
                 Some(Dialog::Insert { selected, .. }) => selected.is_some(),
+                Some(Dialog::Refactor { name, .. }) => !name.trim().is_empty(),
                 None => false,
             }
     })
@@ -521,6 +643,22 @@ pub(crate) fn submit() {
                 apply(plan, &originals);
             }
         }
+        Some(Dialog::Refactor {
+            kind,
+            buffer,
+            range,
+            name,
+        }) => {
+            let Some(root) = root_for(&buffer.0) else {
+                return fail(nsh_core::t!("refactor.stale"));
+            };
+            if let Some(lsp) = services.lsp.cpp_language() {
+                let (files, buffers) = inventory(&root);
+                let docs: Vec<_> = buffers.iter().map(doc).collect();
+                let plan = lsp.refactor(&root, &buffer.0, &files, &docs, range, kind, &name);
+                apply(plan, &[&buffer]);
+            }
+        }
         Some(Dialog::Insert {
             cmake,
             at,
@@ -543,11 +681,13 @@ pub(crate) const CREATE: [(&str, FileKind); 3] = [
     ("cpp.source", FileKind::Source),
     ("cpp.header", FileKind::Header),
 ];
-pub(crate) const ACTIONS: [Generate; 4] = [
+pub(crate) const ACTIONS: [Generate; 6] = [
     Generate::Constructor,
     Generate::GetterSetter,
     Generate::Getter,
     Generate::Setter,
+    Generate::CopyMove,
+    Generate::NapiBinding,
 ];
 pub(crate) fn generate_key(kind: Generate) -> &'static str {
     match kind {
@@ -555,6 +695,34 @@ pub(crate) fn generate_key(kind: Generate) -> &'static str {
         Generate::Getter => "cpp.getter",
         Generate::Setter => "cpp.setter",
         Generate::GetterSetter => "cpp.both",
+        Generate::CopyMove => "cpp.copy_move",
+        Generate::NapiBinding => "cpp.napi",
+    }
+}
+pub(crate) const REFACTORS: [RefactorKind; 10] = [
+    RefactorKind::DefineInline,
+    RefactorKind::DefineOutline,
+    RefactorKind::ExpandAuto,
+    RefactorKind::ExtractVariable,
+    RefactorKind::Inline,
+    RefactorKind::ExtractDefine,
+    RefactorKind::SwapIfBranches,
+    RefactorKind::ConvertRawString,
+    RefactorKind::AddUsing,
+    RefactorKind::RemoveUsing,
+];
+pub(crate) fn refactor_key(kind: RefactorKind) -> &'static str {
+    match kind {
+        RefactorKind::DefineInline => "cpp.define_inline",
+        RefactorKind::DefineOutline => "cpp.define_outline",
+        RefactorKind::ExpandAuto => "cpp.expand_auto",
+        RefactorKind::ExtractVariable => "cpp.extract_variable",
+        RefactorKind::Inline => "cpp.inline",
+        RefactorKind::ExtractDefine => "cpp.extract_define",
+        RefactorKind::SwapIfBranches => "cpp.swap_branches",
+        RefactorKind::ConvertRawString => "cpp.convert_raw_string",
+        RefactorKind::AddUsing => "cpp.add_using",
+        RefactorKind::RemoveUsing => "cpp.remove_using",
     }
 }
 
@@ -698,5 +866,60 @@ mod tests {
             assert!(!app.screen().enabled(&format!("id:cpp.{id}"))?);
         }
         Ok(())
+    }
+
+    #[component]
+    fn CppActionDialogs() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        view()
+            .w_full()
+            .h_full()
+            .child(crate::controls::primary_button("Refactor fixture", || {
+                show(Dialog::Refactor {
+                    kind: RefactorKind::ExtractVariable,
+                    buffer: ("/demo/a.cpp".into(), "int x = 1;".into()),
+                    range: TextRange::default(),
+                    name: String::new(),
+                });
+            }))
+            .child(crate::controls::primary_button("Copy move fixture", || {
+                show(Dialog::Generate {
+                    header: ("/demo/Point.h".into(), "class Point {};".into()),
+                    source: None,
+                    at: TextPosition::default(),
+                    kind: Generate::CopyMove,
+                    record: Record {
+                        name: "Point".into(),
+                        fields: vec![],
+                    },
+                    checked: vec![],
+                });
+            }))
+            .child(text(|| if can_submit() { "ready" } else { "waiting" }))
+            .child(when(visible, crate::modals::cpp::dialog))
+    }
+
+    #[test]
+    fn cpp_refactor_dialog_validates_name_and_copy_move_needs_no_fields() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            CppActionDialogs,
+        >()))
+        .unwrap();
+        app.wait_for("Refactor fixture")?;
+        app.press("Refactor fixture")?;
+        app.wait_for("id:cpp.refactor.name")?;
+        app.wait_for("waiting")?;
+        assert!(!app.screen().enabled("id:cpp.ok")?);
+        app.type_text("id:cpp.refactor.name", "scaled")?;
+        app.wait_for("ready")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:cpp.dialog", Duration::from_secs(1))?;
+        app.press("Copy move fixture")?;
+        app.wait_for("Copy/Move Members")?;
+        app.wait_for("ready")?;
+        assert!(app.screen().enabled("id:cpp.ok")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:cpp.dialog", Duration::from_secs(1))
     }
 }

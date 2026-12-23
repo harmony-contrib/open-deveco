@@ -183,6 +183,7 @@ pub(crate) fn start_native(
             if let Some(dir) = crate::cpp::compilation_dir(root, &files) {
                 args.push(format!("--compile-commands-dir={}", dir.display()));
             }
+            args.push("--clang-tidy".to_owned());
             (
                 "clangd",
                 program.or_else(|| find_clangd_binary(settings).map(|p| p.0))?,
