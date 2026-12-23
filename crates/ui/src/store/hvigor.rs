@@ -81,12 +81,7 @@ pub(crate) fn tasks() -> (String, Vec<HvigorTask>) {
 }
 
 pub(crate) fn modes() -> (String, Vec<String>) {
-    state().with(|s| {
-        (
-            configurations::active(s).build_mode.as_str().into(),
-            s.project.build_modes.clone(),
-        )
-    })
+    configurations::modes()
 }
 
 pub(crate) fn change_product(product: &str) {

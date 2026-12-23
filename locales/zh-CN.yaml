@@ -3955,6 +3955,7 @@ quality:
   device: "选择设备"
   product: "产品"
   mode: "构建模式"
+  mode_unsupported: "当前工程未定义构建模式“%{mode}”。请选择工程已定义的构建模式。"
   categories: "体检项目"
   ux: "体验与无障碍"
   performance: "性能"
