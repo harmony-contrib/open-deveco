@@ -11,7 +11,8 @@ pub mod psi;
 pub mod refactor;
 pub mod vcs;
 pub use coverage::{
-    CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageLine, CoverageSummary,
+    CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageImport,
+    CoverageImportError, CoverageLine, CoverageSummary,
 };
 mod report;
 pub use report::{

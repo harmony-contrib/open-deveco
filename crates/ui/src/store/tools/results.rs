@@ -10,11 +10,15 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
-use open_deveco_core::plugin::{ChangeKind, TestRequest, TestStatus, ToolAction, ToolReport};
+use open_deveco_core::plugin::{
+    ChangeKind, CoverageFile, TestRequest, TestStatus, ToolAction, ToolReport,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+const IMPORTED_COVERAGE_ID: &str = "open-deveco.coverage.imported";
 
 #[derive(Default, Clone)]
 struct Last(Option<Arc<(ToolAction, ToolReport)>>);
@@ -112,6 +116,40 @@ pub(super) fn clear_coverage() {
     }
 }
 
+pub(super) fn is_imported(action: &ToolAction) -> bool {
+    action.id == IMPORTED_COVERAGE_ID
+}
+
+pub(super) fn publish_imported_coverage(title: String, files: Vec<CoverageFile>) {
+    let action = ToolAction {
+        id: IMPORTED_COVERAGE_ID.into(),
+        title: if title.is_empty() {
+            nsh_core::t!("coverage.title").to_string()
+        } else {
+            title
+        },
+        point: "coverage.import".into(),
+        generation: crate::plugins::catalog().generation,
+        debugger: false,
+        test_cases: false,
+        test_coverage: false,
+        coverage_only: false,
+        test_debug: None,
+        discovery_events: vec![],
+    };
+    crate::projects::local::<Last>().set(Last(Some(Arc::new((
+        action,
+        ToolReport::Coverage { files },
+    )))));
+}
+
+pub(super) fn clear_imported_coverage() {
+    let last = crate::projects::local::<Last>();
+    if last.with_untracked(|value| value.0.as_ref().is_some_and(|v| is_imported(&v.0))) {
+        last.set(Last::default());
+    }
+}
+
 pub(super) fn current_coverage() -> Option<Arc<(ToolAction, ToolReport)>> {
     crate::projects::local::<Last>()
         .with(|v| v.0.clone())
@@ -124,6 +162,9 @@ pub(super) fn live() -> Option<Arc<(ToolAction, ToolReport)>> {
         || store::current_screen() != store::AppScreen::Workspace
     {
         return None;
+    }
+    if is_imported(&value.0) {
+        return Some(value);
     }
     let root = store::current_project_root();
     app_services()
@@ -159,9 +200,23 @@ pub(super) fn navigate(action: &ToolAction, file: &str, line: u32, diff: bool) {
         } else {
             store::open_diagnostic_location(path, line, 1);
         }
-    } else {
-        store::set_status_custom(nsh_core::t!("plugin_tools.file_missing"));
+        return;
     }
+    if !diff {
+        let root = store::current_project_root();
+        let candidate = root.join(file);
+        let inside = root.canonicalize().ok().is_some_and(|root| {
+            candidate
+                .canonicalize()
+                .ok()
+                .is_some_and(|path| path.starts_with(&root) && path.is_file())
+        });
+        if inside {
+            store::open_diagnostic_location(candidate, line, 1);
+            return;
+        }
+    }
+    store::set_status_custom(nsh_core::t!("plugin_tools.file_missing"));
 }
 
 struct Row<'a> {
@@ -356,7 +411,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
     let current = computed(|| Snapshot(live()));
     dynamic(move || {
         let Some(snapshot) = current.get().0 else {
-            return text(tr("plugin_tools.no_results")).into_element();
+            return coverage::empty().into_element();
         };
         if let ToolReport::Coverage { files } = &snapshot.1 {
             return coverage::panel(&snapshot.0, files);

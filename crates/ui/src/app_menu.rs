@@ -1333,6 +1333,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     action("migration.migrate_title", store::migration::open_migrate),
                     action("source.docs", store::source::reference::open_export),
                     registered_action("source.api"),
+                    registered_action("coverage.import"),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("kit.partner", store::kit::open_partners),

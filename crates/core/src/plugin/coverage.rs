@@ -1,6 +1,7 @@
 //! Portable test coverage. Producers supply evidence, never percentages.
 //! Lines are one-based and filenames use workspace-relative slash paths.
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,41 @@ pub struct CoverageFunction {
     pub name: String,
     pub hits: u64,
 }
+
+/// Result of reading a coverage report collected outside this IDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoverageImport {
+    pub files: Vec<CoverageFile>,
+    /// Report source paths that did not map to a file in the current project.
+    pub unmapped: Vec<String>,
+}
+
+/// Why a coverage report could not be imported. Structured so hosts localize
+/// the message without inspecting parser text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoverageImportError {
+    UnsupportedFormat,
+    EmptyReport,
+    InvalidReport(String),
+    Unreadable(String),
+    NoMatchingSources,
+    Unavailable,
+}
+
+impl fmt::Display for CoverageImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedFormat => write!(f, "unsupported coverage report format"),
+            Self::EmptyReport => write!(f, "coverage report contains no records"),
+            Self::InvalidReport(detail) => write!(f, "invalid coverage report: {detail}"),
+            Self::Unreadable(detail) => write!(f, "cannot read coverage report: {detail}"),
+            Self::NoMatchingSources => write!(f, "no report paths match project sources"),
+            Self::Unavailable => write!(f, "coverage import is unavailable"),
+        }
+    }
+}
+
+impl std::error::Error for CoverageImportError {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CoverageCount {

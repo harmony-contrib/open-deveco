@@ -308,6 +308,179 @@ fn coverage_uses_executable_lines_and_individual_branch_results() {
 }
 
 #[test]
+fn imports_ci_coverage_with_path_mapping_validation_and_merging() {
+    use open_deveco_core::plugin::CoverageImportError;
+    let (_dir, req) = fixture();
+    let root = &req.project.root;
+    let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(&path, body).unwrap();
+        path
+    };
+
+    let lcov = r#"SF:/home/runner/work/demo/demo/features/app/src/test/Demo.test.ets
+DA:5,2
+DA:6,0
+BRDA:5,0,0,1
+BRDA:5,0,1,-
+FN:5,run
+FNDA:2,run
+end_of_record
+SF:src/test/Ignored.ets
+DA:1,1
+end_of_record
+SF:/ci/generated/missing.ets
+DA:1,0
+end_of_record
+"#;
+    let imported = runner
+        .import_coverage(&req.project, &write("ci-lcov.info", lcov))
+        .unwrap();
+    assert_eq!(
+        imported.unmapped,
+        vec!["/ci/generated/missing.ets".to_owned()]
+    );
+    assert_eq!(imported.files.len(), 2);
+    let demo = imported
+        .files
+        .iter()
+        .find(|file| file.path == "features/app/src/test/Demo.test.ets")
+        .unwrap();
+    let summary = demo.summary();
+    assert_eq!((summary.lines.covered, summary.lines.total), (1, 2));
+    assert_eq!((summary.branches.covered, summary.branches.total), (1, 2));
+    assert_eq!((summary.functions.covered, summary.functions.total), (1, 1));
+    assert_eq!(demo.target_line(), Some(5));
+    assert!(
+        imported
+            .files
+            .iter()
+            .any(|file| file.path == "features/app/src/test/Ignored.ets")
+    );
+
+    let absolute = root.join("features/app/src/test/Demo.test.ets");
+    let absolute_lcov = format!(
+        "SF:{}\nDA:5,1\nend_of_record\n",
+        absolute.display().to_string().replace('\\', "/")
+    );
+    let imported = runner
+        .import_coverage(&req.project, &write("absolute.info", &absolute_lcov))
+        .unwrap();
+    assert_eq!(
+        imported.files[0].path,
+        "features/app/src/test/Demo.test.ets"
+    );
+    assert!(imported.unmapped.is_empty());
+
+    let hvigor = r#"{"files":[{"path":"src/test/Demo.test.ets","summary":{"lines":{"executedLineCount":[-1,1,1,1,0,0,-1]}},"functions":[{"name":"run","startLoc":{"line":5},"count":2,"branches":[{"startLoc":{"line":5},"trueCount":1,"falseCount":0}]}]}]}"#;
+    let imported = runner
+        .import_coverage(&req.project, &write("coverageReport.json", hvigor))
+        .unwrap();
+    let summary = imported.files[0].summary();
+    assert_eq!((summary.lines.covered, summary.lines.total), (3, 5));
+    assert_eq!((summary.branches.covered, summary.branches.total), (1, 2));
+    assert_eq!(
+        imported.files[0].path,
+        "features/app/src/test/Demo.test.ets"
+    );
+
+    let istanbul = r#"{"features/app/src/test/Demo.test.ets":{"statementMap":{"1":{"start":{"line":5}}},"s":{"1":2},"fnMap":{"0":{"name":"run","decl":{"start":{"line":5}}}},"f":{"0":2}}}"#;
+    let imported = runner
+        .import_coverage(&req.project, &write("coverage-final.json", istanbul))
+        .unwrap();
+    assert_eq!(imported.files[0].summary().lines.covered, 1);
+    assert_eq!(imported.files[0].summary().functions.covered, 1);
+
+    let cobertura = r#"<?xml version="1.0"?><coverage><packages><package name="p"><classes><class name="demo" filename="features/app/src/test/Demo.test.ets"><methods><method name="run"><lines><line number="5" hits="2"/></lines></method></methods><lines><line number="5" hits="2" branch="true" condition-coverage="50% (1/2)"/><line number="6" hits="0"/></lines></class></classes></package></packages></coverage>"#;
+    let imported = runner
+        .import_coverage(&req.project, &write("coverage.xml", cobertura))
+        .unwrap();
+    let summary = imported.files[0].summary();
+    assert_eq!((summary.lines.covered, summary.lines.total), (1, 2));
+    assert_eq!((summary.branches.covered, summary.branches.total), (1, 2));
+    assert_eq!(summary.functions.covered, 1);
+
+    let merged = "SF:src/test/Demo.test.ets\nDA:5,1\nDA:6,1\nend_of_record\nSF:src/test/Demo.test.ets\nDA:6,3\nend_of_record\n";
+    let imported = runner
+        .import_coverage(&req.project, &write("merged.info", merged))
+        .unwrap();
+    assert_eq!(imported.files.len(), 1);
+    assert_eq!(
+        imported.files[0]
+            .lines
+            .iter()
+            .map(|line| (line.line, line.hits))
+            .collect::<Vec<_>>(),
+        [(5, 1), (6, 3)]
+    );
+
+    assert_eq!(
+        runner
+            .import_coverage(&req.project, &write("plain.txt", "not a report"))
+            .unwrap_err(),
+        CoverageImportError::UnsupportedFormat
+    );
+    assert_eq!(
+        runner
+            .import_coverage(&req.project, &write("empty.info", ""))
+            .unwrap_err(),
+        CoverageImportError::EmptyReport
+    );
+    assert!(matches!(
+        runner
+            .import_coverage(
+                &req.project,
+                &write("broken.info", "SF:src/test/Demo.test.ets\nDA:bad"),
+            )
+            .unwrap_err(),
+        CoverageImportError::InvalidReport(_)
+    ));
+    assert!(matches!(
+        runner
+            .import_coverage(&req.project, &write("broken.json", "{\"files\":"))
+            .unwrap_err(),
+        CoverageImportError::InvalidReport(_)
+    ));
+    assert!(matches!(
+        runner
+            .import_coverage(&req.project, &write("broken.xml", "<coverage>"))
+            .unwrap_err(),
+        CoverageImportError::InvalidReport(_)
+    ));
+    assert_eq!(
+        runner
+            .import_coverage(
+                &req.project,
+                &write("missing.info", "SF:/ci/missing.ets\nDA:1,1"),
+            )
+            .unwrap_err(),
+        CoverageImportError::NoMatchingSources
+    );
+    assert_eq!(
+        runner
+            .import_coverage(
+                &req.project,
+                &write("escape.info", "SF:../escape.ets\nDA:1,1"),
+            )
+            .unwrap_err(),
+        CoverageImportError::NoMatchingSources
+    );
+    assert!(matches!(
+        runner
+            .import_coverage(&req.project, &root.join("absent.info"))
+            .unwrap_err(),
+        CoverageImportError::Unreadable(_)
+    ));
+    assert!(matches!(
+        runner
+            .import_coverage(&req.project, &root.join("features"))
+            .unwrap_err(),
+        CoverageImportError::Unreadable(_)
+    ));
+}
+
+#[test]
 fn rejects_invalid_filters_and_unknown_requests_before_execution() {
     let (_dir, mut req) = fixture();
     let suites = discover::discover(&req.project).unwrap();

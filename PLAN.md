@@ -215,6 +215,7 @@
    - [x] [#19](https://github.com/harmony-contrib/open-deveco/issues/19) [FaultLog 堆栈分析](docs/module-profiler.md) 支持完整日志、离线导入、ArkTS Source Map 与 Native LLVM 反解、工程帧源码跳转。
 3. **测试与代码质量体系**：
    - [x] [Hypium](docs/module-test.md)提供测试树、结果面板和覆盖率报告。[Code Linter](docs/module-lsp.md)支持工程检查与增量诊断。
+   - [x] [#433](https://github.com/harmony-contrib/open-deveco/issues/433) 覆盖率空态与工具栏支持从磁盘导入 CI 覆盖率报告，校验格式、映射工程路径，取消或失败时保留当前结果且不触发测试、构建或部署。
    - [ ] 扩展 ArkTS 安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
    - [x] [#79](https://github.com/harmony-contrib/open-deveco/issues/79) [Hvigor 构建与签名](docs/module-build.md)支持按运行配置切换后端、发现并执行自定义任务、保存时自动推送 HQF、通过外部 AGC 适配器申请调试材料和 APP 发布预检。
