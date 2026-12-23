@@ -646,6 +646,32 @@ mod tests {
     }
 
     #[test]
+    fn app_analyzer_is_pinned_before_previewer_and_can_be_unpinned() -> Result<(), String> {
+        let mut app = workspace(Os::MacOs);
+        let icon = "id:stripe.tool.quality.title";
+        app.wait_for(icon)?;
+        app.wait_for("id:stripe.tool.tabs.previewer")?;
+        let analyzer = app.screen().layout(icon)?.unwrap().bounds;
+        let previewer = app
+            .screen()
+            .layout("id:stripe.tool.tabs.previewer")?
+            .unwrap()
+            .bounds;
+        assert!(analyzer.origin.y < previewer.origin.y);
+        app.right_click("AppAnalyzer")?;
+        app.wait_for("从侧栏移除")?;
+        app.press("从侧栏移除")?;
+        app.wait_for_gone(icon, Duration::from_secs(1))?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "AppAnalyzer")?;
+        app.wait_for("id:stripe.open.quality.title")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        assert!(app.screen().layout(icon)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn more_tools_searches_unmounted_panels_in_both_languages() -> Result<(), String> {
         let mut app = workspace(Os::MacOs);
         app.wait_for("id:stripe.more")?;
