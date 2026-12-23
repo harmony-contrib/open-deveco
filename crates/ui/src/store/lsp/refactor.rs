@@ -94,15 +94,14 @@ pub(crate) fn open() {
 }
 
 pub(super) fn preview_code_action(title: String, edit: WorkspaceEdit) {
-    if let Some(mut d) = create() {
-        d.title = title;
-        d.choices.clear();
-        match PluginPreview::new(edit) {
-            Ok(p) => d.preview = Some(p),
-            Err(e) => d.error = Some(e.into()),
-        }
-        state().update(|s| s.refactoring = Some(d));
-    }
+    let sources = super::preview::sources_for_edit(&edit);
+    super::preview::open_refactor_preview_workspace(
+        title,
+        String::new(),
+        String::new(),
+        edit,
+        sources,
+    );
 }
 
 pub(crate) fn visible() -> bool {
@@ -121,6 +120,7 @@ pub(crate) fn parameter() -> String {
 pub(crate) fn pending() -> bool {
     read(|d| d.busy)
 }
+#[allow(dead_code)]
 pub(crate) fn details() -> Option<SharedString> {
     read(|d| d.preview.as_ref().map(|p| p.text.clone()))
 }
@@ -251,13 +251,23 @@ pub(crate) fn submit() {
                 stale();
                 return;
             }
-            update(|d| {
-                d.busy = false;
-                match result.and_then(PluginPreview::new) {
-                    Ok(p) => d.preview = Some(p),
-                    Err(e) => d.error = Some(e.into()),
+            match result {
+                Ok(edit) => {
+                    let title = read(|d| d.title.clone());
+                    let sources = super::preview::sources_for_edit(&edit);
+                    super::preview::open_refactor_preview_workspace(
+                        title,
+                        String::new(),
+                        String::new(),
+                        edit,
+                        sources,
+                    );
                 }
-            });
+                Err(error) => update(|d| {
+                    d.busy = false;
+                    d.error = Some(error.into());
+                }),
+            }
         },
     );
 }

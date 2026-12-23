@@ -234,6 +234,7 @@ pub(super) fn editor(request: open_deveco_core::mcp::EditorRequest) -> Result<St
         was_open,
         after_dirty: true,
         path: request.path,
+        disk: false,
     };
     if !lsp::apply_inspection(vec![change]) {
         return Err(stale());

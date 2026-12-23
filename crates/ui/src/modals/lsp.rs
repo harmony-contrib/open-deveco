@@ -57,10 +57,10 @@ pub fn symbol_field() -> impl IntoElement {
     let (field, input) = selected_input(name, end);
     let plugin = store::plugin_rename_request();
     let ok = element_ref();
-    popup_tabs(if plugin { vec![field, ok] } else { vec![field] });
+    popup_tabs(vec![field, ok]);
     editor_popup(Placement::Bottom, true, store::cancel_rename_symbol).child(
         view()
-            .w(px(if plugin { 376. } else { 215. }))
+            .w(px(if plugin { 376. } else { 292. }))
             .p(px(2.))
             .flex_col()
             .gap_1()
@@ -74,15 +74,30 @@ pub fn symbol_field() -> impl IntoElement {
                     .h(px(25.))
                     .placeholder(tr_string("modals.rename_symbol_placeholder"))
                     .on_change(|s: &str| store::set_rename_symbol_new_name(s.to_owned()))
-                    .on_submit(|_: &str| store::commit_rename_symbol()),
+                    .on_submit(|_: &str| store::preview_rename_symbol()),
             )
             .child(when(
-                || store::plugin_rename_preview().is_some(),
-                || {
-                    scroll().max_h(px(178.)).child(
-                        text(|| store::plugin_rename_preview().unwrap_or_default())
-                            .text_size(px(12.)),
-                    )
+                move || !plugin,
+                move || {
+                    view()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            crate::controls::option_checkbox(
+                                "refactor.search_comments",
+                                store::rename_search_comments,
+                                store::set_rename_search_comments,
+                            )
+                            .test_id("rename.search_comments"),
+                        )
+                        .child(
+                            crate::controls::option_checkbox(
+                                "refactor.search_text",
+                                store::rename_search_text,
+                                store::set_rename_search_text,
+                            )
+                            .test_id("rename.search_text"),
+                        )
                 },
             ))
             .child(when(
@@ -93,22 +108,11 @@ pub fn symbol_field() -> impl IntoElement {
                         .text_size(px(12.))
                 },
             ))
-            .child(when(
-                move || plugin,
-                move || {
-                    primary_button(
-                        || {
-                            tr(if store::plugin_rename_preview().is_some() {
-                                "modals.plugin_rename_apply"
-                            } else {
-                                "modals.plugin_rename_preview"
-                            })()
-                        },
-                        store::commit_rename_symbol,
-                    )
+            .child(
+                primary_button(tr("refactor.preview"), store::preview_rename_symbol)
                     .element_ref(&ok)
-                },
-            )),
+                    .test_id("rename.preview"),
+            ),
     )
 }
 

@@ -249,6 +249,7 @@ fn fix_batch(
                     was_dirty: input.dirty,
                     after_dirty: true,
                     was_open: input.open,
+                    disk: false,
                 });
             }
             Ok((changes, count))

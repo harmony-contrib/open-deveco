@@ -63,6 +63,15 @@
 
 `LspService` 通过 `DocumentHighlight`、`LinkedEditingRanges` 和 `CodeLens` 返回当前文档的范围和提示。光标查询接收取消标记。`CodeLens::targets` 可携带本地目标范围，未提供时按提示类型调用 `references` 或 `implementations`。`IdePreferences::save_actions` 按工程根目录记录 `SaveActions`，没有覆盖配置时沿用全局 `format_on_save`。`ProjectService::git_format_changes` 负责选取 Git 变更范围内的格式化结果。
 
+## 用法查询与重构预览模型
+
+[references.rs](../crates/core/src/references.rs) 定义 Find Usages 与 Refactoring Preview 的公共 DTO 和纯逻辑，不包含协议解析或文件读写。
+
+- `ReferenceUsage` 携带文件、UTF-16 范围、`UsageKind`（`Declaration` / `Read` / `Write` / `Import` / `TypeReference` / `Reference`）、命中代码行与上下文行。`LspService::reference_usages` 的默认实现由 `references` 的 `LocationLink` 结果转换，语言实现可补充标注与代码上下文。
+- `ReferenceFilter` 按用法类型、文件和位置排除结果；`reference_tree` 生成 `Module -> File -> Usage Type -> Usage` 树或平铺列表，折叠节点后不输出其子行。`reference_group_ids` 与 `reference_group_usages` 供全部展开/折叠及分组勾选使用；`ReferenceSelection` 和 `tri_state` 提供复选框全选、半选和未选状态。`export_references` 生成与界面无关的文本导出。
+- `RenameOptions` 控制重命名是否额外搜索注释/字符串与文本出现位置。`LspService::rename_with_options` 默认复用 `rename`，语言实现可按范围扩展 `WorkspaceEdit`。
+- `build_refactor_preview` 根据 `WorkspaceEdit` 与编辑前源码生成逐文件 `before`/`after` 和 `RefactorConflict`（只读文件、同名声明、移除导出、过期源码、无效编辑）。`build_source_plan_preview` 为 `SourcePlan` 生成同一结构。`selected_workspace_edit` 只保留用户勾选文件的编辑，同时保留快照数据供插件编辑校验。
+
 ## 工作台设置和会话
 
 [外观模型](../crates/core/src/theme.rs)将工作台的 `ThemeMode` 与编辑器、终端的 `ColorScheme` 分开。工作台默认跟随系统，编辑器默认继承工作台，终端默认继承编辑器。`ProjectService::load_theme` 和 `save_theme` 读写应用级 `ThemeSettings`。旧服务可沿用 `WelcomeSettings.dark` 的读取逻辑。`THEME_BASE_JSON` 和 `THEME_SURFACE_ROLES` 提供内置明暗配色及独立编辑器、终端表面角色，供界面合成与主题文件校验共同使用。

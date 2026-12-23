@@ -85,6 +85,17 @@ pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
 #[cfg(feature = "ide")]
 pub use whitescan::*;
 #[cfg(feature = "ide")]
+pub mod references;
+#[cfg(feature = "ide")]
+pub use references::{
+    CheckState, RefactorConflict, RefactorConflictKind, RefactorFilePreview, RefactorPreview,
+    ReferenceFilter, ReferenceNodeKind, ReferencePosition, ReferenceSelection, ReferenceTreeNode,
+    ReferenceUsage, ReferenceViewMode, RenameOptions, UsageKind, build_refactor_preview,
+    build_source_plan_preview, export_references, highlight_parts, module_name,
+    reference_group_ids, reference_group_usages, reference_tree, selected_workspace_edit,
+    tri_state,
+};
+#[cfg(feature = "ide")]
 pub mod profile;
 #[cfg(feature = "ide")]
 pub use health::*;
