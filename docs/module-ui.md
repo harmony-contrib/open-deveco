@@ -52,7 +52,7 @@
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`programming_agent`、`assistant`） |
-| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
+| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰，并支持多光标、列选择模式、大小写/排序、标尺、空白符与缩进参考线）、带语法高亮与折叠控制的粘性行（`gutter.rs`）、编辑命令分发（`editing.rs`）、状态栏列选择指示器（`status.rs`）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览）。共享 `tab_item` 可单独使用，也可通过 `tab_list` 组成单一 Tab 停靠点的水平 Tablist：左右方向键与 Home/End 移动并同步焦点和选中项，Escape 取消尚未生效的切换且不拦截窗口 Esc。 |
@@ -213,10 +213,12 @@
 - `Recent Locations`（macOS `⌘⇧E`）按时间倒序展示最近访问和编辑过的位置，每个条目带前后最多 4 行高亮代码片段；支持模糊过滤与 `Only changed` 切换，`Enter` 跳转、`Esc` 关闭。
 - 在工程树中单击文件或用方向键移动，会复用当前组的斜体预览标签。双击、按回车或编辑文件会保留标签。重名文件显示足以区分它们的父目录。可拖动标签排序、跨组移动或拖到分屏按钮上创建新组。
 - [分屏编辑器](../crates/ui/src/editor/pane.rs)的两组标签分别保留选中的文件。同一文件共享未保存的内容。关闭其中一侧的标签仍可在另一侧继续编辑。视图菜单的临时换行和字号只影响当前聚焦窗格中的文件，也可按住 Ctrl 或 ⌘ 滚动来缩放字号；重置字号恢复编辑器设置而非界面字号，主窗格与分屏共用同一套界面字号抵消规则。关闭该文件的最后一个标签后恢复编辑器设置。
-- 按 `F2` 或 `Shift+F2` 在当前文件的诊断间切换。鼠标可移入悬浮提示查看文档、复制内容、选择快速修复或打开 API 参考。行号旁的[标记](../crates/ui/src/editor/gutter.rs)用于查看颜色和媒体、触发可用的快速修复。滚动到嵌套代码内部时，顶部最多保留三行所属结构的标题。
+- 按 `F2` 或 `Shift+F2` 在当前文件的诊断间切换。鼠标可移入悬浮提示查看文档、复制内容、选择快速修复或打开 API 参考。行号旁的[标记](../crates/ui/src/editor/gutter.rs)用于查看颜色和媒体、触发可用的快速修复。滚动到嵌套代码内部时，顶部显示所属结构的粘性行，复用编辑器当前语法高亮、同步水平滚动偏移，并带折叠箭头；点击标题定位，右键可切换显示或设置最大行数（1–10，默认 5）。粘性行可在「设置 → 编辑器 → 常规」与「视图 → 当前编辑器」中开关。
 - 编辑器右侧的[概览标尺（Overview Ruler）](../crates/ui/src/editor/overview.rs)按全文比例显示错误、警告、提示、查找匹配、书签与 Git 增删改行，并标出当前光标行。悬停色块显示所在行列、问题摘要与对应源码行；点击色块直接定位并滚动到该位置（搜索匹配会选中命中文本）。标尺坐标随折叠、自动换行与字体行高同步，未落在标记上的区域不会遮挡原生滚动条。
 - 编辑器右上角的[检查指示器（Inspection Widget）](../crates/ui/src/editor/inspection.rs)实时汇总当前文件的错误、警告、弱警告与拼写错误数量；无问题时显示绿色对勾，语言分析进行中显示旋转指示。点击打开菜单可切换当前文件的高亮等级（所有问题 / 仅语法 / 无），上一处 / 下一处问题跳转，打开问题面板查看检查详情，或进入「设置 → 编辑器 → 代码检查」配置当前文件分析。高亮等级同样作用于编辑器波浪线、标尺标记与 `F2` 诊断导航。
-- 使用 DevEco 键位时，用 `Alt+J`（macOS 用 `Ctrl+G`）追加下一个同名选区，`Ctrl+D`（macOS 用 `⌘D`）复制当前行或选区。使用 VS Code 键位时，用 `Ctrl+D`（macOS 用 `⌘D`）追加选区。按住 Alt 点击可增加光标。代码编辑器按语言处理匹配括号、自动闭合和缩进，并在行号栏显示语言服务提供的折叠范围。
+- 编辑器支持多光标与列选择：`Mod+Alt+↑/↓` 在上下添加光标，`Alt+J`（macOS 用 `Ctrl+G`）追加下一个同名选区，`Mod+Shift+8`（macOS 用 `⌘⇧8`）切换[列选择模式](../crates/ui/src/editor/status.rs)，状态栏指示器可点击切换；列选择模式下拖动生成矩形选区。编辑菜单还提供选择所有/上一个匹配项、将选区拆分为行、`Alt+Shift+U` 切换大小写及转大写/小写/标题、升序/降序排列行和删除行尾空白。
+- 代码块导航支持 `Mod+Alt+[` / `Mod+Alt+]` 跳到代码块开头/末尾、`Mod+Shift+\` 跳到匹配括号及 `Ctrl+Alt+←/→` 按 CamelHumps 子词移动。代码菜单的「折叠」提供折叠/展开、递归折叠/展开、全部折叠/展开、折叠所选内容、折叠文档注释以及 1–5 级折叠与展开；默认快捷键为 `Mod+-` / `Mod+=`、`Alt+Shift+-` / `Alt+Shift+=`、`Mod+Shift+-` / `Mod+Shift+=`。
+- 编辑器按语言处理匹配括号、自动闭合和缩进，并在行号栏显示语言服务提供的折叠范围。「视图 → 当前编辑器」和「设置 → 编辑器 → 常规 / 外观」可开关行号、当前行高亮、缩进参考线、空白字符、打印边距标尺（默认 120 列）、末行后滚动、字体连字与粘性行；视图菜单开关即时保存，设置页选项在应用后保存。
 - 点击[状态栏文件格式](../crates/ui/src/store/format.rs)选择 LF、CRLF 或 CR，或者为 UTF-8 添加、移除 BOM。修改后保存才写入文件。缩进菜单可单独设置当前文件的空格或制表符宽度，选择「使用编辑器设置」恢复默认。锁形按钮控制本次工程会话中该文件的编辑器输入，磁盘权限保持原样。
 
 ### 编辑器媒体预览与代码编辑

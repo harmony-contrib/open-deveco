@@ -315,6 +315,508 @@ pub(crate) fn expand(grow: bool) {
     );
 }
 
+fn utf16_to_byte(text: &str, target: u32) -> Option<usize> {
+    if target == 0 {
+        return Some(0);
+    }
+    let mut units = 0u32;
+    for (index, ch) in text.char_indices() {
+        if units == target {
+            return Some(index);
+        }
+        units += ch.len_utf16() as u32;
+        if units == target {
+            return Some(index + ch.len_utf8());
+        }
+        if units > target {
+            return None;
+        }
+    }
+    (units == target).then_some(text.len())
+}
+
+fn floor_char_boundary(text: &str, mut byte: usize) -> usize {
+    byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+fn byte_to_utf16(text: &str, byte: usize) -> u32 {
+    let end = floor_char_boundary(text, byte);
+    text[..end].encode_utf16().count() as u32
+}
+
+fn position_at_byte(text: &str, byte: usize) -> EditorPosition {
+    let byte = floor_char_boundary(text, byte);
+    let before = &text[..byte];
+    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
+    let start = before.rfind('\n').map_or(0, |index| index + 1);
+    let column = text[start..byte].encode_utf16().count() as u32;
+    EditorPosition::new(line, column)
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '$' | '@')
+}
+
+fn word_bounds(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let mut byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    let anchor = if text[byte..].chars().next().is_some_and(is_word_char) {
+        byte
+    } else {
+        let before = text[..byte].chars().next_back()?;
+        if !is_word_char(before) {
+            return None;
+        }
+        byte - before.len_utf8()
+    };
+    let mut start = anchor;
+    while let Some(ch) = text[..start].chars().next_back() {
+        if is_word_char(ch) {
+            start -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut end = anchor;
+    while let Some(ch) = text[end..].chars().next() {
+        if is_word_char(ch) {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then_some((start, end))
+}
+
+fn title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word_start = true;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            if word_start {
+                out.extend(ch.to_uppercase());
+                word_start = false;
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+        } else {
+            out.push(ch);
+            if !ch.is_alphanumeric() {
+                word_start = true;
+            }
+        }
+    }
+    out
+}
+
+fn cycle_case(text: &str) -> String {
+    let letters: Vec<char> = text.chars().filter(|ch| ch.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return text.to_owned();
+    }
+    if letters.iter().all(|ch| ch.is_lowercase()) {
+        text.to_uppercase()
+    } else if letters.iter().all(|ch| ch.is_uppercase()) {
+        title_case(text)
+    } else {
+        text.to_lowercase()
+    }
+}
+
+/// Toggle Case cycles lowercase, uppercase and title case for every
+/// selection (a caret toggles the word under it).
+pub(crate) fn toggle_case() {
+    let target = target();
+    if target.locked() {
+        return;
+    }
+    let Some((_, api)) = target.api() else {
+        return;
+    };
+    let text = store::format::display(store::pane_content(target.split())).to_string();
+    if api.value() != text {
+        return;
+    }
+    let selections = api.selections();
+    if selections.is_empty() {
+        return;
+    }
+    let primary = selections.len() - 1;
+    struct Planned {
+        start: u32,
+        end: u32,
+        len: u32,
+        index: usize,
+        reversed: bool,
+    }
+    let mut planned = Vec::new();
+    let mut edits = Vec::new();
+    for (index, selection) in selections.iter().copied().enumerate() {
+        let anchor = api.position_to_offset(selection.anchor);
+        let head = api.position_to_offset(selection.head);
+        let (start_u, end_u) = (anchor.min(head), anchor.max(head));
+        let Some(start_b) = utf16_to_byte(&text, start_u) else {
+            continue;
+        };
+        let Some(end_b) = utf16_to_byte(&text, end_u) else {
+            continue;
+        };
+        let (range_start_u, range_end_u, range_start_b, range_end_b) = if start_u == end_u {
+            let Some((start, end)) = word_bounds(&text, start_b) else {
+                continue;
+            };
+            (
+                byte_to_utf16(&text, start),
+                byte_to_utf16(&text, end),
+                start,
+                end,
+            )
+        } else {
+            (start_u, end_u, start_b, end_b)
+        };
+        let original = &text[range_start_b..range_end_b];
+        let replacement = cycle_case(original);
+        let changed = replacement != original;
+        if changed {
+            edits.push(EditorEdit::new(
+                EditorRange::new(
+                    api.offset_to_position(range_start_u),
+                    api.offset_to_position(range_end_u),
+                ),
+                replacement.clone(),
+            ));
+        }
+        let (map_start, map_end, map_len) = if changed {
+            (
+                range_start_u,
+                range_end_u,
+                replacement.encode_utf16().count() as u32,
+            )
+        } else {
+            (start_u, end_u, end_u - start_u)
+        };
+        planned.push(Planned {
+            start: map_start,
+            end: map_end,
+            len: map_len,
+            index,
+            reversed: selection.anchor > selection.head,
+        });
+    }
+    if edits.is_empty() {
+        return;
+    }
+    api.edit(edits);
+    planned.sort_by_key(|item| (item.start, item.end));
+    let mut delta = 0i64;
+    let mut mapped: Vec<(bool, EditorSelection)> = Vec::with_capacity(planned.len());
+    for item in planned {
+        let new_start = (i64::from(item.start) + delta) as u32;
+        let new_end = new_start.saturating_add(item.len);
+        delta += i64::from(item.len) - i64::from(item.end - item.start);
+        let (first, second) = (
+            api.offset_to_position(new_start),
+            api.offset_to_position(new_end),
+        );
+        let selection = if item.reversed {
+            EditorSelection::new(second, first)
+        } else {
+            EditorSelection::new(first, second)
+        };
+        mapped.push((item.index == primary, selection));
+    }
+    mapped.sort_by_key(|(is_primary, _)| *is_primary);
+    api.set_selections(mapped.into_iter().map(|(_, selection)| selection).collect());
+    api.focus();
+}
+
+/// Fold or unfold ranges that hold comments/documentation (`pane_folds`).
+pub(crate) fn fold_comments(collapse: bool) {
+    let target = target();
+    if target.locked() {
+        return;
+    }
+    let Some((_, api)) = target.api() else {
+        return;
+    };
+    let ranges: Vec<_> = store::pane_folds(target.split())
+        .into_iter()
+        .filter(|range| matches!(range.kind.as_deref(), Some("comment" | "documentation")))
+        .collect();
+    api.focus();
+    for range in ranges {
+        if collapse {
+            api.fold(range.start_line);
+        } else {
+            api.unfold(range.start_line);
+        }
+    }
+}
+
+pub(crate) fn fold_level(level: u8) {
+    let Some((_, api)) = target().api() else {
+        return;
+    };
+    api.focus();
+    api.fold_level(u32::from(level));
+}
+
+/// Expand folds up to `level`, keeping deeper levels folded.
+pub(crate) fn expand_level(level: u8) {
+    let Some((_, api)) = target().api() else {
+        return;
+    };
+    api.focus();
+    api.run(EditorCommand::UnfoldAll);
+    for deeper in u32::from(level).saturating_add(1)..=16 {
+        api.fold_level(deeper);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Code,
+    LineComment,
+    BlockComment,
+    String(u8),
+}
+
+/// The innermost `{ ... }` block enclosing `offset` (byte offsets).
+fn code_block_span(text: &str, offset: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut stack = Vec::new();
+    let mut pairs = Vec::new();
+    let mut state = Scan::Code;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match state {
+            Scan::LineComment => {
+                if byte == b'\n' {
+                    state = Scan::Code;
+                }
+                at += 1;
+            }
+            Scan::BlockComment => {
+                if byte == b'*' && bytes.get(at + 1) == Some(&b'/') {
+                    state = Scan::Code;
+                    at += 2;
+                } else {
+                    at += 1;
+                }
+            }
+            Scan::String(quote) => {
+                if byte == b'\\' {
+                    at += 2;
+                    continue;
+                }
+                if byte == quote || (byte == b'\n' && quote != b'`') {
+                    state = Scan::Code;
+                }
+                at += 1;
+            }
+            Scan::Code => match byte {
+                b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                    state = Scan::LineComment;
+                    at += 2;
+                }
+                b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                    state = Scan::BlockComment;
+                    at += 2;
+                }
+                b'\'' | b'"' | b'`' => {
+                    state = Scan::String(byte);
+                    at += 1;
+                }
+                b'{' => {
+                    stack.push(at);
+                    at += 1;
+                }
+                b'}' => {
+                    if let Some(open) = stack.pop() {
+                        pairs.push((open, at));
+                    }
+                    at += 1;
+                }
+                _ => at += 1,
+            },
+        }
+    }
+    pairs
+        .into_iter()
+        .filter(|&(open, close)| open <= offset && offset <= close)
+        .min_by_key(|&(open, close)| close - open)
+}
+
+pub(crate) fn code_block_start() {
+    move_to_code_block(false);
+}
+
+pub(crate) fn code_block_end() {
+    move_to_code_block(true);
+}
+
+fn move_to_code_block(end: bool) {
+    let target = target();
+    if target.locked() {
+        return;
+    }
+    let Some((_, api)) = target.api() else {
+        return;
+    };
+    let text = store::format::display(store::pane_content(target.split())).to_string();
+    if api.value() != text {
+        return;
+    }
+    let selections = api.selections();
+    if selections.is_empty() {
+        return;
+    }
+    let mut moved = Vec::with_capacity(selections.len());
+    let mut changed = false;
+    for selection in selections {
+        let offset = api.position_to_offset(selection.head) as usize;
+        let byte = utf16_to_byte(&text, offset as u32);
+        let destination = byte
+            .and_then(|byte| code_block_span(&text, byte))
+            .map(|(open, close)| position_at_byte(&text, if end { close } else { open }));
+        let position = destination.unwrap_or(selection.head);
+        changed |= position != selection.head;
+        moved.push(EditorSelection::caret(position));
+    }
+    if changed {
+        api.focus();
+        api.set_selections(moved);
+    }
+}
+
+fn caret_page_bounds(api: &EditorApi, position: EditorPosition) -> Option<Bounds<Points>> {
+    api.range_bounds(EditorRange::new(position, position))
+        .into_iter()
+        .next()
+        .map(|bounds| bounds.page_bounds)
+}
+
+fn line_utf16_len(text: &str, line: u32) -> Option<u32> {
+    text.split('\n')
+        .nth(line as usize)
+        .map(|line| line.encode_utf16().count() as u32)
+}
+
+/// The text position nearest `page` in the visible rows of an editor.
+pub(crate) fn column_position(
+    api: &EditorApi,
+    text: &str,
+    page: Point<Points>,
+) -> Option<EditorPosition> {
+    let visible = api.visible_range();
+    let first = visible.start.line;
+    let last = visible.end.line.max(first);
+    let mut line = None;
+    for candidate in first..=last {
+        let Some(bounds) = caret_page_bounds(api, EditorPosition::new(candidate, 0)) else {
+            continue;
+        };
+        if bounds.top() <= page.y {
+            line = Some(candidate);
+        } else {
+            line.get_or_insert(candidate);
+            break;
+        }
+    }
+    let line = line.unwrap_or(first);
+    let len = line_utf16_len(text, line).unwrap_or(0);
+    let column = column_at_x(api, line, len, page);
+    Some(EditorPosition::new(line, column))
+}
+
+fn column_at_x(api: &EditorApi, line: u32, len: u32, page: Point<Points>) -> u32 {
+    if len == 0 {
+        return 0;
+    }
+    let bounds = |column: u32| caret_page_bounds(api, EditorPosition::new(line, column));
+    // First column whose caret row reaches `page.y`.
+    let (mut low, mut high) = (0u32, len + 1);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match bounds(middle.min(len)) {
+            Some(bounds) if bounds.top().0 + bounds.size.height.0 > page.y.0 => high = middle,
+            Some(_) => low = middle + 1,
+            None => break,
+        }
+    }
+    let row_column = low.min(len);
+    let row_y = bounds(row_column)
+        .or_else(|| bounds(len))
+        .map_or(page.y.0, |bounds| bounds.top().0);
+    // Last column on that row.
+    let (mut low, mut high) = (0u32, len + 1);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match bounds(middle.min(len)) {
+            Some(bounds) if bounds.top().0 > row_y + 0.5 => high = middle,
+            Some(_) => low = middle + 1,
+            None => break,
+        }
+    }
+    let row_end = low.saturating_sub(1).min(len);
+    // First column at or right of the pointer, then pick the nearer caret.
+    let x = |column: u32| bounds(column).map_or(f32::INFINITY, |bounds| bounds.left().0);
+    let (mut low, mut high) = (row_column, row_end);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if x(middle) < page.x.0 {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let upper = low;
+    if upper <= row_column {
+        return row_column;
+    }
+    let lower = upper.saturating_sub(1);
+    if (page.x.0 - x(lower)).abs() <= (x(upper) - page.x.0).abs() {
+        lower
+    } else {
+        upper
+    }
+}
+
+/// One selection per line in a rectangular block from `anchor` to `head`.
+pub(crate) fn block_selections(
+    anchor: EditorPosition,
+    head: EditorPosition,
+    text: &str,
+) -> Vec<EditorSelection> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let count = lines.len().saturating_sub(1) as u32;
+    let top = anchor.line.min(head.line).min(count);
+    let bottom = anchor.line.max(head.line).min(count);
+    let mut selections: Vec<EditorSelection> = (top..=bottom)
+        .map(|line| {
+            let len = lines
+                .get(line as usize)
+                .map_or(0, |text| text.encode_utf16().count() as u32);
+            EditorSelection::new(
+                EditorPosition::new(line, anchor.column.min(len)),
+                EditorPosition::new(line, head.column.min(len)),
+            )
+        })
+        .collect();
+    if head.line < anchor.line && selections.len() > 1 {
+        let primary = selections.remove(0);
+        selections.push(primary);
+    }
+    selections
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +867,7 @@ mod tests {
                 editor()
                     .auto_focus(true)
                     .component_ref(&handle)
+                    .test_id("editing-harness-editor")
                     .w_full()
                     .flex_1()
                     .language(|| Some("typescript".into()))
@@ -389,6 +892,59 @@ mod tests {
 
     fn start(os: Os) -> Headless {
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EditingHarness>());
+        cfg.environment.os = os;
+        Headless::start(cfg).unwrap()
+    }
+
+    #[component]
+    fn CommandHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts("foo foo\nfoo");
+        crate::workbench::apply_keymap(KeymapSettings::default());
+        crate::workbench::bind(false);
+        let target = EditorTarget::Primary;
+        let handle = target.mount();
+        let focused = crate::editor::find::source_focus(target);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("Text {:?}", store::active_content().as_str())
+            }))
+            .child(text(move || format!("Focus {}", focused.get())))
+            .child(
+                nsh_base::button()
+                    .on_press(|| (crate::workbench::action("editing.sort_ascending").run)())
+                    .child(text("Sort ascending")),
+            )
+            .child(
+                editor()
+                    .auto_focus(true)
+                    .component_ref(&handle)
+                    .test_id("command-harness-editor")
+                    .w_full()
+                    .flex_1()
+                    .language(|| Some("typescript".into()))
+                    .value(|| Some(store::active_content()))
+                    .on_change(move |text: &SharedString| {
+                        target.changed(None);
+                        store::update_active_content(text.clone());
+                    })
+                    .on_focus(move || {
+                        target.focused();
+                        focused.set(true);
+                    })
+                    .on_blur(move || focused.set(false))
+                    .on_selection_change(move |s: &Vec<EditorSelection>| {
+                        target.changed(Some(s));
+                    }),
+            )
+    }
+
+    fn start_command(os: Os) -> Headless {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CommandHarness>());
         cfg.environment.os = os;
         Headless::start(cfg).unwrap()
     }
@@ -478,5 +1034,116 @@ mod tests {
             Some(EditorPosition::new(2, 1))
         );
         assert_eq!(destination(&[], first, true), None);
+    }
+
+    #[test]
+    fn case_toggle_cycles_lower_upper_and_title_without_changing_other_text() {
+        assert_eq!(cycle_case("hello world"), "HELLO WORLD");
+        assert_eq!(cycle_case("HELLO WORLD"), "Hello World");
+        assert_eq!(cycle_case("Hello World"), "hello world");
+        assert_eq!(cycle_case("snake_case"), "SNAKE_CASE");
+        assert_eq!(cycle_case("中文"), "中文");
+        assert_eq!(title_case("hello-world o'neil"), "Hello-World O'Neil");
+    }
+
+    #[test]
+    fn word_bounds_handles_utf16_offsets_and_identifier_characters() {
+        let text = "let 甲_$x = 1";
+        let start = text.find('甲').unwrap();
+        let end = start + "甲_$x".len();
+        assert_eq!(word_bounds(text, start), Some((start, end)));
+        assert_eq!(word_bounds(text, start + 1), Some((start, end)));
+        assert_eq!(word_bounds(text, 0), Some((0, 3)));
+        assert_eq!(word_bounds(text, 11), None);
+        assert_eq!(utf16_to_byte("甲a", 1), Some(3));
+        assert_eq!(byte_to_utf16("甲a", 3), 1);
+    }
+
+    #[test]
+    fn code_block_span_skips_comments_and_strings() {
+        let text = "fn f() {\n  // }\n  let s = \"}\";\n  if x {\n    y();\n  }\n}";
+        let inner = text.find("y();").unwrap();
+        let if_open = text.find("if x").unwrap() + "if x ".len();
+        assert_eq!(
+            code_block_span(text, inner),
+            Some((if_open, text.rfind("  }").unwrap() + 2))
+        );
+        let outer = text.find("let s").unwrap();
+        assert_eq!(
+            code_block_span(text, outer),
+            Some((text.find('{').unwrap(), text.rfind('}').unwrap()))
+        );
+        assert_eq!(code_block_span("let x = 1;", 0), None);
+    }
+
+    #[test]
+    fn block_selections_keep_rectangular_columns_and_primary_row() {
+        let text = "abcdef\nx\nabcdef";
+        let block = block_selections(EditorPosition::new(0, 1), EditorPosition::new(2, 4), text);
+        assert_eq!(
+            block,
+            vec![
+                EditorSelection::new(EditorPosition::new(0, 1), EditorPosition::new(0, 4)),
+                EditorSelection::new(EditorPosition::new(1, 1), EditorPosition::new(1, 1)),
+                EditorSelection::new(EditorPosition::new(2, 1), EditorPosition::new(2, 4)),
+            ]
+        );
+        let upward = block_selections(EditorPosition::new(2, 4), EditorPosition::new(0, 1), text);
+        assert_eq!(upward.last().unwrap().head.line, 0);
+        assert!(
+            upward
+                .iter()
+                .all(|selection| selection.anchor >= selection.head)
+        );
+        assert!(
+            upward
+                .iter()
+                .any(|selection| selection.anchor > selection.head)
+        );
+    }
+
+    #[test]
+    fn editor_commands_toggle_case_add_carets_and_select_occurrences() -> Result<(), String> {
+        let mut app = start(Os::Linux);
+        app.wait_for("Focus true Completion false Selection false")?;
+        app.press_key("ctrl+a")?;
+        app.press_key("alt+shift+u")?;
+        app.wait_for(r#"Text "ALPHA\nBETA""#)?;
+        app.press_key("alt+shift+u")?;
+        app.wait_for(r#"Text "Alpha\nBeta""#)?;
+        Ok(())
+    }
+
+    #[test]
+    fn add_caret_below_applies_typing_to_every_caret() -> Result<(), String> {
+        let mut app = start(Os::Linux);
+        app.wait_for("Focus true Completion false Selection false")?;
+        app.press_key("ctrl+home")?;
+        app.press_key("ctrl+alt+down")?;
+        app.press_key("x")?;
+        app.wait_for(r#"Text "xalpha\nxbeta""#)
+    }
+
+    #[test]
+    fn select_all_occurrences_and_sort_lines_dispatch_through_registered_actions()
+    -> Result<(), String> {
+        let mut app = start_command(Os::Linux);
+        app.wait_for("Focus true")?;
+        app.press_key("ctrl+alt+shift+j")?;
+        for key in ["b", "a", "r"] {
+            app.press_key(key)?;
+        }
+        app.wait_for(r#"Text "bar bar\nbar""#)?;
+        app.press_key("ctrl+a")?;
+        app.press("Sort ascending")?;
+        app.wait_for(r#"Text "bar\nbar bar""#)
+    }
+
+    #[test]
+    fn sort_lines_action_sorts_whole_document_from_a_single_caret() -> Result<(), String> {
+        let mut app = start_command(Os::Linux);
+        app.wait_for("Focus true")?;
+        app.press("Sort ascending")?;
+        app.wait_for(r#"Text "foo\nfoo foo""#)
     }
 }

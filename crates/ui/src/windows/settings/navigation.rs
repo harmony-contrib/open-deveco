@@ -130,7 +130,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         return true;
     }
     let tags = match page {
-        EditorGeneral => "general",
+        EditorGeneral => {
+            "general ruler print margin sticky lines whitespace indent guides line numbers active line scroll beyond ligatures 标尺 打印边距 粘性行 空白字符 缩进参考线 行号 当前行 末行 连字 列印邊界 黏性行 空白字元 縮排參考線 行號 字型連字 линейка отступы пробелы закреплённые строки номера строк"
+        }
         AutoImport => "auto import",
         Folding => "folding",
         SmartKeys => "smart keys",

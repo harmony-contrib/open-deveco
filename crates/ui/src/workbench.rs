@@ -140,6 +140,43 @@ actions! {
         "editing.duplicate_up", "", "shift+alt+up", editing::writable, || editing::run(EditorCommand::DuplicateLinesUp);
         "editing.delete", "ctrl+y", "mod+shift+k", editing::writable, || editing::run(EditorCommand::DeleteLine);
         "editing.join", "mod+shift+j", "", editing::writable, || editing::run(EditorCommand::JoinLines);
+        "editing.add_caret_above", "mod+alt+up", "mod+alt+up", editing::available, || editing::run(EditorCommand::AddCaretAbove);
+        "editing.add_caret_below", "mod+alt+down", "mod+alt+down", editing::available, || editing::run(EditorCommand::AddCaretBelow);
+        "editing.select_all_occurrences", "ctrl+alt+shift+j", "mod+shift+l", editing::available, || editing::run(EditorCommand::SelectAllOccurrences);
+        "editing.select_previous_occurrence", "alt+shift+j", "", editing::available, || editing::run(EditorCommand::SelectPreviousOccurrence);
+        "editing.split_selection", "shift+alt+i", "shift+alt+i", editing::available, || editing::run(EditorCommand::SplitSelectionIntoLines);
+        "editing.toggle_case", "alt+shift+u", "alt+shift+u", editing::writable, editing::toggle_case;
+        "editing.uppercase", "", "", editing::writable, || editing::run(EditorCommand::TransformToUppercase);
+        "editing.lowercase", "", "", editing::writable, || editing::run(EditorCommand::TransformToLowercase);
+        "editing.title_case", "", "", editing::writable, || editing::run(EditorCommand::TransformToTitleCase);
+        "editing.sort_ascending", "", "", editing::writable, || editing::run(EditorCommand::SortLinesAscending);
+        "editing.sort_descending", "", "", editing::writable, || editing::run(EditorCommand::SortLinesDescending);
+        "editing.trim_whitespace", "", "", editing::writable, || editing::run(EditorCommand::TrimTrailingWhitespace);
+        "editing.match_bracket", "mod+shift+\\", "mod+shift+\\", editing::available, || editing::run(EditorCommand::MoveToMatchingBracket);
+        "editing.code_block_start", "mod+alt+[", "mod+alt+[", editing::available, editing::code_block_start;
+        "editing.code_block_end", "mod+alt+]", "mod+alt+]", editing::available, editing::code_block_end;
+        "editing.subword_left", "ctrl+alt+left", "ctrl+alt+left", editing::available, || editing::run(EditorCommand::MoveSubwordLeft);
+        "editing.subword_right", "ctrl+alt+right", "ctrl+alt+right", editing::available, || editing::run(EditorCommand::MoveSubwordRight);
+        "editing.fold", "mod+-", "ctrl+shift+[", editing::available, || editing::run(EditorCommand::Fold);
+        "editing.unfold", "mod+=", "ctrl+shift+]", editing::available, || editing::run(EditorCommand::Unfold);
+        "editing.fold_recursive", "alt+shift+-", "", editing::available, || editing::run(EditorCommand::FoldRecursive);
+        "editing.unfold_recursive", "alt+shift+=", "", editing::available, || editing::run(EditorCommand::UnfoldRecursive);
+        "editing.fold_all", "mod+shift+-", "", editing::available, || editing::run(EditorCommand::FoldAll);
+        "editing.unfold_all", "mod+shift+=", "", editing::available, || editing::run(EditorCommand::UnfoldAll);
+        "editing.fold_selection", "alt+shift+[", "", editing::available, || editing::run(EditorCommand::FoldSelection);
+        "editing.fold_doc_comments", "", "", editing::available, || editing::fold_comments(true);
+        "editing.unfold_doc_comments", "", "", editing::available, || editing::fold_comments(false);
+        "editing.fold_level_1", "alt+shift+1", "", editing::available, || editing::fold_level(1);
+        "editing.fold_level_2", "alt+shift+2", "", editing::available, || editing::fold_level(2);
+        "editing.fold_level_3", "alt+shift+3", "", editing::available, || editing::fold_level(3);
+        "editing.fold_level_4", "alt+shift+4", "", editing::available, || editing::fold_level(4);
+        "editing.fold_level_5", "alt+shift+5", "", editing::available, || editing::fold_level(5);
+        "editing.expand_level_1", "ctrl+alt+shift+1", "", editing::available, || editing::expand_level(1);
+        "editing.expand_level_2", "ctrl+alt+shift+2", "", editing::available, || editing::expand_level(2);
+        "editing.expand_level_3", "ctrl+alt+shift+3", "", editing::available, || editing::expand_level(3);
+        "editing.expand_level_4", "ctrl+alt+shift+4", "", editing::available, || editing::expand_level(4);
+        "editing.expand_level_5", "ctrl+alt+shift+5", "", editing::available, || editing::expand_level(5);
+        "menu.column_selection", "mod+shift+8", "", editing::available, store::toggle_column_selection_mode;
         "lookup.find", "mod+f", "mod+f", document, || crate::editor::find::open(false);
         "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
         "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
@@ -216,6 +253,14 @@ actions! {
         "appearance.zoom_reset", "ctrl+alt+0", "ctrl+alt+0", || display::can_step(0), || display::step(0);
         "appearance.ui_font", "", "", always, store::open_preferences;
         "editor.soft_wrap", "", "alt+z", editing::available, store::toggle_soft_wrap;
+        "editor.toggle_whitespaces", "", "", editing::available, store::toggle_whitespaces;
+        "editor.toggle_indent_guides", "", "", editing::available, store::toggle_indent_guides;
+        "editor.toggle_active_line", "", "", editing::available, store::toggle_active_line;
+        "editor.toggle_line_numbers", "", "", editing::available, store::toggle_line_numbers;
+        "editor.toggle_rulers", "", "", editing::available, store::toggle_rulers;
+        "editor.toggle_sticky_lines", "", "", editing::available, store::toggle_sticky_lines;
+        "editor.toggle_scroll_beyond", "", "", editing::available, store::toggle_scroll_beyond_last_line;
+        "editor.toggle_ligatures", "", "", editing::available, store::toggle_ligatures;
         "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::split_focused(), 1);
         "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::split_focused(), -1);
         "editor.reset_font_size", "", "", || editing::available() && store::presentation_controls().reset, store::reset_font_size;
@@ -370,6 +415,8 @@ impl Action {
             "menu.find_in_files" => "ctrl+h",
             "editing.duplicate" => "ctrl+alt+down",
             "editing.delete" => "ctrl+d",
+            "editing.add_caret_above" => "ctrl+alt+shift+up",
+            "editing.add_caret_below" => "ctrl+alt+shift+down",
             "menu.code_format" => "ctrl+shift+f",
             "toolbar.debug" => "f11",
             "workbench.commands" => "ctrl+3",
@@ -435,6 +482,10 @@ impl Action {
                 "navigation.goto" => "mod+l",
                 "navigation.mark" => "f3",
                 "navigation.next_match" => "ctrl+g",
+                "editing.select_all_occurrences" if preset == KeymapPreset::DevEco => "ctrl+cmd+g",
+                "editing.select_previous_occurrence" if preset == KeymapPreset::DevEco => {
+                    "ctrl+shift+g"
+                }
                 "editing.expand" => "alt+up",
                 "editing.shrink" => "alt+down",
                 "editing.delete" => "mod+backspace",

@@ -1985,14 +1985,56 @@ pub fn toggle_column_selection_mode() {
     let enabled = column_selection_mode();
     state().update(|s| {
         s.status_message = StatusText::DebugNotice(
-            format!(
-                "{}: {}",
-                nsh_core::t!("menu.column_selection"),
-                if enabled { "ON" } else { "OFF" }
-            )
+            nsh_core::t!(if enabled {
+                "editor.column_selection_on"
+            } else {
+                "editor.column_selection_off"
+            })
             .into(),
         );
     });
+}
+
+fn edit_general(f: impl FnOnce(&mut open_deveco_core::model::GeneralOptions) + Copy) {
+    super::settings::quick_preference(|p| f(&mut p.editor_options.general));
+}
+
+pub(crate) fn toggle_whitespaces() {
+    edit_general(|g| g.whitespaces = !g.whitespaces);
+}
+pub(crate) fn toggle_indent_guides() {
+    edit_general(|g| g.indent_guides = !g.indent_guides);
+}
+pub(crate) fn toggle_active_line() {
+    edit_general(|g| g.active_line = !g.active_line);
+}
+pub(crate) fn toggle_line_numbers() {
+    edit_general(|g| g.line_numbers = !g.line_numbers);
+}
+pub(crate) fn toggle_rulers() {
+    edit_general(|g| g.rulers = !g.rulers);
+}
+pub(crate) fn toggle_scroll_beyond_last_line() {
+    edit_general(|g| g.scroll_beyond_last_line = !g.scroll_beyond_last_line);
+}
+pub(crate) fn toggle_ligatures() {
+    super::settings::quick_preference(|p| p.ligatures = !p.ligatures);
+}
+
+pub(crate) fn sticky_lines_enabled() -> bool {
+    editor_pref(|p| p.editor_options.sticky_lines.enabled)
+}
+pub(crate) fn sticky_lines_max() -> u8 {
+    editor_pref(|p| p.editor_options.sticky_lines.max_lines.clamp(1, 10))
+}
+pub(crate) fn toggle_sticky_lines() {
+    super::settings::quick_preference(|p| {
+        p.editor_options.sticky_lines.enabled = !p.editor_options.sticky_lines.enabled
+    });
+}
+pub(crate) fn set_sticky_lines_max(lines: u8) {
+    let lines = lines.clamp(1, 10);
+    super::settings::quick_preference(|p| p.editor_options.sticky_lines.max_lines = lines);
 }
 
 pub fn reload_all_from_disk() {

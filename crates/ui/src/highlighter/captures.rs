@@ -105,7 +105,7 @@ fn theme_color<'a>(
 
 #[derive(Default)]
 pub(super) struct Captures {
-    tokens: Tokens,
+    pub(super) tokens: Tokens,
     pub(super) colors: ColoredRanges,
     cursor: usize,
 }

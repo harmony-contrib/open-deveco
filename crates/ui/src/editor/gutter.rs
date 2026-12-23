@@ -14,7 +14,9 @@ use std::{
 
 use nsh_base::{
     OpenChangeReason, PopoverEvent,
-    editor::{Editor, EditorApi, EditorEdit, EditorFoldRange, EditorPosition, EditorRange},
+    editor::{
+        Editor, EditorApi, EditorEdit, EditorFoldRange, EditorPosition, EditorRange, EditorToken,
+    },
     theme,
 };
 use nsh_core::{
@@ -385,11 +387,21 @@ fn visible_marks(doc: &Document, view: &Viewport, api: &EditorApi) -> Vec<(Mark,
     marks
 }
 
-fn scopes(doc: &Document, folds: &[FoldingRange], first: u32) -> Vec<(u32, String)> {
+fn scopes(
+    doc: &Document,
+    folds: &[FoldingRange],
+    first: u32,
+    max_lines: usize,
+) -> Vec<(u32, String)> {
     let mut scopes = folds
         .iter()
         .filter(|r| {
-            r.start_line < first && first < r.end_line && r.kind.as_deref() != Some("comment")
+            r.start_line < first
+                && first < r.end_line
+                && !matches!(
+                    r.kind.as_deref(),
+                    Some("comment" | "documentation" | "header")
+                )
         })
         .filter_map(|r| {
             let header = doc.line(r.start_line)?;
@@ -403,19 +415,179 @@ fn scopes(doc: &Document, folds: &[FoldingRange], first: u32) -> Vec<(u32, Strin
         .collect::<Vec<_>>();
     scopes.sort_unstable_by_key(|scope| scope.0);
     scopes.dedup_by_key(|scope| scope.0);
-    if scopes.len() > 3 {
-        scopes.drain(2..scopes.len() - 1);
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    if scopes.len() > max_lines {
+        if max_lines == 1 {
+            scopes = scopes.pop().into_iter().collect();
+        } else {
+            let last = scopes.pop();
+            scopes.truncate(max_lines - 1);
+            scopes.extend(last);
+        }
     }
     scopes
 }
 
-fn sticky(
-    split: bool,
-    handle: Handle,
+fn utf16_col_to_byte(text: &str, column: u32) -> usize {
+    let mut units = 0u32;
+    for (index, ch) in text.char_indices() {
+        if units >= column {
+            return index;
+        }
+        let next = units + ch.len_utf16() as u32;
+        if next > column {
+            return index;
+        }
+        units = next;
+    }
+    text.len()
+}
+
+/// Byte ranges of `label` with the syntax token covering each range.
+fn label_runs(
+    label: &str,
+    line: u32,
+    tokens: &[(EditorRange, EditorToken)],
+) -> Vec<(std::ops::Range<usize>, Option<EditorToken>)> {
+    let length = label.encode_utf16().count() as u32;
+    let mut runs = Vec::new();
+    let mut cursor = 0usize;
+    for (range, token) in tokens {
+        if range.end.line < line || range.start.line > line {
+            continue;
+        }
+        let start = if range.start.line == line {
+            range.start.column
+        } else {
+            0
+        };
+        let end = if range.end.line == line {
+            range.end.column
+        } else {
+            length
+        };
+        let (start, end) = (start.min(length), end.min(length));
+        if end <= start {
+            continue;
+        }
+        let (start, end) = (
+            utf16_col_to_byte(label, start),
+            utf16_col_to_byte(label, end),
+        );
+        if start < cursor || end <= start {
+            continue;
+        }
+        if start > cursor {
+            runs.push((cursor..start, None));
+        }
+        runs.push((start..end, Some(*token)));
+        cursor = end;
+    }
+    if cursor < label.len() {
+        runs.push((cursor..label.len(), None));
+    }
+    runs
+}
+
+fn token_style(token: Option<EditorToken>) -> (&'static str, bool) {
+    match token {
+        Some(EditorToken::Comment) => ("syntax-comment", true),
+        Some(EditorToken::Keyword) => ("syntax-keyword", false),
+        Some(EditorToken::String) => ("syntax-string", false),
+        Some(EditorToken::Number) => ("syntax-number", false),
+        Some(EditorToken::Title) => ("syntax-title", false),
+        Some(EditorToken::Attr) => ("syntax-attribute", false),
+        Some(EditorToken::Built) => ("syntax-type", false),
+        Some(EditorToken::Deletion) => ("destructive", false),
+        None => ("", false),
+    }
+}
+
+fn token_color(token: Option<EditorToken>) -> AdaptiveColor {
+    let (role, _) = token_style(token);
+    if role.is_empty() {
+        return crate::theme::role("editor-foreground");
+    }
+    theme()
+        .color(role)
+        .unwrap_or_else(|| crate::theme::role("editor-foreground"))
+}
+
+fn rich_label(
+    label: String,
+    line: u32,
+    tokens: &[(EditorRange, EditorToken)],
+    font: f32,
+) -> AnyElement {
+    let runs = label_runs(&label, line, tokens);
+    let mut rich = text("").text_size(move || px(store::code_view_points(font)));
+    for (range, token) in runs {
+        let piece = SharedString::from(label[range].to_owned());
+        let (_, italic) = token_style(token);
+        let mut span = text(piece)
+            .text_size(move || px(store::code_view_points(font)))
+            .text_color(move || token_color(token));
+        if italic {
+            span = span.italic();
+        }
+        rich = rich.child(span);
+    }
+    rich.into_element()
+}
+
+pub(crate) fn sticky_menu_items() -> Vec<crate::controls::FloatingMenuItem> {
+    use crate::controls::FloatingMenuItem;
+    let key = if store::sticky_lines_enabled() {
+        "editor.sticky_lines_hide"
+    } else {
+        "editor.sticky_lines_show"
+    };
+    let max = store::sticky_lines_max();
+    let mut items = vec![FloatingMenuItem::action(
+        Some(Lucide::StickyNote),
+        tr(key)(),
+        None,
+        false,
+        store::toggle_sticky_lines,
+    )];
+    let levels = (1..=10u8)
+        .map(|value| {
+            FloatingMenuItem::action(
+                (value == max).then_some(Lucide::Check),
+                value.to_string(),
+                None,
+                false,
+                move || store::set_sticky_lines_max(value),
+            )
+        })
+        .collect();
+    items.push(FloatingMenuItem::submenu(
+        Some(Lucide::Rows3),
+        tr("editor.sticky_lines_max")(),
+        levels,
+    ));
+    items
+}
+
+#[derive(Clone, PartialEq)]
+struct Sticky {
     headers: Vec<(u32, String)>,
+    tokens: crate::highlighter::TokenSpans,
     height: Points,
     gutter: Points,
-) -> View {
+    scroll_x: Points,
+}
+
+fn sticky(split: bool, handle: Handle, state: Sticky) -> View {
+    let Sticky {
+        headers,
+        tokens,
+        height,
+        gutter,
+        scroll_x,
+    } = state;
     let mut stack = view()
         .absolute()
         .top_0()
@@ -439,36 +611,110 @@ fn sticky(
             .shadow_sm();
     }
     let font = store::pane_font_size(split);
+    let fold_left = px(WIDTH) + (gutter - px(16.)).max(px(0.));
     for (line, label) in headers {
+        let folded = handle
+            .api::<EditorApi>()
+            .is_some_and(|api| api.folds().iter().any(|f| f.start_line == line));
+        let label_tokens = tokens.clone();
+        let title = label.clone();
         stack = stack.child(
-            button()
+            view()
+                .relative()
                 .w_full()
                 .h(height)
-                .flex_row()
-                .items_center()
-                .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || {
-                    store::focus_group(split);
-                    if let Some(api) = handle.api::<EditorApi>() {
-                        api.focus();
-                        api.go_to_line(line);
-                        api.reveal_position(EditorPosition::new(line, 0), true);
-                    }
+                .on_context_menu(move |event: &ContextMenuEvent| {
+                    crate::controls::show_floating_context_menu(
+                        event.page_position,
+                        sticky_menu_items(),
+                    );
                 })
                 .child(
-                    text((line + 1).to_string())
-                        .w(px(WIDTH) + gutter)
-                        .pl_2()
-                        .text_size(move || px(store::code_view_points(font)))
-                        .text_color(|| theme().muted_foreground),
+                    view()
+                        .w_full()
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(|| theme().accent))
+                        .on_press(move || {
+                            store::focus_group(split);
+                            if let Some(api) = handle.api::<EditorApi>() {
+                                api.focus();
+                                api.go_to_line(line);
+                                api.reveal_position(EditorPosition::new(line, 0), true);
+                            }
+                        })
+                        .child(
+                            text((line + 1).to_string())
+                                .w(px(WIDTH) + gutter)
+                                .pl_2()
+                                .text_size(move || px(store::code_view_points(font)))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .overflow_hidden()
+                                .flex_row()
+                                .items_center()
+                                .child(
+                                    view()
+                                        .translate_x(px(-scroll_x.max(px(0.)).0))
+                                        .flex_row()
+                                        .child(rich_label(
+                                            title,
+                                            line,
+                                            label_tokens.as_ref(),
+                                            font,
+                                        )),
+                                ),
+                        ),
                 )
                 .child(
-                    text(label)
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(move || px(store::code_view_points(font)))
-                        .text_color(|| crate::theme::role("editor-foreground")),
+                    button()
+                        .test_id(&format!("sticky-fold-{line}"))
+                        .accessibility_label(tr(if folded {
+                            "editing.unfold"
+                        } else {
+                            "editing.fold"
+                        }))
+                        .tooltip(hint_tooltip(tr(if folded {
+                            "editing.unfold"
+                        } else {
+                            "editing.fold"
+                        })))
+                        .absolute()
+                        .left(fold_left)
+                        .top_0()
+                        .h(height)
+                        .w(px(16.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .on_press(move || {
+                            store::focus_group(split);
+                            if let Some(api) = handle.api::<EditorApi>() {
+                                api.focus();
+                                if api.folds().iter().any(|f| f.start_line == line) {
+                                    api.unfold(line);
+                                } else {
+                                    api.fold(line);
+                                }
+                            }
+                        })
+                        .child(lucide_icon(
+                            if folded {
+                                Lucide::ChevronRight
+                            } else {
+                                Lucide::ChevronDown
+                            },
+                            12.,
+                            || color(theme().muted_foreground),
+                        )),
                 ),
         );
     }
@@ -517,14 +763,29 @@ pub(crate) fn overlay(
         })
     });
     let folds = computed(move || store::pane_folds(split));
+    let language = computed(move || store::pane_language(split));
     let headers = computed(move || {
+        if !store::sticky_lines_enabled() {
+            return None;
+        }
         let view = viewport_state.get()?;
         let doc = doc.get()?;
-        let mut headers = scopes(&doc, &folds.get(), view.first);
+        let max = usize::from(store::sticky_lines_max());
+        let mut headers = scopes(&doc, &folds.get(), view.first, max);
         if store::split_focused() == split && view.caret >= px(0.) && view.row > px(0.) {
             headers.truncate((view.caret.0 / view.row.0) as usize);
         }
-        Some((headers, view.row, view.gutter))
+        if headers.is_empty() {
+            return None;
+        }
+        let tokens = crate::highlighter::syntax_tokens(&language.get(), &doc.text);
+        Some(Sticky {
+            headers,
+            tokens,
+            height: view.row,
+            gutter: view.gutter,
+            scroll_x: view.offset.x,
+        })
     });
     view()
         .absolute()
@@ -586,10 +847,10 @@ pub(crate) fn overlay(
             cursor,
         ))
         .child(dynamic(move || {
-            let Some((headers, height, gutter)) = headers.get() else {
+            let Some(state) = headers.get() else {
                 return view();
             };
-            sticky(split, handle, headers, height, gutter)
+            sticky(split, handle, state)
         }))
 }
 
@@ -776,6 +1037,40 @@ mod tests {
     }
 
     #[test]
+    fn sticky_label_runs_keep_utf16_token_columns_aligned() {
+        let label = "let 甲 = 1";
+        let tokens = vec![
+            (
+                EditorRange::new(EditorPosition::new(0, 0), EditorPosition::new(0, 3)),
+                EditorToken::Keyword,
+            ),
+            (
+                EditorRange::new(EditorPosition::new(0, 4), EditorPosition::new(0, 5)),
+                EditorToken::String,
+            ),
+            (
+                EditorRange::new(EditorPosition::new(0, 8), EditorPosition::new(0, 9)),
+                EditorToken::Number,
+            ),
+        ];
+        let runs = label_runs(label, 0, &tokens);
+        let pieces: Vec<_> = runs
+            .iter()
+            .map(|(range, token)| (&label[range.start..range.end], *token))
+            .collect();
+        assert_eq!(
+            pieces,
+            vec![
+                ("let", Some(EditorToken::Keyword)),
+                (" ", None),
+                ("甲", Some(EditorToken::String)),
+                (" = ", None),
+                ("1", Some(EditorToken::Number)),
+            ]
+        );
+    }
+
+    #[test]
     fn sticky_scopes_only_include_enclosing_open_headers() {
         let text = "struct Page {\n  build() {\n    Column() {\n      Text('x')\n    }\n  }\n}";
         let doc = Document::new("Page.ets".into(), text.into(), 0);
@@ -784,8 +1079,13 @@ mod tests {
             end_line,
             kind: None,
         });
-        assert!(scopes(&doc, &folds, 0).is_empty());
-        assert_eq!(scopes(&doc, &folds, 3).len(), 3);
-        assert_eq!(scopes(&doc, &folds, 5), [(0, "struct Page {".to_owned())]);
+        assert!(scopes(&doc, &folds, 0, 5).is_empty());
+        assert_eq!(scopes(&doc, &folds, 3, 5).len(), 3);
+        assert_eq!(
+            scopes(&doc, &folds, 5, 5),
+            [(0, "struct Page {".to_owned())]
+        );
+        assert_eq!(scopes(&doc, &folds, 3, 2).len(), 2);
+        assert_eq!(scopes(&doc, &folds, 3, 1).last().unwrap().0, 2);
     }
 }

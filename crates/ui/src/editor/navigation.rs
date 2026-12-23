@@ -246,6 +246,9 @@ mod tests {
             .child(text(|| {
                 format!("Disk {:?}", store::active_content().as_str())
             }))
+            .child(text(|| {
+                format!("Column {}", store::column_selection_mode())
+            }))
             .child(crate::editor::editor_pane())
             .child(crate::editor::status::controls())
     }
@@ -337,5 +340,19 @@ mod tests {
         app.wait_for("UTF-8")?;
         app.wait_for(r#"Disk "first\r\nsecond\r\nthird""#)?;
         Ok(())
+    }
+
+    #[test]
+    fn column_selection_indicator_and_shortcut_toggle_mode() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Column false")?;
+        app.press("id:status-column-selection")?;
+        app.wait_for("Column true")?;
+        app.press("id:status-column-selection")?;
+        app.wait_for("Column false")?;
+        app.press_key("ctrl+shift+8")?;
+        app.wait_for("Column true")?;
+        app.press("id:status-column-selection")?;
+        app.wait_for("Column false")
     }
 }
