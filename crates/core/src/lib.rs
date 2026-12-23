@@ -11,6 +11,10 @@ pub mod arkui_x;
 pub mod change_lists;
 pub mod cloud;
 #[cfg(feature = "ide")]
+pub mod codescanner;
+#[cfg(feature = "ide")]
+pub use codescanner::*;
+#[cfg(feature = "ide")]
 pub mod cpp;
 #[cfg(feature = "ide")]
 pub mod editor_support;
@@ -58,6 +62,8 @@ pub use model::{CustomizationPreferences, DeveloperToolPreferences, EditorOption
 #[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]
+pub mod whitescan;
+#[cfg(feature = "ide")]
 pub use model::{
     ArchivedRelease, ArkOptions, BreadcrumbPosition, BreadcrumbSymbol, ExternalNativeOptions,
     IdePreferences, ModuleBuildOptions, NativeLibOptions, Obfuscation, ProjectOpening,
@@ -66,6 +72,8 @@ pub use model::{
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
+#[cfg(feature = "ide")]
+pub use whitescan::*;
 #[cfg(feature = "ide")]
 pub mod profile;
 #[cfg(feature = "ide")]

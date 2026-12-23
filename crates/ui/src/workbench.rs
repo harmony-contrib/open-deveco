@@ -225,6 +225,9 @@ actions! {
         "inspection.hide", "shift+escape", "", || inspection_tab().is_some(), hide_inspection;
         "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "inspection.linter", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeLinter);
+        "codescanner.config", "", "", always, crate::panels::codescanner::open_config;
+        "codescanner.scan", "", "", always, crate::panels::codescanner::scan;
+        "codescanner.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeScanner);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;
         "menu.toggle_right_panel", "", "", always, store::toggle_right_panel;

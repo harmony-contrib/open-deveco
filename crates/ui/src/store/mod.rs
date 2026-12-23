@@ -198,6 +198,7 @@ pub enum BottomTab {
     Run,
     Problems,
     CodeLinter,
+    CodeScanner,
     ScreenMirroring,
     Inspector,
     HiLog,
@@ -215,7 +216,7 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -223,6 +224,7 @@ impl BottomTab {
         Self::Tests,
         Self::Problems,
         Self::CodeLinter,
+        Self::CodeScanner,
         Self::ScreenMirroring,
         Self::Inspector,
         Self::HiLog,
@@ -257,6 +259,7 @@ impl BottomTab {
             Self::Requestor => "cloud.requestor",
             Self::Problems => "tabs.problems",
             Self::CodeLinter => "inspection.linter",
+            Self::CodeScanner => "codescanner.title",
             Self::ScreenMirroring => "device_tools.mirror",
             Self::Inspector => "tabs.inspector",
             Self::HiLog => "tabs.hilog",
@@ -913,6 +916,11 @@ pub(crate) fn dialog_open() -> bool {
 
 pub(super) fn state() -> Signal<IdeState> {
     crate::projects::local::<IdeState>()
+}
+
+#[cfg(test)]
+pub(crate) fn seed_project_root(root: PathBuf) {
+    state().update(|s| s.project.root = root);
 }
 
 pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {

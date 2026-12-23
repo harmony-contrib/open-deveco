@@ -305,6 +305,7 @@ fn view_menu() -> Item {
         BottomTab::Requestor,
         BottomTab::Problems,
         BottomTab::CodeLinter,
+        BottomTab::CodeScanner,
         BottomTab::References,
     ] {
         items.push(action(tab.i18n_key(), move || {
@@ -693,6 +694,16 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 registered_action("editing.move_down"),
                 registered_action("editing.move_up"),
                 Item::separator(),
+                menu(
+                    "codescanner.title",
+                    [
+                        action(
+                            "codescanner.config",
+                            crate::panels::codescanner::open_config,
+                        ),
+                        action("codescanner.scan", crate::panels::codescanner::scan),
+                    ],
+                ),
                 menu(
                     "inspection.linter",
                     [

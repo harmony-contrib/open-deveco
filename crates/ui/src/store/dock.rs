@@ -56,6 +56,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
                 B::BuildOutput,
                 B::Terminal,
                 B::CodeLinter,
+                B::CodeScanner,
                 B::Problems,
                 B::Git,
             ]

@@ -190,6 +190,15 @@ impl BuildService for BuildRunner {
     ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
         self.publish_local(root, tools, plans)
     }
+    fn apply_whitescan_rules(
+        &self,
+        root: &Path,
+        module: &str,
+        mode: &str,
+        entries: &[open_deveco_core::WhiteScanEntry],
+    ) -> CoreResult<PathBuf> {
+        crate::whitescan::apply_entries(root, module, mode, entries)
+    }
 
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         Some(self)

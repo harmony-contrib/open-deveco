@@ -13,6 +13,7 @@ pub(crate) fn is_open() -> bool {
         || crate::editor::pane::condition_open()
         || folders::is_open()
         || crate::store::migration::settings_open()
+        || crate::panels::codescanner::config_open()
         || crate::windows::attach::is_open()
         || crate::windows::debug_targets::is_open()
         || crate::windows::troubleshoot::is_open()

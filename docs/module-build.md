@@ -136,6 +136,8 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 [产物检查](../crates/build/src/release/package.rs)交叉核对 `pack.info`、内嵌模块清单、版本和包名，拒绝路径异常、缺包、重复权限和调试产物。存在 SDK 的 `PermissionDefinitions.json` 时，还按权限级别和 profile 中的 ACL 检查受限权限。签名服务分别签署 APP 与从中提取的独立 HAP/HSP 并验签。
 
+构建服务还提供 `BuildService::apply_whitescan_rules`，按工程 `build-profile.json5` 定位模块与所选构建模式的 ArkGuard 规则文件，通过核心受管块合并 WhiteScan 勾选的信任条目并保留注释；默认规则文件为 `./obfuscation-rules.txt`，路径限制在模块目录内。
+
 所有产品通过后，整批归档出现在 `build/releases/<批次>/<产品>/`。每个产品包含已签名的包，模块子目录保存本轮目标的 `nameCache.json` 和 `sourceMaps.map`，`symbols/<模块>/` 保存临时构建目录中未裁剪的原生 `.so`/`.so.debug`（跳过 `stripped_native_libs` 等已剥离目录）。`ReleaseArchive` 记录已签名包列表和符号目录，供发布向导联动包分析与设备安装。取消任务、缺少映射或校验失败均不会发布本批次。映射含有源码信息，应与分发用的安装包分开保管。
 
 ## 本地云函数
