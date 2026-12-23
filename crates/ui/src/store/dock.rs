@@ -133,9 +133,11 @@ impl Tool {
     fn home(self) -> Slot {
         match self {
             Self::Left(_) => Slot::LeftTop,
-            // File transfers and screen controls can run on the same device together.
+            // Keep screen controls on the left bottom rail so they can coexist
+            // with the right-side device file browser and preview tools.
+            Self::Bottom(BottomTab::ScreenMirroring) => Slot::LeftBottom,
             Self::Right(RightPanelTab::DeviceFiles) => Slot::RightBottom,
-            Self::Right(_) | Self::Bottom(BottomTab::ScreenMirroring) => Slot::RightTop,
+            Self::Right(_) => Slot::RightTop,
             Self::Bottom(_) => Slot::BottomLeft,
         }
     }
@@ -393,30 +395,49 @@ fn leading(slot: Slot) -> Option<Tool> {
     })
 }
 pub(crate) fn size(slot: Slot) -> Option<f32> {
-    let t = leading(slot)?;
+    let edge = side(slot);
+    let along_width = edge.is_some();
     state().with(|s| {
-        let p = s.dock.placement(t);
-        if side(slot).is_some() {
-            p.width
-        } else {
-            p.height
-        }
+        s.dock
+            .open
+            .iter()
+            .rev()
+            .filter(|t| s.dock.docked(**t).is_some_and(|v| side(v) == edge) && s.tool_visible(**t))
+            .find_map(|t| {
+                let p = s.dock.placement(*t);
+                if along_width { p.width } else { p.height }
+            })
     })
 }
 pub(crate) fn resize(slot: Slot, value: f32) {
-    if let Some(t) = leading(slot)
-        && value > 0.
-        && value.is_finite()
-    {
-        state().update(|s| {
+    let edge = side(slot);
+    let along_width = edge.is_some();
+    if value <= 0. || !value.is_finite() {
+        return;
+    }
+    let fallback_tool = leading(slot);
+    state().update(|s| {
+        let visible = s
+            .dock
+            .open
+            .iter()
+            .copied()
+            .filter(|t| s.dock.docked(*t).is_some_and(|v| side(v) == edge) && s.tool_visible(*t))
+            .collect::<Vec<_>>();
+        let fallback = if visible.is_empty() {
+            fallback_tool.into_iter().collect::<Vec<_>>()
+        } else {
+            visible
+        };
+        for t in fallback {
             let p = s.dock.saved.tools.entry(t.key().into()).or_default();
-            if side(slot).is_some() {
+            if along_width {
                 p.width = Some(value);
             } else {
                 p.height = Some(value);
             }
-        })
-    }
+        }
+    })
 }
 fn ratio(d: &mut WorkspaceDock, slot: Slot) -> &mut Option<f32> {
     match side(slot) {
