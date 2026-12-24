@@ -24,6 +24,7 @@ struct HvigorRequest {
 struct Fixture {
     events: Mutex<Vec<String>>,
     hvigor_requests: Mutex<Vec<HvigorRequest>>,
+    discovered: Mutex<Option<Vec<HvigorTask>>>,
     remote: bool,
 }
 impl Fixture {
@@ -92,6 +93,9 @@ impl BuildService for Fixture {
         _: &[(String, String)],
     ) -> CoreResult<Vec<HvigorTask>> {
         self.record("tasks");
+        if let Some(tasks) = self.discovered.lock().unwrap().clone() {
+            return Ok(tasks);
+        }
         Ok(vec![HvigorTask {
             name: "greetAtlas".into(),
             group: "customize".into(),
@@ -1208,5 +1212,203 @@ fn hvigor_rerun_uses_active_product_and_requires_reselect_after_product_switch()
             .iter()
             .all(|request| !(request.product == "paid" && request.target_name == "lite"))
     );
+    Ok(())
+}
+
+fn metadata_task(
+    module: Option<(&str, &str)>,
+    group: &str,
+    name: &str,
+    description: &str,
+) -> HvigorTask {
+    HvigorTask {
+        module: module.map(|(module, target)| (module.into(), target.into())),
+        group: group.into(),
+        name: name.into(),
+        description: description.into(),
+    }
+}
+
+#[component]
+fn TaskMetadataHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.name = "Atlas".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.build_modes = vec!["debug".into(), "release".into()];
+        let module = |name: &str| ModuleInfo {
+            name: name.into(),
+            kind: ModuleKind::Entry,
+            root: Path::new("demo").join(name),
+            targets: vec![ModuleTargetInfo {
+                name: "default".into(),
+                apply_to_products: Vec::new(),
+            }],
+            abilities: vec![],
+            device_types: vec![],
+        };
+        s.project.modules = vec![module("entry"), module("shared")];
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(status_message))
+        .child(crate::panels::hvigor::panel())
+}
+
+#[test]
+fn hvigor_refresh_merges_discovered_descriptions_and_preserves_selection() -> Result<(), String> {
+    let original = app_services();
+    let discovered = vec![
+        metadata_task(
+            None,
+            "build",
+            "assembleApp",
+            "Assemble the packaged app from the project.",
+        ),
+        metadata_task(None, "build", "clean", "Remove generated build caches."),
+        metadata_task(None, "help", "tasks", "List project tasks."),
+        metadata_task(
+            None,
+            "customize",
+            "greetAtlas",
+            "Greet Atlas from a custom plugin.",
+        ),
+        metadata_task(
+            Some(("entry", "default")),
+            "build",
+            "assembleHap",
+            "Package the entry HAP.",
+        ),
+        metadata_task(
+            Some(("shared", "default")),
+            "build",
+            "assembleHap",
+            "Package the shared HAP.",
+        ),
+        metadata_task(
+            Some(("entry", "default")),
+            "customize",
+            "entryOnly",
+            "Run an entry-only plugin task.",
+        ),
+        metadata_task(
+            Some(("shared", "default")),
+            "customize",
+            "sharedOnly",
+            "Run a shared-only plugin task.",
+        ),
+    ];
+    let fixture = Arc::new(Fixture {
+        discovered: Mutex::new(Some(discovered)),
+        ..Default::default()
+    });
+    set_app_services(AppServices {
+        build: fixture.clone(),
+        ..original.clone()
+    });
+    let _restore = Restore(original);
+    let mut cfg =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TaskMetadataHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(720.), px(760.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:hvigor.folder:/tasks")?;
+    assert!(
+        fixture.events.lock().unwrap().is_empty(),
+        "opening the Hvigor tree must not run project plugins"
+    );
+
+    ui.press("id:hvigor.expand")?;
+    ui.wait_for("id:hvigor.task:assembleApp")?;
+    ui.wait_for("id:hvigor.task:entry@default:assembleHap")?;
+    ui.wait_for("id:hvigor.task:shared@default:assembleHap")?;
+    ui.hover("id:hvigor.task:assembleApp")?;
+    ui.wait_for("Assemble the task for the packaged app.")?;
+
+    ui.press("id:hvigor.task:assembleApp")?;
+    ui.wait_until("assembleApp selected", Duration::from_secs(1), |screen| {
+        screen
+            .selected("id:hvigor.task:assembleApp")
+            .unwrap_or(false)
+    })?;
+    ui.press("id:hvigor.refresh")?;
+    ui.wait_for("Hvigor tasks loaded")?;
+    ui.wait_for("id:hvigor.task:greetAtlas")?;
+    assert!(
+        ui.screen().selected("id:hvigor.task:assembleApp")?,
+        "refresh must keep the selected task after its metadata changes"
+    );
+    for (selector, description) in [
+        (
+            "id:hvigor.task:assembleApp",
+            "Assemble the packaged app from the project.",
+        ),
+        ("id:hvigor.task:clean", "Remove generated build caches."),
+        ("id:hvigor.task:tasks", "List project tasks."),
+        (
+            "id:hvigor.task:greetAtlas",
+            "Greet Atlas from a custom plugin.",
+        ),
+        (
+            "id:hvigor.task:entry@default:assembleHap",
+            "Package the entry HAP.",
+        ),
+        (
+            "id:hvigor.task:shared@default:assembleHap",
+            "Package the shared HAP.",
+        ),
+    ] {
+        ui.hover(selector)?;
+        ui.wait_for(description)?;
+    }
+
+    // A second refresh moves the selected custom task to another group and
+    // replaces its description; selection follows the task identity.
+    ui.press("id:hvigor.task:greetAtlas")?;
+    ui.wait_until("greetAtlas selected", Duration::from_secs(1), |screen| {
+        screen
+            .selected("id:hvigor.task:greetAtlas")
+            .unwrap_or(false)
+    })?;
+    {
+        let mut discovered = fixture.discovered.lock().unwrap();
+        let task = discovered
+            .as_mut()
+            .and_then(|tasks| tasks.iter_mut().find(|task| task.name == "greetAtlas"))
+            .expect("fixture should include greetAtlas");
+        task.group = "other".into();
+        task.description = "Updated Atlas greeting description.".into();
+    }
+    ui.press("id:hvigor.refresh")?;
+    ui.wait_for("id:hvigor.folder:/group/other")?;
+    ui.wait_for("id:hvigor.task:greetAtlas")?;
+    assert!(
+        ui.screen().selected("id:hvigor.task:greetAtlas")?,
+        "selection must survive group and description changes"
+    );
+    ui.hover("id:hvigor.task:greetAtlas")?;
+    ui.wait_for("Updated Atlas greeting description.")?;
+
+    // Keyboard entry and Esc cancel return focus to the execute button.
+    ui.press("id:hvigor.command")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    ui.press_key("enter")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    assert_eq!(*fixture.events.lock().unwrap(), ["tasks", "tasks"]);
     Ok(())
 }

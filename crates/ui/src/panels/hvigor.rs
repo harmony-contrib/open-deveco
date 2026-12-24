@@ -238,6 +238,10 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
     } else {
         task.description.clone()
     };
+    let test_id = match &task.module {
+        Some((module, target)) => format!("hvigor.task:{module}@{target}:{}", task.name),
+        None => format!("hvigor.task:{}", task.name),
+    };
     let key = task.clone();
     let launch = task.clone();
     let keyboard = task.clone();
@@ -253,7 +257,15 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
         tree.selected_config.set(None);
         selected.set(Some(focus.clone()));
     });
-    let active = computed(move || selected.with(|s| s.as_ref() == Some(&key)));
+    // Selection follows the task's identity so refreshed descriptions and
+    // groups keep the matching row active.
+    let active = computed(move || {
+        selected.with(|current| {
+            current
+                .as_ref()
+                .is_some_and(|current| hvigor::same_task(current, &key))
+        })
+    });
     crate::controls::with_context_menu(
         row()
             .h(px(23.))
@@ -273,6 +285,7 @@ fn task_row(tree: Tree, task: HvigorTask, rank: ReadSignal<usize>, level: usize)
             .child(
                 view()
                     .element_ref(&anchor)
+                    .test_id(&test_id)
                     .focusable(true)
                     .role(AccessibilityRole::TreeItem)
                     .label(SharedString::from(label.clone()))
@@ -671,6 +684,15 @@ pub(crate) fn panel() -> View {
     };
     let tasks = computed(hvigor::tasks);
     let configs = computed(configurations::hvigor_configs);
+    effect(move || {
+        let (_, rows) = tasks.get();
+        let current = selected.with_untracked(|selected| selected.clone());
+        if let Some(current) = current
+            && !rows.iter().any(|row| hvigor::same_task(row, &current))
+        {
+            selected.set(None);
+        }
+    });
     let tab = store::RightPanelTab::Hvigor;
     view()
         .test_id("hvigor.panel")

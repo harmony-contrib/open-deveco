@@ -281,6 +281,13 @@ hvigor:
   device_consent: "申请时会向 AGC 发送所选设备的 UDID 和公开的 CSR。"
   changed: "所选目标已更改，请重试。"
   tasks_stale: "当前产品或构建模式已更改。请重新选择任务目标后再运行。"
+  task_assemble_app: "构建生成 App 应用"
+  task_assemble_hap: "构建生成 HAP 包"
+  task_assemble_hsp: "构建生成 HSP 包"
+  task_assemble_har: "构建生成 HAR 包"
+  task_clean: "清理构建缓存"
+  task_tasks: "显示工程/模块包含的任务信息"
+  task_task_tree: "显示工程/模块任务依赖关系"
 
   save_as_config: "保存为运行配置"
   saved_config: "已保存为运行配置"
