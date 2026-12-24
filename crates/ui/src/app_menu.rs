@@ -1185,16 +1185,31 @@ fn active_tool_menu() -> Item {
         })
         .checked(mode == Some(target))
     };
+    let can_group = active.is_some_and(store::dock::can_group_tabs);
+    let grouped = active.is_some_and(store::dock::tabs_grouped);
+    let mut group_tabs = action_if(can_group, "window.group_tabs", move || {
+        if let Some(tool) = active {
+            store::dock::toggle_tabs_grouped(tool);
+        }
+    })
+    .checked(grouped)
+    .keyed("window.group_tabs");
+    if !can_group {
+        group_tabs = group_tabs.detail(tr_string("window.group_tabs_unavailable")());
+    }
     menu(
         "window.active_tool",
-        [menu(
-            "stripe.view_mode",
-            [
-                radio("dock.pinned", Mode::Dock),
-                radio("dock.float", Mode::Float),
-                radio("dock.window", Mode::Window),
-            ],
-        )],
+        [
+            menu(
+                "stripe.view_mode",
+                [
+                    radio("dock.pinned", Mode::Dock),
+                    radio("dock.float", Mode::Float),
+                    radio("dock.window", Mode::Window),
+                ],
+            ),
+            group_tabs,
+        ],
     )
     .disabled(active.is_none())
 }

@@ -248,6 +248,21 @@ pub(crate) fn opened(page: Page) -> bool {
     state().with(|s| s.output.get(page).open || (fallback && !s.output.sync.open))
 }
 
+/// Tabs offered by the Build tool window, in header order.
+pub(crate) fn tab_count() -> usize {
+    let analysis_visible = analysis::visible();
+    let pages = state().with(|s| {
+        [Page::Sync, Page::Build, Page::Tools]
+            .into_iter()
+            .filter(|&page| {
+                let fallback = page == Page::Build && !analysis_visible;
+                s.output.get(page).open || (fallback && !s.output.sync.open)
+            })
+            .count()
+    });
+    pages + usize::from(analysis::opened())
+}
+
 pub(crate) fn select(page: Page) {
     state().update(|s| {
         s.output.selected = page;

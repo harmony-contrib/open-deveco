@@ -2,14 +2,16 @@
 //! including context actions on an inactive tab.
 use crate::{
     controls::{
-        button, hint_tooltip, icon_button, icon_menu, icon_menu_check_action, menu_action,
-        primary_button, secondary_button, with_context_menu,
+        GroupedTab, button, grouped_tabs, hint_tooltip, icon_button, icon_menu,
+        icon_menu_check_action, menu_action, primary_button, secondary_button, with_context_menu,
     },
     i18n::tr,
     icons::Lucide,
+    store::BottomTab,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tabs {
@@ -125,24 +127,68 @@ impl Tabs {
         )
     }
 
+    fn tool(self) -> crate::store::dock::Tool {
+        crate::store::dock::Tool::Bottom(if self.prefix == "debug" {
+            BottomTab::Debug
+        } else {
+            BottomTab::Run
+        })
+    }
+
+    fn grouped(self) -> impl IntoElement {
+        let prefix = self.prefix;
+        let tabs = self.tabs;
+        let selected = self.selected;
+        let label = self.label;
+        let pinned = self.pinned;
+        let select = self.select;
+        let close = self.close;
+        grouped_tabs(
+            prefix,
+            move || selected().map(label).unwrap_or_default(),
+            move || {
+                tabs()
+                    .into_iter()
+                    .map(|id| {
+                        let is_pinned = pinned(id);
+                        let dismiss: Option<Rc<dyn Fn()>> =
+                            (!is_pinned).then(|| Rc::new(move || close(id)) as Rc<dyn Fn()>);
+                        GroupedTab {
+                            key: id.to_string().into(),
+                            label: label(id),
+                            selected: selected() == Some(id),
+                            pinned: is_pinned,
+                            closable: !is_pinned,
+                            select: Rc::new(move || select(id)),
+                            close: dismiss,
+                        }
+                    })
+                    .collect()
+            },
+        )
+    }
+
     pub(crate) fn strip(self) -> impl IntoElement {
         let tabs = computed(self.tabs);
+        let grouped = computed(move || crate::store::dock::tabs_grouped(self.tool()));
         view()
             .min_w(px(0.))
             .flex_1()
             .flex_row()
             .items_center()
             .child(
-                scroll()
-                    .horizontal()
-                    .h(px(40.))
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(view().flex_row().items_center().child(each(
-                        move || tabs.get(),
-                        |id| *id,
-                        move |id, _| self.item(id.get_untracked()),
-                    ))),
+                when(move || grouped.get(), move || self.grouped()).otherwise(move || {
+                    scroll()
+                        .horizontal()
+                        .h(px(40.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(view().flex_row().items_center().child(each(
+                            move || tabs.get(),
+                            |id| *id,
+                            move |id, _| self.item(id.get_untracked()),
+                        )))
+                }),
             )
             .child(when(
                 move || tabs.with(|v| !v.is_empty()),

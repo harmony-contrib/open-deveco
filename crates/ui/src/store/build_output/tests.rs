@@ -441,3 +441,94 @@ fn sync_tree_shows_real_phase_status_repairs_and_filters() -> Result<(), String>
     app.wait_for("id:build-sync-detail")?;
     Ok(())
 }
+
+#[component]
+fn GroupedHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        begin(s, Some(Rerun::Sync), true);
+        push_log(s, "Synced packages");
+        s.output.finish(true, false, None);
+        begin(s, None, true);
+        s.output.finish(false, false, None);
+    });
+    crate::store::dock::Tool::Bottom(crate::store::BottomTab::BuildOutput)
+        .set_mode(crate::store::dock::Mode::Dock);
+    let mut keys = open_deveco_core::KeymapSettings::default();
+    keys.overrides
+        .entry(keys.preset)
+        .or_default()
+        .insert("window.group_tabs".into(), "ctrl+alt+g".into());
+    crate::workbench::apply_keymap(keys);
+    crate::workbench::bind(false);
+    view()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .child(
+            text(move || {
+                format!(
+                    "grouped={} selected={:?} tabs={} terminal={}",
+                    crate::store::dock::tabs_grouped(crate::store::dock::Tool::Bottom(
+                        crate::store::BottomTab::BuildOutput
+                    )),
+                    super::selected(),
+                    super::tab_count(),
+                    crate::store::dock::tabs_grouped(crate::store::dock::Tool::Bottom(
+                        crate::store::BottomTab::Terminal
+                    )),
+                )
+            })
+            .test_id("build-group-state"),
+        )
+        .child(crate::panels::logs_panel())
+}
+
+#[test]
+fn grouped_build_tabs_keep_selection_switch_escape_and_close_without_touching_other_tools()
+-> Result<(), String> {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<GroupedHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.viewport = Size::new(px(1080.), px(420.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:build-group-state")?;
+    app.wait_for("grouped=false selected=Build tabs=2 terminal=false")?;
+    app.wait_for("id:build-tab-toolbar.sync")?;
+    app.wait_for("id:build-tab-analysis.output")?;
+
+    app.press_key("ctrl+alt+g")?;
+    app.wait_for("id:build.tabs.group")?;
+    app.wait_for_gone("id:build-tab-toolbar.sync", Duration::from_secs(1))?;
+    app.wait_for("grouped=true selected=Build tabs=2 terminal=false")?;
+
+    app.press("id:build.tabs.group")?;
+    app.wait_for("id:build.tabs.group.item-sync")?;
+    app.wait_for("id:build.tabs.group.item-build")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:build.tabs.group.item-sync", Duration::from_secs(1))?;
+    app.wait_for("grouped=true selected=Build tabs=2 terminal=false")?;
+
+    app.press_key("enter")?;
+    app.wait_for("id:build.tabs.group.item-sync")?;
+    app.press_key("enter")?;
+    app.wait_for("grouped=true selected=Sync tabs=2 terminal=false")?;
+    app.wait_for_gone("id:build.tabs.group.item-sync", Duration::from_secs(1))?;
+
+    app.press_key("enter")?;
+    app.wait_for("id:build.tabs.group.item-sync")?;
+    app.press_key("down")?;
+    app.press_key("enter")?;
+    app.wait_for("grouped=true selected=Build tabs=2 terminal=false")?;
+
+    app.press("id:build.tabs.group")?;
+    app.wait_for("id:build.tabs.group.close-sync")?;
+    app.press("id:build.tabs.group.close-sync")?;
+    app.wait_for("grouped=true selected=Build tabs=1 terminal=false")?;
+    app.wait_for_gone("id:build.tabs.group.close-sync", Duration::from_secs(1))?;
+    app.wait_for("id:build.tabs.group")?;
+    Ok(())
+}
