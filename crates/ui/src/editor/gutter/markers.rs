@@ -109,7 +109,7 @@ fn popup_row<E: IntoElement>(
 
 fn test_menu(
     id: open_deveco_core::TestId,
-    split: bool,
+    split: crate::store::GroupId,
     handle: Handle,
     opened: Signal<bool>,
     owner: Owner,
@@ -168,7 +168,7 @@ fn test_menu(
         ))
 }
 
-fn test_icon(item: TestRow, split: bool, handle: Handle) -> AnyElement {
+fn test_icon(item: TestRow, split: crate::store::GroupId, handle: Handle) -> AnyElement {
     let owner = Owner::current();
     let opened = signal(false);
     let id = store::testing::gutter_target(&item.path, &item.marker);
@@ -241,7 +241,7 @@ fn test_icon(item: TestRow, split: bool, handle: Handle) -> AnyElement {
         .into_element()
 }
 
-fn preview_icon(item: PreviewRow, split: bool) -> AnyElement {
+fn preview_icon(item: PreviewRow, split: crate::store::GroupId) -> AnyElement {
     let marker = item.marker;
     let title = if marker.title.trim().is_empty() {
         marker.component.clone()
@@ -328,7 +328,7 @@ fn target_detail(target: &GutterTarget) -> SharedString {
 
 fn nav_picker(
     marker: GutterNavigationMarker,
-    split: bool,
+    split: crate::store::GroupId,
     opened: Signal<bool>,
     owner: Owner,
 ) -> impl IntoElement {
@@ -363,7 +363,7 @@ fn nav_picker(
     list
 }
 
-fn nav_icon(item: NavRow, split: bool, handle: Handle) -> AnyElement {
+fn nav_icon(item: NavRow, split: crate::store::GroupId, handle: Handle) -> AnyElement {
     let marker = item.marker;
     let kind = marker.kind;
     let label = format!("{} · {}", tr(nav_key(kind))(), marker.label);
@@ -443,7 +443,7 @@ fn nav_icon(item: NavRow, split: bool, handle: Handle) -> AnyElement {
         .into_element()
 }
 
-fn lint_icon(item: LintRow, split: bool) -> AnyElement {
+fn lint_icon(item: LintRow, split: crate::store::GroupId) -> AnyElement {
     let tint = match item.severity {
         DiagnosticSeverity::Error => theme().destructive,
         DiagnosticSeverity::Warning => crate::theme::warning(),
@@ -507,13 +507,14 @@ fn severity_rank(severity: DiagnosticSeverity) -> u8 {
 }
 
 pub(super) fn layer(
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     handle: Handle,
     focused: Signal<bool>,
     viewport: Signal<Option<Viewport>>,
     doc: Memo<Option<Rc<Document>>>,
 ) -> View {
     let _ = focused;
+    let split = split.into();
     let test_left = computed(move || {
         viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_TEST)))
     });

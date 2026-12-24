@@ -274,6 +274,7 @@ fn groups(report: &ToolReport, failures: bool) -> BTreeMap<String, Vec<Row<'_>>>
                     ChangeKind::Copied => "plugin_tools.copied",
                     ChangeKind::Conflicted => "plugin_tools.conflicted",
                     ChangeKind::Untracked => "plugin_tools.untracked",
+                    ChangeKind::Ignored => "plugin_tools.ignored",
                 };
                 let group = if change.staged {
                     "plugin_tools.staged"

@@ -1670,10 +1670,11 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
     services.lsp.update_resource_index(resources.clone());
 
     state().update(|s| {
+        s.sync_focused_group();
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
         let old_by_path: Vec<FileEntry> = s.files.clone();
         let active_slot = s
-            .group_tabs(s.groups.split_focused)
+            .group_tabs(s.groups.focused)
             .iter()
             .position(|&i| Some(i) == s.active_file_index)
             .unwrap_or(0);
@@ -1686,7 +1687,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
             .active_file_index
             .and_then(|i| old_by_path.get(i).map(|f| f.full_path.clone()));
         let old_split = s
-            .split_file_index
+            .pane_index(GroupId::SPLIT)
             .and_then(|i| old_by_path.get(i).map(|f| f.full_path.clone()));
 
         for nf in &mut new_files {
@@ -1743,27 +1744,24 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         tree_view::invalidate(s, false);
         s.member_outlines.clear();
         s.native_projects = native::index(&new_files);
-        let remap = |i: usize| {
+        let remap = |i: usize| -> Option<usize> {
             let p = &old_by_path.get(i)?.full_path;
             new_files.iter().position(|f| &f.full_path == p)
         };
-        s.groups.secondary = s
+        s.groups.primary_excluded = s
             .groups
-            .secondary
+            .primary_excluded
             .iter()
             .copied()
             .filter_map(remap)
             .collect();
-        s.groups.secondary_only = s
-            .groups
-            .secondary_only
-            .iter()
-            .copied()
-            .filter_map(remap)
-            .collect();
-        s.groups.preview = s.groups.preview.map(|p| p.and_then(remap));
-        for lines in &mut s.groups.last_lines {
-            lines.retain(|path, _| next_tabs.iter().any(|&i| new_files[i].full_path == *path));
+        for group in s.all_groups_mut() {
+            group.tabs = group.tabs.iter().copied().filter_map(remap).collect();
+            group.active = group.active.and_then(remap);
+            group.preview = group.preview.and_then(remap);
+            group
+                .last_lines
+                .retain(|path, _| next_tabs.iter().any(|&i| new_files[i].full_path == *path));
         }
         s.navigation
             .retain_files(new_files.iter().map(|file| file.full_path.as_path()));
@@ -1863,19 +1861,23 @@ fn restore_active_tabs(
     companion: Option<usize>,
     preferred_slot: usize,
 ) {
+    let focused = s.groups.focused;
     s.active_file_index = active.or_else(|| {
-        let group = s.group_tabs(s.groups.split_focused);
+        let group = s.group_tabs(focused);
         group.get(preferred_slot).or_else(|| group.last()).copied()
     });
-    if s.split_mode.is_some() {
-        if let Some(remapped) = companion {
-            s.split_file_index = Some(remapped);
-        } else {
-            s.set_companion(None);
-            s.set_companion(s.group_tabs(!s.groups.split_focused).first().copied());
-        }
-        if s.split_file_index.is_none() || s.active_file_index.is_none() {
-            s.active_file_index = s.active_file_index.or(s.split_file_index);
+    let stale_active = s
+        .groups
+        .group(focused)
+        .is_some_and(|group| group.active != s.active_file_index);
+    if stale_active {
+        s.set_group_active(focused, s.active_file_index);
+    }
+    if s.split_mode.is_some() && s.groups.has_group(GroupId::SPLIT) {
+        let next = companion.or_else(|| s.group_tabs(GroupId::SPLIT).first().copied());
+        s.set_group_active(GroupId::SPLIT, next);
+        if next.is_none() || s.active_file_index.is_none() {
+            s.active_file_index = s.active_file_index.or(next);
             s.unsplit();
         }
     }
@@ -2219,6 +2221,44 @@ mod tests {
     #[test]
     fn deleting_the_active_file_picks_its_neighbor_and_retires_old_analysis() {
         let mut s = IdeState {
+            files: vec![
+                FileEntry {
+                    full_path: "f0.ets".to_string().into(),
+                    path: "f0.ets".to_string().into(),
+                    display_name: "f0.ets".to_string().into(),
+                    language: open_deveco_core::LanguageId::PlainText,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: "f1.ets".to_string().into(),
+                    path: "f1.ets".to_string().into(),
+                    display_name: "f1.ets".to_string().into(),
+                    language: open_deveco_core::LanguageId::PlainText,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: "f2.ets".to_string().into(),
+                    path: "f2.ets".to_string().into(),
+                    display_name: "f2.ets".to_string().into(),
+                    language: open_deveco_core::LanguageId::PlainText,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: "f3.ets".to_string().into(),
+                    path: "f3.ets".to_string().into(),
+                    display_name: "f3.ets".to_string().into(),
+                    language: open_deveco_core::LanguageId::PlainText,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ],
             open_tabs: vec![3, 1],
             diagnostics: vec![Diagnostic {
                 file: "gone.ets".into(),

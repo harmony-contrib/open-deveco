@@ -56,7 +56,7 @@ impl Presentation {
 }
 
 impl IdeState {
-    fn presentation(&self, split: bool) -> Presentation {
+    fn presentation(&self, split: impl Into<GroupId>) -> Presentation {
         self.pane_index(split)
             .and_then(|i| self.files.get(i))
             .and_then(|file| self.groups.presentation.get(&file.full_path))
@@ -66,9 +66,10 @@ impl IdeState {
 
     fn update_presentation(
         &mut self,
-        split: bool,
+        split: impl Into<GroupId>,
         f: impl FnOnce(&mut Presentation, &IdePreferences),
     ) {
+        let split = split.into();
         let Some(file) = self.pane_index(split).and_then(|i| self.files.get(i)) else {
             return;
         };
@@ -85,24 +86,24 @@ impl IdeState {
 }
 
 /// The visible font size of a document pane, in editor points.
-pub(crate) fn pane_font_size(split: bool) -> f32 {
+pub(crate) fn pane_font_size(split: impl Into<GroupId>) -> f32 {
     state().with(|s| visible_size(&s.preferences, s.presentation(split)))
 }
 
 /// The visible row height of a document pane, in editor points.
-pub(crate) fn pane_line_height(split: bool) -> f32 {
+pub(crate) fn pane_line_height(split: impl Into<GroupId>) -> f32 {
     state().with(|s| visible_line_height(&s.preferences, s.presentation(split)))
 }
 
 /// The NSH editor font size for a document pane once the interface
 /// font-size multiplier is divided out.
-pub(crate) fn pane_editor_font_size(split: bool) -> f32 {
+pub(crate) fn pane_editor_font_size(split: impl Into<GroupId>) -> f32 {
     state().with(|s| editor_size(&s.preferences, s.presentation(split)))
 }
 
 /// The NSH editor row height for a document pane once the interface
 /// font-size multiplier is divided out.
-pub(crate) fn pane_editor_line_height(split: bool) -> f32 {
+pub(crate) fn pane_editor_line_height(split: impl Into<GroupId>) -> f32 {
     state().with(|s| editor_line_height(&s.preferences, s.presentation(split)))
 }
 
@@ -118,20 +119,20 @@ pub(crate) fn interface_font_scale() -> f32 {
     state().with(|s| interface_scale(&s.preferences))
 }
 
-pub(crate) fn pane_wrap(split: bool) -> bool {
+pub(crate) fn pane_wrap(split: impl Into<GroupId>) -> bool {
     state().with(|s| s.presentation(split).wrap.unwrap_or(s.preferences.wrap))
 }
 
-pub(crate) fn zoom_pane(split: bool, delta: i16) {
+pub(crate) fn zoom_pane(split: impl Into<GroupId>, delta: i16) {
     state().update(|s| s.update_presentation(split, |view, prefs| view.zoom_by(prefs, delta)));
 }
 
 pub(crate) fn reset_font_size() {
-    state().update(|s| s.update_presentation(s.groups.split_focused, |view, _| view.zoom = 0));
+    state().update(|s| s.update_presentation(s.groups.focused, |view, _| view.zoom = 0));
 }
 
 pub(crate) fn toggle_soft_wrap() {
-    state().update(|s| s.update_presentation(s.groups.split_focused, Presentation::toggle_wrap));
+    state().update(|s| s.update_presentation(s.groups.focused, Presentation::toggle_wrap));
 }
 
 // Only invalidate the native menu when a checkmark or availability changes.
@@ -145,7 +146,7 @@ pub(crate) struct PresentationControls {
 
 pub(crate) fn presentation_controls() -> PresentationControls {
     state().with(|s| {
-        let view = s.presentation(s.groups.split_focused);
+        let view = s.presentation(s.groups.focused);
         let size = view.size(&s.preferences);
         PresentationControls {
             wrapped: s.active_file_index.is_some() && view.wrap.unwrap_or(s.preferences.wrap),
@@ -177,24 +178,30 @@ mod tests {
             });
         }
         s.active_file_index = Some(0);
-        s.split_file_index = Some(1);
-        s.update_presentation(true, Presentation::toggle_wrap);
-        s.update_presentation(true, |v, p| v.zoom_by(p, 2));
-        s.groups.split_focused = true;
-        std::mem::swap(&mut s.active_file_index, &mut s.split_file_index);
-        assert_eq!(s.presentation(true).size(&s.preferences), 16);
-        assert_eq!(s.presentation(true).wrap, Some(false));
-        assert_eq!(s.presentation(false).size(&s.preferences), 14);
-        assert_eq!(s.presentation(false).wrap, None);
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(1, split);
+        s.set_group_active(split, Some(1));
+        s.update_presentation(split, Presentation::toggle_wrap);
+        s.update_presentation(split, |v, p| v.zoom_by(p, 2));
+        s.change_group(split);
+        assert_eq!(s.presentation(split).size(&s.preferences), 16);
+        assert_eq!(s.presentation(split).wrap, Some(false));
+        assert_eq!(s.presentation(GroupId::PRIMARY).size(&s.preferences), 14);
+        assert_eq!(s.presentation(GroupId::PRIMARY).wrap, None);
         assert_eq!(s.preferences.font_size, 14);
         assert!(s.preferences.wrap);
         assert!(!s.files[1].dirty);
 
-        s.split_file_index = Some(1);
-        s.update_presentation(true, |v, _| v.zoom = 0);
-        assert_eq!(s.presentation(false).size(&s.preferences), 14);
-        assert_eq!(s.presentation(false).wrap, Some(false));
-        s.update_presentation(true, Presentation::toggle_wrap);
+        s.set_group_active(split, Some(1));
+        s.update_presentation(split, |v, _| v.zoom = 0);
+        assert_eq!(s.presentation(split).size(&s.preferences), 14);
+        assert_eq!(s.presentation(split).wrap, Some(false));
+        assert_eq!(s.presentation(GroupId::PRIMARY).size(&s.preferences), 14);
+        assert_eq!(s.presentation(GroupId::PRIMARY).wrap, None);
+        s.update_presentation(split, Presentation::toggle_wrap);
         assert!(s.groups.presentation.is_empty());
     }
 

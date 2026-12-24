@@ -25,7 +25,7 @@ pub(crate) fn save() {
     });
     if let Some(a) = actions
         && (a.reformat || a.optimize_imports || a.cleanup)
-        && !super::super::format::locked(false)
+        && !super::super::format::locked(super::super::focused_group())
         && crate::plugins::source_open()
     {
         run(a, true);
@@ -35,7 +35,8 @@ pub(crate) fn save() {
 }
 
 pub(crate) fn optimize_imports() {
-    if !super::super::format::locked(false) && crate::plugins::source_open() {
+    if !super::super::format::locked(super::super::focused_group()) && crate::plugins::source_open()
+    {
         run(
             SaveActions {
                 optimize_imports: true,
@@ -68,7 +69,8 @@ pub(crate) fn reformat_file(
     selection: Option<TextRange>,
     rearrange: bool,
 ) {
-    if super::super::format::locked(false) || !crate::plugins::source_open() {
+    if super::super::format::locked(super::super::focused_group()) || !crate::plugins::source_open()
+    {
         return;
     }
     match scope {

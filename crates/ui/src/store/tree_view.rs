@@ -315,10 +315,17 @@ pub(super) fn changed(s: &mut IdeState) {
 fn diagnostic_paths(s: &IdeState, errors: bool) -> HashSet<PathBuf> {
     let report = super::inspection::report().with(|r| r.items.clone());
     let linter = super::inspection::linter::results().with(|r| r.items.clone());
+    let group_diagnostics = s
+        .groups
+        .group_ids()
+        .into_iter()
+        .filter(|&id| id != s.groups.focused)
+        .filter_map(|id| s.groups.group(id))
+        .flat_map(|g| g.diagnostics.iter());
     s.native_diagnostics
         .iter()
         .chain(&s.diagnostics)
-        .chain(&s.groups.other_diagnostics)
+        .chain(group_diagnostics)
         .chain(report.iter().chain(&linter).flat_map(|r| r.iter()))
         .filter(|d| !errors || d.severity == open_deveco_core::DiagnosticSeverity::Error)
         .map(|d| s.project.root.join(&d.file))
@@ -431,9 +438,9 @@ pub(super) fn register_extra_file(s: &mut IdeState, path: &Path) {
 }
 
 pub(super) fn renamed_file(s: &mut IdeState, old: &Path, new: &Path) {
-    for lines in &mut s.groups.last_lines {
-        if let Some(line) = lines.remove(old) {
-            lines.insert(new.to_owned(), line);
+    for group in s.all_groups_mut() {
+        if let Some(line) = group.last_lines.remove(old) {
+            group.last_lines.insert(new.to_owned(), line);
         }
     }
     if let Some(locked) = s.tree_view.extra_files.remove(old) {
@@ -1702,7 +1709,7 @@ mod tests {
                 .join("entries/sample/src/main/ets/pages/Index.ets")
         ));
         assert!(collapsed(&s, &LIBRARIES.into()));
-        s.join_group(sdk.file_index.unwrap(), true);
+        s.join_group(sdk.file_index.unwrap(), crate::store::GroupId::PRIMARY);
         let declaration = s.files[sdk.file_index.unwrap()].full_path.clone();
         invalidate(&mut s, false);
         assert!(supplemental(&s, &declaration));

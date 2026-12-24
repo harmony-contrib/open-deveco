@@ -66,7 +66,7 @@ struct View {
 
 #[derive(Clone, Copy)]
 struct Picker {
-    split: bool,
+    split: store::GroupId,
     bar: ElementRef,
     anchor: Signal<ElementRef>,
     field: ElementRef,
@@ -553,7 +553,7 @@ fn activate(picker: Picker, anchor: ElementRef, target: &Target) {
 }
 
 fn segment(picker: Picker, entry: Entry, root: bool, anchor: ElementRef) -> impl IntoElement {
-    let prefix = if picker.split { "split-" } else { "" };
+    let prefix = picker.split.prefix().to_string();
     let id = match &entry.target {
         Target::Collapsed(_) => "collapsed".to_owned(),
         Target::Directory(_) if root => "root".to_owned(),
@@ -603,13 +603,14 @@ fn segment(picker: Picker, entry: Entry, root: bool, anchor: ElementRef) -> impl
 
 #[derive(Clone, Copy)]
 pub(super) struct Bar {
-    split: bool,
+    split: store::GroupId,
     pub(super) cursor: Signal<TextPosition>,
     symbols: Signal<Vec<BreadcrumbSymbol>>,
 }
 
 impl Bar {
-    pub(super) fn new(split: bool) -> Self {
+    pub(super) fn new(split: impl Into<store::GroupId>) -> Self {
+        let split = split.into();
         Self {
             split,
             cursor: signal(TextPosition::default()),
@@ -698,11 +699,7 @@ fn navigation(bar: Bar, at: Position) -> impl IntoElement {
         Placement::Top
     };
     view()
-        .test_id(if split {
-            "split-workspace-path"
-        } else {
-            "workspace-path"
-        })
+        .test_id(&format!("{}workspace-path", split.prefix()))
         .role(AccessibilityRole::Navigation)
         .label(tr("navigation.bar"))
         .focusable(true)

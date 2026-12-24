@@ -21,19 +21,21 @@ pub(crate) fn set_members(show: bool) {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Request(Option<bool>);
+struct Request(Option<GroupId>);
 
 pub(crate) fn activate() {
-    crate::projects::local::<Request>().set(Request(Some(split_focused())));
+    crate::projects::local::<Request>().set(Request(Some(focused_group())));
 }
 
-pub(crate) fn requested(split: bool) -> bool {
-    crate::projects::local::<Request>().with(|r| r.0 == Some(split))
+pub(crate) fn requested(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
+    crate::projects::local::<Request>().with(|r| r.0 == Some(group))
 }
 
-pub(crate) fn dismiss(split: bool) {
+pub(crate) fn dismiss(split: impl Into<GroupId>) {
+    let group = split.into();
     let request = crate::projects::local::<Request>();
-    if request.with_untracked(|r| r.0 == Some(split)) {
+    if request.with_untracked(|r| r.0 == Some(group)) {
         request.set(Request::default());
     }
 }
@@ -196,11 +198,12 @@ pub(crate) fn path(index: usize) -> Vec<Entry> {
     state().with_untracked(|s| path_in_state(s, index))
 }
 
-pub(crate) fn symbols(split: bool) -> Signal<Vec<BreadcrumbSymbol>> {
-    let query = if split {
-        Query::BreadcrumbSplit
-    } else {
+pub(crate) fn symbols(split: impl Into<GroupId>) -> Signal<Vec<BreadcrumbSymbol>> {
+    let group = split.into();
+    let query = if group.is_primary() {
         Query::BreadcrumbPrimary
+    } else {
+        Query::BreadcrumbSplit
     };
     let result = signal(Vec::new());
     let loaded_path = signal(None);
@@ -208,11 +211,11 @@ pub(crate) fn symbols(split: bool) -> Signal<Vec<BreadcrumbSymbol>> {
         if !members() || position() == Position::Hidden {
             return None;
         }
-        let path = pane_path(split)?;
+        let path = pane_path(group)?;
         if !format::is_text(&path) {
             return None;
         }
-        Some((path, pane_content(split)))
+        Some((path, pane_content(group)))
     });
     nsh_core::element::cleanup(move || query.cancel());
     effect(move || {

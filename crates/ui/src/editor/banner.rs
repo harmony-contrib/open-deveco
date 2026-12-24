@@ -835,7 +835,8 @@ pub(crate) fn evaluate(ctx: &ProviderContext) -> BannerStack {
     BannerStack::from_banners(banners)
 }
 
-pub(crate) fn slot(split: bool) -> impl IntoElement {
+pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement {
+    let split = split.into();
     let stack = computed(move || crate::store::banners::for_pane(split));
     when(
         move || !stack.get().banners.is_empty(),
@@ -844,10 +845,10 @@ pub(crate) fn slot(split: bool) -> impl IntoElement {
             let hidden = current.hidden;
             let len = current.banners.len();
             view()
-                .test_id(if split {
-                    "editor-banners.split"
-                } else {
+                .test_id(if split.is_primary() {
                     "editor-banners"
+                } else {
+                    "editor-banners.split"
                 })
                 .w_full()
                 .min_w(px(0.))
@@ -871,7 +872,7 @@ pub(crate) fn slot(split: bool) -> impl IntoElement {
     )
 }
 
-fn row(split: bool, banner: Banner, hidden: usize, show_more: bool) -> View {
+fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: bool) -> View {
     let provider = banner.provider.id();
     let level = banner.level;
     let message = banner.message;

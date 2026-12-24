@@ -5,14 +5,6 @@ use open_deveco_core::{
 };
 use std::{collections::HashMap, path::Path};
 
-pub(crate) fn split_ratio() -> Option<f32> {
-    state().with(|s| s.split_ratio)
-}
-
-pub(crate) fn set_split_ratio(ratio: f32) {
-    state().update(|s| s.split_ratio = Some(ratio));
-}
-
 fn snapshot(s: &IdeState) -> WorkspaceSession {
     let path = |i| {
         s.files.get(i).map(|f: &FileEntry| {
@@ -35,15 +27,19 @@ fn snapshot(s: &IdeState) -> WorkspaceSession {
             .collect(),
         active: s.pane_index(false).and_then(path),
         cursor: s.pane_index(false).map(|_| s.primary_cursor()),
-        split: s.split_mode.zip(s.pane_index(true)).and_then(|(dir, idx)| {
-            Some((
-                match dir {
-                    SplitDirection::Right => WorkspaceSplit::Right,
-                    SplitDirection::Down => WorkspaceSplit::Down,
-                },
-                path(idx)?,
-            ))
-        }),
+        split: s
+            .split_mode
+            .or_else(|| s.groups.root_axis().map(|a| a.direction()))
+            .zip(s.pane_index(GroupId::SPLIT))
+            .and_then(|(dir, idx)| {
+                Some((
+                    match dir {
+                        SplitDirection::Right => WorkspaceSplit::Right,
+                        SplitDirection::Down => WorkspaceSplit::Down,
+                    },
+                    path(idx)?,
+                ))
+            }),
         split_ratio: s.split_ratio,
         dock: Some(s.dock.snapshot()),
         left: WorkspacePanel {
@@ -65,6 +61,11 @@ fn snapshot(s: &IdeState) -> WorkspaceSession {
 }
 
 pub(crate) fn save() {
+    if crate::projects::is_detached_window() {
+        // Detached editor windows are transient views of a project window's
+        // tab and must not overwrite that project's saved session.
+        return;
+    }
     let Some((root, session)) = state().with_untracked(|s| {
         (s.screen == AppScreen::Workspace).then(|| (s.project.root.clone(), snapshot(s)))
     }) else {
@@ -211,19 +212,27 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     });
     s.dock = dock::Layout::restore(layout);
     s.split_ratio = saved.split_ratio.filter(|ratio| *ratio > 0. && *ratio < 1.);
-    if let Some((dir, path)) = &saved.split
-        && let Some(idx) = s
+    if let Some((dir, path)) = &saved.split {
+        let direction = match dir {
+            WorkspaceSplit::Down => SplitDirection::Down,
+            WorkspaceSplit::Right => SplitDirection::Right,
+        };
+        if let Some(idx) = s
             .open_tabs
             .iter()
             .copied()
             .find(|&i| s.files[i].full_path == s.project.root.join(path))
-    {
-        s.join_group(idx, true);
-        s.split_file_index = Some(idx);
-        s.split_mode = Some(match dir {
-            WorkspaceSplit::Down => SplitDirection::Down,
-            WorkspaceSplit::Right => SplitDirection::Right,
-        });
+        {
+            if !s.groups.has_group(GroupId::SPLIT) {
+                s.groups.split_group(GroupId::PRIMARY, direction);
+            }
+            s.join_group(idx, GroupId::SPLIT);
+            s.set_group_active(GroupId::SPLIT, Some(idx));
+            s.split_mode = Some(direction);
+            if let Some(ratio) = s.split_ratio {
+                s.groups.set_weights(&[], &[ratio, 1.0 - ratio]);
+            }
+        }
     }
     if let Some(entry) = s.active_file_index.and_then(|i| s.files.get(i))
         && let Some(active) = saved.active.as_ref()
@@ -325,6 +334,8 @@ mod tests {
             }
             s.files[1].pinned = true;
             s.open_tabs = vec![1, 0];
+            s.cursor_line = 2;
+            s.cursor_column = 8;
             s.editor_cursor_line = 3;
             s.editor_cursor_col = 9;
             s.split_mode = Some(SplitDirection::Down);

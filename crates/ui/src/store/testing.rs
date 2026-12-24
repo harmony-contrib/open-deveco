@@ -695,7 +695,8 @@ pub(super) fn poll() {
     }
 }
 
-pub(crate) fn decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
+pub(crate) fn decorations(split: impl Into<super::GroupId>) -> Memo<Vec<EditorDecoration>> {
+    let split = split.into();
     let buffer = computed(move || {
         let idx = super::pane_file_index(split)?;
         let f = super::plugin_file(idx)?;

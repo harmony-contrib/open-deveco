@@ -588,6 +588,7 @@ pub(crate) fn affected_dialog() -> AnyElement {
                     ChangeKind::Untracked => "plugin_tools.untracked",
                     ChangeKind::Conflicted => "plugin_tools.conflicted",
                     ChangeKind::Modified => "plugin_tools.modified",
+                    ChangeKind::Ignored => "plugin_tools.ignored",
                 };
                 list = list.child(
                     crate::controls::button()

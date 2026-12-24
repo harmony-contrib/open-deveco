@@ -5,7 +5,7 @@ use nsh_base::editor::EditorEdit;
 use regex::Regex;
 
 #[derive(Clone, Default)]
-struct Pairs([Option<Group>; 2]);
+struct Pairs(std::collections::HashMap<GroupId, Group>);
 
 #[derive(Clone)]
 struct Group {
@@ -100,31 +100,38 @@ impl Group {
 }
 
 pub(super) fn install(
-    split: bool,
+    split: impl Into<GroupId>,
     (path, text): (PathBuf, SharedString),
     pos: TextPosition,
     ranges: LinkedEditingRanges,
 ) {
+    let group = split.into();
     let next = Group::new(path, text, pos, ranges);
-    crate::projects::local::<Pairs>().update(|p| p.0[split as usize] = next);
+    crate::projects::local::<Pairs>().update(|p| {
+        if let Some(next) = next {
+            p.0.insert(group, next);
+        } else {
+            p.0.remove(&group);
+        }
+    });
 }
 
-pub(super) fn invalidate(split: bool, doc: Option<&(PathBuf, SharedString)>) {
+pub(super) fn invalidate(split: impl Into<GroupId>, doc: Option<&(PathBuf, SharedString)>) {
+    let split = split.into();
     crate::projects::local::<Pairs>().update(|p| {
-        let entry = &mut p.0[split as usize];
-        if let Some(g) = entry
+        if let Some(g) = p.0.get(&split)
             && !doc
                 .is_some_and(|(path, s)| path == &g.path && format::display(s.clone()) == g.source)
         {
-            *entry = None
+            p.0.remove(&split);
         }
     })
 }
 
-pub(super) fn mirror(split: bool, next: &SharedString) -> Option<SharedString> {
+pub(super) fn mirror(split: impl Into<GroupId>, next: &SharedString) -> Option<SharedString> {
+    let split = split.into();
     let slot = crate::projects::local::<Pairs>();
-    let i = split as usize;
-    let mut g = slot.with_untracked(|p| p.0[i].clone())?;
+    let mut g = slot.with_untracked(|p| p.0.get(&split).cloned())?;
     if g.source == *next {
         return None;
     }
@@ -137,11 +144,15 @@ pub(super) fn mirror(split: bool, next: &SharedString) -> Option<SharedString> {
         return None;
     }
     let edits = g.apply(next)?;
-    slot.update(|p| p.0[i] = None);
+    slot.update(|p| {
+        p.0.remove(&split);
+    });
     api.edit(edits);
     g.source = api.value().into();
     let result = g.source.clone();
-    slot.update(|p| p.0[i] = Some(g));
+    slot.update(|p| {
+        p.0.insert(split, g);
+    });
     Some(result)
 }
 

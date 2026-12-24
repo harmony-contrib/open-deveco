@@ -131,12 +131,8 @@ pub(crate) fn close() {
 }
 
 fn initial_expression() -> String {
-    let split = store::split_focused();
-    let target = if split {
-        crate::plugins::EditorTarget::Split
-    } else {
-        crate::plugins::EditorTarget::Primary
-    };
+    let split = !store::focused_group().is_primary();
+    let target = crate::plugins::EditorTarget::active();
     target
         .api()
         .map(|(_, api)| api.selected_text())

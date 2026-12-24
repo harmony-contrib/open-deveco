@@ -27,15 +27,23 @@ pub use pane::editor_pane;
 pub(crate) use typography::{CodeViewTypography, PaneEditorTypography, code_label_style};
 
 /// Non-source tabs cover the editor without discarding its selection or undo stack.
-pub(crate) fn covered(split: bool) -> bool {
-    crate::plugins::vcs::diff_tabs::visible(split)
-        || crate::windows::resources::string_tabs::visible(split)
-        || compare::visible(split)
+pub(crate) fn covered(split: impl Into<crate::store::GroupId>) -> bool {
+    let split = split.into();
+    let legacy = match split.index() {
+        0 => false,
+        1 => true,
+        _ => return false,
+    };
+    crate::plugins::vcs::diff_tabs::visible(legacy)
+        || crate::windows::resources::string_tabs::visible(legacy)
+        || compare::visible(legacy)
 }
 
 pub(crate) fn covered_active() -> bool {
+    let group = crate::store::focused_group();
+    let legacy = !group.is_primary();
     crate::plugins::vcs::diff_tabs::focused()
-        || crate::windows::resources::string_tabs::visible(crate::store::split_focused())
+        || crate::windows::resources::string_tabs::visible(legacy)
         || compare::focused()
 }
 

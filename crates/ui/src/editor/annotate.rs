@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
 struct Revision {
-    split: bool,
+    split: crate::store::GroupId,
     root: PathBuf,
     display_path: String,
     rev_path: String,
@@ -37,7 +37,8 @@ fn state() -> Signal<State> {
     crate::projects::local::<State>()
 }
 
-pub(crate) fn active(split: bool) -> bool {
+pub(crate) fn active(split: impl Into<crate::store::GroupId>) -> bool {
+    let split = split.into();
     state().with(|state| {
         state
             .revision
@@ -47,7 +48,7 @@ pub(crate) fn active(split: bool) -> bool {
 }
 
 pub(crate) fn open_previous(
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     root: PathBuf,
     display_path: String,
     rev_path: String,
@@ -64,11 +65,11 @@ pub(crate) fn open_previous(
         .clone()
         .filter(|path| !path.is_empty())
         .unwrap_or(rev_path);
-    open_revision(split, root, display_path, path, commit);
+    open_revision(split.into(), root, display_path, path, commit);
 }
 
 fn open_revision(
-    split: bool,
+    split: crate::store::GroupId,
     root: PathBuf,
     display_path: String,
     rev_path: String,
@@ -143,7 +144,8 @@ pub(crate) fn refresh_active() {
     );
 }
 
-pub(crate) fn close(split: bool) {
+pub(crate) fn close(split: impl Into<crate::store::GroupId>) {
+    let split = split.into();
     let signal = state();
     if signal.with_untracked(|state| {
         state
@@ -173,7 +175,7 @@ fn timestamps(lines: &[BlameLine]) -> (i64, i64) {
 }
 
 fn line_row(
-    split: bool,
+    split: crate::store::GroupId,
     current: &Revision,
     line: BlameLine,
     code: String,
@@ -271,7 +273,8 @@ fn line_row(
     with_context_menu(row.tooltip(annotate::tooltip(root_tip, tip_line)), items).into_element()
 }
 
-pub(crate) fn revision_view(split: bool) -> AnyElement {
+pub(crate) fn revision_view(split: impl Into<crate::store::GroupId>) -> AnyElement {
+    let split = split.into();
     let _ = annotate::prefs();
     let current = state().get().revision;
     let Some(current) = current else {

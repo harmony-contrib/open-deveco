@@ -136,6 +136,7 @@ pub(super) fn install() {
                     id: WorkspaceId(i as u64),
                     folders,
                     files,
+                    detached_from: None,
                 })
                 .collect();
         });
@@ -162,7 +163,8 @@ pub(super) fn remember() {
     }
     let mut previous = Vec::new();
     visit(|id, _| {
-        if store::current_screen() == AppScreen::Workspace {
+        if !crate::projects::is_detached_window() && store::current_screen() == AppScreen::Workspace
+        {
             previous.push((id.0, store::workspace_folders()));
         }
     });

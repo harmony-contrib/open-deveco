@@ -16,11 +16,12 @@ use crate::{highlighter, store, theme};
 
 use super::{commands::dispatch, controller::catalog};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum EditorTarget {
     #[default]
     Primary,
     Split,
+    Group(crate::store::GroupId),
 }
 
 #[derive(Clone)]
@@ -38,36 +39,46 @@ struct EditorState {
 }
 
 #[derive(Clone, Default)]
-struct Editors([EditorState; 2]);
+struct Editors(std::collections::HashMap<crate::store::GroupId, EditorState>);
 
 impl EditorTarget {
+    pub(crate) fn from_group(group: crate::store::GroupId) -> Self {
+        match group.index() {
+            0 => Self::Primary,
+            1 => Self::Split,
+            _ => Self::Group(group),
+        }
+    }
+    pub(crate) fn group(self) -> crate::store::GroupId {
+        match self {
+            Self::Primary => crate::store::GroupId::PRIMARY,
+            Self::Split => crate::store::GroupId::SPLIT,
+            Self::Group(group) => group,
+        }
+    }
     // Group selection is also the command target while a toolbar, popup or
     // search field owns keyboard focus. Do not keep a second focus flag.
     pub(crate) fn active() -> Self {
-        if store::split_focused() {
-            Self::Split
-        } else {
-            Self::Primary
-        }
+        Self::from_group(store::focused_group())
     }
-    pub(crate) fn split(self) -> bool {
-        self == Self::Split
+    pub(crate) fn split(self) -> crate::store::GroupId {
+        self.group()
     }
     pub(crate) fn locked(self) -> bool {
-        // Format options address the active/companion document, not the
-        // physical pane. The two orders reverse while the split is active.
-        store::format::locked(self != Self::active())
+        store::format::locked(self.group())
     }
     pub(crate) fn visible(self) -> bool {
-        store::pane_path(self.split()).is_some_and(|p| store::format::is_text(&p))
-            && !crate::editor::covered(self.split())
-            && (self.split()
+        let group = self.group();
+        store::pane_path(group).is_some_and(|p| store::format::is_text(&p))
+            && !crate::editor::covered(group)
+            && (!group.is_primary()
                 || (!super::custom_editor::is_open() && !crate::editor::manifest::opened()))
     }
     pub(crate) fn mount(self) -> ComponentRef<Editor> {
         let handle = component_ref::<Editor>();
+        let group = self.group();
         crate::projects::local::<Editors>().update(|editors| {
-            let state = &mut editors.0[self as usize];
+            let state = editors.0.entry(group).or_default();
             state.handle = Some(handle);
             state.has_selection = false;
             state.revision += 1;
@@ -84,12 +95,13 @@ impl EditorTarget {
     }
 
     pub(crate) fn focused(self) {
-        store::focus_group(self == Self::Split);
+        store::focus_group(self.group());
     }
 
     pub(crate) fn changed(self, selections: Option<&[EditorSelection]>) {
+        let group = self.group();
         crate::projects::local::<Editors>().update(|editors| {
-            let state = &mut editors.0[self as usize];
+            let state = editors.0.entry(group).or_default();
             state.revision += 1;
             if let Some(selections) = selections {
                 state.has_selection = selections.last().is_some_and(|s| s.anchor != s.head);
@@ -98,12 +110,13 @@ impl EditorTarget {
     }
 
     pub(crate) fn index(self) -> Option<usize> {
-        store::pane_file_index(self == Self::Split)
+        store::pane_file_index(self.group())
     }
 
     pub(crate) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
+        let group = self.group();
         crate::projects::local::<Editors>().with_untracked(|editors| {
-            let editor = &editors.0[self as usize];
+            let editor = editors.0.get(&group)?;
             Some((editor.revision, editor.handle?.api()?))
         })
     }
@@ -114,7 +127,7 @@ impl EditorTarget {
         viewport: Signal<(u32, u32)>,
     ) -> Memo<Vec<EditorDecoration>> {
         // Isolate the language from unrelated cursor updates in IdeState.
-        let language = computed(move || store::pane_language(self == Self::Split));
+        let language = computed(move || store::pane_language(self.group()));
         computed(move || {
             let snapshot = catalog();
             if !highlighter::has_tints(&language.get())
@@ -245,9 +258,9 @@ impl Target {
             Self::Editor(editor) => {
                 let file = editor.index().and_then(store::plugin_file);
                 let selected = crate::projects::local::<Editors>()
-                    .with(|e| e.0[*editor as usize].has_selection);
+                    .with(|e| e.0.get(&editor.group()).is_some_and(|s| s.has_selection));
                 let open = file.is_some();
-                let primary = *editor == EditorTarget::Primary;
+                let primary = editor.group().is_primary();
                 (
                     file.map(|f| f.display_name).unwrap_or_default(),
                     false,
@@ -371,7 +384,7 @@ pub(crate) fn debug_expression_at(editor: EditorTarget, pos: EditorPosition) -> 
     store::expression_in_source(content.as_str(), pos.line, pos.column)
 }
 
-fn copy_path_floating_submenu(idx: usize, split: bool) -> FloatingMenuItem {
+fn copy_path_floating_submenu(idx: usize, split: crate::store::GroupId) -> FloatingMenuItem {
     let mut items: Vec<_> = [
         ("tab_menu.copy_abs", store::CopyPathKind::Absolute),
         ("tab_menu.copy_rel", store::CopyPathKind::Relative),
@@ -831,7 +844,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
             Some(Lucide::Sparkles),
             nsh_core::t!("editing.inline_ai"),
             editor_shortcut("editing.inline_ai"),
-            store::format::locked((editor == EditorTarget::Split) != store::split_focused()),
+            store::format::locked(editor.group()),
             move || {
                 editor.focused();
                 store::ai::edit::begin();
@@ -841,7 +854,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
             Some(Lucide::MessageCircleQuestionMark),
             nsh_core::t!("ai.inline_question"),
             editor_shortcut("ai.inline_question"),
-            store::format::locked((editor == EditorTarget::Split) != store::split_focused()),
+            store::format::locked(editor.group()),
             move || {
                 editor.focused();
                 store::ai::question::begin();

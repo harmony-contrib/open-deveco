@@ -178,7 +178,7 @@ fn SplitSave() -> impl IntoElement {
                     s.files[0].content.as_deref().unwrap(),
                     s.files[1].content.as_deref().unwrap(),
                     s.files[1].dirty,
-                    s.groups.split_focused
+                    !s.groups.focused.is_primary()
                 )
             })
         }))

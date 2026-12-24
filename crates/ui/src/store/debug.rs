@@ -838,9 +838,10 @@ pub fn all_breakpoints() -> Vec<SourceBreakpoint> {
 }
 
 pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
-    pane_points(super::split_focused())
+    pane_points(super::focused_group())
 }
-pub(crate) fn pane_points(split: bool) -> Vec<SourceBreakpoint> {
+pub(crate) fn pane_points(split: impl Into<GroupId>) -> Vec<SourceBreakpoint> {
+    let split = split.into();
     state().with(|s| {
         let Some(idx) = s.pane_index(split) else {
             return Vec::new();
@@ -856,7 +857,8 @@ pub(crate) fn pane_points(split: bool) -> Vec<SourceBreakpoint> {
     })
 }
 
-pub(crate) fn pane_debug_paused_line(split: bool) -> Option<u32> {
+pub(crate) fn pane_debug_paused_line(split: impl Into<GroupId>) -> Option<u32> {
+    let split = split.into();
     state().with(|s| {
         let snap = s.debug_snapshot.as_ref()?;
         if !matches!(snap.status, DebugSessionStatus::Paused { .. }) {
@@ -1397,7 +1399,8 @@ pub(crate) fn compute_inline_debug_values(
     out
 }
 
-pub(crate) fn active_inline_debug_values(split: bool) -> Vec<InlineDebugValue> {
+pub(crate) fn active_inline_debug_values(split: impl Into<GroupId>) -> Vec<InlineDebugValue> {
+    let split = split.into();
     let enabled = state().with(|s| s.preferences.inline_debug_values);
     if !enabled {
         return Vec::new();

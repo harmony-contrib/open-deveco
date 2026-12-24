@@ -48,33 +48,77 @@ pub fn is_tab_pinned(idx: usize) -> bool {
     state().with(|s| s.files.get(idx).is_some_and(|f| f.pinned))
 }
 
-pub fn can_close_other_tabs(split: bool, idx: usize) -> bool {
+/// Version-control state shown by editor tabs (blue modified, green added...).
+pub fn tab_git_status(idx: usize) -> Option<open_deveco_core::plugin::ChangeKind> {
+    super::git::status(idx)
+}
+
+/// Whether the document currently has any error diagnostic, including
+/// compiler/project diagnostics outside the focused group.
+pub fn tab_has_error(idx: usize) -> bool {
+    let report = super::inspection::report().with(|r| r.items.clone());
+    let linter = super::inspection::linter::results().with(|r| r.items.clone());
     state().with(|s| {
-        s.group_tabs(split)
+        let Some(file) = s.files.get(idx) else {
+            return false;
+        };
+        let matches = |d: &Diagnostic| {
+            d.severity == DiagnosticSeverity::Error
+                && (d.file == file.full_path
+                    || d.file.ends_with(file.path.as_str())
+                    || (!d.file.as_os_str().is_empty() && file.full_path.ends_with(&d.file)))
+        };
+        s.native_diagnostics
+            .iter()
+            .chain(&s.diagnostics)
+            .chain(
+                s.groups
+                    .group_ids()
+                    .into_iter()
+                    .filter_map(|id| s.groups.group(id))
+                    .flat_map(|g| g.diagnostics.iter()),
+            )
+            .any(&matches)
+            || report
+                .as_ref()
+                .is_some_and(|items| items.iter().any(&matches))
+            || linter
+                .as_ref()
+                .is_some_and(|items| items.iter().any(matches))
+    })
+}
+
+pub fn can_close_other_tabs(split: impl Into<GroupId>, idx: usize) -> bool {
+    let group = split.into();
+    state().with(|s| {
+        s.group_tabs(group)
             .iter()
             .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
     })
 }
 
-pub fn can_close_all_tabs(split: bool) -> bool {
+pub fn can_close_all_tabs(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
     state().with(|s| {
-        s.group_tabs(split)
+        s.group_tabs(group)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
     })
 }
 
-pub fn can_close_unmodified_tabs(split: bool) -> bool {
+pub fn can_close_unmodified_tabs(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
     state().with(|s| {
-        s.group_tabs(split)
+        s.group_tabs(group)
             .iter()
             .any(|&idx| s.files.get(idx).is_some_and(|f| !f.dirty && !f.pinned))
     })
 }
 
-pub(crate) fn pane_document(split: bool) -> Vec<(SharedString, u64)> {
+pub(crate) fn pane_document(split: impl Into<GroupId>) -> Vec<(SharedString, u64)> {
+    let group = split.into();
     state().with(|s| {
-        s.pane_index(split)
+        s.pane_index(group)
             .and_then(|index| s.files.get(index))
             .map(|f| (f.path.clone(), s.binding_revision))
             .into_iter()
@@ -98,24 +142,39 @@ pub fn active_file_path() -> Option<PathBuf> {
     })
 }
 
-pub(crate) fn pane_path(split: bool) -> Option<PathBuf> {
+pub(crate) fn pane_path(split: impl Into<GroupId>) -> Option<PathBuf> {
+    let group = split.into();
     state().with(|s| {
-        s.pane_index(split)
+        s.pane_index(group)
             .and_then(|i| s.files.get(i))
             .map(|f| f.full_path.clone())
     })
 }
-pub(crate) fn pane_content(split: bool) -> SharedString {
+pub(crate) fn pane_content(split: impl Into<GroupId>) -> SharedString {
+    let group = split.into();
     state().with(|s| {
-        s.pane_index(split)
+        s.pane_index(group)
             .and_then(|i| s.files.get(i))
             .and_then(|f| f.content.clone())
             .unwrap_or_default()
     })
 }
-pub(crate) fn pane_language(split: bool) -> SharedString {
+/// 0-based caret owned by a group, used to restore selection on remount.
+pub(crate) fn pane_cursor(split: impl Into<GroupId>) -> (u32, u32) {
+    let group = split.into();
     state().with(|s| {
-        s.pane_index(split)
+        if group == s.groups.focused {
+            (s.cursor_line, s.cursor_column)
+        } else {
+            s.groups.group(group).map(|g| g.cursor).unwrap_or((0, 0))
+        }
+    })
+}
+
+pub(crate) fn pane_language(split: impl Into<GroupId>) -> SharedString {
+    let group = split.into();
+    state().with(|s| {
+        s.pane_index(group)
             .and_then(|i| s.files.get(i))
             .map(|file| editor_language(s, file))
             .unwrap_or_else(|| "plaintext".into())
@@ -264,7 +323,17 @@ pub fn refresh_plugin_languages() {
 }
 
 pub fn split_mode() -> Option<SplitDirection> {
-    state().with(|s| s.split_mode)
+    state().with(|s| {
+        s.groups
+            .root_axis()
+            .map(SplitAxis::direction)
+            .or(s.split_mode)
+    })
+}
+
+/// Number of physical editor groups currently visible in the split tree.
+pub fn editor_group_count() -> usize {
+    state().with(|s| s.groups.leaf_count())
 }
 
 pub fn rename_target() -> Option<usize> {
@@ -445,9 +514,10 @@ pub(super) fn select(index: usize, record: bool) {
                 return;
             };
             if analysis::is_package(&entry.full_path) {
-                s.join_group(index, s.groups.split_focused);
+                let group = s.groups.focused;
+                s.join_group(index, group);
                 s.active_file_index = Some(index);
-                enforce_tab_limit(s, s.groups.split_focused);
+                enforce_tab_limit(s, group);
                 s.outline.clear();
                 s.folding_ranges.clear();
                 s.pending_jump = None;
@@ -491,7 +561,8 @@ pub(super) fn select(index: usize, record: bool) {
             )
         };
 
-        s.join_group(index, s.groups.split_focused);
+        let group = s.groups.focused;
+        s.join_group(index, group);
         if s.active_file_index != Some(index) {
             s.remember_tab_line();
             if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
@@ -509,7 +580,7 @@ pub(super) fn select(index: usize, record: bool) {
         }
         let switched = s.active_file_index != Some(index);
         s.active_file_index = Some(index);
-        enforce_tab_limit(s, s.groups.split_focused);
+        enforce_tab_limit(s, group);
         super::project::reveal_active_ancestors(s);
         if switched && record {
             super::navigation::record_current_location(s);
@@ -531,14 +602,11 @@ pub(super) fn select(index: usize, record: bool) {
 
 // The cap is per physical group. Pinned and unsaved documents never become
 // implicit close decisions; an all-protected group may exceed the cap.
-fn enforce_tab_limit(s: &mut IdeState, split: bool) {
+fn enforce_tab_limit(s: &mut IdeState, group: GroupId) {
     use open_deveco_core::model::TabPolicy;
     let policy = s.preferences.editor_options.editor_tabs;
     let limit = usize::from(policy.limit.clamp(1, 1000));
-    if s.open_tabs.len() <= limit {
-        return;
-    }
-    let tabs = s.group_tabs(split);
+    let tabs = s.group_tabs(group);
     if tabs.len() <= limit {
         return;
     }
@@ -550,18 +618,14 @@ fn enforce_tab_limit(s: &mut IdeState, split: bool) {
             .filter(|idx| tabs.contains(idx))
             .collect::<Vec<_>>()
     } else {
-        s.open_tabs
-            .iter()
-            .copied()
-            .filter(|idx| tabs.contains(idx))
-            .collect()
+        tabs.to_vec()
     };
     candidates.retain(|&i| {
-        s.pane_index(split) != Some(i) && s.files.get(i).is_some_and(|f| !f.dirty && !f.pinned)
+        s.pane_index(group) != Some(i) && s.files.get(i).is_some_and(|f| !f.dirty && !f.pinned)
     });
-    candidates.sort_by_key(|&i| s.groups.preview[split as usize] != Some(i));
+    candidates.sort_by_key(|&i| s.groups.group(group).and_then(|g| g.preview) != Some(i));
     for index in candidates.into_iter().take(needed) {
-        remove_tab(s, index, split, true);
+        remove_tab(s, index, group, true);
     }
 }
 #[cfg(test)]
@@ -572,24 +636,33 @@ pub(crate) fn seed_smart_keys(settings: open_deveco_core::model::SmartKeys) {
 pub(crate) fn apply_editor_tabs() {
     state().update(|s| {
         if !s.preferences.editor_options.editor_tabs.preview {
-            s.groups.preview = [None, None];
+            for id in s.groups.group_ids() {
+                if let Some(group) = s.groups.group_mut(id) {
+                    group.preview = None;
+                }
+            }
         }
-        enforce_tab_limit(s, false);
-        enforce_tab_limit(s, true);
+        for id in s.groups.group_ids() {
+            enforce_tab_limit(s, id);
+        }
     });
 }
 
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
-    let tabs = s.group_tabs(s.groups.split_focused);
+    let group = s.groups.focused;
+    let tabs = s.group_tabs(group);
     if tabs.is_empty() {
-        // The surviving view can show the same file at a different caret.
-        // Restore its cursor before discarding the secondary group state.
-        s.change_group(!s.groups.split_focused);
-        s.active_file_index = s
+        if s.groups.leaf_count() > 1 {
+            s.close_group_transfer(group);
+        }
+        let focused = s.groups.focused;
+        let remaining = s.group_tabs(focused);
+        let next = s
             .active_file_index
-            .filter(|i| s.open_tabs.contains(i))
-            .or_else(|| s.open_tabs.first().copied());
-        s.unsplit();
+            .filter(|i| remaining.contains(i))
+            .or_else(|| remaining.first().copied());
+        s.active_file_index = next;
+        s.set_group_active(focused, next);
     } else if !s.active_file_index.is_some_and(|i| tabs.contains(&i)) {
         use open_deveco_core::model::AfterClose;
         let position = preferred_pos.unwrap_or(0);
@@ -601,7 +674,9 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
                 .find_map(|idx| tabs.iter().position(|&i| i == idx))
                 .unwrap_or(position),
         };
-        s.active_file_index = Some(tabs[next.min(tabs.len() - 1)]);
+        let next = tabs[next.min(tabs.len() - 1)];
+        s.active_file_index = Some(next);
+        s.set_group_active(group, Some(next));
     }
     if previous != s.active_file_index {
         super::project::reveal_active_ancestors(s);
@@ -618,24 +693,46 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 }
 
 // Only the final view releases the shared buffer and its LSP/undo state.
-fn remove_tab(s: &mut IdeState, index: usize, split: bool, record: bool) {
+fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record: bool) {
+    let group = group.into();
     if let Some(file) = s.files.get(index) {
-        s.groups.last_lines[split as usize].remove(&file.full_path);
+        if let Some(g) = s.groups.group_mut(group) {
+            g.last_lines.remove(&file.full_path);
+        }
+        if record {
+            s.groups.closed.push(file.full_path.clone());
+        }
     }
-    if record && let Some(file) = s.files.get(index) {
-        s.groups.closed.push(file.full_path.clone());
+    if let Some(g) = s.groups.group_mut(group)
+        && g.preview == Some(index)
+    {
+        g.preview = None;
     }
-    if s.groups.preview[split as usize] == Some(index) {
-        s.groups.preview[split as usize] = None;
-    }
-    if split {
-        s.groups.secondary.retain(|&i| i != index);
-        if !s.groups.secondary_only.remove(&index) {
+    if group.is_primary() {
+        let other = s
+            .groups
+            .group_ids()
+            .into_iter()
+            .any(|id| !id.is_primary() && s.groups.contains(id, index));
+        if other {
+            // Other groups still show this document; keep its buffer open.
+            s.groups.primary_excluded.insert(index);
             return;
         }
-    } else if s.groups.secondary.contains(&index) {
-        s.groups.secondary_only.insert(index);
-        return;
+        s.groups.primary_excluded.remove(&index);
+    } else {
+        if let Some(g) = s.groups.group_mut(group) {
+            g.tabs.retain(|&i| i != index);
+        }
+        let other = s
+            .groups
+            .group_ids()
+            .into_iter()
+            .any(|id| id != group && s.groups.contains(id, index));
+        if other {
+            return;
+        }
+        s.groups.primary_excluded.remove(&index);
     }
     s.open_tabs.retain(|&i| i != index);
     super::requests::cancel_save(index);
@@ -676,24 +773,20 @@ struct ClosingTab {
 #[derive(Clone)]
 pub(crate) struct ClosePlan {
     root: PathBuf,
-    split: bool,
+    group: GroupId,
     mode: Closing,
     keep: Option<PathBuf>,
     tabs: std::rc::Rc<[ClosingTab]>,
 }
 
-fn final_view(s: &IdeState, split: bool, index: usize) -> bool {
-    if split {
-        s.groups.secondary_only.contains(&index)
-    } else {
-        !s.groups.secondary.contains(&index)
-    }
+fn final_view(s: &IdeState, group: GroupId, index: usize) -> bool {
+    s.groups.is_final_view(group, index)
 }
 
 impl ClosePlan {
     fn capture(s: &IdeState, mode: Closing, index: Option<usize>) -> Option<Self> {
-        let split = s.groups.split_focused;
-        let group = s.group_tabs(split);
+        let group_id = s.groups.focused;
+        let group = s.group_tabs(group_id);
         let at = match index {
             Some(index) => group.iter().position(|&i| i == index)?,
             None => 0,
@@ -719,13 +812,13 @@ impl ClosePlan {
                     dirty: file
                         .content
                         .clone()
-                        .filter(|_| file.dirty && final_view(s, split, i)),
+                        .filter(|_| file.dirty && final_view(s, group_id, i)),
                 })
             })
             .collect();
         Some(Self {
             root: s.project.root.clone(),
-            split,
+            group: group_id,
             mode,
             keep: index
                 .and_then(|i| s.files.get(i))
@@ -754,11 +847,11 @@ impl ClosePlan {
         // or retired a document while the user was reading the dialog.
         let (indices, dirty) = state()
             .with_untracked(|s| {
-                if s.project.root != self.root || s.groups.split_focused != self.split {
+                if s.project.root != self.root || s.groups.focused != self.group {
                     return None;
                 }
                 let group: std::collections::HashMap<_, _> = s
-                    .group_tabs(self.split)
+                    .group_tabs(self.group)
                     .into_iter()
                     .map(|i| (&s.files[i].full_path, i))
                     .collect();
@@ -767,7 +860,7 @@ impl ClosePlan {
                 for tab in self.tabs.iter() {
                     let &i = group.get(&tab.path)?;
                     let file = &s.files[i];
-                    if file.dirty && final_view(s, self.split, i) {
+                    if file.dirty && final_view(s, self.group, i) {
                         if file.content.is_none() || file.content != tab.dirty {
                             return None;
                         }
@@ -788,9 +881,10 @@ impl ClosePlan {
             }
         }
         if self.mode == Closing::All {
-            crate::plugins::vcs::diff_tabs::close_group(self.split);
-            crate::windows::resources::string_tabs::close_clean(self.split);
-            crate::editor::compare::close_group(self.split);
+            let legacy_split = self.group.legacy_split();
+            crate::plugins::vcs::diff_tabs::close_group(legacy_split);
+            crate::windows::resources::string_tabs::close_clean(legacy_split);
+            crate::editor::compare::close_group(legacy_split);
         }
         state().update(|s| {
             if !save {
@@ -805,11 +899,11 @@ impl ClosePlan {
             }
             let previous = s.active_file_index;
             let preferred = if self.mode == Closing::One {
-                let tabs = s.group_tabs(self.split);
+                let tabs = s.group_tabs(self.group);
                 let Some(pos) = tabs.iter().position(|i| indices.contains(i)) else {
                     return;
                 };
-                remove_tab(s, tabs[pos], self.split, true);
+                remove_tab(s, tabs[pos], self.group, true);
                 Some(pos)
             } else {
                 let closed = retain_tabs(s, |idx, _| !indices.contains(&idx));
@@ -848,7 +942,7 @@ fn close(mode: Closing, index: Option<usize>) {
     }
     let capture = || state().with_untracked(|s| ClosePlan::capture(s, mode, index));
     let Some(mut plan) = capture() else { return };
-    if !plan.split
+    if plan.group.is_primary()
         && crate::editor::manifest::opened()
         && active_file_index()
             .and_then(tab_file_path)
@@ -873,14 +967,14 @@ pub fn close_tab(index: usize) {
 
 pub(super) fn discard_preview(index: usize) {
     state().update(|s| {
-        let split = s.groups.split_focused;
-        if s.groups.preview[split as usize] != Some(index)
+        let group = s.groups.focused;
+        if s.groups.group(group).and_then(|g| g.preview) != Some(index)
             || s.files.get(index).is_none_or(|f| f.pinned || f.dirty)
         {
             return;
         }
         let previous = s.active_file_index;
-        remove_tab(s, index, split, false);
+        remove_tab(s, index, group, false);
         reconcile_open_tabs(s, None, previous);
     });
 }
@@ -898,16 +992,16 @@ pub fn close_active_tab() {
 }
 
 fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> usize {
-    let split = s.groups.split_focused;
+    let group = s.groups.focused;
     let mut closed = 0;
-    for i in s.group_tabs(split) {
+    for i in s.group_tabs(group) {
         if s.files
             .get(i)
             .is_some_and(|file| file.pinned || keep(i, file))
         {
             continue;
         }
-        remove_tab(s, i, split, true);
+        remove_tab(s, i, group, true);
         closed += 1;
     }
     closed
@@ -920,11 +1014,11 @@ pub(crate) fn close_side_tabs(index: usize, left: bool) {
     )
 }
 
-pub(crate) fn can_copy_path_line(index: usize, split: bool) -> bool {
+pub(crate) fn can_copy_path_line(index: usize, split: impl Into<GroupId>) -> bool {
     state().with(|s| s.tab_line(index, split).is_some())
 }
 
-pub(crate) fn copy_path_line(index: usize, split: bool) {
+pub(crate) fn copy_path_line(index: usize, split: impl Into<GroupId>) {
     let value = state().with_untracked(|s| {
         let line = s.tab_line(index, split)?;
         Some(format!(
@@ -937,13 +1031,21 @@ pub(crate) fn copy_path_line(index: usize, split: bool) {
     }
 }
 
-pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>) {
+pub(crate) fn move_tab(
+    index: usize,
+    from: impl Into<GroupId>,
+    to: impl Into<GroupId>,
+    before: Option<usize>,
+) {
+    let from = from.into();
+    let to = to.into();
     if !group_tabs(from).contains(&index)
-        || (to && split_mode().is_none())
+        || !state().with(|s| s.groups.has_group(to))
         || (from == to && before == Some(index))
     {
         return;
     }
+    let mut destination = to;
     state().update(|s| {
         s.promote(index);
         if from != to {
@@ -955,11 +1057,11 @@ pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>
             s.join_group(index, to);
             remove_tab(s, index, from, false);
             let left = s.group_tabs(from);
-            if left.is_empty() {
-                s.unsplit();
+            if left.is_empty() && s.groups.leaf_count() > 1 {
+                s.close_group_transfer(from);
             } else if s.pane_index(from) == Some(index) {
-                let next = Some(left[pos.min(left.len() - 1)]);
-                if s.groups.split_focused == from {
+                let next = left.get(pos.min(left.len().saturating_sub(1))).copied();
+                if s.groups.focused == from {
                     s.active_file_index = next;
                     s.diagnostics.clear();
                     s.folding_ranges.clear();
@@ -967,24 +1069,47 @@ pub(crate) fn move_tab(index: usize, from: bool, to: bool, before: Option<usize>
                     (s.cursor_line, s.cursor_column) = (0, 0);
                     (s.editor_cursor_line, s.editor_cursor_col) = (1, 1);
                 } else {
-                    s.set_companion(next);
+                    s.set_group_active(from, next);
                 }
             }
         }
-        let order = if to && s.split_mode.is_some() {
-            &mut s.groups.secondary
-        } else {
-            &mut s.open_tabs
+        let reorder = |order: &mut Vec<usize>, index: usize| {
+            order.retain(|&i| i != index);
+            let dest = before
+                .and_then(|b| order.iter().position(|&i| i == b))
+                .unwrap_or(order.len());
+            order.insert(dest, index);
         };
-        order.retain(|&i| i != index);
-        let dest = before
-            .and_then(|b| order.iter().position(|&i| i == b))
-            .unwrap_or(order.len());
-        order.insert(dest, index);
-        order.sort_by_key(|&i| !s.files[i].pinned);
+        let pinned: HashSet<usize> = s
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.pinned)
+            .map(|(i, _)| i)
+            .collect();
+        let rekeyed = !to.is_primary() && !s.groups.has_group(to);
+        if to.is_primary() || rekeyed {
+            reorder(&mut s.open_tabs, index);
+            s.open_tabs.sort_by_key(|i| !pinned.contains(i));
+            if rekeyed {
+                destination = GroupId::PRIMARY;
+            }
+        } else if let Some(group) = s.groups.group_mut(to) {
+            reorder(&mut group.tabs, index);
+            group.tabs.sort_by_key(|i| !pinned.contains(i));
+        }
     });
-    focus_group(to);
+    focus_group(destination);
     crate::editor::activate_file(index);
+}
+
+/// Move the tab to the visually adjacent group (the other half of a split).
+pub(crate) fn move_tab_to_opposite(index: usize, from: impl Into<GroupId>) {
+    let from = from.into();
+    let Some(dest) = state().with(|s| s.groups.opposite_group(from)) else {
+        return;
+    };
+    move_tab(index, from, dest, None);
 }
 
 pub fn close_other_tabs(keep_index: usize) {
@@ -1009,10 +1134,17 @@ pub fn toggle_pin_tab(index: usize) {
         let name = file.display_name.clone();
 
         // 将已固定标签页前置，未固定标签页按原顺序保留在右侧
+        let pinned: HashSet<usize> = s
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.pinned)
+            .map(|(i, _)| i)
+            .collect();
         let mut pinned_tabs = Vec::new();
         let mut regular_tabs = Vec::new();
         for &tab_idx in &s.open_tabs {
-            if s.files.get(tab_idx).is_some_and(|f| f.pinned) {
+            if pinned.contains(&tab_idx) {
                 pinned_tabs.push(tab_idx);
             } else {
                 regular_tabs.push(tab_idx);
@@ -1021,7 +1153,9 @@ pub fn toggle_pin_tab(index: usize) {
         pinned_tabs.extend(regular_tabs);
         s.open_tabs = pinned_tabs;
         s.promote(index);
-        s.groups.secondary.sort_by_key(|&i| !s.files[i].pinned);
+        for group in s.all_groups_mut() {
+            group.tabs.sort_by_key(|i| !pinned.contains(i));
+        }
 
         s.status_message = StatusText::Custom(
             if now_pinned {
@@ -1068,20 +1202,36 @@ pub(crate) fn can_split_active() -> bool {
     state().with(|s| s.active_file_index.is_some_and(|i| can_split_index(s, i)))
 }
 
-pub fn split_tab(index: usize, dir: SplitDirection) {
-    use crate::plugins::EditorTarget;
-
-    if state().with_untracked(|s| {
+/// Create a sibling group for `target`, optionally moving the tab instead of
+/// keeping a second view. Returns the new group id when the split succeeded.
+fn split_into(
+    index: usize,
+    target: GroupId,
+    dir: SplitDirection,
+    move_tab: bool,
+    focus_new: bool,
+) -> Option<GroupId> {
+    let ui = state();
+    let owner = crate::projects::owner();
+    if ui.with_untracked(|s| {
         s.files
             .get(index)
             .is_some_and(|f| analysis::is_package(&f.full_path))
     }) {
-        return;
+        return None;
     }
-    let copy_view =
-        EditorTarget::Primary.index() == Some(index) && EditorTarget::Split.index() != Some(index);
+    let target = ui.with_untracked(|s| {
+        if s.groups.has_group(target) {
+            target
+        } else if s.groups.has_group(s.groups.focused) {
+            s.groups.focused
+        } else {
+            GroupId::PRIMARY
+        }
+    });
     let services = app_services();
-    state().update(|s| {
+    let mut created = None;
+    ui.update(|s| {
         let (display_name, rel_path) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
@@ -1119,15 +1269,45 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
                 log::warn!("LSP split editor open: {err}");
             }
         }
-        s.change_group(false);
-        if s.active_file_index.is_none() {
-            s.join_group(index, false);
-            s.active_file_index = Some(index);
+        s.join_group(index, target);
+        s.sync_focused_group();
+        let source_cursor = if target == s.groups.focused {
+            (s.cursor_line, s.cursor_column)
+        } else {
+            s.groups.group(target).map(|g| g.cursor).unwrap_or((0, 0))
+        };
+        let Some(mut new_group) = s.groups.split_group(target, dir) else {
+            return;
+        };
+        s.join_group(index, new_group);
+        if let Some(group) = s.groups.group_mut(new_group) {
+            group.active = Some(index);
+            group.cursor = source_cursor;
+            group.preview = None;
         }
-        s.join_group(index, true);
-        s.split_mode = Some(dir);
-        s.set_companion(Some(index));
-        enforce_tab_limit(s, true);
+        if move_tab {
+            remove_tab(s, index, target, false);
+            let left = s.group_tabs(target);
+            if left.is_empty() && s.groups.leaf_count() > 1 {
+                let rekeyed = target.is_primary();
+                s.close_group_transfer(target);
+                if rekeyed && !s.groups.has_group(new_group) {
+                    new_group = GroupId::PRIMARY;
+                }
+            } else if s.pane_index(target) == Some(index) {
+                let next = left.first().copied();
+                if target == s.groups.focused {
+                    s.active_file_index = next;
+                } else {
+                    s.set_group_active(target, next);
+                }
+            }
+        }
+        s.reconcile_split_mode();
+        if focus_new {
+            s.change_group(new_group);
+        }
+        enforce_tab_limit(s, new_group);
         let dir_key = match dir {
             SplitDirection::Right => "status.split_right_done",
             SplitDirection::Down => "status.split_down_done",
@@ -1135,20 +1315,52 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         s.status_message =
             StatusText::Custom(format!("{}{display_name}", nsh_core::t!(dir_key)).into());
         push_log(s, format!("[editor] {}{rel_path}", nsh_core::t!(dir_key)));
+        created = Some(new_group);
     });
-    if pane_file_index(true) == Some(index) {
-        crate::projects::after_render(move || {
-            let split = EditorTarget::Split;
+    if focus_new && let Some(group) = created {
+        crate::projects::after_render_owner(owner, move || {
+            crate::plugins::EditorTarget::from_group(group).focus_source();
+        });
+    }
+    created
+}
+
+pub fn split_tab(index: usize, dir: SplitDirection) {
+    let ui = state();
+    let owner = crate::projects::owner();
+    let target = ui.with_untracked(|s| {
+        if s.groups.contains(s.groups.focused, index) {
+            s.groups.focused
+        } else if let Some(group) = s
+            .groups
+            .group_ids()
+            .into_iter()
+            .find(|&id| s.groups.contains(id, index))
+        {
+            group
+        } else {
+            s.groups.focused
+        }
+    });
+    let copy_view = crate::plugins::EditorTarget::from_group(target).index() == Some(index);
+    let Some(new_group) = split_into(index, target, dir, false, true) else {
+        return;
+    };
+    if !copy_view {
+        return;
+    }
+    if ui.with_untracked(|s| s.pane_index(new_group)) == Some(index) {
+        crate::projects::after_render_owner(owner, move || {
+            let split = crate::plugins::EditorTarget::from_group(new_group);
             if split.index() != Some(index) || !split.visible() {
                 return;
             }
             // A new view of this file starts at the same position. Changing
             // the splitter orientation keeps the independent selections.
-            let primary = EditorTarget::Primary;
-            if copy_view
-                && primary.index() == Some(index)
-                && primary.visible()
-                && let Some((_, source)) = primary.api()
+            let source_target = crate::plugins::EditorTarget::from_group(target);
+            if source_target.index() == Some(index)
+                && source_target.visible()
+                && let Some((_, source)) = source_target.api()
                 && let Some((_, destination)) = split.api()
             {
                 destination.set_selections(source.selections());
@@ -1159,13 +1371,110 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
     }
 }
 
-pub fn close_split() {
+/// Split a specific group, copying the tab view into the new group.
+pub(crate) fn split_tab_in(
+    index: usize,
+    target: impl Into<GroupId>,
+    dir: SplitDirection,
+    move_tab: bool,
+) -> Option<GroupId> {
+    split_into(index, target.into(), dir, move_tab, true)
+}
+
+/// Split the tab's group and move the tab into the new group.
+pub fn split_and_move_tab(index: usize, from: impl Into<GroupId>, dir: SplitDirection) {
+    let from = from.into();
+    split_into(index, from, dir, true, true);
+}
+
+/// Close one editor group, merging its tabs into a surviving neighbor.
+pub fn close_editor_group(group: impl Into<GroupId>) {
+    let group = group.into();
+    let mut closed = false;
     state().update(|s| {
-        s.change_group(false);
-        s.unsplit();
-        enforce_tab_limit(s, false);
+        if s.close_group_transfer(group) {
+            closed = true;
+            s.status_message = StatusText::Key("status.split_closed");
+        }
+    });
+    if closed {
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+    }
+}
+
+pub fn close_split() {
+    let mut closed = false;
+    state().update(|s| {
+        let focused = s.groups.focused;
+        if !focused.is_primary() {
+            closed |= s.close_group_transfer(focused);
+        } else {
+            let others: Vec<GroupId> = s
+                .groups
+                .group_ids()
+                .into_iter()
+                .filter(|id| !id.is_primary())
+                .collect();
+            for id in others {
+                closed |= s.close_group_transfer(id);
+            }
+        }
+        enforce_tab_limit(s, GroupId::PRIMARY);
         s.status_message = StatusText::Key("status.split_closed");
     });
+    if closed {
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+    }
+}
+
+/// Open a detached editor window for the tab and remove it from this window.
+/// Detached windows share the disk-backed document, so tabs with unsaved
+/// edits must be saved before they can be moved to another window.
+pub(crate) fn detach_tab(index: usize, group: impl Into<GroupId>) {
+    let group = group.into();
+    let Some((path, line, dirty)) = state().with_untracked(|s| {
+        let file = s.files.get(index)?;
+        let line = s.tab_line(index, group).unwrap_or(1);
+        Some((file.full_path.clone(), line, file.dirty))
+    }) else {
+        return;
+    };
+    if dirty {
+        return;
+    }
+    let detached = if group.is_primary() {
+        crate::projects::detach_tab(path, line)
+    } else {
+        crate::projects::detach_tab_in_group(path, line, group.index())
+    };
+    if !detached {
+        return;
+    }
+    state().update(|s| {
+        let previous = s.active_file_index;
+        remove_tab(s, index, group, false);
+        if s.groups.focused == group {
+            reconcile_open_tabs(s, None, previous);
+        } else if s.group_tabs(group).is_empty() && s.groups.leaf_count() > 1 {
+            s.close_group_transfer(group);
+        }
+    });
+}
+
+/// Merge the detached editor window back into its originating project window.
+pub(crate) fn merge_detached_window() {
+    let dirty = state().with_untracked(|s| {
+        s.active_file_index
+            .and_then(|i| s.files.get(i))
+            .is_some_and(|file| file.dirty)
+    });
+    if dirty && let Some(index) = active_file_index() {
+        write_file(index, None);
+        if state().with_untracked(|s| s.files.get(index).is_some_and(|file| file.dirty)) {
+            return;
+        }
+    }
+    crate::projects::merge_detached_back();
 }
 
 fn report_os_result(root: &std::path::Path, message: String) {
@@ -1743,6 +2052,18 @@ pub(crate) fn open_profile_source(module: &str, line: u32, column: u32) -> bool 
     }
 }
 
+/// Drop a clean cached buffer so reopening reads the disk revision again.
+/// Used when a detached window hands a saved document back to its origin.
+pub(crate) fn reload_clean_path(path: &Path) {
+    state().update(|s| {
+        if let Some(file) = s.files.iter_mut().find(|file| file.full_path == path)
+            && !file.dirty
+        {
+            file.content = None;
+        }
+    });
+}
+
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     // Use the normal open path for indexed files as well. This registers
     // the formerly unopened buffer with the LSP and reloads clean stale tabs.
@@ -1792,7 +2113,8 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 pinned: false,
             });
             super::navigation::remember(s);
-            s.join_group(idx, s.groups.split_focused);
+            let group = s.groups.focused;
+            s.join_group(idx, group);
             s.active_file_index = Some(idx);
             super::navigation::request(s, line, column);
             if !media {
@@ -1807,7 +2129,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
 
 /// 返回当前激活文件对应的诊断信息（供编辑器内联波浪线高亮）。
 pub fn active_file_diagnostics() -> Vec<Diagnostic> {
-    pane_diagnostics(split_focused())
+    pane_diagnostics(focused_group())
 }
 
 #[cfg(test)]
@@ -1866,8 +2188,15 @@ pub(crate) fn source_text_for_path(path: &std::path::Path) -> Option<String> {
 }
 
 pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
+    active_file_snapshot_in(focused_group())
+}
+
+pub(crate) fn active_file_snapshot_in(
+    group: impl Into<GroupId>,
+) -> Option<(PathBuf, SharedString)> {
+    let group = group.into();
     state().with(|s| {
-        s.active_file_index
+        s.pane_index(group)
             .and_then(|idx| s.files.get(idx))
             .filter(|f| open_deveco_core::MediaKind::from_path(&f.full_path).is_none())
             .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
@@ -1958,6 +2287,12 @@ pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
         jumped = super::navigation::moved(s, line1);
         s.editor_cursor_line = line1.max(1);
         s.editor_cursor_col = col1.max(1);
+        s.cursor_line = line1.saturating_sub(1);
+        s.cursor_column = col1.saturating_sub(1);
+        let focused = s.groups.focused;
+        if let Some(group) = s.groups.group_mut(focused) {
+            group.cursor = (s.cursor_line, s.cursor_column);
+        }
         if jumped {
             super::navigation::record_current_location(s);
         }
@@ -2129,6 +2464,9 @@ pub(crate) fn save_compare_path(path: &Path, text: &str) -> Result<(), String> {
 /// split the workspace yet.
 pub(crate) fn ensure_compare_split(direction: SplitDirection) {
     state().update(|s| {
+        if !s.groups.has_group(GroupId::SPLIT) {
+            s.groups.split_group(GroupId::PRIMARY, direction);
+        }
         if s.split_mode.is_none() {
             s.split_mode = Some(direction);
         }
@@ -2190,15 +2528,28 @@ mod tab_tests {
     #[test]
     fn closing_the_last_split_tab_restores_the_remaining_caret() {
         let mut s = IdeState::default();
+        s.files.push(FileEntry {
+            full_path: "f0.ets".to_string().into(),
+            path: "f0.ets".to_string().into(),
+            display_name: "f0.ets".to_string().into(),
+            language: open_deveco_core::LanguageId::PlainText,
+            content: Some(String::new().into()),
+            dirty: false,
+            pinned: false,
+        });
         s.open_tabs.push(0);
         s.active_file_index = Some(0);
-        s.join_group(0, true);
-        s.split_file_index = Some(0);
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(0, split);
+        s.set_group_active(split, Some(0));
         s.split_mode = Some(SplitDirection::Right);
         (s.cursor_line, s.cursor_column) = (4, 14);
-        s.change_group(true);
+        s.change_group(split);
         (s.cursor_line, s.cursor_column) = (9, 1);
-        remove_tab(&mut s, 0, true, true);
+        remove_tab(&mut s, 0, split, true);
         reconcile_open_tabs(&mut s, Some(0), Some(0));
         assert_eq!(s.split_mode, None);
         assert_eq!(s.active_file_index, Some(0));
@@ -2226,25 +2577,33 @@ mod tab_tests {
             });
         }
         s.active_file_index = Some(4);
-        s.split_file_index = Some(3);
-        s.groups.secondary = vec![2, 3];
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(2, split);
+        s.join_group(3, split);
+        s.groups.primary_excluded.insert(2);
+        s.groups.primary_excluded.insert(3);
+        s.set_group_active(split, Some(3));
         s.navigation.visit_tab(&s.files[3].full_path);
         s.navigation.visit_tab(&s.files[2].full_path);
         s.preferences.editor_options.editor_tabs.limit = 4;
         s.preferences.editor_options.editor_tabs.policy = TabPolicy::Unused;
-        enforce_tab_limit(&mut s, false);
-        assert_eq!(s.group_tabs(false), vec![0, 1, 2, 4]);
-        assert_eq!(s.group_tabs(true), vec![2, 3]);
+        enforce_tab_limit(&mut s, GroupId::PRIMARY);
+        enforce_tab_limit(&mut s, split);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 4]);
+        assert_eq!(s.group_tabs(split), vec![2, 3]);
         s.preferences.editor_options.editor_tabs.limit = 1;
-        enforce_tab_limit(&mut s, true);
-        assert_eq!(s.group_tabs(true), vec![3]);
-        assert_eq!(s.group_tabs(false), vec![0, 1, 2, 4]);
+        enforce_tab_limit(&mut s, split);
+        assert_eq!(s.group_tabs(split), vec![3]);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1, 4]);
         s.preferences.editor_options.editor_tabs.after_close = AfterClose::Recent;
-        remove_tab(&mut s, 4, false, false);
+        remove_tab(&mut s, 4, GroupId::PRIMARY, false);
         reconcile_open_tabs(&mut s, Some(0), Some(4));
-        assert_eq!(s.active_file_index, Some(2));
-        enforce_tab_limit(&mut s, false);
-        assert_eq!(s.group_tabs(false), vec![0, 1, 2]);
+        assert_eq!(s.active_file_index, Some(0));
+        enforce_tab_limit(&mut s, GroupId::PRIMARY);
+        assert_eq!(s.group_tabs(GroupId::PRIMARY), vec![0, 1]);
     }
 
     #[test]

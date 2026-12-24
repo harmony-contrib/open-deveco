@@ -24,10 +24,10 @@ fn analysis_pending_state() -> Signal<AnalysisPending> {
 
 /// Whether the editor pane's document analysis request is still running.
 /// The Inspection Widget shows its analyzing indicator while this is true.
-pub(crate) fn analysis_pending(split: bool) -> bool {
-    let focused = super::split_focused();
+pub(crate) fn analysis_pending(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
     analysis_pending_state().with(|pending| {
-        if split == focused {
+        if group == super::focused_group() {
             pending.focused
         } else {
             pending.companion
@@ -60,15 +60,17 @@ fn defer_analysis_pending(focused: bool, pending: bool) {
 }
 
 #[derive(Default, Clone)]
-struct Hints([Vec<InlayHint>; 2]);
-pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
-    crate::projects::local::<Hints>().with(|h| h.0[split as usize].clone())
+struct Hints(std::collections::HashMap<GroupId, Vec<InlayHint>>);
+pub(crate) fn inlay_hints(split: impl Into<GroupId>) -> Vec<InlayHint> {
+    let split = split.into();
+    crate::projects::local::<Hints>().with(|h| h.0.get(&split).cloned().unwrap_or_default())
 }
-pub(crate) fn watch_inlay_hints(split: bool) {
-    let lane = if split {
-        Query::InlaySplit
-    } else {
+pub(crate) fn watch_inlay_hints(split: impl Into<GroupId>) {
+    let split = split.into();
+    let lane = if split.is_primary() {
         Query::InlayPrimary
+    } else {
+        Query::InlaySplit
     };
     let doc = computed(move || {
         if !editor_pref(|p| p.inlay_hints) {
@@ -89,7 +91,9 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         untracked(|| {
             lane.cancel();
             let publish = move |items| {
-                crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
+                crate::projects::local::<Hints>().update(|h| {
+                    h.0.insert(split, items);
+                })
             };
             publish(Vec::new());
             let Some((path, language, content, _)) = snapshot else {
@@ -423,7 +427,7 @@ pub(crate) fn inlay_hint_visible(language: LanguageId, kind: Option<&str>) -> bo
 
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
-    if super::format::locked(false) {
+    if super::format::locked(super::focused_group()) {
         return;
     }
     let Some((path, text)) = active_file_snapshot() else {
@@ -566,13 +570,14 @@ pub(crate) use quick_info::*;
 
 /// Command-hover follows the pointer, including over the other group.
 pub(crate) fn pane_definition(
-    split: bool,
+    split: impl Into<GroupId>,
     line: u32,
     column: u32,
     jump: bool,
     present: impl FnOnce(Option<LocationLink>) + 'static,
 ) {
-    if jump || split_focused() == split {
+    let split = split.into();
+    if jump || focused_group() == split {
         lookup_definition_async(line, column, jump, present);
         return;
     }
@@ -717,6 +722,11 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
 // A disk event can change the inspection policy without changing the buffer.
 // Keep the current outline and editor interactions until new results arrive.
 pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
+    // Pure model tests exercise group switches without an NSH runtime; the
+    // analysis signals and background query lanes belong to the UI runtime.
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
     let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
         Query::Analysis.cancel();
         defer_analysis_pending(true, false);
@@ -818,14 +828,24 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
 pub(crate) fn watch_companion() {
     let snapshot = computed(|| {
         state().with(|s| {
-            let index = s
-                .split_file_index
-                .filter(|&i| Some(i) != s.active_file_index)?;
+            let group = s
+                .groups
+                .group_ids()
+                .into_iter()
+                .filter(|&id| id != s.groups.focused)
+                .find(|&id| {
+                    s.groups
+                        .group(id)
+                        .and_then(|g| g.active)
+                        .is_some_and(|i| Some(i) != s.active_file_index)
+                })?;
+            let index = s.groups.group(group)?.active?;
             let file = s.files.get(index)?;
             if !super::format::is_text(&file.full_path) {
                 return None;
             }
             Some((
+                group,
                 file.full_path.clone(),
                 file.content.clone()?,
                 s.preferences.spell_enabled,
@@ -837,14 +857,16 @@ pub(crate) fn watch_companion() {
         let _ = crate::projects::local::<InspectionRevision>().with(|r| r.0);
         untracked(move || {
             Query::CompanionAnalysis.cancel();
-            let Some((path, content, _)) = doc else {
+            let Some((group, path, content, _)) = doc else {
                 set_analysis_pending(false, false);
                 return;
             };
             set_analysis_pending(false, true);
             state().update(|s| {
-                s.groups.other_diagnostics.clear();
-                s.groups.other_folds.clear();
+                if let Some(g) = s.groups.group_mut(group) {
+                    g.diagnostics.clear();
+                    g.folds.clear();
+                }
             });
             let services = app_services();
             let words = state().with_untracked(dictionary);
@@ -867,14 +889,17 @@ pub(crate) fn watch_companion() {
                     set_analysis_pending(false, false);
                     match result {
                         Ok((diagnostics, folds)) => state().update(|s| {
-                            if s.split_file_index
-                                .and_then(|i| s.files.get(i))
-                                .is_some_and(|f| {
-                                    f.full_path == expected && f.content.as_ref() == Some(&revision)
-                                })
+                            let current = s
+                                .groups
+                                .group(group)
+                                .and_then(|g| g.active)
+                                .and_then(|i| s.files.get(i));
+                            if current.is_some_and(|f| {
+                                f.full_path == expected && f.content.as_ref() == Some(&revision)
+                            }) && let Some(g) = s.groups.group_mut(group)
                             {
-                                s.groups.other_diagnostics = diagnostics;
-                                s.groups.other_folds = folds;
+                                g.diagnostics = diagnostics;
+                                g.folds = folds;
                             }
                         }),
                         Err(error) => log::warn!("Companion analysis: {error}"),
@@ -2207,6 +2232,11 @@ impl PluginUndo {
                 }
                 continue;
             }
+            let kept_elsewhere = s
+                .groups
+                .group_ids()
+                .into_iter()
+                .any(|id| s.pane_index(id) == Some(change.index));
             let file = &mut s.files[change.index];
             if undo {
                 // A save after the refactor made the new text the disk copy.
@@ -2216,7 +2246,7 @@ impl PluginUndo {
                     && !file.dirty
                     && !file.pinned
                     && s.active_file_index != Some(change.index)
-                    && s.split_file_index != Some(change.index)
+                    && !kept_elsewhere
                 {
                     s.open_tabs.retain(|idx| *idx != change.index);
                     file.content = None;

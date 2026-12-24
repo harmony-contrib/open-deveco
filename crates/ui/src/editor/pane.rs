@@ -23,24 +23,25 @@ use crate::controls::lucide_icon;
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget};
-use crate::store::{self, SplitDirection, breadcrumbs::Position};
+use crate::store::{self, GroupId, SplitAxis, breadcrumbs::Position};
+use open_deveco_core::model::TabPosition;
 
 pub fn editor_pane() -> impl IntoElement {
     use plugins::vcs::diff_tabs;
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
     store::watch_companion();
-    let split_mode = computed(store::split_mode);
+    let group_count = computed(|| store::group_ids().len());
     let was_split = std::cell::Cell::new(false);
     effect(move || {
-        let split = split_mode.get().is_some();
+        let split = group_count.get() > 1;
         if was_split.replace(split) && !split {
             untracked(|| {
                 super::find::clear_split();
                 diff_tabs::close_group(true);
                 crate::windows::resources::string_tabs::close_group(true);
                 super::compare::close_group(true);
-                store::focus_group(false);
+                store::focus_group(GroupId::PRIMARY);
                 crate::projects::after_render(|| EditorTarget::Primary.focus_source());
             });
         }
@@ -51,6 +52,12 @@ pub fn editor_pane() -> impl IntoElement {
             || crate::windows::resources::string_tabs::has_tabs(false)
             || super::compare::has_tabs(false)
             || super::compare::has_tabs(true)
+            || store::group_ids().into_iter().any(|group| {
+                !group.is_primary()
+                    && (store::pane_file_index(group).is_some()
+                        || diff_tabs::has_tabs(true)
+                        || crate::windows::resources::string_tabs::has_tabs(true))
+            })
     });
     effect(move || {
         let _ = active.get();
@@ -63,60 +70,18 @@ pub fn editor_pane() -> impl IntoElement {
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
+        .can_drop(super::group_tabs::accepts_tab)
+        .on_drop(|event: &DragEvent| super::group_tabs::detach_drop(event))
         .child(when(
             move || occupied.get(),
             || {
-                let extent = signal((0_f32, 0_f32));
+                let layout = computed(store::layout_shape);
                 view()
                     .flex_1()
                     .w_full()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
-                    .on_layout(move |b: &Bounds<Points>| {
-                        extent.set((b.size.width.0, b.size.height.0))
-                    })
-                    .child(
-                        resizable_panel_group()
-                            .on_resize(|sizes: &Vec<Points>| {
-                                if let [a, b] = sizes.as_slice()
-                                    && a.0 > 0.
-                                    && b.0 > 0.
-                                {
-                                    store::session::set_split_ratio(a.0 / (a.0 + b.0));
-                                }
-                            })
-                            .axis(move || {
-                                if store::split_mode() == Some(SplitDirection::Right) {
-                                    Axis::Horizontal
-                                } else {
-                                    Axis::Vertical
-                                }
-                            })
-                            .handle_class(
-                                "bg-border group-hover:bg-primary group-active:bg-primary",
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size(move || {
-                                        let direction = store::split_mode()?;
-                                        let ratio = store::session::split_ratio()?;
-                                        let total = if direction == SplitDirection::Right {
-                                            extent.get().0
-                                        } else {
-                                            extent.get().1
-                                        };
-                                        (total > 0.).then(|| px((total - 1.) * ratio))
-                                    })
-                                    .min_size(px(140.0))
-                                    .child(group_editor(false)),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .visible(move || store::split_mode().is_some())
-                                    .min_size(px(140.0))
-                                    .child(split_editor_view()),
-                            ),
-                    )
+                    .child(dynamic(move || layout_node(layout.get(), Vec::new())))
             },
         ))
         .child(when(
@@ -144,55 +109,164 @@ pub fn editor_pane() -> impl IntoElement {
         ))
 }
 
-pub(super) fn split_editor_view() -> impl IntoElement {
-    group_editor(true)
+/// Render the recursive split tree. Weights are read reactively by each
+/// splitter so dragging a handle never rebuilds editor instances.
+fn layout_node(node: store::LayoutNode, path: Vec<usize>) -> AnyElement {
+    match node {
+        store::LayoutNode::Leaf(group) => view()
+            .key(format!("editor-group-{}", group.index()))
+            .size_full()
+            .child(group_editor(group))
+            .into_element(),
+        store::LayoutNode::Branch { axis, children } => {
+            let horizontal = axis == SplitAxis::Horizontal;
+            let extent = signal(0f32);
+            let count = children.len().max(1);
+            let resize_path = path.clone();
+            let mut group = resizable_panel_group()
+                .axis(move || {
+                    if horizontal {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    }
+                })
+                .on_resize(move |sizes: &Vec<Points>| {
+                    let values: Vec<f32> = sizes.iter().map(|size| size.0).collect();
+                    store::set_split_weights(&resize_path, &values);
+                })
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary");
+            for (index, child) in children.into_iter().enumerate() {
+                let mut child_path = path.clone();
+                child_path.push(index);
+                let weights_path = path.clone();
+                let fallback = 1.0 / count as f32;
+                group = group.child(
+                    resizable_panel()
+                        .size(move || {
+                            let total = extent.get();
+                            let ratio = store::split_weight(&weights_path, index, fallback);
+                            (total > 1.0).then(|| {
+                                px((total - count.saturating_sub(1) as f32).max(1.0) * ratio)
+                            })
+                        })
+                        .min_size(px(140.0))
+                        .child(layout_node(child, child_path)),
+                );
+            }
+            view()
+                .size_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    extent.set(if horizontal {
+                        bounds.size.width.0
+                    } else {
+                        bounds.size.height.0
+                    });
+                })
+                .child(group)
+                .into_element()
+        }
+    }
 }
 
-fn group_editor(split: bool) -> impl IntoElement {
+#[cfg(test)]
+pub(super) fn split_editor_view() -> impl IntoElement {
+    group_editor(GroupId::SPLIT)
+}
+
+fn editor_body(group: GroupId) -> AnyElement {
     use plugins::vcs::diff_tabs;
+    let legacy = !group.is_primary();
     view()
-        .size_full()
+        .flex_1()
+        .w_full()
         .min_w(px(0.))
         .min_h(px(0.))
         .flex_col()
-        .child(super::group_tabs::tab_bar(split))
         // The editor instance owns selection, viewport and undo history.
         // A comparison covers the group temporarily without recreating it.
-        .child(source_editor(split).style_when(
-            move || super::covered(split) || super::annotate::active(split),
+        .child(source_editor(group).style_when(
+            move || super::covered(group) || super::annotate::active(group),
             |s| s.hidden(),
         ))
         .child(when(
-            move || super::annotate::active(split) && !super::covered(split),
+            move || super::annotate::active(group) && !super::covered(group),
             move || {
                 view()
                     .flex_1()
                     .w_full()
                     .min_w(px(0.))
                     .min_h(px(0.))
-                    .child(dynamic(move || super::annotate::revision_view(split)))
+                    .child(dynamic(move || super::annotate::revision_view(group)))
             },
         ))
-        .child(crate::windows::resources::string_tabs::pane(split))
+        .child(crate::windows::resources::string_tabs::pane(legacy))
         .child(when(
-            move || diff_tabs::visible(split),
-            move || diff_tabs::content(split),
+            move || diff_tabs::visible(legacy),
+            move || diff_tabs::content(legacy),
         ))
         .child(when(
-            move || super::compare::visible(split),
-            move || super::compare::content(split),
+            move || super::compare::visible(legacy),
+            move || super::compare::content(legacy),
         ))
+        .into_element()
 }
 
-fn source_editor(split: bool) -> View {
+fn group_editor(group: GroupId) -> impl IntoElement {
+    let position = computed(|| store::editor_pref(|p| p.editor_options.editor_tabs.position));
+    dynamic(move || match position.get() {
+        TabPosition::Top => view()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex_col()
+            .child(super::group_tabs::tab_bar(group))
+            .child(editor_body(group))
+            .into_element(),
+        TabPosition::Bottom => view()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex_col()
+            .child(editor_body(group))
+            .child(super::group_tabs::tab_bar(group))
+            .into_element(),
+        TabPosition::Left => view()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex_row()
+            .child(super::group_tabs::tab_bar_side(group, false))
+            .child(editor_body(group))
+            .into_element(),
+        TabPosition::Right => view()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex_row()
+            .child(editor_body(group))
+            .child(super::group_tabs::tab_bar_side(group, true))
+            .into_element(),
+        TabPosition::None => view()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .child(editor_body(group))
+            .into_element(),
+    })
+}
+
+fn source_editor(group: GroupId) -> View {
     let markdown =
-        move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
+        move || store::pane_path(group).is_some_and(|p| super::markdown::is_markdown_path(&p));
     let svg = move || {
-        store::pane_path(split).is_some_and(|p| MediaKind::from_path(&p) == Some(MediaKind::Svg))
+        store::pane_path(group).is_some_and(|p| MediaKind::from_path(&p) == Some(MediaKind::Svg))
     };
     let mode = signal(super::markdown::PreviewMode::Split);
-    let scroll = super::markdown::ScrollSync::new(split, mode);
-    let breadcrumbs = super::breadcrumbs::Bar::new(split);
+    let scroll = super::markdown::ScrollSync::new(group, mode);
+    let breadcrumbs = super::breadcrumbs::Bar::new(group);
     view()
         .can_drop(|value: &DragValue| value.downcast_ref::<store::kit::DraggedSnippet>().is_some())
         .on_drop(|event: &DragEvent| {
@@ -210,17 +284,17 @@ fn source_editor(split: bool) -> View {
         .min_w(px(0.))
         .min_h(px(0.))
         .child(breadcrumbs.slot(Position::Top))
-        .child(super::banner::slot(split))
+        .child(super::banner::slot(group))
         .child(
             when(
                 move || {
-                    store::pane_path(split).is_some_and(|path| store::analysis::is_package(&path))
+                    store::pane_path(group).is_some_and(|path| store::analysis::is_package(&path))
                 },
                 move || {
                     // Keep the analysis and its selection across unrelated store updates.
-                    let package = computed(move || store::pane_path(split));
+                    let package = computed(move || store::pane_path(group));
                     dynamic(move || match package.get() {
-                        Some(path) => super::package::inspector(path, split).into_element(),
+                        Some(path) => super::package::inspector(path, group).into_element(),
                         None => view().into_element(),
                     })
                 },
@@ -228,19 +302,19 @@ fn source_editor(split: bool) -> View {
             .otherwise(move || {
                 when(
                     move || {
-                        store::pane_path(split).is_some_and(|path| {
+                        store::pane_path(group).is_some_and(|path| {
                             MediaKind::from_path(&path) == Some(MediaKind::Raster)
                         })
                     },
                     move || {
                         dynamic(move || {
-                            let Some(path) = store::pane_path(split) else {
+                            let Some(path) = store::pane_path(group) else {
                                 return view().into_element();
                             };
-                            if split {
-                                super::media::preview::<true>(&path).into_element()
-                            } else {
+                            if group.is_primary() {
                                 super::media::media_preview_view(&path).into_element()
+                            } else {
+                                super::media::preview::<true>(&path).into_element()
                             }
                         })
                     },
@@ -268,20 +342,20 @@ fn source_editor(split: bool) -> View {
                                     },
                                     move || {
                                         let source = each(
-                                            move || store::pane_document(split),
+                                            move || store::pane_document(group),
                                             Clone::clone,
                                             move |_, _| {
                                                 let sync = untracked(markdown).then_some(scroll);
-                                                code_editor_pane(split, breadcrumbs.cursor, sync)
+                                                code_editor_pane(group, breadcrumbs.cursor, sync)
                                             },
                                         );
-                                        let content = if split {
-                                            source.into_element()
-                                        } else {
+                                        let content = if group.is_primary() {
                                             plugins::editor_workspace(super::manifest::workspace(
                                                 source,
                                             ))
                                             .into_element()
+                                        } else {
+                                            source.into_element()
                                         };
                                         view()
                                             .flex_1()
@@ -297,7 +371,7 @@ fn source_editor(split: bool) -> View {
                                             && mode.get() != super::markdown::PreviewMode::Editor
                                     },
                                     move || {
-                                        let path = computed(move || store::pane_path(split));
+                                        let path = computed(move || store::pane_path(group));
                                         view()
                                             .flex_1()
                                             .min_w(px(0.))
@@ -306,11 +380,11 @@ fn source_editor(split: bool) -> View {
                                             .border_color(|| theme().border)
                                             .child(dynamic(move || {
                                                 if svg() {
-                                                    return if split {
-                                                        super::media::svg_live_preview::<true>()
+                                                    return if group.is_primary() {
+                                                        super::media::svg_live_preview::<false>()
                                                             .into_element()
                                                     } else {
-                                                        super::media::svg_live_preview::<false>()
+                                                        super::media::svg_live_preview::<true>()
                                                             .into_element()
                                                     };
                                                 }
@@ -318,7 +392,7 @@ fn source_editor(split: bool) -> View {
                                                     return view().into_element();
                                                 };
                                                 super::markdown::markdown_preview_view(
-                                                    path, split, scroll,
+                                                    path, group, scroll,
                                                 )
                                                 .into_element()
                                             }))
@@ -483,7 +557,7 @@ fn to_editor_decorations(
     decos
 }
 
-fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
+fn hint_labels(split: GroupId) -> impl Iterator<Item = EditorDecoration> {
     store::inlay_hints(split).into_iter().map(|h| {
         let pos = EditorPosition::new(h.position.line, h.position.column);
         let mut d = EditorDecoration::default();
@@ -495,7 +569,7 @@ fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
     })
 }
 
-fn inline_debug_labels(split: bool) -> Vec<EditorDecoration> {
+fn inline_debug_labels(split: GroupId) -> Vec<EditorDecoration> {
     store::active_inline_debug_values(split)
         .into_iter()
         .map(|entry| {
@@ -823,25 +897,40 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
         .expect("valid OpenType features")
 }
 
+fn editor_test_id(group: GroupId) -> String {
+    match group.index() {
+        0 => "workspace-editor".into(),
+        1 => "split-editor".into(),
+        other => format!("pane{other}-editor"),
+    }
+}
+
 fn code_editor_pane(
-    split: bool,
+    group: GroupId,
     cursor: Signal<TextPosition>,
     markdown: Option<super::markdown::ScrollSync>,
 ) -> impl IntoElement {
     cursor.set(TextPosition::default());
-    let target = if split {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    };
-    let active = move || store::split_focused() == split;
-    let companion = move || !active();
+    let target = EditorTarget::from_group(group);
+    let active = move || store::focused_group() == group;
     let editor_ref = target.mount();
-    let mounted_path = store::pane_path(split);
-    let source = computed(move || store::pane_content(split));
-    let path = computed(move || store::pane_path(split));
-    let suggestions = computed(move || store::ai::edit::blocks(split, source, path));
-    let questions = computed(move || store::ai::question::blocks(split, source, path));
+    let restore_cursor = store::pane_cursor(group);
+    let restore_ref = editor_ref;
+    effect(move || {
+        let (line, column) = restore_cursor;
+        crate::projects::after_render(move || {
+            if let Some(api) = restore_ref.api::<EditorApi>() {
+                api.set_selections(vec![nsh_base::editor::EditorSelection::caret(
+                    EditorPosition::new(line, column),
+                )]);
+            }
+        });
+    });
+    let mounted_path = store::pane_path(group);
+    let source = computed(move || store::pane_content(group));
+    let path = computed(move || store::pane_path(group));
+    let suggestions = computed(move || store::ai::edit::blocks(group, source, path));
+    let questions = computed(move || store::ai::question::blocks(group, source, path));
     let focused = super::find::source_focus(target);
     let focus = move |active| {
         focused.set(active);
@@ -891,7 +980,7 @@ fn code_editor_pane(
             .get()
             .map(|path| super::inspection::highlight_level(&path))
             .unwrap_or_default();
-        super::inspection::filter_diagnostics(store::pane_diagnostics(split), level)
+        super::inspection::filter_diagnostics(store::pane_diagnostics(group), level)
     });
     let search_matches = computed(move || {
         super::find::query(target)
@@ -902,24 +991,24 @@ fn code_editor_pane(
         let text = display.get();
         let diagnostics = diagnostics.get();
         let search = search_matches.get();
-        let bookmarks = store::navigation::bookmarks(split);
-        let info = store::git::editor_info(split);
+        let bookmarks = store::navigation::bookmarks(group);
+        let info = store::git::editor_info(group);
         super::overview::markers(&text, &diagnostics, &search, &bookmarks, &info.changes)
     });
     let syntax_viewport = signal((0, 127));
     let syntax = target.syntax(display, syntax_viewport);
-    let simplified = computed(move || store::banners::simplified(split));
+    let simplified = computed(move || store::banners::simplified(group));
     let todo = computed(move || {
         path.get()
             .map(|file| todo_decorations(&file, &display.get()))
             .unwrap_or_default()
     });
-    let coverage = store::coverage_decorations(split);
-    let hypium = store::testing::decorations(split);
+    let coverage = store::coverage_decorations(group);
+    let hypium = store::testing::decorations(group);
     let debug_marks = computed(move || {
         (
-            store::pane_points(split),
-            store::pane_debug_paused_line(split),
+            store::pane_points(group),
+            store::pane_debug_paused_line(group),
         )
     });
     let jump_ref = editor_ref;
@@ -928,7 +1017,7 @@ fn code_editor_pane(
             && let Some((line, col, focus)) = store::take_editor_jump()
         {
             // A source location must never transfer focus to a hidden buffer.
-            if !split {
+            if group.is_primary() {
                 if !super::manifest::apply_if_open() {
                     return;
                 }
@@ -1039,7 +1128,7 @@ fn code_editor_pane(
                 .on_wheel(move |event: &nsh_core::WheelEvent| {
                     let delta = event.delta.points(px(32.)).y.0;
                     if (event.modifiers.ctrl || event.modifiers.cmd) && delta != 0. {
-                        store::zoom_pane(split, if delta < 0. { 1 } else { -1 });
+                        store::zoom_pane(group, if delta < 0. { 1 } else { -1 });
                     }
                 })
                 .on_mouse_move(move |event: &MouseEvent| {
@@ -1109,11 +1198,7 @@ fn code_editor_pane(
                                     || p.editor_options.smart_keys.paired_quotes
                             })
                         })
-                        .test_id(if split {
-                            "split-editor"
-                        } else {
-                            "workspace-editor"
-                        })
+                        .test_id(&editor_test_id(group))
                         .classes(crate::theme::editor_classes())
                         .styles(move || super::gutter::styles(store::git::annotated()))
                         .bg(|| crate::theme::role("editor-background"))
@@ -1124,11 +1209,11 @@ fn code_editor_pane(
                                     .then(|| SharedString::from(p.editor_font.clone()))
                             })
                         })
-                        .pane_typography(split)
-                        .tab_size(move || Some(store::format::indent(companion()).0))
-                        .hard_tabs(move || Some(!store::format::indent(companion()).1))
-                        .read_only(move || store::format::locked(companion()))
-                        .soft_wrap(move || store::pane_wrap(split))
+                        .pane_typography(group)
+                        .tab_size(move || Some(store::format::indent(group).0))
+                        .hard_tabs(move || Some(!store::format::indent(group).1))
+                        .read_only(move || store::format::locked(group))
+                        .soft_wrap(move || store::pane_wrap(group))
                         .component_ref(&editor_ref)
                         .on_scroll(move |event: &nsh_base::editor::EditorEvent| {
                             if let Some(sync) = markdown {
@@ -1149,7 +1234,7 @@ fn code_editor_pane(
                             Some(if simplified.get() {
                                 SharedString::from("plaintext")
                             } else {
-                                store::pane_language(split)
+                                store::pane_language(group)
                             })
                         })
                         .diagnostics(move || to_editor_diagnostics(diagnostics.get()))
@@ -1161,12 +1246,12 @@ fn code_editor_pane(
                             if !simplified.get() {
                                 decorations.extend(syntax.get());
                             }
-                            decorations.extend(store::semantic_decorations(split));
+                            decorations.extend(store::semantic_decorations(group));
                             decorations.extend(todo.get());
                             if active() {
                                 decorations.extend(plugins::annotations::decorations());
                             }
-                            decorations.extend(super::navigation::marks(split));
+                            decorations.extend(super::navigation::marks(group));
                             if active() {
                                 decorations.extend(store::rename_ranges().into_iter().map(|r| {
                                     let pos =
@@ -1177,15 +1262,15 @@ fn code_editor_pane(
                                     mark
                                 }));
                             }
-                            decorations.extend(store::git::decorations(split));
+                            decorations.extend(store::git::decorations(group));
                             decorations
                                 .extend(super::overview::search_decorations(&search_matches.get()));
                             decorations.extend(super::overview::diagnostic_decorations(
                                 &diagnostics.get(),
                             ));
-                            decorations.extend(hint_labels(split));
-                            decorations.extend(inline_debug_labels(split));
-                            decorations.extend(store::vision::decorations(split));
+                            decorations.extend(hint_labels(group));
+                            decorations.extend(inline_debug_labels(group));
+                            decorations.extend(store::vision::decorations(group));
                             decorations
                         })
                         .blocks(move || {
@@ -1196,8 +1281,8 @@ fn code_editor_pane(
                             };
                             blocks.extend(suggestions.get());
                             blocks.extend(questions.get());
-                            blocks.extend(store::vision::blocks(split));
-                            blocks.extend(crate::panels::testing::lenses(split));
+                            blocks.extend(store::vision::blocks(group));
+                            blocks.extend(crate::panels::testing::lenses(group));
                             blocks
                         })
                         .render_block(move |block| {
@@ -1206,7 +1291,7 @@ fn code_editor_pane(
                             } else if block.id.starts_with("aiq:") {
                                 store::ai::question::render(block)
                             } else if block.id.starts_with("vision:") {
-                                store::vision::render(split, block)
+                                store::vision::render(group, block)
                             } else if block.id.starts_with("hypium:") {
                                 crate::panels::testing::render_lens(block)
                             } else {
@@ -1215,7 +1300,7 @@ fn code_editor_pane(
                         })
                         .fold_ranges(move || {
                             Some(
-                                store::pane_folds(split)
+                                store::pane_folds(group)
                                     .into_iter()
                                     .map(|range| {
                                         EditorFoldRange::new(range.start_line, range.end_line)
@@ -1269,7 +1354,7 @@ fn code_editor_pane(
                             {
                                 let grew = next.len() > display.get().len();
                                 target.changed(None);
-                                store::update_file_content(index, store::vision::edit(split, next));
+                                store::update_file_content(index, store::vision::edit(group, next));
                                 if grew && focused.get_untracked() {
                                     completion::refresh(completions, target);
                                     store::request_auto_import(target, focused);
@@ -1297,7 +1382,7 @@ fn code_editor_pane(
                                 if !active() {
                                     return;
                                 }
-                                store::vision::moved(split, primary.head);
+                                store::vision::moved(group, primary.head);
                                 store::set_editor_cursor(primary.head.line, primary.head.column);
                                 store::set_editor_cursor_pos(
                                     primary.head.line.saturating_add(1),
@@ -1334,7 +1419,7 @@ fn code_editor_pane(
                                 target.focused();
                             }
                             store::pane_definition(
-                                split,
+                                group,
                                 req.position.line,
                                 req.position.column,
                                 !hover,
@@ -1355,7 +1440,7 @@ fn code_editor_pane(
                                 .map(|d| d.message.to_string())
                                 .collect();
                             store::request_pane_hover(
-                                split,
+                                group,
                                 ev.position.line,
                                 ev.position.column,
                                 &diagnostics,
@@ -1380,7 +1465,7 @@ fn code_editor_pane(
                         }),
                 )
                 .child(super::gutter::overlay(
-                    split,
+                    group,
                     editor_ref,
                     focused,
                     syntax_viewport,
@@ -1389,8 +1474,8 @@ fn code_editor_pane(
                     cursor,
                 ))
                 .child(when(
-                    move || !store::ai::edit::active(split) && !store::ai::question::active(split),
-                    move || super::inspection::widget(split, diagnostics),
+                    move || !store::ai::edit::active(group) && !store::ai::question::active(group),
+                    move || super::inspection::widget(group, diagnostics),
                 ))
         })
         .child(when(

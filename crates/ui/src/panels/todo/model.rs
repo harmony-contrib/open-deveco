@@ -56,7 +56,7 @@ pub(super) fn tab() -> Tab {
     options().with(|s| s.tab)
 }
 pub(super) fn current_path() -> Option<PathBuf> {
-    store::pane_path(store::split_focused())
+    store::pane_path(store::focused_group())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd, Default)]

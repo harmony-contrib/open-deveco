@@ -188,7 +188,7 @@ fn body(provider: &Provider, result: &Response, page: usize, path: &str) -> AnyE
                 let previous_line = (*line).clone();
                 let previous = move || {
                     crate::editor::annotate::open_previous(
-                        store::split_focused(),
+                        store::focused_group(),
                         previous_root.clone(),
                         previous_display.clone(),
                         previous_path.clone(),
@@ -372,6 +372,7 @@ pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {
         ChangeKind::Added | ChangeKind::Copied => crate::theme::role("diff-added"),
         ChangeKind::Deleted | ChangeKind::Conflicted => crate::theme::role("diff-removed"),
         ChangeKind::Untracked => crate::theme::warning(),
+        ChangeKind::Ignored => theme().muted_foreground,
     }
 }
 

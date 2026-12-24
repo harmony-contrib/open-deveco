@@ -84,4 +84,6 @@ pub enum ChangeKind {
     Copied,
     Untracked,
     Conflicted,
+    /// Matched by an ignore rule; kept for editor tab presentation.
+    Ignored,
 }

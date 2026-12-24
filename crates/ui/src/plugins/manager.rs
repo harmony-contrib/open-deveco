@@ -256,6 +256,31 @@ pub(super) enum PanelHost {
     Editor,
 }
 
+#[derive(Clone, Default)]
+struct PanelForms(std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Form>>>);
+
+fn cached_panel_form(
+    content: &Value,
+    provider: &str,
+    id: &str,
+    key: Option<&str>,
+    dirty: Option<fn()>,
+) -> Option<Form> {
+    let Some(key) = key else {
+        return Form::panel(content, dirty);
+    };
+    let key = format!("{provider}:{id}:{key}");
+    let cache = crate::projects::local::<PanelForms>();
+    if let Some(form) = cache.with_untracked(|cache| cache.0.borrow().get(&key).cloned()) {
+        return Some(form);
+    }
+    let form = super::app_owner().run(|| Form::panel(content, dirty))?;
+    cache.update(|cache| {
+        cache.0.borrow_mut().insert(key, form.clone());
+    });
+    Some(form)
+}
+
 /// Declarative panel with same-plugin command buttons. Bound the number and length of untrusted
 /// strings; no HTML, external links or raw NSH nodes cross the boundary.
 pub(super) fn panel(
@@ -263,6 +288,7 @@ pub(super) fn panel(
     id: &str,
     content: &Value,
     host: PanelHost,
+    form_key: Option<&str>,
 ) -> impl IntoElement {
     let field = |value: &Value| {
         SharedString::from(
@@ -305,7 +331,7 @@ pub(super) fn panel(
         }
     }
     let dirty = (!matches!(host, PanelHost::Editor)).then_some(mark_panel_dirty as fn());
-    let Some(form) = Form::panel(content, dirty) else {
+    let Some(form) = cached_panel_form(content, provider, id, form_key, dirty) else {
         return body.child(note(tr("plugins.invalid_form")));
     };
     let running: fn() -> bool = match host {
@@ -390,7 +416,7 @@ pub(super) fn panel(
 /// submit its draft or claim an action belonging to another tab.
 fn tool_panel(provider: &str, id: &str, content: &Value) -> AnyElement {
     let Some(raw) = content.get("tabs") else {
-        return panel(provider, id, content, PanelHost::Window).into_element();
+        return panel(provider, id, content, PanelHost::Window, None).into_element();
     };
     let mut seen = std::collections::BTreeSet::new();
     let Some(tabs) = raw.as_array().filter(|tabs| {
@@ -442,7 +468,13 @@ fn tool_panel(provider: &str, id: &str, content: &Value) -> AnyElement {
             view()
                 .w_full()
                 .style_when(move || !active(), |s| s.hidden())
-                .child(panel(provider, &form_id, tab, PanelHost::Tab(index))),
+                .child(panel(
+                    provider,
+                    &form_id,
+                    tab,
+                    PanelHost::Tab(index),
+                    Some(&form_id),
+                )),
         );
     }
     view()

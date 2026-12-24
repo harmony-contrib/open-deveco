@@ -3,7 +3,8 @@
 use super::{requests::Query, *};
 use open_deveco_core::{TextPosition, TextRange};
 
-pub(crate) fn document(split: bool) -> Option<(PathBuf, SharedString, u64)> {
+pub(crate) fn document(split: impl Into<GroupId>) -> Option<(PathBuf, SharedString, u64)> {
+    let split = split.into();
     state().with(|s| {
         let file = s.files.get(s.pane_index(split)?)?;
         Some((
@@ -45,17 +46,18 @@ pub(crate) fn resource(path: &std::path::Path, expr: &str) -> Option<ResourceEnt
     })
 }
 
-pub(crate) fn lightbulb(split: bool) -> Signal<Option<TextRange>> {
-    let query = if split {
-        Query::LightbulbSplit
-    } else {
+pub(crate) fn lightbulb(split: impl Into<GroupId>) -> Signal<Option<TextRange>> {
+    let group = split.into();
+    let query = if group.is_primary() {
         Query::LightbulbPrimary
+    } else {
+        Query::LightbulbSplit
     };
     let request = computed(move || {
-        if split_focused() != split || showing_actions() {
+        if focused_group() != group || showing_actions() {
             return None;
         }
-        let (path, text) = active_file_snapshot()?;
+        let (path, text) = active_file_snapshot_in(group)?;
         if text.is_empty() || text.len() > 1024 * 1024 {
             return None;
         }
@@ -148,13 +150,14 @@ pub(crate) struct MarkerSet {
 }
 
 #[derive(Clone, Default)]
-struct MarkerState([MarkerSet; 2]);
+struct MarkerState(std::collections::HashMap<GroupId, MarkerSet>);
 
-pub(crate) fn markers(split: bool) -> MarkerSet {
-    crate::projects::local::<MarkerState>().with(|s| s.0[split as usize].clone())
+pub(crate) fn markers(split: impl Into<GroupId>) -> MarkerSet {
+    let split = split.into();
+    crate::projects::local::<MarkerState>().with(|s| s.0.get(&split).cloned().unwrap_or_default())
 }
 
-fn same_document(split: bool, path: &std::path::Path, text: &str) -> bool {
+fn same_document(split: GroupId, path: &std::path::Path, text: &str) -> bool {
     document(split).is_some_and(|(current, raw, _)| {
         current == path && crate::store::format::display(raw).as_str() == text
     })
@@ -203,11 +206,12 @@ fn merge_navigation(mut items: Vec<GutterNavigationMarker>) -> Vec<GutterNavigat
     out
 }
 
-pub(crate) fn watch_markers(split: bool) {
-    let lane = if split {
-        Query::GutterSplit
-    } else {
+pub(crate) fn watch_markers(split: impl Into<GroupId>) {
+    let split = split.into();
+    let lane = if split.is_primary() {
         Query::GutterPrimary
+    } else {
+        Query::GutterSplit
     };
     let doc = computed(move || {
         let (path, text, _) = document(split)?;
@@ -218,19 +222,23 @@ pub(crate) fn watch_markers(split: bool) {
         untracked(|| {
             lane.cancel();
             let Some((path, text)) = snapshot else {
-                crate::projects::local::<MarkerState>()
-                    .update(|s| s.0[split as usize] = MarkerSet::default());
+                crate::projects::local::<MarkerState>().update(|s| {
+                    s.0.insert(split, MarkerSet::default());
+                });
                 return;
             };
             let previous = crate::projects::local::<MarkerState>()
-                .with_untracked(|s| s.0[split as usize].clone());
+                .with_untracked(|s| s.0.get(&split).cloned().unwrap_or_default());
             if previous.path != path {
                 // A file switch must never show markers from the previous file.
                 crate::projects::local::<MarkerState>().update(|s| {
-                    s.0[split as usize] = MarkerSet {
-                        path: path.clone(),
-                        ..Default::default()
-                    }
+                    s.0.insert(
+                        split,
+                        MarkerSet {
+                            path: path.clone(),
+                            ..Default::default()
+                        },
+                    );
                 });
             }
             let services = app_services();
@@ -280,8 +288,9 @@ pub(crate) fn watch_markers(split: bool) {
                     if let Ok(set) = result
                         && same_document(split, &guard_path, &guard_text)
                     {
-                        crate::projects::local::<MarkerState>()
-                            .update(|s| s.0[split as usize] = set);
+                        crate::projects::local::<MarkerState>().update(|s| {
+                            s.0.insert(split, set);
+                        });
                     }
                 },
             );

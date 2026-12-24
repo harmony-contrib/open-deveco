@@ -20,7 +20,7 @@ pub(crate) fn available() -> bool {
 }
 
 pub(crate) fn writable() -> bool {
-    available() && !store::format::locked(false)
+    available() && !store::format::locked(store::focused_group())
 }
 
 pub(crate) fn run(command: EditorCommand) {

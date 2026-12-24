@@ -1,6 +1,6 @@
 //! Navigation uses paths, not transient indices in the project tree. History
 //! and bookmarks are scoped to the current project and use one-based locations.
-use super::{IdeState, state};
+use super::{GroupId, IdeState, state};
 use crate::services::app_services;
 use open_deveco_core::{BOOKMARK_MNEMONICS, Bookmark, bookmark_mnemonic};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -490,7 +490,8 @@ pub(crate) fn toggle_bookmark() {
     flush();
 }
 
-pub(crate) fn bookmarks(split: bool) -> Vec<u32> {
+pub(crate) fn bookmarks(split: impl Into<GroupId>) -> Vec<u32> {
+    let split = split.into();
     state().with(|s| {
         let idx = s.pane_index(split);
         let Some(file) = idx.and_then(|i| s.files.get(i)) else {

@@ -112,7 +112,11 @@ pub(in crate::editor) struct ScrollSync {
 }
 
 impl ScrollSync {
-    pub(in crate::editor) fn new(split: bool, mode: Signal<PreviewMode>) -> Self {
+    pub(in crate::editor) fn new(
+        split: impl Into<crate::store::GroupId>,
+        mode: Signal<PreviewMode>,
+    ) -> Self {
+        let split = split.into();
         let positions = stored(Positions::default());
         let path = computed(move || crate::store::pane_path(split));
         effect(move || {
@@ -125,11 +129,7 @@ impl ScrollSync {
             positions.with(|p| p.line_height = line_height);
         });
         Self {
-            target: if split {
-                EditorTarget::Split
-            } else {
-                EditorTarget::Primary
-            },
+            target: EditorTarget::from_group(split),
             mode,
             positions,
             preview: element_ref(),

@@ -182,7 +182,6 @@ pub(super) fn snapshot() -> View {
         editors: s
             .open_tabs
             .iter()
-            .chain(s.split_file_index.iter())
             .filter_map(|i| s.files.get(*i))
             .map(|f| f.full_path.clone())
             .collect(),
@@ -211,10 +210,7 @@ pub(super) fn editor(request: open_deveco_core::mcp::EditorRequest) -> Result<St
             let index = s.files.iter().position(|f| f.full_path == request.path)?;
             let file = &s.files[index];
             let open = s.open_tabs.contains(&index);
-            if (!open && s.split_file_index != Some(index))
-                || format::read_only(s, file)
-                || !format::is_text(&request.path)
-            {
+            if !open || format::read_only(s, file) || !format::is_text(&request.path) {
                 return None;
             }
             Some((index, file.content.clone()?, file.dirty, open))

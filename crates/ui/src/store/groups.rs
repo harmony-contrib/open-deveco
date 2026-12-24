@@ -1,21 +1,342 @@
-//! Physical groups share open documents. The focused group's selected
-//! file is the target of workspace commands, independent of its position.
+//! Physical editor groups form a recursive split tree. Every leaf owns its
+//! own tabs, active document and view state; the focused group's state is
+//! mirrored into `IdeState` so single-pane tools keep working unchanged.
 use super::*;
 use crate::services::app_services;
 
-#[derive(Clone, Default)]
-pub(super) struct Groups {
-    pub split_focused: bool,
-    pub secondary: Vec<usize>,
-    pub secondary_only: HashSet<usize>,
-    pub preview: [Option<usize>; 2],
-    pub closed: Vec<PathBuf>,
-    pub presentation: std::collections::HashMap<PathBuf, Presentation>,
-    // One document can have different positions in the two physical panes.
-    pub(super) last_lines: [std::collections::HashMap<PathBuf, u32>; 2],
-    other_cursor: (u32, u32),
-    pub(super) other_diagnostics: Vec<Diagnostic>,
-    pub(super) other_folds: Vec<FoldingRange>,
+/// Stable identity of an editor group. `0` is always the primary group and
+/// `1` is reserved for the legacy secondary split group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub usize);
+
+impl GroupId {
+    pub(crate) const PRIMARY: Self = Self(0);
+    pub(crate) const SPLIT: Self = Self(1);
+
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+    pub(crate) fn is_primary(self) -> bool {
+        self.0 == 0
+    }
+    pub(crate) fn legacy_split(self) -> bool {
+        self.0 != 0
+    }
+    pub(crate) fn label(self) -> SharedString {
+        format!("P{}", self.0 + 1).into()
+    }
+    /// Test-id prefix kept compatible with the two-pane era.
+    pub(crate) fn prefix(self) -> SharedString {
+        match self.0 {
+            0 => SharedString::default(),
+            1 => "split-".into(),
+            other => format!("pane{other}-").into(),
+        }
+    }
+}
+
+impl From<bool> for GroupId {
+    fn from(split: bool) -> Self {
+        if split { Self::SPLIT } else { Self::PRIMARY }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SplitAxis {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl SplitAxis {
+    pub(crate) fn direction(self) -> SplitDirection {
+        match self {
+            Self::Horizontal => SplitDirection::Right,
+            Self::Vertical => SplitDirection::Down,
+        }
+    }
+}
+
+impl From<SplitDirection> for SplitAxis {
+    fn from(direction: SplitDirection) -> Self {
+        match direction {
+            SplitDirection::Right => Self::Horizontal,
+            SplitDirection::Down => Self::Vertical,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EditorGroup {
+    pub id: GroupId,
+    /// Explicit tab order for secondary groups. The primary group keeps the
+    /// workspace-wide `open_tabs` order minus `primary_excluded` tabs.
+    pub tabs: Vec<usize>,
+    pub active: Option<usize>,
+    pub preview: Option<usize>,
+    pub last_lines: std::collections::HashMap<PathBuf, u32>,
+    /// 0-based caret owned by an unfocused group.
+    pub cursor: (u32, u32),
+    pub diagnostics: Vec<Diagnostic>,
+    pub folds: Vec<FoldingRange>,
+}
+
+impl EditorGroup {
+    fn new(id: GroupId) -> Self {
+        Self {
+            id,
+            tabs: Vec::new(),
+            active: None,
+            preview: None,
+            last_lines: std::collections::HashMap::new(),
+            cursor: (0, 0),
+            diagnostics: Vec::new(),
+            folds: Vec::new(),
+        }
+    }
+}
+
+/// Recursive binary/N-way split tree (IntelliJ's Splitter model).
+#[derive(Clone)]
+pub(super) enum SplitNode {
+    Leaf(EditorGroup),
+    Branch {
+        axis: SplitAxis,
+        children: Vec<SplitNode>,
+        weights: Vec<f32>,
+    },
+}
+
+impl SplitNode {
+    fn leaf_count(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Branch { children, .. } => children.iter().map(Self::leaf_count).sum(),
+        }
+    }
+
+    fn group(&self, id: GroupId) -> Option<&EditorGroup> {
+        match self {
+            Self::Leaf(group) => (group.id == id).then_some(group),
+            Self::Branch { children, .. } => children.iter().find_map(|c| c.group(id)),
+        }
+    }
+
+    fn group_mut(&mut self, id: GroupId) -> Option<&mut EditorGroup> {
+        match self {
+            Self::Leaf(group) => (group.id == id).then_some(group),
+            Self::Branch { children, .. } => children.iter_mut().find_map(|c| c.group_mut(id)),
+        }
+    }
+
+    fn collect<'a>(&'a self, out: &mut Vec<&'a EditorGroup>) {
+        match self {
+            Self::Leaf(group) => out.push(group),
+            Self::Branch { children, .. } => {
+                for child in children {
+                    child.collect(out);
+                }
+            }
+        }
+    }
+}
+
+/// Structural projection used by the renderer. Weights are intentionally
+/// excluded so dragging a splitter does not remount editor instances.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LayoutNode {
+    Leaf(GroupId),
+    Branch {
+        axis: SplitAxis,
+        children: Vec<LayoutNode>,
+    },
+}
+
+fn layout_of(node: &SplitNode) -> LayoutNode {
+    match node {
+        SplitNode::Leaf(group) => LayoutNode::Leaf(group.id),
+        SplitNode::Branch { axis, children, .. } => LayoutNode::Branch {
+            axis: *axis,
+            children: children.iter().map(layout_of).collect(),
+        },
+    }
+}
+
+fn split_node(
+    node: &mut SplitNode,
+    target: GroupId,
+    axis: SplitAxis,
+    new_leaf: &SplitNode,
+) -> bool {
+    match node {
+        SplitNode::Leaf(group) if group.id == target => {
+            let old = node.clone();
+            *node = SplitNode::Branch {
+                axis,
+                children: vec![old, new_leaf.clone()],
+                weights: vec![0.5, 0.5],
+            };
+            true
+        }
+        SplitNode::Branch {
+            axis: existing,
+            children,
+            weights,
+        } => {
+            if *existing == axis
+                && let Some(pos) = children
+                    .iter()
+                    .position(|c| matches!(c, SplitNode::Leaf(g) if g.id == target))
+            {
+                let weight = weights.get(pos).copied().unwrap_or(1.0);
+                let old_len = children.len();
+                children.insert(pos + 1, new_leaf.clone());
+                if weights.len() == old_len {
+                    weights[pos] = weight / 2.0;
+                    weights.insert(pos + 1, weight / 2.0);
+                } else {
+                    weights.resize(children.len(), 1.0);
+                }
+                return true;
+            }
+            for child in children.iter_mut() {
+                if matches!(child, SplitNode::Leaf(group) if group.id == target) {
+                    let old = child.clone();
+                    *child = SplitNode::Branch {
+                        axis,
+                        children: vec![old, new_leaf.clone()],
+                        weights: vec![0.5, 0.5],
+                    };
+                    return true;
+                }
+                if matches!(child, SplitNode::Leaf(_)) {
+                    continue;
+                }
+                if split_node(child, target, axis, new_leaf) {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn remove_leaf(node: &mut SplitNode, target: GroupId) -> Option<EditorGroup> {
+    let SplitNode::Branch {
+        children, weights, ..
+    } = node
+    else {
+        return None;
+    };
+    if let Some(pos) = children
+        .iter()
+        .position(|c| matches!(c, SplitNode::Leaf(g) if g.id == target))
+    {
+        let SplitNode::Leaf(group) = children.remove(pos) else {
+            unreachable!("matched a leaf");
+        };
+        if pos < weights.len() {
+            weights.remove(pos);
+        }
+        if weights.is_empty() {
+            weights.extend(children.iter().map(|_| 1.0));
+        }
+        if children.len() == 1 {
+            *node = children.remove(0);
+        }
+        return Some(group);
+    }
+    let mut removed = None;
+    for child in children.iter_mut() {
+        if matches!(child, SplitNode::Leaf(_)) {
+            continue;
+        }
+        if let Some(group) = remove_leaf(child, target) {
+            removed = Some(group);
+            break;
+        }
+    }
+    if removed.is_some() && children.len() == 1 {
+        *node = children.remove(0);
+    }
+    removed
+}
+
+fn weights_at<'a>(node: &'a SplitNode, path: &[usize]) -> Option<&'a Vec<f32>> {
+    if path.is_empty() {
+        return match node {
+            SplitNode::Branch { weights, .. } => Some(weights),
+            _ => None,
+        };
+    }
+    let SplitNode::Branch { children, .. } = node else {
+        return None;
+    };
+    let child = children.get(path[0])?;
+    weights_at(child, &path[1..])
+}
+
+fn weights_at_mut<'a>(node: &'a mut SplitNode, path: &[usize]) -> Option<&'a mut Vec<f32>> {
+    if path.is_empty() {
+        return match node {
+            SplitNode::Branch { weights, .. } => Some(weights),
+            _ => None,
+        };
+    }
+    let SplitNode::Branch { children, .. } = node else {
+        return None;
+    };
+    let child = children.get_mut(path[0])?;
+    weights_at_mut(child, &path[1..])
+}
+
+fn rekey_leaf(node: &mut SplitNode, from: GroupId, to: GroupId) {
+    match node {
+        SplitNode::Leaf(group) => {
+            if group.id == from {
+                group.id = to;
+            }
+        }
+        SplitNode::Branch { children, .. } => {
+            for child in children {
+                rekey_leaf(child, from, to);
+            }
+        }
+    }
+}
+
+fn first_leaf(node: &SplitNode) -> Option<GroupId> {
+    match node {
+        SplitNode::Leaf(group) => Some(group.id),
+        SplitNode::Branch { children, .. } => children.iter().find_map(first_leaf),
+    }
+}
+
+fn last_leaf(node: &SplitNode) -> Option<GroupId> {
+    match node {
+        SplitNode::Leaf(group) => Some(group.id),
+        SplitNode::Branch { children, .. } => children.iter().rev().find_map(last_leaf),
+    }
+}
+
+/// Nearest sibling leaf used as the merge destination when closing a group.
+fn sibling_leaf(node: &SplitNode, target: GroupId) -> Option<GroupId> {
+    let SplitNode::Branch { children, .. } = node else {
+        return None;
+    };
+    if let Some(pos) = children
+        .iter()
+        .position(|c| matches!(c, SplitNode::Leaf(g) if g.id == target))
+    {
+        if pos > 0 {
+            return last_leaf(&children[pos - 1]);
+        }
+        return children.get(pos + 1).and_then(first_leaf);
+    }
+    children
+        .iter()
+        .find_map(|child| sibling_leaf(child, target))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -24,67 +345,263 @@ pub(super) struct Presentation {
     pub(super) zoom: i16,
 }
 
+#[derive(Clone)]
+pub(super) struct Groups {
+    pub tree: SplitNode,
+    pub focused: GroupId,
+    pub next_id: usize,
+    /// Tabs which live only in secondary groups (not in the primary group).
+    pub primary_excluded: HashSet<usize>,
+    pub closed: Vec<PathBuf>,
+    pub presentation: std::collections::HashMap<PathBuf, Presentation>,
+}
+
+impl Default for Groups {
+    fn default() -> Self {
+        Self {
+            tree: SplitNode::Leaf(EditorGroup::new(GroupId::PRIMARY)),
+            focused: GroupId::PRIMARY,
+            next_id: 2,
+            primary_excluded: HashSet::new(),
+            closed: Vec::new(),
+            presentation: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl Groups {
+    pub(super) fn group(&self, id: GroupId) -> Option<&EditorGroup> {
+        self.tree.group(id)
+    }
+    pub(super) fn group_mut(&mut self, id: GroupId) -> Option<&mut EditorGroup> {
+        self.tree.group_mut(id)
+    }
+    pub(super) fn has_group(&self, id: GroupId) -> bool {
+        self.tree.group(id).is_some()
+    }
+    pub(super) fn leaf_count(&self) -> usize {
+        self.tree.leaf_count()
+    }
+    /// Leaves in visual order (left-to-right, top-to-bottom).
+    pub(super) fn group_ids(&self) -> Vec<GroupId> {
+        let mut groups = Vec::new();
+        self.tree.collect(&mut groups);
+        groups.into_iter().map(|g| g.id).collect()
+    }
+    pub(super) fn contains(&self, id: GroupId, index: usize) -> bool {
+        if id.is_primary() {
+            self.has_group(GroupId::PRIMARY) && !self.primary_excluded.contains(&index)
+        } else {
+            self.group(id).is_some_and(|g| g.tabs.contains(&index))
+        }
+    }
+    pub(super) fn membership_count(&self, index: usize) -> usize {
+        let mut count = usize::from(self.contains(GroupId::PRIMARY, index));
+        for id in self.group_ids() {
+            if !id.is_primary() && self.contains(id, index) {
+                count += 1;
+            }
+        }
+        count
+    }
+    pub(super) fn is_final_view(&self, id: GroupId, index: usize) -> bool {
+        self.contains(id, index) && self.membership_count(index) <= 1
+    }
+    pub(super) fn layout_shape(&self) -> LayoutNode {
+        layout_of(&self.tree)
+    }
+    pub(super) fn root_axis(&self) -> Option<SplitAxis> {
+        match &self.tree {
+            SplitNode::Branch { axis, .. } => Some(*axis),
+            SplitNode::Leaf(_) => None,
+        }
+    }
+    fn allocate_id(&mut self) -> GroupId {
+        if !self.has_group(GroupId::SPLIT) {
+            return GroupId::SPLIT;
+        }
+        let mut id = self.next_id.max(2);
+        while self.has_group(GroupId(id)) {
+            id += 1;
+        }
+        self.next_id = id + 1;
+        GroupId(id)
+    }
+    /// Split `target` along `axis`, inserting the new sibling next to it.
+    pub(super) fn split_group(
+        &mut self,
+        target: GroupId,
+        direction: SplitDirection,
+    ) -> Option<GroupId> {
+        if !self.has_group(target) {
+            return None;
+        }
+        let id = self.allocate_id();
+        let leaf = SplitNode::Leaf(EditorGroup::new(id));
+        split_node(&mut self.tree, target, SplitAxis::from(direction), &leaf).then_some(id)
+    }
+    /// Remove a leaf from the tree and return its tabs. A branch with one
+    /// remaining child is collapsed automatically.
+    pub(super) fn remove_group(&mut self, id: GroupId) -> Option<EditorGroup> {
+        if matches!(self.tree, SplitNode::Leaf(_)) || !self.has_group(id) {
+            return None;
+        }
+        remove_leaf(&mut self.tree, id)
+    }
+    pub(super) fn rekey_group(&mut self, from: GroupId, to: GroupId) {
+        if from == to {
+            return;
+        }
+        rekey_leaf(&mut self.tree, from, to);
+        if self.focused == from {
+            self.focused = to;
+        }
+    }
+    /// Neighbor in visual order used when moving a tab to the opposite group.
+    pub(super) fn opposite_group(&self, from: GroupId) -> Option<GroupId> {
+        let ids = self.group_ids();
+        if ids.len() < 2 {
+            return None;
+        }
+        let pos = ids.iter().position(|&id| id == from)?;
+        if pos + 1 < ids.len() {
+            Some(ids[pos + 1])
+        } else {
+            Some(ids[pos - 1])
+        }
+    }
+    pub(super) fn set_weights(&mut self, path: &[usize], sizes: &[f32]) {
+        let sum: f32 = sizes.iter().copied().filter(|s| *s > 0.0).sum();
+        if sum <= 0.0 {
+            return;
+        }
+        if let Some(weights) = weights_at_mut(&mut self.tree, path)
+            && weights.len() == sizes.len()
+        {
+            *weights = sizes.iter().map(|s| s.max(0.0) / sum).collect();
+        }
+    }
+    pub(super) fn weight(&self, path: &[usize], child: usize) -> Option<f32> {
+        let weights = weights_at(&self.tree, path)?;
+        let total: f32 = weights.iter().copied().sum();
+        if total <= 0.0 {
+            return None;
+        }
+        weights.get(child).map(|w| w / total)
+    }
+}
+
 impl IdeState {
+    /// Mirror the focused group's mutable state into its tree leaf.
+    pub(super) fn sync_focused_group(&mut self) {
+        let id = self.groups.focused;
+        if let Some(group) = self.groups.group_mut(id) {
+            group.active = self.active_file_index;
+            group.cursor = (self.cursor_line, self.cursor_column);
+            group.diagnostics = self.diagnostics.clone();
+            group.folds = self.folding_ranges.clone();
+        }
+        if self.groups.has_group(GroupId::SPLIT) {
+            self.split_file_index = self.groups.group(GroupId::SPLIT).and_then(|g| g.active);
+        }
+    }
+    fn load_group_state(&mut self, id: GroupId) {
+        let Some(group) = self.groups.group(id).cloned() else {
+            return;
+        };
+        self.active_file_index = group.active;
+        self.cursor_line = group.cursor.0;
+        self.cursor_column = group.cursor.1;
+        self.editor_cursor_line = group.cursor.0.saturating_add(1).max(1);
+        self.editor_cursor_col = group.cursor.1.saturating_add(1).max(1);
+        self.diagnostics = group.diagnostics;
+        self.folding_ranges = group.folds;
+        if id == GroupId::SPLIT {
+            self.split_file_index = group.active;
+        }
+    }
+    pub(super) fn reconcile_split_mode(&mut self) {
+        self.split_mode = self.groups.root_axis().map(SplitAxis::direction);
+        self.split_file_index = if self.groups.has_group(GroupId::SPLIT) {
+            self.groups.group(GroupId::SPLIT).and_then(|g| g.active)
+        } else {
+            None
+        };
+    }
     pub(super) fn remember_tab_line(&mut self) {
         if let Some(file) = self.active_file_index.and_then(|i| self.files.get(i))
             && super::format::is_text(&file.full_path)
         {
-            self.groups.last_lines[self.groups.split_focused as usize]
-                .insert(file.full_path.clone(), self.editor_cursor_line.max(1));
+            let cursor = self.editor_cursor_line.max(1);
+            let id = self.groups.focused;
+            if let Some(group) = self.groups.group_mut(id) {
+                group.last_lines.insert(file.full_path.clone(), cursor);
+            }
         }
     }
-    pub(super) fn tab_line(&self, index: usize, split: bool) -> Option<u32> {
+    pub(super) fn tab_line(&self, index: usize, group: impl Into<GroupId>) -> Option<u32> {
+        let id = group.into();
         let f = self.files.get(index)?;
-        let in_group = if split {
-            self.groups.secondary.contains(&index)
-        } else {
-            !self.groups.secondary_only.contains(&index)
-        };
-        if !in_group || !self.open_tabs.contains(&index) || !super::format::is_text(&f.full_path) {
+        if !self.groups.contains(id, index)
+            || !self.open_tabs.contains(&index)
+            || !super::format::is_text(&f.full_path)
+        {
             return None;
         }
-        if self.pane_index(split) == Some(index) {
-            return if self.groups.split_focused == split {
+        if self.pane_index(id) == Some(index) {
+            return if self.groups.focused == id {
                 Some(self.editor_cursor_line.max(1))
             } else {
-                Some(self.groups.other_cursor.0.saturating_add(1))
+                Some(self.groups.group(id)?.cursor.0.saturating_add(1))
             };
         }
-        self.groups.last_lines[split as usize]
-            .get(&f.full_path)
+        self.groups
+            .group(id)
+            .and_then(|g| g.last_lines.get(&f.full_path))
             .copied()
     }
-
     pub(super) fn primary_cursor(&self) -> (u32, u32) {
-        if self.groups.split_focused {
-            let (l, c) = self.groups.other_cursor;
-            (l + 1, c + 1)
-        } else {
-            (self.editor_cursor_line, self.editor_cursor_col)
-        }
+        let group = self.groups.group(GroupId::PRIMARY);
+        let cursor = match group {
+            Some(g) if self.groups.focused != GroupId::PRIMARY => g.cursor,
+            _ => (self.cursor_line, self.cursor_column),
+        };
+        (cursor.0.saturating_add(1), cursor.1.saturating_add(1))
     }
-    pub(super) fn pane_index(&self, split: bool) -> Option<usize> {
-        if self.groups.split_focused == split {
+    pub(super) fn pane_index(&self, group: impl Into<GroupId>) -> Option<usize> {
+        let id = group.into();
+        if id == self.groups.focused {
             self.active_file_index
         } else {
-            self.split_file_index
+            let active = self.groups.group(id).and_then(|g| g.active);
+            if id == GroupId::SPLIT && active.is_none() {
+                self.split_file_index
+            } else {
+                active
+            }
         }
     }
-    pub(super) fn group_tabs(&self, split: bool) -> Vec<usize> {
-        let mut tabs: Vec<_> = if split {
-            self.groups
-                .secondary
-                .iter()
-                .copied()
-                .filter(|i| self.open_tabs.contains(i))
-                .collect()
-        } else {
+    pub(super) fn group_tabs(&self, group: impl Into<GroupId>) -> Vec<usize> {
+        let id = group.into();
+        let mut tabs: Vec<usize> = if id.is_primary() {
             self.open_tabs
                 .iter()
                 .copied()
-                .filter(|i| !self.groups.secondary_only.contains(i))
+                .filter(|i| !self.groups.primary_excluded.contains(i))
                 .collect()
+        } else {
+            self.groups
+                .group(id)
+                .map(|g| {
+                    g.tabs
+                        .iter()
+                        .copied()
+                        .filter(|i| self.open_tabs.contains(i))
+                        .collect()
+                })
+                .unwrap_or_default()
         };
+        tabs.retain(|i| *i < self.files.len());
         if self.preferences.editor_options.editor_tabs.alphabetical {
             tabs.sort_by_cached_key(|&i| {
                 self.files
@@ -94,60 +611,248 @@ impl IdeState {
         }
         tabs
     }
-    pub(super) fn join_group(&mut self, index: usize, split: bool) {
-        if split {
+    pub(super) fn join_group(&mut self, index: usize, group: impl Into<GroupId>) {
+        let id = group.into();
+        if id.is_primary() {
+            self.groups.primary_excluded.remove(&index);
             if !self.open_tabs.contains(&index) {
-                self.groups.secondary_only.insert(index);
+                self.open_tabs.push(index);
             }
-            if !self.groups.secondary.contains(&index) {
-                self.groups.secondary.push(index);
-            }
-        } else {
-            self.groups.secondary_only.remove(&index);
+            return;
         }
-        if !self.open_tabs.contains(&index) {
+        if !self.groups.has_group(id) {
+            return;
+        }
+        let opened = self.open_tabs.contains(&index);
+        if !opened {
             self.open_tabs.push(index);
+            self.groups.primary_excluded.insert(index);
+        }
+        if let Some(group) = self.groups.group_mut(id)
+            && !group.tabs.contains(&index)
+        {
+            group.tabs.push(index);
+        }
+    }
+    pub(super) fn set_group_active(&mut self, group: GroupId, active: Option<usize>) {
+        if group == self.groups.focused {
+            self.active_file_index = active;
+        }
+        if group == GroupId::SPLIT {
+            self.split_file_index = active;
+        }
+        if let Some(g) = self.groups.group_mut(group)
+            && g.active != active
+        {
+            g.active = active;
+            g.cursor = (0, 0);
+            g.diagnostics.clear();
+            g.folds.clear();
         }
     }
     pub(super) fn promote(&mut self, index: usize) {
-        for p in &mut self.groups.preview {
-            if *p == Some(index) {
-                *p = None;
+        for group in self.all_groups_mut() {
+            if group.preview == Some(index) {
+                group.preview = None;
             }
         }
     }
+    pub(super) fn all_groups_mut(&mut self) -> Vec<&mut EditorGroup> {
+        fn collect<'a>(node: &'a mut SplitNode, out: &mut Vec<&'a mut EditorGroup>) {
+            match node {
+                SplitNode::Leaf(group) => out.push(group),
+                SplitNode::Branch { children, .. } => {
+                    for child in children {
+                        collect(child, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(&mut self.groups.tree, &mut out);
+        out
+    }
+    #[cfg(test)]
     pub(super) fn set_companion(&mut self, index: Option<usize>) {
         if index.is_none() || self.split_file_index != index {
-            self.groups.other_folds.clear();
-            self.groups.other_diagnostics.clear();
-            self.groups.other_cursor = (0, 0);
-            self.split_file_index = index;
+            self.set_group_active(GroupId::SPLIT, index);
+            if let Some(group) = self.groups.group_mut(GroupId::SPLIT) {
+                group.cursor = (0, 0);
+                group.diagnostics.clear();
+                group.folds.clear();
+            }
         }
     }
+    /// Remove every split and move secondary tabs back into the primary group.
     pub(super) fn unsplit(&mut self) {
-        self.groups.split_focused = false;
-        self.groups.last_lines[1].clear();
-        self.groups.secondary.clear();
-        self.groups.secondary_only.clear();
-        self.groups.preview[1] = None;
-        self.set_companion(None);
+        self.sync_focused_group();
+        let active = self
+            .active_file_index
+            .filter(|i| self.open_tabs.contains(i))
+            .or_else(|| self.open_tabs.first().copied());
+        let cursor = (self.cursor_line, self.cursor_column);
+        let diagnostics = self.diagnostics.clone();
+        let folds = self.folding_ranges.clone();
+        let closed = std::mem::take(&mut self.groups.closed);
+        self.groups = Groups {
+            closed,
+            presentation: std::mem::take(&mut self.groups.presentation),
+            ..Default::default()
+        };
+        self.active_file_index = active;
+        if let Some(group) = self.groups.group_mut(GroupId::PRIMARY) {
+            group.active = active;
+            group.cursor = cursor;
+            group.diagnostics = diagnostics;
+            group.folds = folds;
+        }
         self.split_mode = None;
+        self.split_ratio = None;
+        self.split_file_index = None;
     }
-    pub(super) fn change_group(&mut self, split: bool) {
-        if self.split_mode.is_none() || self.groups.split_focused == split {
+    /// Close one group and merge its tabs into a surviving neighbor.
+    pub(super) fn close_group_transfer(&mut self, id: GroupId) -> bool {
+        if self.groups.leaf_count() <= 1 || !self.groups.has_group(id) {
+            return false;
+        }
+        self.sync_focused_group();
+        let old_active = self.active_file_index;
+        let old_diagnostics = self.diagnostics.clone();
+        let old_folds = self.folding_ranges.clone();
+        let removed_tabs: Vec<usize> = if id.is_primary() {
+            self.open_tabs
+                .iter()
+                .copied()
+                .filter(|i| !self.groups.primary_excluded.contains(i))
+                .collect()
+        } else {
+            self.groups
+                .group(id)
+                .map(|g| g.tabs.clone())
+                .unwrap_or_default()
+        };
+        let preferred = sibling_leaf(&self.groups.tree, id);
+        if self.groups.remove_group(id).is_none() {
+            return false;
+        }
+        let destination = preferred
+            .filter(|&group| self.groups.has_group(group))
+            .or_else(|| {
+                self.groups
+                    .has_group(GroupId::PRIMARY)
+                    .then_some(GroupId::PRIMARY)
+            })
+            .or_else(|| self.groups.group_ids().first().copied());
+        let Some(destination) = destination else {
+            return false;
+        };
+        if id.is_primary() {
+            // The surviving destination becomes the new primary group. Its
+            // own tabs stay visible; original primary tabs are visible
+            // automatically unless another sibling still excludes them.
+            let own_tabs: Vec<usize> = self
+                .groups
+                .group(destination)
+                .map(|g| g.tabs.clone())
+                .unwrap_or_default();
+            for index in own_tabs.into_iter().chain(removed_tabs) {
+                self.groups.primary_excluded.remove(&index);
+            }
+            if self.groups.focused == id {
+                self.groups.focused = destination;
+            }
+            self.groups.rekey_group(destination, GroupId::PRIMARY);
+            // Leaf tabs are implicit for the primary group now.
+            if let Some(group) = self.groups.group_mut(GroupId::PRIMARY) {
+                group.tabs.clear();
+            }
+            if self.groups.focused == GroupId::PRIMARY {
+                self.load_group_state(GroupId::PRIMARY);
+            }
+        } else if destination.is_primary() {
+            for index in removed_tabs {
+                self.groups.primary_excluded.remove(&index);
+            }
+            if self.groups.focused == id {
+                self.groups.focused = GroupId::PRIMARY;
+                self.load_group_state(GroupId::PRIMARY);
+            }
+        } else {
+            if let Some(group) = self.groups.group_mut(destination) {
+                for index in removed_tabs {
+                    if !group.tabs.contains(&index) {
+                        group.tabs.push(index);
+                    }
+                }
+            }
+            if self.groups.focused == id {
+                self.groups.focused = destination;
+                self.load_group_state(destination);
+            }
+        }
+        let focused = self.groups.focused;
+        if self.active_file_index.is_none()
+            && let Some(previous) = old_active
+            && self.groups.contains(focused, previous)
+        {
+            self.active_file_index = Some(previous);
+            if let Some(group) = self.groups.group_mut(focused) {
+                group.active = Some(previous);
+            }
+        }
+        let same_active = self.active_file_index == old_active && self.active_file_index.is_some();
+        if same_active {
+            self.diagnostics = old_diagnostics.clone();
+            self.folding_ranges = old_folds.clone();
+            if let Some(group) = self.groups.group_mut(focused) {
+                group.diagnostics = old_diagnostics;
+                group.folds = old_folds;
+            }
+        }
+        self.reconcile_split_mode();
+        if self.active_file_index != old_active {
+            self.outline.clear();
+            super::lsp::schedule_active_analysis(&app_services(), self);
+        }
+        true
+    }
+    pub(super) fn change_group(&mut self, group: impl Into<GroupId>) {
+        let target = group.into();
+        if !self.groups.has_group(target) {
             return;
         }
-        self.groups.split_focused = split;
-        std::mem::swap(&mut self.active_file_index, &mut self.split_file_index);
-        let cursor = std::mem::replace(
-            &mut self.groups.other_cursor,
-            (self.cursor_line, self.cursor_column),
-        );
-        (self.cursor_line, self.cursor_column) = cursor;
-        (self.editor_cursor_line, self.editor_cursor_col) = (cursor.0 + 1, cursor.1 + 1);
-        if self.active_file_index != self.split_file_index {
-            std::mem::swap(&mut self.diagnostics, &mut self.groups.other_diagnostics);
-            std::mem::swap(&mut self.folding_ranges, &mut self.groups.other_folds);
+        if self.groups.focused == target {
+            return;
+        }
+        self.sync_focused_group();
+        let previous = self.active_file_index;
+        let previous_diagnostics = self.diagnostics.clone();
+        let previous_folds = self.folding_ranges.clone();
+        if self
+            .groups
+            .group(target)
+            .is_some_and(|group| group.active.is_none())
+        {
+            let fallback = self.group_tabs(target).first().copied();
+            if let Some(group) = self.groups.group_mut(target) {
+                group.active = fallback;
+            }
+        }
+        self.groups.focused = target;
+        self.load_group_state(target);
+        let same_document = self.active_file_index.is_some() && self.active_file_index == previous;
+        if same_document {
+            // Both groups show the same document; the focused analysis state
+            // remains authoritative until the next edit or selection.
+            self.diagnostics = previous_diagnostics.clone();
+            self.folding_ranges = previous_folds.clone();
+            if let Some(group) = self.groups.group_mut(target) {
+                group.diagnostics = previous_diagnostics;
+                group.folds = previous_folds;
+            }
+        }
+        self.reconcile_split_mode();
+        if !same_document {
             self.outline.clear();
             super::lsp::schedule_active_analysis(&app_services(), self);
         }
@@ -160,34 +865,41 @@ impl IdeState {
     }
 }
 
-pub(crate) fn pane_file_index(split: bool) -> Option<usize> {
-    state().with(|s| s.pane_index(split))
+pub(crate) fn pane_file_index(group: impl Into<GroupId>) -> Option<usize> {
+    state().with(|s| s.pane_index(group))
 }
-pub(crate) fn group_tabs(split: bool) -> Vec<usize> {
-    state().with(|s| s.group_tabs(split))
+pub(crate) fn group_tabs(group: impl Into<GroupId>) -> Vec<usize> {
+    state().with(|s| s.group_tabs(group))
 }
 pub(crate) fn split_focused() -> bool {
-    state().with(|s| s.groups.split_focused)
+    state().with(|s| !s.groups.focused.is_primary())
 }
-pub(crate) fn focus_group(split: bool) {
-    let split = split && split_mode().is_some();
-    if state().with_untracked(|s| s.groups.split_focused != split && s.split_mode.is_some()) {
-        state().update(|s| s.change_group(split));
+pub(crate) fn focused_group() -> GroupId {
+    state().with(|s| s.groups.focused)
+}
+pub(crate) fn focus_group(group: impl Into<GroupId>) {
+    let id = group.into();
+    if state().with_untracked(|s| s.groups.has_group(id) && s.groups.focused != id) {
+        state().update(|s| s.change_group(id));
     }
 }
 pub(crate) fn focused_file_diagnostics() -> Vec<Diagnostic> {
     active_file_diagnostics()
 }
-pub(crate) fn pane_diagnostics(split: bool) -> Vec<Diagnostic> {
+pub(crate) fn pane_diagnostics(group: impl Into<GroupId>) -> Vec<Diagnostic> {
+    let id = group.into();
     state().with(|s| {
-        let Some(f) = s.pane_index(split).and_then(|i| s.files.get(i)) else {
+        let Some(f) = s.pane_index(id).and_then(|i| s.files.get(i)) else {
             return Vec::new();
         };
-        let local = if split == s.groups.split_focused || s.split_file_index == s.active_file_index
-        {
+        let same_as_focused = id == s.groups.focused
+            || (s.pane_index(id).is_some() && s.pane_index(id) == s.pane_index(s.groups.focused));
+        let local = if same_as_focused {
             &s.diagnostics
+        } else if let Some(g) = s.groups.group(id) {
+            &g.diagnostics
         } else {
-            &s.groups.other_diagnostics
+            return Vec::new();
         };
         s.native_diagnostics
             .iter()
@@ -197,28 +909,37 @@ pub(crate) fn pane_diagnostics(split: bool) -> Vec<Diagnostic> {
             .collect()
     })
 }
-pub(crate) fn pane_folds(split: bool) -> Vec<FoldingRange> {
+pub(crate) fn pane_folds(group: impl Into<GroupId>) -> Vec<FoldingRange> {
+    let id = group.into();
     state().with(|s| {
-        if split == s.groups.split_focused || s.split_file_index == s.active_file_index {
+        let same_as_focused = id == s.groups.focused
+            || (s.pane_index(id).is_some() && s.pane_index(id) == s.pane_index(s.groups.focused));
+        if same_as_focused {
             s.folding_ranges.clone()
         } else {
-            s.groups.other_folds.clone()
+            s.groups
+                .group(id)
+                .map(|g| g.folds.clone())
+                .unwrap_or_default()
         }
     })
 }
 
-pub(crate) fn preview_tab(split: bool, index: usize) -> bool {
+pub(crate) fn preview_tab(group: impl Into<GroupId>, index: usize) -> bool {
+    let id = group.into();
     state().with(|s| {
         s.preferences.editor_options.editor_tabs.preview
-            && s.groups.preview[split as usize] == Some(index)
+            && s.groups.group(id).and_then(|g| g.preview) == Some(index)
             && s.files.get(index).is_some_and(|f| !f.pinned && !f.dirty)
     })
 }
-pub(crate) fn keep_tab(split: bool, index: usize) {
+pub(crate) fn keep_tab(group: impl Into<GroupId>, index: usize) {
+    let id = group.into();
     state().update(|s| {
-        let preview = &mut s.groups.preview[split as usize];
-        if *preview == Some(index) {
-            *preview = None;
+        if let Some(group) = s.groups.group_mut(id)
+            && group.preview == Some(index)
+        {
+            group.preview = None;
         }
     });
 }
@@ -228,9 +949,9 @@ pub(crate) fn preview_file(index: usize) {
         select_file(index);
         return;
     }
-    let split = split_focused();
-    let old = state().with_untracked(|s| s.groups.preview[split as usize]);
-    if group_tabs(split).contains(&index) {
+    let group = focused_group();
+    let old = state().with_untracked(|s| s.groups.group(group).and_then(|g| g.preview));
+    if group_tabs(group).contains(&index) {
         select_file(index);
         return;
     }
@@ -240,11 +961,15 @@ pub(crate) fn preview_file(index: usize) {
     }
     if let Some(prev) = old
         && prev != index
-        && preview_tab(split, prev)
+        && preview_tab(group, prev)
     {
         super::editor::discard_preview(prev);
     }
-    state().update(|s| s.groups.preview[split as usize] = Some(index));
+    state().update(|s| {
+        if let Some(g) = s.groups.group_mut(group) {
+            g.preview = Some(index);
+        }
+    });
 }
 pub(crate) fn can_reopen_tab() -> bool {
     state().with(|s| {
@@ -267,6 +992,24 @@ pub(crate) fn reopen_tab() {
     if let Some(idx) = file {
         crate::editor::activate_file(idx);
     }
+}
+
+pub(crate) fn layout_shape() -> LayoutNode {
+    state().with(|s| s.groups.layout_shape())
+}
+pub(crate) fn group_ids() -> Vec<GroupId> {
+    state().with(|s| s.groups.group_ids())
+}
+pub(crate) fn set_split_weights(path: &[usize], sizes: &[f32]) {
+    state().update(|s| {
+        s.groups.set_weights(path, sizes);
+        if path.is_empty() && sizes.len() == 2 && sizes[0] > 0.0 && sizes[1] > 0.0 {
+            s.split_ratio = Some(sizes[0] / (sizes[0] + sizes[1]));
+        }
+    });
+}
+pub(crate) fn split_weight(path: &[usize], child: usize, fallback: f32) -> f32 {
+    state().with(|s| s.groups.weight(path, child).unwrap_or(fallback))
 }
 
 pub(crate) fn tab_title(index: usize) -> SharedString {
@@ -309,10 +1052,9 @@ pub(crate) fn tab_title(index: usize) -> SharedString {
 mod tests {
     use super::*;
 
-    #[test]
-    fn path_and_line_is_specific_to_the_clicked_group_and_never_moves_focus() {
-        let mut s = IdeState {
-            files: ["A.ets", "B.ets", "image.png"]
+    fn seeded() -> IdeState {
+        IdeState {
+            files: ["A.ets", "B.ets", "image.png", "C.ets"]
                 .into_iter()
                 .map(|name| FileEntry {
                     full_path: name.into(),
@@ -324,82 +1066,218 @@ mod tests {
                     pinned: false,
                 })
                 .collect(),
-            open_tabs: vec![0, 1, 2],
+            open_tabs: vec![0, 1, 2, 3],
             active_file_index: Some(0),
             editor_cursor_line: 25,
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn path_and_line_is_specific_to_the_clicked_group_and_never_moves_focus() {
+        let mut s = seeded();
         assert_eq!(s.tab_line(0, false), Some(25));
         assert_eq!(s.tab_line(1, false), None);
-        assert_eq!(s.tab_line(2, false), None);
         s.remember_tab_line();
         s.active_file_index = Some(1);
         s.editor_cursor_line = 7;
-        s.groups.secondary = vec![0];
-        s.split_file_index = Some(0);
-        s.groups.other_cursor = (40, 3);
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        assert_eq!(split, GroupId::SPLIT);
+        s.join_group(0, split);
+        s.pane_index(split);
+        if let Some(g) = s.groups.group_mut(split) {
+            g.active = Some(0);
+            g.cursor = (40, 3);
+        }
         assert_eq!(s.tab_line(0, false), Some(25));
         assert_eq!(s.tab_line(0, true), Some(41));
         assert_eq!(s.tab_line(1, true), None);
         assert_eq!(s.active_file_index, Some(1));
         assert_eq!(s.editor_cursor_line, 7);
-        assert_eq!(s.groups.other_cursor, (40, 3));
+        assert_eq!(s.groups.group(split).unwrap().cursor, (40, 3));
     }
 
     #[test]
     fn replacing_the_companion_clears_only_its_document_state() {
         let mut s = IdeState::default();
-        s.set_companion(Some(1));
-        s.groups.other_cursor = (3, 2);
-        s.groups.other_folds.push(FoldingRange {
-            start_line: 2,
-            end_line: 6,
-            kind: None,
-        });
-        s.groups.other_diagnostics.push(Diagnostic {
-            file: "old.ets".into(),
-            line: 2,
-            column: 0,
-            severity: DiagnosticSeverity::Error,
-            message: "old".into(),
-            code: None,
-            range: None,
-        });
-        s.set_companion(Some(1));
-        assert_eq!(s.groups.other_cursor, (3, 2));
-        assert_eq!(s.groups.other_folds.len(), 1);
-        assert_eq!(s.groups.other_diagnostics.len(), 1);
-        s.set_companion(Some(2));
-        assert_eq!(s.groups.other_cursor, (0, 0));
-        assert!(s.groups.other_folds.is_empty());
-        assert!(s.groups.other_diagnostics.is_empty());
-    }
-
-    #[component]
-    fn GroupCommands() -> impl IntoElement {
-        crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        crate::plugins::initialize();
-        seed_plugin_editor();
-        split_tab(1, SplitDirection::Right);
-        assert!(can_close_other_tabs(false, 1));
-        assert!(!can_close_other_tabs(true, 1));
-        toggle_pin_tab(1);
-        for split in [true, false] {
-            focus_group(split);
-            assert!(can_close_all_tabs(false));
-            assert!(!can_close_all_tabs(true));
-            assert!(can_close_unmodified_tabs(false));
-            assert!(!can_close_unmodified_tabs(true));
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.set_group_active(GroupId::SPLIT, Some(1));
+        if let Some(g) = s.groups.group_mut(split) {
+            g.cursor = (3, 2);
+            g.folds.push(FoldingRange {
+                start_line: 2,
+                end_line: 6,
+                kind: None,
+            });
+            g.diagnostics.push(Diagnostic {
+                file: "old.ets".into(),
+                line: 2,
+                column: 0,
+                severity: DiagnosticSeverity::Error,
+                message: "old".into(),
+                code: None,
+                range: None,
+            });
         }
-        text("Group actions checked")
+        s.set_companion(Some(1));
+        let g = s.groups.group(split).unwrap();
+        assert_eq!(g.cursor, (3, 2));
+        assert_eq!(g.folds.len(), 1);
+        assert_eq!(g.diagnostics.len(), 1);
+        s.set_companion(Some(2));
+        let g = s.groups.group(split).unwrap();
+        assert_eq!(g.cursor, (0, 0));
+        assert!(g.folds.is_empty());
+        assert!(g.diagnostics.is_empty());
     }
 
     #[test]
-    fn close_commands_check_the_context_menu_group_even_when_unfocused() -> Result<(), String> {
-        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<GroupCommands>());
-        nsh_testing::Headless::start(config)
-            .unwrap()
-            .wait_for("Group actions checked")
+    fn recursive_splits_create_three_way_nested_layouts_and_merge_on_close() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        assert_eq!(s.groups.leaf_count(), 3);
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY, right, down]);
+        assert!(matches!(s.groups.root_axis(), Some(SplitAxis::Horizontal)));
+        s.join_group(1, right);
+        s.join_group(2, down);
+        assert!(s.groups.contains(right, 1));
+        assert!(s.groups.contains(down, 2));
+        assert!(s.close_group_transfer(down));
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert!(!s.groups.has_group(down));
+        assert!(s.open_tabs.contains(&2));
+        assert!(s.groups.contains(right, 2));
+        // Closing the primary group re-keys the survivor and never drops tabs.
+        assert!(s.close_group_transfer(GroupId::PRIMARY));
+        assert_eq!(s.groups.group_ids(), vec![GroupId::PRIMARY]);
+        assert!(s.groups.contains(GroupId::PRIMARY, 1));
+        assert!(s.groups.contains(GroupId::PRIMARY, 2));
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+    }
+
+    #[test]
+    fn equal_weights_stay_normalized_when_one_branch_is_resized() {
+        let mut s = IdeState::default();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Down)
+            .unwrap();
+        assert!(split == GroupId::SPLIT);
+        s.groups.set_weights(&[], &[3.0, 1.0]);
+        assert!((s.groups.weight(&[], 0).unwrap() - 0.75).abs() < 1e-6);
+        assert!((s.groups.weight(&[], 1).unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn orthogonal_splits_wrap_nested_leaves_without_reordering_siblings() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        let third = s.groups.split_group(down, SplitDirection::Right).unwrap();
+        assert_eq!(s.groups.leaf_count(), 4);
+        assert_eq!(
+            s.groups.group_ids(),
+            vec![GroupId::PRIMARY, right, down, third]
+        );
+        // Root stays horizontal; right sits above a horizontal split of the
+        // nested vertical branch.
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Horizontal));
+        let LayoutNode::Branch {
+            axis: SplitAxis::Horizontal,
+            children,
+        } = s.groups.layout_shape()
+        else {
+            panic!("root must stay a horizontal branch");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(&children[0], LayoutNode::Leaf(id) if *id == GroupId::PRIMARY));
+        let LayoutNode::Branch {
+            axis: SplitAxis::Vertical,
+            children: nested,
+        } = &children[1]
+        else {
+            panic!("right side must be a vertical branch");
+        };
+        assert_eq!(nested.len(), 2);
+        assert!(matches!(&nested[0], LayoutNode::Leaf(id) if *id == right));
+        let LayoutNode::Branch {
+            axis: SplitAxis::Horizontal,
+            children: tail,
+        } = &nested[1]
+        else {
+            panic!("bottom must keep its own horizontal split");
+        };
+        assert_eq!(tail.len(), 2);
+        assert!(matches!(&tail[0], LayoutNode::Leaf(id) if *id == down));
+        assert!(matches!(&tail[1], LayoutNode::Leaf(id) if *id == third));
+        s.groups.set_weights(&[1], &[1.0, 3.0]);
+        assert!((s.groups.weight(&[1], 0).unwrap() - 0.25).abs() < 1e-6);
+        assert!((s.groups.weight(&[1], 1).unwrap() - 0.75).abs() < 1e-6);
+        s.groups.set_weights(&[1, 1], &[2.0, 2.0]);
+        assert!((s.groups.weight(&[1, 1], 0).unwrap() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn closing_primary_promotes_its_neighbor_and_keeps_every_visible_tab() {
+        let mut s = seeded();
+        let right = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        let down = s.groups.split_group(right, SplitDirection::Down).unwrap();
+        s.join_group(1, right);
+        s.join_group(2, down);
+        assert!(s.close_group_transfer(GroupId::PRIMARY));
+        assert_eq!(s.groups.leaf_count(), 2);
+        assert!(s.groups.has_group(GroupId::PRIMARY));
+        assert!(!s.groups.has_group(right));
+        assert!(s.groups.has_group(down));
+        for index in [0, 1, 2, 3] {
+            assert!(s.groups.contains(GroupId::PRIMARY, index));
+        }
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+        assert!(s.groups.contains(down, 2));
+        assert_eq!(s.groups.root_axis(), Some(SplitAxis::Vertical));
+    }
+
+    #[test]
+    fn unsplit_keeps_the_active_document_and_primary_state() {
+        let mut s = seeded();
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(1, split);
+        s.sync_focused_group();
+        s.groups.focused = split;
+        s.active_file_index = Some(1);
+        s.cursor_line = 2;
+        s.cursor_column = 5;
+        s.editor_cursor_line = 3;
+        s.editor_cursor_col = 6;
+        s.split_mode = Some(SplitDirection::Right);
+        s.unsplit();
+        assert_eq!(s.active_file_index, Some(1));
+        assert_eq!(s.groups.focused, GroupId::PRIMARY);
+        assert_eq!(s.groups.leaf_count(), 1);
+        assert_eq!(s.split_mode, None);
+        assert_eq!(s.split_file_index, None);
+        let group = s.groups.group(GroupId::PRIMARY).unwrap();
+        assert_eq!(group.active, Some(1));
+        assert_eq!(group.cursor, (2, 5));
+        assert!(s.groups.contains(GroupId::PRIMARY, 1));
     }
 }

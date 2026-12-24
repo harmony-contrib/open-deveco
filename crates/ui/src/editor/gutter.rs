@@ -278,7 +278,12 @@ fn chip(value: Hsla) -> impl IntoElement {
         .bg(AdaptiveColor::new(value, value))
 }
 
-fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElement {
+fn picker(
+    mark: Mark,
+    split: crate::store::GroupId,
+    handle: Handle,
+    value: Hsla,
+) -> impl IntoElement {
     // A native popover has its own event owner. Resolve both the document
     // guard and the editor update in the project that created this marker.
     let owner = Owner::current();
@@ -365,7 +370,7 @@ fn picker(mark: Mark, split: bool, handle: Handle, value: Hsla) -> impl IntoElem
         ))
 }
 
-fn icon(mark: Mark, split: bool, handle: Handle) -> AnyElement {
+fn icon(mark: Mark, split: crate::store::GroupId, handle: Handle) -> AnyElement {
     if let Some(entry) = mark.entry {
         let glyph = if entry.kind == "media" {
             media(entry.file_path.clone()).into_element()
@@ -609,7 +614,7 @@ struct Sticky {
     scroll_x: Points,
 }
 
-fn sticky(split: bool, handle: Handle, state: Sticky) -> View {
+fn sticky(split: crate::store::GroupId, handle: Handle, state: Sticky) -> View {
     let Sticky {
         headers,
         tokens,
@@ -751,7 +756,7 @@ fn sticky(split: bool, handle: Handle, state: Sticky) -> View {
 }
 
 pub(crate) fn overlay(
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     handle: Handle,
     focused: Signal<bool>,
     syntax: Signal<(u32, u32)>,
@@ -759,6 +764,7 @@ pub(crate) fn overlay(
     markers: Memo<Vec<super::overview::RulerMarker>>,
     cursor: Signal<TextPosition>,
 ) -> impl IntoElement {
+    let split = split.into();
     store::gutter::watch_markers(split);
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
@@ -801,7 +807,7 @@ pub(crate) fn overlay(
         let doc = doc.get()?;
         let max = usize::from(store::sticky_lines_max());
         let mut headers = scopes(&doc, &folds.get(), view.first, max);
-        if store::split_focused() == split && view.caret >= px(0.) && view.row > px(0.) {
+        if store::focused_group() == split && view.caret >= px(0.) && view.row > px(0.) {
             headers.truncate((view.caret.0 / view.row.0) as usize);
         }
         if headers.is_empty() {

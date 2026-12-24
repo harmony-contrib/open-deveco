@@ -89,7 +89,7 @@ pub(crate) fn filter_diagnostics(
 }
 
 pub(crate) fn filter_current(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let level = store::pane_path(store::split_focused())
+    let level = store::pane_path(store::focused_group())
         .map(|path| highlight_level(&path))
         .unwrap_or_default();
     filter_diagnostics(diagnostics, level)
@@ -342,7 +342,7 @@ fn header(
 }
 
 fn level_item(
-    split: bool,
+    split: crate::store::GroupId,
     target: HighlightLevel,
     current: Memo<HighlightLevel>,
 ) -> nsh_base::MenuItemElement {
@@ -364,19 +364,23 @@ fn level_item(
     .checked(move || Some(state_checked()))
 }
 
-fn focus_problem(split: bool, next: bool) {
+fn focus_problem(split: crate::store::GroupId, next: bool) {
     store::focus_group(split);
     super::editing::diagnostic(next);
 }
 
-fn show_problems(split: bool) {
+fn show_problems(split: crate::store::GroupId) {
     store::focus_group(split);
     store::inspection::show_current();
     store::dock::ensure_tool(store::BottomTab::Problems);
 }
 
 /// The top-right Inspection Widget of one editor pane.
-pub(crate) fn widget(split: bool, diagnostics: Memo<Vec<Diagnostic>>) -> impl IntoElement {
+pub(crate) fn widget(
+    split: impl Into<crate::store::GroupId>,
+    diagnostics: Memo<Vec<Diagnostic>>,
+) -> impl IntoElement {
+    let split = split.into();
     let path = computed(move || store::pane_path(split));
     let level = computed(move || {
         path.get()

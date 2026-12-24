@@ -5,7 +5,7 @@ use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
 use open_deveco_core::model::{
-    AfterClose, CodeStyles, LanguageStyle, TabPolicy, TabsLayout, TrailingComma,
+    AfterClose, CodeStyles, LanguageStyle, TabPolicy, TabPosition, TabsLayout, TrailingComma,
 };
 
 pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
@@ -50,6 +50,12 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.scroll",
             "editor_options.squeeze",
             "editor_options.rows",
+            "editor_options.tab_position",
+            "editor_options.tab_top",
+            "editor_options.tab_left",
+            "editor_options.tab_right",
+            "editor_options.tab_bottom",
+            "editor_options.tab_none",
             "editor_options.icons",
             "editor_options.extensions",
             "editor_options.parent",
@@ -276,6 +282,18 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
                 ],
                 || store::draft_pref(|p| p.editor_options.editor_tabs.layout),
                 |v| store::edit_pref(|p| p.editor_options.editor_tabs.layout = v),
+            ))
+            .child(choice(
+                "editor_options.tab_position",
+                [
+                    (TabPosition::Top, "editor_options.tab_top"),
+                    (TabPosition::Left, "editor_options.tab_left"),
+                    (TabPosition::Right, "editor_options.tab_right"),
+                    (TabPosition::Bottom, "editor_options.tab_bottom"),
+                    (TabPosition::None, "editor_options.tab_none"),
+                ],
+                || store::draft_pref(|p| p.editor_options.editor_tabs.position),
+                |v| store::edit_pref(|p| p.editor_options.editor_tabs.position = v),
             ))
             .child(check!("icons", editor_tabs.icons))
             .child(check!("extensions", editor_tabs.extensions))
