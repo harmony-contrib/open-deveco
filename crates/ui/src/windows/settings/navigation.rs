@@ -56,6 +56,7 @@ const PAGES: [SettingsPage; 44] = [
 
 fn label(page: SettingsPage) -> &'static str {
     match page {
+        PluginConfig => "plugins.settings_page",
         Tools => "mcp.tools",
         Mcp => "mcp.title",
         Exposed => "mcp.exposed",
@@ -117,6 +118,7 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
         Mcp => Some(Tools),
+        PluginConfig => Some(Plugins),
         ActionsOnSave => Some(Tools),
         _ => None,
     }
@@ -187,6 +189,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
             "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 规则 檢查 規則 проверки"
         }
         Plugins => "plugins wasm install permissions 插件 权限 權限 плагины",
+        PluginConfig => {
+            "plugin settings configure configurable section workspace global 插件设置 插件設定 配置 工作区 全局 настройки плагинов"
+        }
         Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio 助手 智能 ассистент",
         Git => "git version control pull merge rebase 版本控制 拉取 合并 变基",
         Build => {
@@ -348,6 +353,164 @@ fn item(
     )
 }
 
+fn plugin_nodes(
+    query: Signal<String>,
+    pages: Signal<Vec<SettingsPage>>,
+    expanded: Signal<Vec<String>>,
+) -> Vec<AnyElement> {
+    let term = query.get().trim().to_lowercase();
+    if term.is_empty() && !pages.with(|open| open.contains(&Plugins)) {
+        return Vec::new();
+    }
+    let page = store::settings_page();
+    let (target_plugin, target_section) = store::plugin_settings_target();
+    let mut nodes = crate::plugins::settings_tree();
+    nodes.sort_by_key(|a| a.title.to_lowercase());
+    let mut rows = Vec::new();
+    for node in nodes {
+        let title_matches = node.title.to_lowercase().contains(&term);
+        let section_matches = node
+            .sections
+            .iter()
+            .any(|(_, label)| label.to_lowercase().contains(&term) || title_matches);
+        if !term.is_empty() && !section_matches {
+            continue;
+        }
+        let plugin_selected = page == SettingsPage::PluginConfig
+            && target_plugin.as_deref() == Some(node.plugin_id.as_str())
+            && target_section.is_none();
+        let expanded_here = expanded.with(|v| v.contains(&node.plugin_id));
+        let show_sections = expanded_here
+            || !term.is_empty()
+            || target_plugin.as_deref() == Some(node.plugin_id.as_str());
+        let title = SharedString::from(node.title.clone());
+        let test_id = format!("plugin-settings-node-{}", node.plugin_id);
+        let mut row = view()
+            .pl(px(17.))
+            .w_full()
+            .h(px(29.))
+            .items_center()
+            .flex_row()
+            .bg(move || item_background(plugin_selected, false))
+            .hover(|s| s.bg(move || item_background(plugin_selected, true)));
+        if !node.sections.is_empty() {
+            let toggle_id = node.plugin_id.clone();
+            let icon_id = node.plugin_id.clone();
+            let toggle_selected = node.plugin_id.clone();
+            row = row.child(
+                button()
+                    .w(px(29.))
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .accessibility_label(crate::controls::disclosure_label(title.clone()))
+                    .expanded(move || Some(expanded.with(|v| v.contains(&toggle_selected))))
+                    .on_press(move || {
+                        let id = toggle_id.clone();
+                        expanded.update(|v| {
+                            if v.contains(&id) {
+                                v.retain(|item| item != &id);
+                            } else {
+                                v.push(id);
+                            }
+                        });
+                    })
+                    .child(lucide_icon(
+                        move || {
+                            if expanded.with(|v| v.contains(&icon_id)) {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronRight
+                            }
+                        },
+                        14.,
+                        || color(theme().muted_foreground),
+                    )),
+            );
+        } else {
+            row = row.child(view().w(px(29.)));
+        }
+        let select_id = node.plugin_id.clone();
+        row = row.child(
+            button()
+                .test_id(&test_id)
+                .selected(plugin_selected)
+                .on_press(move || {
+                    store::select_plugin_settings(select_id.clone(), None);
+                    expanded.update(|v| {
+                        if !v.contains(&select_id) {
+                            v.push(select_id.clone());
+                        }
+                    });
+                })
+                .h_full()
+                .min_w(px(0.))
+                .flex_1()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap_1p5()
+                .child(lucide_icon(Lucide::Settings, 13., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(title)
+                        .min_w(px(0.))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(|| theme().sidebar_foreground),
+                ),
+        );
+        rows.push(row.into_element());
+        if show_sections {
+            for (section, label) in &node.sections {
+                let selected = page == SettingsPage::PluginConfig
+                    && target_plugin.as_deref() == Some(node.plugin_id.as_str())
+                    && target_section.as_deref() == Some(section.as_str());
+                let section_plugin = node.plugin_id.clone();
+                let section_id = section.clone();
+                let test_id = format!("plugin-settings-section-{}-{section}", node.plugin_id);
+                rows.push(
+                    view()
+                        .pl(px(34.))
+                        .w_full()
+                        .h(px(27.))
+                        .bg(move || item_background(selected, false))
+                        .hover(|s| s.bg(move || item_background(selected, true)))
+                        .child(
+                            button()
+                                .test_id(&test_id)
+                                .selected(selected)
+                                .on_press(move || {
+                                    store::select_plugin_settings(
+                                        section_plugin.clone(),
+                                        Some(section_id.clone()),
+                                    );
+                                })
+                                .w_full()
+                                .h_full()
+                                .justify_start()
+                                .pl(px(29.))
+                                .child(
+                                    text(SharedString::from(label.clone()))
+                                        .min_w(px(0.))
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().sidebar_foreground),
+                                ),
+                        )
+                        .into_element(),
+                );
+            }
+        }
+    }
+    rows
+}
+
 pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
     let expanded = signal(Vec::<SettingsPage>::new());
     // Links inside pages, back/forward and native menus bypass item clicks.
@@ -369,6 +532,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
         let mod_ok = !modified_only.get() || store::settings_page_modified(page);
         mod_ok && matches_page(page, q)
     };
+    let plugin_expanded = signal(Vec::<String>::new());
     let mut tree = view().w_full().flex_col();
     for page in PAGES {
         tree = tree.child(when(
@@ -385,6 +549,11 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
             },
             move || item(page, expanded, query, modified_only),
         ));
+        if page == Plugins {
+            tree = tree.child(dynamic(move || {
+                plugin_nodes(query, expanded, plugin_expanded)
+            }));
+        }
     }
     tree = tree.child(when(
         move || !PAGES.iter().any(|p| visible_match(*p, &term())),

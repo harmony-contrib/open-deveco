@@ -33,7 +33,7 @@
 
 [plugins.rs](../crates/desktop/src/plugins.rs) 从用户应用数据目录加载[本地插件宿主](module-plugin.md)，同时嵌入 [ArkTS](../plugins/arkts/extension.toml)、[C/C++](../plugins/cpp/extension.toml)、[Rust](../plugins/rust/extension.toml) 和[仓颉](../plugins/cangjie/extension.toml) 清单。四项均可在设置中独立停用，用户包不能注册内置适配器。宿主通过弱引用连接只读语法树回调，启动有界事件队列，并将同一注册表注入 LSP 与 UI。宿主通过 `LspManager::with_toolchains` 复用注入 UI 的三种工具链实例。第三方语言服务器使用用户单独指定的绝对路径与参数。插件清单不能提供可执行路径。
 
-[tools.rs](../crates/desktop/src/tools.rs) 实现 `core::plugin::ToolService`，将已授权的本地任务与 MCP 操作交给插件宿主，调试器交给 `DapManager`。桌面端在启动时读取用户配置目录下的 `open-deveco/plugin-tools.toml` 和 `open-deveco/plugin-sources.toml`。配置示例见[宿主文档](module-plugin.md)。注册表代号变化时重新校验调试会话并刷新语言服务。
+[tools.rs](../crates/desktop/src/tools.rs) 实现 `core::plugin::ToolService`，将已授权的本地任务与 MCP 操作交给插件宿主，调试器交给 `DapManager`。桌面端读取用户配置目录下的 `open-deveco/plugin-tools.toml`、`open-deveco/language-servers.toml` 和 `open-deveco/plugin-sources.toml`；前两者通过 `notify` 监听，保存后热替换工具配置与语言服务连接，无需重启。配置示例见[宿主文档](module-plugin.md)。注册表代号变化或本地开发插件重新构建时，宿主自动重新载入并保留打开中的插件面板，同时重新校验调试会话并刷新语言服务。
 
 工作区激活时，桌面端将已获权的 `run.task`、`test.runner` 和 `vcs.action` 加入工具列表。Wasm 动作通过 `PluginService` 调用。本机动作只使用用户配置的路径、参数与工作区。测试和变更报告由宿主统一校验，再通过 `ToolResult::Report` 交给工作台。调试适配器支持 launch 和 attach，插件权限失效后结束对应会话。
 

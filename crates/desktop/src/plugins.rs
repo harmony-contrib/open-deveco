@@ -24,27 +24,50 @@ struct ServerConfig {
     servers: Vec<Server>,
 }
 
-fn configure_servers(lsp: &LspManager) -> Result<(), String> {
-    let path = open_deveco_core::AppPaths::discover()
+fn servers_path() -> std::path::PathBuf {
+    open_deveco_core::AppPaths::discover()
         .config_dir
-        .join("language-servers.toml");
-    let raw = match std::fs::read(&path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let config: ServerConfig = toml::from_slice(&raw).map_err(|e| e.to_string())?;
+        .join("language-servers.toml")
+}
+
+type ParsedServer = (String, String, std::path::PathBuf, Vec<String>);
+
+fn parse_servers(raw: &[u8]) -> Result<Vec<ParsedServer>, String> {
+    let config: ServerConfig = toml::from_slice(raw).map_err(|e| e.to_string())?;
+    let mut servers = Vec::new();
     for server in config.servers {
-        if let Err(err) = lsp.register_language_server(
-            &server.plugin,
-            &server.language,
+        if server.plugin.is_empty()
+            || server.language.is_empty()
+            || !server.executable.is_absolute()
+            || !server.executable.is_file()
+        {
+            log::warn!(
+                "Invalid language server for {}: expected plugin and language ids and an absolute executable",
+                server.language
+            );
+            continue;
+        }
+        servers.push((
+            server.plugin,
+            server.language,
             server.executable,
             server.args,
-        ) {
-            log::warn!("Invalid language server for {}: {err}", server.language);
-        }
+        ));
     }
-    Ok(())
+    Ok(servers)
+}
+
+/// Read and atomically publish `.toml` language server mappings. Called at
+/// startup and whenever the config file changes, so edits need no restart.
+fn configure_servers(lsp: &LspManager) -> Result<(), String> {
+    let path = servers_path();
+    let servers = match std::fs::read(&path) {
+        Ok(raw) => parse_servers(&raw)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    lsp.replace_language_servers(servers)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) struct Services {
@@ -52,6 +75,7 @@ pub(super) struct Services {
     pub plugin_tools: Arc<dyn ToolService>,
     pub lsp: Arc<LspManager>,
     pub syntax: Arc<SyntaxManager>,
+    pub(super) _watchers: Vec<crate::config_watch::WatcherHandle>,
 }
 
 fn open_host(profile: PathBuf) -> Result<PluginHost, String> {
@@ -99,6 +123,7 @@ pub(super) fn assemble(
                 lsp: Arc::new(LspManager::new().with_toolchains(tools).with_system_oxk()),
                 syntax: Arc::new(SyntaxManager::default()),
                 plugin_tools: Arc::new(NoTools),
+                _watchers: Vec::new(),
             };
         }
     };
@@ -131,7 +156,30 @@ pub(super) fn assemble(
     if let Err(err) = configure_servers(&lsp) {
         log::error!("Plugin language server settings: {err}");
     }
+    let mut watchers = Vec::new();
+    if let Some(watcher) = crate::config_watch::watch_file(&servers_path(), {
+        let lsp = lsp.clone();
+        move || {
+            if let Err(err) = configure_servers(&lsp) {
+                log::warn!("Plugin language server settings reload failed: {err}");
+            }
+        }
+    }) {
+        watchers.push(watcher);
+    }
     let plugin_tools = crate::tools::Tools::new(host.clone(), dap, project);
+    if let Some(watcher) = crate::config_watch::watch_file(&crate::tools::config_path(), {
+        let tools = Arc::downgrade(&plugin_tools);
+        move || {
+            if let Some(tools) = tools.upgrade()
+                && let Err(err) = tools.reload()
+            {
+                log::warn!("Plugin tools configuration reload failed: {err}");
+            }
+        }
+    }) {
+        watchers.push(watcher);
+    }
     let tools = Arc::downgrade(&plugin_tools);
     let weak = Arc::downgrade(&lsp);
     let parsers = Arc::downgrade(&syntax);
@@ -147,11 +195,18 @@ pub(super) fn assemble(
         }
     })
     .expect("new plugin host has no previous callback");
+    if let Err(error) = host.watch_profile() {
+        log::warn!("Plugin profile watcher unavailable: {error}");
+    }
+    if let Err(error) = host.watch_dev_sources() {
+        log::warn!("Plugin dev extension watcher unavailable: {error}");
+    }
     host.link_windows();
     Services {
         plugins: host,
         syntax,
         lsp,
         plugin_tools,
+        _watchers: watchers,
     }
 }

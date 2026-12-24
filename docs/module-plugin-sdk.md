@@ -1,6 +1,6 @@
 # 插件作者指南 open-deveco-plugin-sdk
 
-[独立 Rust SDK](../crates/plugin-sdk/README.md) 包含最小工程、语言回调签名和示例。`cdylib` 只需依赖 SDK，无需链接 GPUI、NSH、Wasmtime 或 IDE。仓库当前提供路径依赖，未发布到 crates.io。
+[独立 Rust SDK](../crates/plugin-sdk/README.md) 包含最小工程、语言回调签名和示例。`cdylib` 只需依赖 SDK，无需链接 GPUI、NSH、Wasmtime 或 IDE。仓库当前提供路径依赖；发布准备与 `MIT OR Apache-2.0` 许可拆分评估见 [SDK README](../crates/plugin-sdk/README.md#发布准备与许可评估)。
 
 ## 哪个包适合我
 
@@ -40,8 +40,41 @@ cargo run -p open-deveco-desktop
 1. 从「文件 → 设置… → 插件」或欢迎页的「插件」进入管理页，安装 `examples/plugins/demo-tools`。在工作区中可将权限限于当前项目。安装 `examples/plugins/sea-glass` 可以单独体验无 Wasm 的主题包。
 2. 在「设置 → 外观与行为 → 主题配色」选择 Ocean。把 [sample.demo](../examples/plugins/demo-tools/sample.demo) 放入一个测试工程并打开，检查 Demo 文件图标、高亮、补全、悬停、诊断与格式化。
 3. 选中 `world`，右键选择“选区转为大写”，或使用 `Mod+Shift+U`。撤销一次恢复原文。按 `Mod+Shift+P` 打开命令面板。项目树与非活动标签的“查看所选项”应显示被点击的文件名。
-4. 修改源代码后重新编译并将 `extension.wasm` 复制到插件目录，在管理页手动刷新。命令 ID 以插件 ID 加点号开头，菜单、快捷键和面板动作都复用该 ID。使用 `titles` 表提供按语言标签索引的标题。
-5. `ode-plugin pack` 输出目录必须尚不存在。它只导出清单和被引用的资源。卸载不会删除开发源目录。
+4. 开发时使用 `ode-plugin dev DIR --watch` 或 `ode-plugin build DIR`：保存源码并重新构建后，IDE 会自动热重载已安装的本地插件并保留打开中的插件面板。命令 ID 以插件 ID 加点号开头，菜单、快捷键和面板动作都复用该 ID。使用 `titles` 表提供按语言标签索引的标题。
+5. `ode-plugin pack` 输出目录必须尚不存在。它只导出清单和被引用的资源。卸载不会删除开发源目录。使用 `ode-plugin test DIR` 可在宿主机原生运行插件单元测试。
+
+## 原生 MockHost 单元测试
+
+`open_deveco_plugin_sdk::MockHost` 提供内存态宿主，在宿主机 `cargo test` 中直接驱动 SDK 的 `host::*` 调用，无需 Wasmtime 或 wasm32 工具链：
+
+```rust
+use open_deveco_plugin_sdk::{Extension, MockHost, Request, Response, host, json};
+
+struct Demo;
+impl Extension for Demo {
+    fn command(_request: Request) -> Result<Response, String> {
+        let input = host::read_file("src/input.ets")?;
+        host::write_file("generated/report.txt", &input.to_uppercase())?;
+        host::notify("plugins", "info", "Done", "Report generated", &[])?;
+        Ok(Response::default())
+    }
+}
+
+#[test]
+fn command_reads_writes_and_notifies() -> Result<(), String> {
+    let mock = MockHost::new()
+        .with_dir("src")
+        .with_dir("generated")
+        .with_file("src/input.ets", "hello")
+        .with_settings(std::collections::BTreeMap::from([("mode".into(), json!("test"))]));
+    mock.run_command::<Demo>("demo.run", Request::default())?;
+    assert_eq!(mock.file("generated/report.txt").as_deref(), Some("HELLO"));
+    assert_eq!(mock.notifications().len(), 1);
+    Ok(())
+}
+```
+
+`MockHost` 支持内存文件与目录、插件设置注入、私有存储持久化、HTTPS 响应桩与请求记录、命令调用与响应记录（`invocations`/`command_responses`）、语法树/PSI 查询配置与记录、日志、通知、进度、事件与密钥记录。`activate()`/`run()` 为当前线程安装宿主，嵌套安装结束后自动恢复上一层。
 
 ## 可声明的界面能力
 

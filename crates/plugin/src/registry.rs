@@ -49,7 +49,7 @@ pub(super) struct Index {
 }
 
 impl Index {
-    fn read(dir: &Path) -> Result<Self, String> {
+    pub(super) fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("registry.json");
         if !path.try_exists().map_err(|e| e.to_string())? {
             return Ok(Self::default());
@@ -128,6 +128,8 @@ impl Entry {
 pub(super) struct Registry {
     pub project: Option<crate::api::host::Project>,
     pub workspace: Option<OsString>,
+    /// Explicit workspace overrides loaded from `.open-deveco/plugin-settings.json`.
+    pub workspace_settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     pub index: Index,
     pub entries: BTreeMap<String, Entry>,
     pub builtins: BTreeMap<String, Arc<PluginManifest>>,
@@ -167,6 +169,7 @@ impl Registry {
             builtins: BTreeMap::new(),
             project: None,
             workspace: None,
+            workspace_settings: BTreeMap::new(),
             catalog: Arc::default(),
         };
         let saved = registry.index.theme.clone();
@@ -211,8 +214,48 @@ impl Registry {
         Ok(())
     }
 
+    /// Migrate saved overrides against the current schemas and drop workspace
+    /// values that are now equal to the global layer or no longer declared.
+    fn migrate_settings(&mut self) {
+        let mut records = Vec::new();
+        let mut workspaces = Vec::new();
+        for (id, entry) in &self.entries {
+            let Ok(loaded) = &entry.package else {
+                continue;
+            };
+            let manifest = &loaded.manifest;
+            let Some(record) = self.index.records.get(id) else {
+                continue;
+            };
+            let global = manifest.migrate_settings(&record.settings);
+            if global != record.settings {
+                records.push((id.clone(), global.clone()));
+            }
+            if let Some(saved) = self.workspace_settings.get(id) {
+                let migrated = manifest.migrate_settings(saved);
+                let defaults = manifest.effective_settings(&global).unwrap_or_default();
+                let normalized = migrated
+                    .into_iter()
+                    .filter(|(key, value)| defaults.get(key) != Some(value))
+                    .collect::<BTreeMap<_, _>>();
+                if &normalized != saved {
+                    workspaces.push((id.clone(), normalized));
+                }
+            }
+        }
+        for (id, settings) in records {
+            if let Some(record) = self.index.records.get_mut(&id) {
+                record.settings = settings;
+            }
+        }
+        for (id, settings) in workspaces {
+            self.workspace_settings.insert(id, settings);
+        }
+    }
+
     /// Detect conflicts before publishing anything. Refresh cannot leave partial registrations.
     pub fn rebuild(&mut self) -> Result<(), String> {
+        self.migrate_settings();
         let mut catalog = Catalog {
             workspace_active: self.workspace.is_some(),
             builtin_languages: !self.builtins.is_empty(),
@@ -275,8 +318,12 @@ impl Registry {
                         .workspace
                         .as_ref()
                         .is_some_and(|dir| record.workspaces.contains(dir)));
-            let values = m.effective_settings(&record.settings);
-            let error = values.as_ref().err().cloned();
+            let global_values = m.effective_settings(&record.settings);
+            let error = global_values.as_ref().err().cloned();
+            let workspace_overrides = self.workspace_settings.get(id).cloned().unwrap_or_default();
+            let values = m
+                .effective_scoped_settings(&record.settings, &workspace_overrides)
+                .or_else(|_| global_values.clone());
             let enabled = authorized && error.is_none();
             catalog.plugins.push(PluginInfo {
                 id: id.clone(),
@@ -295,6 +342,8 @@ impl Registry {
                 permissions: m.permissions.clone(),
                 settings: m.settings.clone(),
                 values: values.unwrap_or_default(),
+                global_values: global_values.unwrap_or_default(),
+                workspace_values: workspace_overrides,
                 error: error.clone(),
             });
         }
@@ -386,7 +435,7 @@ impl Registry {
 }
 
 /// Coordinate multiple IDE windows/processes without locking the UI or losing updates.
-pub(super) fn writer_lock(dir: &Path, expected: &Index) -> Result<File, String> {
+pub(super) fn writer_lock(dir: &Path) -> Result<File, String> {
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -395,12 +444,6 @@ pub(super) fn writer_lock(dir: &Path, expected: &Index) -> Result<File, String> 
         .map_err(|e| e.to_string())?;
     file.try_lock()
         .map_err(|e| format!("Plugin registry is in use: {e}"))?;
-    let current = Index::read(dir)?;
-    if current != *expected {
-        return Err(
-            "Plugins changed in another process. Reopen the IDE before editing plugins.".into(),
-        );
-    }
     Ok(file)
 }
 

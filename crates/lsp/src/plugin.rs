@@ -59,6 +59,32 @@ pub(crate) fn decode_outline(
     Ok(symbols::Symbols::decode(path, text, data)?.outline)
 }
 
+fn build_server(
+    plugin_id: &str,
+    language_id: &str,
+    executable: PathBuf,
+    args: Vec<String>,
+) -> CoreResult<Arc<Server>> {
+    if plugin_id.is_empty()
+        || language_id.is_empty()
+        || !executable.is_absolute()
+        || !executable.is_file()
+    {
+        return Err(CoreError::InvalidInput(
+            "language server requires plugin and language ids and an absolute path to an executable".into(),
+        ));
+    }
+    let program = executable
+        .canonicalize()
+        .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+    Ok(Arc::new(Server {
+        plugin_id: plugin_id.to_owned(),
+        program,
+        args,
+        connection: Mutex::default(),
+    }))
+}
+
 impl LspManager {
     /// Use the same immutable catalog snapshots as the editor.
     pub fn with_plugins(service: Arc<dyn PluginService>) -> Self {
@@ -86,29 +112,49 @@ impl LspManager {
         executable: PathBuf,
         args: Vec<String>,
     ) -> CoreResult<()> {
-        if plugin_id.is_empty()
-            || language_id.is_empty()
-            || !executable.is_absolute()
-            || !executable.is_file()
-        {
-            return Err(CoreError::InvalidInput(
-                "language server requires plugin and language ids and an absolute path to an executable".into(),
-            ));
-        }
-        let program = executable
-            .canonicalize()
-            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
-        let server = Arc::new(Server {
-            plugin_id: plugin_id.to_owned(),
-            program,
-            args,
-            connection: Mutex::default(),
-        });
+        let server = build_server(plugin_id, language_id, executable, args)?;
         self.plugins
             .servers
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(language_id.to_owned(), server);
+        self.update_routes();
+        Ok(())
+    }
+
+    /// Atomically replace host-configured language servers when
+    /// `language-servers.toml` changes. Removed or changed servers retire their
+    /// existing sidecar processes without restarting the IDE.
+    pub fn replace_language_servers(
+        &self,
+        servers: Vec<(String, String, PathBuf, Vec<String>)>,
+    ) -> CoreResult<()> {
+        let mut next = BTreeMap::new();
+        for (plugin_id, language_id, executable, args) in servers {
+            if next.contains_key(&language_id) {
+                return Err(CoreError::InvalidInput(format!(
+                    "Duplicate language server mapping for {language_id}"
+                )));
+            }
+            let server = build_server(&plugin_id, &language_id, executable, args)?;
+            next.insert(language_id, server);
+        }
+        let previous = {
+            let mut current = self
+                .plugins
+                .servers
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *current, next)
+        };
+        for server in previous.values() {
+            let connection =
+                std::mem::take(&mut *server.connection.lock().unwrap_or_else(|e| e.into_inner()));
+            if let Some(Ok(client)) = connection.client.get() {
+                client.clone().retire();
+            }
+        }
+        self.update_routes();
         Ok(())
     }
 

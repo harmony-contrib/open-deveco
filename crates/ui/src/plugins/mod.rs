@@ -26,7 +26,7 @@ pub(crate) use commands::run_from_notification as run_command;
 pub(super) use commands::{
     bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,
 };
-pub(super) use contributions::{file_icon, tool_windows};
+pub(crate) use contributions::{file_icon, tool_windows};
 pub(super) use controller::{
     app_owner, background_task, catalog, initialize, open_manager, refresh_catalog,
     workspace_changed,
@@ -38,6 +38,8 @@ pub(super) use editor::{
     syntax_decoration,
 };
 pub(super) use manager::{dialog_open, plugin_window};
+pub(crate) use settings::settings_page as settings_plugin_page;
+pub(crate) use settings::settings_tree;
 pub(super) use settings::{settings_plugins, settings_themes};
 
 pub(crate) fn everywhere_open() -> bool {

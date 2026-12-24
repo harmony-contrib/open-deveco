@@ -1,5 +1,5 @@
 //! Keep a withdrawal or change of grant visible to every desktop window.
-//! Standalone hosts retain the inter-process stale-writer check.
+//! Committed registry changes are re-read and merged outside the snapshot locks.
 use super::{PluginHost, Registry};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -45,7 +45,7 @@ impl PluginHost {
         }
     }
 
-    fn read_profile(&self) -> Result<(), String> {
+    pub(super) fn read_profile(&self) -> Result<(), String> {
         let writer = self
             .writer
             .lock()
@@ -61,22 +61,41 @@ impl PluginHost {
         let mut active = self.current.write().unwrap_or_else(|e| e.into_inner());
         next.workspace = active.workspace.clone();
         next.project = active.project.clone();
+        next.workspace_settings = active.workspace_settings.clone();
         next.catalog = active.catalog.clone();
+        for (id, entry) in &mut next.entries {
+            if let Some(old_entry) = old.entries.get(id)
+                && old.index.records.get(id).map(|r| &r.digest)
+                    == next.index.records.get(id).map(|r| &r.digest)
+            {
+                entry.compiled = old_entry.compiled.clone();
+                entry.diagnostics = old_entry.diagnostics.clone();
+            }
+        }
         next.rebuild()?;
         let next = Arc::new(next);
+        let generation = next.catalog.generation;
         let previous = std::mem::replace(&mut *active, next.clone());
         drop(active);
         if previous.index.marketplace != next.index.marketplace {
             *self.market.write().unwrap_or_else(|e| e.into_inner()) = Arc::default();
         }
         drop(writer);
-        for entry in previous.entries.values() {
-            entry.cancel();
+        for (id, entry) in &previous.entries {
+            if next
+                .entries
+                .get(id)
+                .is_none_or(|new| !Arc::ptr_eq(&new.compiled, &entry.compiled))
+            {
+                entry.cancel();
+            }
         }
         if let Some(callback) = self.on_change.get() {
             callback();
         }
+        self.publish_change(generation);
         self.notify_lifecycle(&previous, &next);
+        self.sync_dev_watch();
         Ok(())
     }
 }

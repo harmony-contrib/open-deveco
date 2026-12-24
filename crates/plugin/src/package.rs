@@ -189,8 +189,18 @@ impl ValidateManifest for PluginManifest {
                     .values()
                     .any(|s| s.trim().is_empty() || s.len() > 256)
                 || field.description.len() > 4096
-                || (field.min.is_some() || field.max.is_some()) && !field.default.is_i64()
-                || !choices.is_empty() && !field.default.is_string()
+                || field.section.len() > 128
+                || field.subsection.len() > 128
+                || field
+                    .section_titles
+                    .values()
+                    .any(|s| s.trim().is_empty() || s.len() > 128)
+                || field
+                    .subsection_titles
+                    .values()
+                    .any(|s| s.trim().is_empty() || s.len() > 128)
+                || field.section_titles.len() > 64
+                || field.subsection_titles.len() > 64
                 || choices.len() != field.choices.len()
                 || choices.len() > 32
                 || choices.iter().any(|s| s.is_empty() || s.len() > 4096)
@@ -200,7 +210,10 @@ impl ValidateManifest for PluginManifest {
                     field.key
                 ));
             }
-            field.validate(&field.default)?;
+            if !field.section.is_empty() && !valid_id(&field.section) {
+                return Err(format!("Invalid setting section: {}", field.section));
+            }
+            field.validate_schema()?;
         }
         Ok(())
     }
@@ -254,6 +267,16 @@ impl ValidateManifest for PluginManifest {
         }
         if !valid_id(&self.id) || self.name.trim().is_empty() || self.name.len() > 128 {
             return Err("Invalid plugin id or name".into());
+        }
+        for (label, limit) in [
+            (&self.publisher, 128),
+            (&self.category, 128),
+            (&self.license, 256),
+            (&self.repository, 1024),
+        ] {
+            if label.len() > limit || label.chars().any(char::is_control) {
+                return Err("Invalid plugin release metadata".into());
+            }
         }
         semver::Version::parse(&self.version).map_err(|e| format!("Plugin version: {e}"))?;
         if self.themes.len()

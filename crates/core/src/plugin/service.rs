@@ -93,7 +93,7 @@ pub trait PluginService: Send + Sync {
     fn uninstall(&self, _id: &str) -> Result<(), String> {
         unavailable()
     }
-    /// Replace this plugin's preferences atomically. Omitted keys reset to their defaults.
+    /// Replace this plugin's global preferences atomically. Omitted keys reset to their defaults.
     fn set_settings(
         &self,
         _id: &str,
@@ -101,6 +101,25 @@ pub trait PluginService: Send + Sync {
         _values: BTreeMap<String, Value>,
     ) -> Result<(), String> {
         unavailable()
+    }
+    /// Replace the active workspace's overrides for this plugin atomically.
+    /// Values equal to the global layer (or defaults) are stored as inherited
+    /// rather than as explicit overrides. Requires an active workspace.
+    fn set_workspace_settings(
+        &self,
+        _id: &str,
+        _generation: u64,
+        _values: BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        unavailable()
+    }
+    /// Register a listener invoked when installed catalog data changes. The
+    /// callback runs off the UI thread; reactive hosts should marshal it.
+    fn subscribe_changes(&self, _listener: Arc<dyn Fn() + Send + Sync>) {}
+    /// Return the newest catalog generation published since the last call.
+    /// Embedding hosts drain this on their event loop instead of polling.
+    fn take_catalog_change(&self) -> Option<u64> {
+        None
     }
     fn set_theme(&self, _id: Option<&str>) -> Result<(), String> {
         unavailable()

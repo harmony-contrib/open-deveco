@@ -126,7 +126,7 @@ impl Ticket {
             .writer
             .lock()
             .map_err(|_| "Plugin writer interrupted")?;
-        let _file = writer_lock(&host.dir, &registry.index)?;
+        let _file = writer_lock(&host.dir)?;
         if Snapshot::read(&self.file)?.revision != self.revision {
             return Err("Plugin storage changed during invocation".into());
         }

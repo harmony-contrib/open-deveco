@@ -6,13 +6,14 @@ use std::{
 };
 
 use nsh_base::theme;
-use nsh_core::prelude::*;
-use open_deveco_core::plugin::{PluginInfo, Setting};
+use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use open_deveco_core::plugin::{PluginInfo, Setting, SettingFormat, SettingType};
 use serde_json::Value;
 
 use crate::{
-    controls::{scope_chip, text_field},
+    controls::{scope_chip, secondary_icon_button, text_field},
     i18n::tr,
+    icons::Lucide,
 };
 
 use super::manager::{heading, note};
@@ -21,11 +22,55 @@ pub(super) type Values = BTreeMap<String, Value>;
 const MAX_BYTES: usize = 4096;
 
 #[derive(Clone)]
+enum ListItem {
+    Text,
+    Integer { min: Option<f64>, max: Option<f64> },
+    Float { min: Option<f64>, max: Option<f64> },
+    Boolean,
+}
+
+#[derive(Clone)]
 enum InputKind {
     Text,
-    Integer { min: Option<i64>, max: Option<i64> },
+    Password,
+    Path { folder: bool },
+    Integer { min: Option<f64>, max: Option<f64> },
+    Float { min: Option<f64>, max: Option<f64> },
     Boolean,
     Choice(Vec<String>),
+    MultiChoice(Vec<String>),
+    List { item: ListItem, min: u32, max: u32 },
+}
+
+fn bound(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+fn range_error(min: Option<f64>, max: Option<f64>, raw: &str) -> Option<String> {
+    let n = raw.trim().parse::<f64>().ok()?;
+    if let Some(min) = min
+        && n < min
+    {
+        return Some(format!(
+            "{} {}",
+            nsh_core::t!("plugins.minimum"),
+            bound(min)
+        ));
+    }
+    if let Some(max) = max
+        && n > max
+    {
+        return Some(format!(
+            "{} {}",
+            nsh_core::t!("plugins.maximum"),
+            bound(max)
+        ));
+    }
+    None
 }
 
 impl InputKind {
@@ -34,8 +79,12 @@ impl InputKind {
             return Err(nsh_core::t!("plugins.too_long"));
         }
         match self {
-            Self::Text => Ok(raw.into()),
-            Self::Boolean => Ok((raw == "true").into()),
+            Self::Text | Self::Password | Self::Path { .. } => Ok(raw.into()),
+            Self::Boolean => match raw {
+                "true" => Ok(true.into()),
+                "false" => Ok(false.into()),
+                _ => Err(nsh_core::t!("plugins.boolean")),
+            },
             Self::Choice(choices) if choices.iter().any(|v| v == raw) => Ok(raw.into()),
             Self::Choice(_) => Err(nsh_core::t!("plugins.select_value")),
             Self::Integer { min, max } => {
@@ -43,19 +92,254 @@ impl InputKind {
                     .trim()
                     .parse::<i64>()
                     .map_err(|_| nsh_core::t!("plugins.integer"))?;
-                if let Some(min) = min
-                    && n < *min
+                if let Some(lo) = min
+                    && (n as f64) < *lo
                 {
-                    return Err(format!("{} {min}", nsh_core::t!("plugins.minimum")));
+                    return Err(format!(
+                        "{} {}",
+                        nsh_core::t!("plugins.minimum"),
+                        bound(*lo)
+                    ));
                 }
-                if let Some(max) = max
-                    && n > *max
+                if let Some(hi) = max
+                    && (n as f64) > *hi
                 {
-                    return Err(format!("{} {max}", nsh_core::t!("plugins.maximum")));
+                    return Err(format!(
+                        "{} {}",
+                        nsh_core::t!("plugins.maximum"),
+                        bound(*hi)
+                    ));
                 }
                 Ok(n.into())
             }
+            Self::Float { min, max } => {
+                let n = raw
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| nsh_core::t!("plugins.number"))?;
+                if let Some(lo) = min
+                    && n < *lo
+                {
+                    return Err(format!(
+                        "{} {}",
+                        nsh_core::t!("plugins.minimum"),
+                        bound(*lo)
+                    ));
+                }
+                if let Some(hi) = max
+                    && n > *hi
+                {
+                    return Err(format!(
+                        "{} {}",
+                        nsh_core::t!("plugins.maximum"),
+                        bound(*hi)
+                    ));
+                }
+                Ok(serde_json::Number::from_f64(n)
+                    .map(Value::Number)
+                    .ok_or_else(|| nsh_core::t!("plugins.number"))?)
+            }
+            Self::MultiChoice(_) => Err("expected a selection".into()),
+            Self::List { .. } => Err("expected a list".into()),
         }
+    }
+}
+
+impl ListItem {
+    fn parse(&self, raw: &str) -> Result<Value, String> {
+        if raw.len() > MAX_BYTES {
+            return Err(nsh_core::t!("plugins.too_long"));
+        }
+        match self {
+            Self::Text => Ok(raw.into()),
+            Self::Boolean => match raw {
+                "true" => Ok(true.into()),
+                "false" => Ok(false.into()),
+                _ => Err(nsh_core::t!("plugins.boolean")),
+            },
+            Self::Integer { min, max } => {
+                let n = raw
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| nsh_core::t!("plugins.integer"))?;
+                if let Some(message) = range_error(*min, *max, raw) {
+                    return Err(message);
+                }
+                Ok(n.into())
+            }
+            Self::Float { min, max } => {
+                let n = raw
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| nsh_core::t!("plugins.number"))?;
+                if let Some(message) = range_error(*min, *max, raw) {
+                    return Err(message);
+                }
+                Ok(serde_json::Number::from_f64(n)
+                    .map(Value::Number)
+                    .ok_or_else(|| nsh_core::t!("plugins.number"))?)
+            }
+        }
+    }
+}
+
+fn setting_kind(schema: &Setting) -> InputKind {
+    let kind = schema.value_type().unwrap_or(SettingType::String);
+    let min = schema.min;
+    let max = schema.max;
+    if kind == SettingType::Array {
+        let item = match schema.items.or_else(|| {
+            schema
+                .default
+                .as_array()
+                .and_then(|values| values.first())
+                .map(|first| match first {
+                    Value::Bool(_) => SettingType::Boolean,
+                    Value::Number(n) if n.is_i64() || n.is_u64() => SettingType::Integer,
+                    Value::Number(_) => SettingType::Float,
+                    _ => SettingType::String,
+                })
+        }) {
+            Some(SettingType::Boolean) => ListItem::Boolean,
+            Some(SettingType::Integer) => ListItem::Integer { min, max },
+            Some(SettingType::Float) => ListItem::Float { min, max },
+            _ => ListItem::Text,
+        };
+        if !schema.choices.is_empty() {
+            return InputKind::MultiChoice(schema.choices.clone());
+        }
+        return InputKind::List {
+            item,
+            min: schema.min_items.unwrap_or(0),
+            max: schema.max_items.unwrap_or(64),
+        };
+    }
+    if !schema.choices.is_empty() {
+        return InputKind::Choice(schema.choices.clone());
+    }
+    match kind {
+        SettingType::Boolean => InputKind::Boolean,
+        SettingType::Integer => InputKind::Integer { min, max },
+        SettingType::Float => InputKind::Float { min, max },
+        SettingType::String => match schema.format {
+            SettingFormat::Password => InputKind::Password,
+            SettingFormat::File => InputKind::Path { folder: false },
+            SettingFormat::Folder | SettingFormat::Path => InputKind::Path { folder: true },
+            SettingFormat::Text => InputKind::Text,
+        },
+        SettingType::Array => InputKind::Text,
+    }
+}
+
+fn scalar_text(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string())
+}
+
+#[derive(Clone)]
+enum FieldValue {
+    Scalar(Signal<String>),
+    Multi(Signal<Vec<String>>),
+    List {
+        owner: Owner,
+        items: Rc<RefCell<Vec<Signal<String>>>>,
+        revision: Signal<usize>,
+    },
+}
+
+impl FieldValue {
+    fn new(owner: Owner, kind: &InputKind, value: &Value) -> Self {
+        owner.run(|| match kind {
+            InputKind::MultiChoice(_) => {
+                let selected = value
+                    .as_array()
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                Self::Multi(signal(selected))
+            }
+            InputKind::List { .. } => {
+                let items = value
+                    .as_array()
+                    .map(|values| {
+                        values
+                            .iter()
+                            .map(|item| {
+                                signal(match item {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                Self::List {
+                    owner,
+                    items: Rc::new(RefCell::new(items)),
+                    revision: signal(0),
+                }
+            }
+            _ => Self::Scalar(signal(scalar_text(value))),
+        })
+    }
+
+    fn parse(&self, kind: &InputKind) -> Result<Value, String> {
+        match (self, kind) {
+            (Self::Scalar(value), _) => kind.parse(&value.get()),
+            (Self::Multi(selected), InputKind::MultiChoice(options)) => {
+                let chosen = selected.get();
+                let mut result = Vec::new();
+                for option in options {
+                    if chosen.iter().any(|value| value == option) {
+                        result.push(Value::String(option.clone()));
+                    }
+                }
+                Ok(Value::Array(result))
+            }
+            (
+                Self::List {
+                    items, revision, ..
+                },
+                InputKind::List { item, min, max },
+            ) => {
+                let _ = revision.get();
+                let input = items.borrow();
+                if input.len() < *min as usize || input.len() > *max as usize {
+                    return Err(format!(
+                        "{} {}–{}",
+                        nsh_core::t!("plugins.array_length"),
+                        min,
+                        max
+                    ));
+                }
+                input
+                    .iter()
+                    .map(|value| item.parse(&value.get()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Value::Array)
+            }
+            _ => Err(nsh_core::t!("plugins.invalid_value")),
+        }
+    }
+
+    fn error(&self, kind: &InputKind) -> Option<String> {
+        if matches!(self, Self::Scalar(_))
+            && matches!(kind, InputKind::MultiChoice(_) | InputKind::List { .. })
+        {
+            return None;
+        }
+        self.parse(kind).err()
     }
 }
 
@@ -64,12 +348,11 @@ struct Field {
     title: String,
     description: String,
     kind: InputKind,
-    value: Signal<String>,
+    value: FieldValue,
 }
 
 impl Field {
     fn render(&self, namespace: &str, busy: fn() -> bool) -> AnyElement {
-        let value = self.value;
         let mut field = view()
             .w_full()
             .min_w(px(0.0))
@@ -79,8 +362,10 @@ impl Field {
         if !self.description.is_empty() {
             field = field.child(note(SharedString::from(self.description.clone())));
         }
-        match &self.kind {
-            InputKind::Boolean => {
+        let input_id = format!("plugin-field-{namespace}-{}", self.key);
+        match (&self.kind, &self.value) {
+            (InputKind::Boolean, FieldValue::Scalar(value)) => {
+                let value = *value;
                 field = field.child(
                     view()
                         .flex_row()
@@ -103,7 +388,8 @@ impl Field {
                         ),
                 );
             }
-            InputKind::Choice(options) => {
+            (InputKind::Choice(options), FieldValue::Scalar(value)) => {
+                let value = *value;
                 let mut choices = view().flex_row().flex_wrap().gap_1p5();
                 for option in options {
                     let choice = option.clone();
@@ -119,11 +405,190 @@ impl Field {
                 }
                 field = field.child(choices);
             }
-            _ => {
+            (InputKind::MultiChoice(options), FieldValue::Multi(selected)) => {
+                let selected = *selected;
+                let mut choices = view().flex_row().flex_wrap().gap_1p5();
+                for option in options {
+                    let choice = option.clone();
+                    let active_choice = choice.clone();
+                    choices = choices.child(
+                        scope_chip(
+                            SharedString::from(choice.clone()),
+                            move || selected.with(|list| list.contains(&active_choice)),
+                            move || {
+                                selected.update(|list| {
+                                    if let Some(index) =
+                                        list.iter().position(|value| value == &choice)
+                                    {
+                                        list.remove(index);
+                                    } else {
+                                        list.push(choice.clone());
+                                    }
+                                });
+                            },
+                        )
+                        .disabled(busy),
+                    );
+                }
+                field = field.child(choices);
+            }
+            (
+                InputKind::List { item, max, .. },
+                FieldValue::List {
+                    owner,
+                    items,
+                    revision,
+                },
+            ) => {
+                let items = items.clone();
+                let row_items = items.clone();
+                let revision = *revision;
+                let owner = *owner;
+                let item = item.clone();
+                let max = *max;
+                let title = self.title.clone();
+                let row_prefix = input_id.clone();
+                let add_id = format!("{input_id}-add");
+                let mut rows = view().w_full().flex_col().gap_1p5();
+                rows = rows.child(dynamic(move || {
+                    let _ = revision.get();
+                    let current = row_items.borrow();
+                    let mut result = Vec::new();
+                    for (index, value) in current.iter().enumerate() {
+                        let value = *value;
+                        let items_remove = row_items.clone();
+                        let revision_remove = revision;
+                        result.push(
+                            view()
+                                .w_full()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    text_field()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .test_id(&format!("{row_prefix}-{index}"))
+                                        .label(SharedString::from(title.clone()))
+                                        .disabled(busy)
+                                        .max_length(MAX_BYTES as u32)
+                                        .value(move || value.get())
+                                        .on_change(move |input: &str| {
+                                            if !busy() {
+                                                value.set(input.to_owned());
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    secondary_icon_button(
+                                        Lucide::Trash,
+                                        tr("plugins.remove_item"),
+                                        move || {
+                                            items_remove.borrow_mut().remove(index);
+                                            revision_remove.set(revision_remove.get() + 1);
+                                        },
+                                    )
+                                    .test_id(&format!("{row_prefix}-remove-{index}"))
+                                    .disabled(busy),
+                                )
+                                .into_element(),
+                        );
+                    }
+                    result
+                }));
+                rows = rows.child(
+                    secondary_icon_button(Lucide::Plus, tr("plugins.add_item"), move || {
+                        let count = items.borrow().len();
+                        if count < max as usize {
+                            let initial = match &item {
+                                ListItem::Boolean => "false".to_owned(),
+                                _ => String::new(),
+                            };
+                            let next = owner.run(|| signal(initial));
+                            items.borrow_mut().push(next);
+                            revision.set(revision.get() + 1);
+                        }
+                    })
+                    .test_id(&add_id)
+                    .disabled(busy),
+                );
+                field = field.child(rows);
+            }
+            (InputKind::Path { folder }, FieldValue::Scalar(value)) => {
+                let value = *value;
+                let folder = *folder;
+                let title = self.title.clone();
+                field = field.child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            text_field()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .test_id(&input_id)
+                                .label(SharedString::from(self.title.clone()))
+                                .disabled(busy)
+                                .max_length(MAX_BYTES as u32)
+                                .value(move || value.get())
+                                .on_change(move |input: &str| {
+                                    if !busy() {
+                                        value.set(input.to_owned());
+                                    }
+                                }),
+                        )
+                        .child(
+                            secondary_icon_button(
+                                Lucide::FolderOpen,
+                                tr("plugins.browse"),
+                                move || {
+                                    let title = title.clone();
+                                    spawn(async move {
+                                        let dialog = if folder {
+                                            OpenDialog::folders()
+                                        } else {
+                                            OpenDialog::files()
+                                        };
+                                        if let Ok(Some(paths)) =
+                                            pick_paths(dialog.title(title)).await
+                                            && let Some(path) = paths.first()
+                                            && !busy()
+                                        {
+                                            value.set(path.display().to_string());
+                                        }
+                                    });
+                                },
+                            )
+                            .disabled(busy),
+                        ),
+                );
+            }
+            (InputKind::Password, FieldValue::Scalar(value)) => {
+                let value = *value;
                 field = field.child(
                     text_field()
                         .w_full()
-                        .test_id(&format!("plugin-field-{namespace}-{}", self.key))
+                        .test_id(&input_id)
+                        .label(SharedString::from(self.title.clone()))
+                        .masked(true)
+                        .disabled(busy)
+                        .max_length(MAX_BYTES as u32)
+                        .value(move || value.get())
+                        .on_change(move |input: &str| {
+                            if !busy() {
+                                value.set(input.to_owned());
+                            }
+                        }),
+                );
+            }
+            (_, FieldValue::Scalar(value)) => {
+                let value = *value;
+                field = field.child(
+                    text_field()
+                        .w_full()
+                        .test_id(&input_id)
                         .label(SharedString::from(self.title.clone()))
                         .disabled(busy)
                         .max_length(MAX_BYTES as u32)
@@ -135,12 +600,14 @@ impl Field {
                         }),
                 );
             }
+            _ => {}
         }
         let kind = self.kind.clone();
+        let state = self.value.clone();
         field
             .child(dynamic(move || {
-                kind.parse(&value.get())
-                    .err()
+                state
+                    .error(&kind)
                     .into_iter()
                     .map(|message| {
                         text(SharedString::from(message))
@@ -161,7 +628,7 @@ struct Draft {
     version: String,
     schema: Vec<Setting>,
     saved: Values,
-    inputs: Vec<Signal<String>>,
+    inputs: Vec<FieldValue>,
 }
 
 /// The settings pane owns the inputs. Search results and detail cards can
@@ -186,61 +653,70 @@ impl Drafts {
 
     pub(super) fn reconcile(&self, plugins: &[PluginInfo]) {
         self.plugins.borrow_mut().retain(|id, draft| {
+            let base_id = id.split("::").next().unwrap_or(id);
             plugins.iter().any(|plugin| {
-                &plugin.id == id
+                plugin.id == base_id
                     && draft.version == plugin.version
                     && draft.schema == plugin.settings
-                    && draft.saved == plugin.values
+                    && (draft.saved == plugin.values || draft.saved == plugin.global_values)
             })
         });
     }
 
     pub(super) fn settings(&self, plugin: &PluginInfo, locale: &str) -> Form {
+        let saved = if plugin.global_values.is_empty() {
+            &plugin.values
+        } else {
+            &plugin.global_values
+        };
+        self.settings_with(plugin, &plugin.id, saved, locale)
+    }
+
+    pub(super) fn settings_with(
+        &self,
+        plugin: &PluginInfo,
+        key: &str,
+        saved: &Values,
+        locale: &str,
+    ) -> Form {
         let mut drafts = self.plugins.borrow_mut();
-        let draft = drafts.entry(plugin.id.clone()).or_insert_with(|| Draft {
-            version: plugin.version.clone(),
-            schema: plugin.settings.clone(),
-            saved: plugin.values.clone(),
-            inputs: self.owner.run(|| {
-                plugin
-                    .settings
-                    .iter()
-                    .map(|schema| {
-                        let current = plugin.values.get(&schema.key).unwrap_or(&schema.default);
-                        signal(
-                            current
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| current.to_string()),
-                        )
-                    })
-                    .collect()
-            }),
+        let recreate = drafts.get(key).is_none_or(|draft| {
+            draft.version != plugin.version
+                || draft.schema != plugin.settings
+                || &draft.saved != saved
         });
+        if recreate {
+            drafts.remove(key);
+            drafts.insert(
+                key.to_owned(),
+                Draft {
+                    version: plugin.version.clone(),
+                    schema: plugin.settings.clone(),
+                    saved: saved.clone(),
+                    inputs: plugin
+                        .settings
+                        .iter()
+                        .map(|schema| {
+                            let current = saved.get(&schema.key).unwrap_or(&schema.default);
+                            let kind = setting_kind(schema);
+                            FieldValue::new(self.owner, &kind, current)
+                        })
+                        .collect(),
+                },
+            );
+        }
+        let draft = drafts.get(key).expect("draft inserted above");
         Form(Rc::new(
             plugin
                 .settings
                 .iter()
                 .zip(&draft.inputs)
-                .map(|(schema, &value)| {
-                    let kind = match &schema.default {
-                        Value::Bool(_) => InputKind::Boolean,
-                        Value::Number(_) => InputKind::Integer {
-                            min: schema.min,
-                            max: schema.max,
-                        },
-                        _ if !schema.choices.is_empty() => {
-                            InputKind::Choice(schema.choices.clone())
-                        }
-                        _ => InputKind::Text,
-                    };
-                    Field {
-                        key: schema.key.clone(),
-                        title: schema.localized_title(locale).to_owned(),
-                        description: schema.description.clone(),
-                        kind,
-                        value,
-                    }
+                .map(|(schema, value)| Field {
+                    key: schema.key.clone(),
+                    title: schema.localized_title(locale).to_owned(),
+                    description: schema.description.clone(),
+                    kind: setting_kind(schema),
+                    value: value.clone(),
                 })
                 .collect(),
         ))
@@ -259,6 +735,7 @@ impl Form {
         }
         let mut seen = BTreeSet::new();
         let mut inputs = Vec::new();
+        let owner = Owner::current();
         for entry in fields {
             let id = entry["id"].as_str()?;
             if id.is_empty() || id.len() > 128 || !seen.insert(id) {
@@ -271,6 +748,10 @@ impl Form {
             let (kind, raw) = match entry["kind"].as_str().unwrap_or("text") {
                 "text" => (
                     InputKind::Text,
+                    entry["value"].as_str().unwrap_or_default().to_owned(),
+                ),
+                "password" => (
+                    InputKind::Password,
                     entry["value"].as_str().unwrap_or_default().to_owned(),
                 ),
                 "boolean" => (
@@ -298,12 +779,13 @@ impl Form {
             if raw.len() > MAX_BYTES {
                 return None;
             }
+            let value = owner.run(|| signal(raw.clone()));
             inputs.push(Field {
                 key: id.to_owned(),
                 title: title.to_owned(),
                 description: String::new(),
                 kind,
-                value: signal(raw),
+                value: FieldValue::Scalar(value),
             });
         }
         Some(Self(Rc::new(inputs)))
@@ -316,7 +798,7 @@ impl Form {
     pub(super) fn values(&self) -> Option<Values> {
         self.0
             .iter()
-            .map(|f| Some((f.key.clone(), f.kind.parse(&f.value.get()).ok()?)))
+            .map(|f| Some((f.key.clone(), f.value.parse(&f.kind).ok()?)))
             .collect()
     }
 }

@@ -104,6 +104,47 @@ impl PluginService for FakeHost {
                 (setting.key.clone(), current.clone())
             })
             .collect();
+        plugin.global_values = plugin.values.clone();
+        plugin.workspace_values.clear();
+        catalog.generation += 1;
+        Ok(())
+    }
+
+    fn set_workspace_settings(
+        &self,
+        id: &str,
+        generation: u64,
+        values: BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        assert_eq!(generation, catalog.generation);
+        let plugin = &mut catalog.plugins[0];
+        assert_eq!(plugin.id, id);
+        if plugin.global_values.is_empty() {
+            plugin.global_values = plugin
+                .settings
+                .iter()
+                .map(|setting| (setting.key.clone(), setting.default.clone()))
+                .collect();
+        }
+        let global = plugin.global_values.clone();
+        let overrides = values
+            .into_iter()
+            .filter(|(key, value)| global.get(key) != Some(value))
+            .collect::<BTreeMap<_, _>>();
+        plugin.values = plugin
+            .settings
+            .iter()
+            .map(|setting| {
+                let current = overrides
+                    .get(&setting.key)
+                    .or_else(|| global.get(&setting.key))
+                    .unwrap_or(&setting.default);
+                setting.validate(current).unwrap();
+                (setting.key.clone(), current.clone())
+            })
+            .collect();
+        plugin.workspace_values = overrides;
         catalog.generation += 1;
         Ok(())
     }
@@ -1438,5 +1479,113 @@ fn installed_update_count_opens_a_matching_list_and_advances_after_install() -> 
     );
     ui.press("Marketplace")?;
     ui.wait_for("Unrelated")?;
+    Ok(())
+}
+
+#[test]
+fn catalog_refresh_preserves_open_tool_window_and_refreshes_changed_content() {
+    let extension = |config: Value| open_deveco_core::plugin::Extension {
+        plugin_id: "example.tools".into(),
+        id: "example.tools.panel".into(),
+        point: "ui.toolWindow".into(),
+        version: 1,
+        config,
+        executable: false,
+    };
+    let mut snapshot = Catalog {
+        plugins: vec![PluginInfo {
+            id: "example.tools".into(),
+            enabled: true,
+            authorized: true,
+            ..Default::default()
+        }],
+        extensions: vec![extension(json!({"title": "First"}))],
+        ..Default::default()
+    };
+    let page = Page::Panel {
+        provider: "example.tools".into(),
+        id: "example.tools.panel".into(),
+        content: json!({"title": "First"}),
+    };
+    // Identical contributions keep the exact page (and its form drafts).
+    assert_eq!(super::refreshed_page(&page, &snapshot), Some(page.clone()));
+    snapshot.extensions[0].config = json!({"title": "Second"});
+    let refreshed = super::refreshed_page(&page, &snapshot).unwrap();
+    assert!(matches!(
+        refreshed,
+        Page::Panel { content, .. } if content["title"] == "Second"
+    ));
+    snapshot.plugins[0].enabled = false;
+    assert_eq!(super::refreshed_page(&page, &snapshot), None);
+    // Command panels not backed by a toolWindow contribution stay open while
+    // their plugin remains enabled.
+    snapshot.plugins[0].enabled = true;
+    snapshot.extensions.clear();
+    assert_eq!(super::refreshed_page(&page, &snapshot), Some(page.clone()));
+}
+
+#[component]
+fn ConfigurableSettings() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0].settings = serde_json::from_value(json!([
+            {"key":"count","title":"Count","default":2,"min":1,"max":5,"section":"general","section_titles":{"en":"General"},"order":1},
+            {"key":"ratio","title":"Ratio","default":0.5,"min":0.0,"max":1.0,"section":"general","section_titles":{"en":"General"},"subsection":"advanced","subsection_titles":{"en":"Advanced"},"order":2},
+            {"key":"tags","title":"Tags","default":["a"],"choices":["a","b","c"],"section":"filters","section_titles":{"en":"Filters"},"order":3},
+            {"key":"token","title":"Token","default":"","format":"password","section":"general","section_titles":{"en":"General"},"order":4},
+            {"key":"folder","title":"Folder","default":"","format":"folder","section":"general","section_titles":{"en":"General"},"order":5},
+            {"key":"extras","title":"Extras","default":[],"items":"string","min_items":0,"max_items":3,"section":"filters","section_titles":{"en":"Filters"},"order":6}
+        ]))
+        .unwrap();
+    });
+    crate::store::set_ui_language(crate::i18n::LanguageOption::En);
+    store::select_plugin_settings("example.tools", None);
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(|| {
+            let snapshot = catalog();
+            let plugin = &snapshot.plugins[0];
+            format!(
+                "saved {} {} {}",
+                snapshot.generation,
+                plugin
+                    .values
+                    .get("ratio")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_default(),
+                plugin.workspace_values.len()
+            )
+        }))
+        .child(plugins::settings_plugin_page())
+}
+
+#[test]
+fn plugin_configurable_page_supports_new_field_types_and_workspace_overrides() -> Result<(), String>
+{
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(1320.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<ConfigurableSettings>())
+    })
+    .expect("configurable settings");
+    for label in [
+        "General", "Advanced", "Filters", "Count", "Ratio", "Token", "Folder",
+    ] {
+        ui.wait_for(label)?;
+    }
+    ui.press("id:plugin-scope-workspace")?;
+    ui.wait_for("Workspace values are saved in .open-deveco/plugin-settings.json.")?;
+    ui.clear("id:plugin-field-example.tools-ratio")?;
+    ui.type_text("id:plugin-field-example.tools-ratio", "1.5")?;
+    ui.wait_for("Maximum value 1")?;
+    ui.clear("id:plugin-field-example.tools-ratio")?;
+    ui.type_text("id:plugin-field-example.tools-ratio", "0.25")?;
+    ui.press("b")?;
+    ui.press("id:plugin-field-example.tools-extras-add")?;
+    ui.wait_for("id:plugin-field-example.tools-extras-0")?;
+    ui.type_text("id:plugin-field-example.tools-extras-0", "extra")?;
+    ui.press("Save configuration")?;
+    ui.wait_for("saved 1 0.25 3")?;
+    ui.press("Reset to global")?;
+    ui.wait_for("saved 2 0.5 0")?;
     Ok(())
 }

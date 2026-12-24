@@ -29,7 +29,7 @@ impl Default for Host {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub(super) enum Page {
     Palette,
     Everywhere,
@@ -91,17 +91,83 @@ pub(super) fn workbench() -> Arc<Workbench> {
     crate::projects::local::<Host>().with(|host| host.workbench.clone())
 }
 
+/// Rebuild an open plugin page against a new catalog. Tool windows stay open
+/// across hot reloads; their declarative content is refreshed while `show`
+/// preserves the active tab by ID, and form state survives when content is
+/// unchanged. Only a removed/disabled plugin closes its own page.
+fn refreshed_page(page: &Page, next: &Catalog) -> Option<Page> {
+    match page {
+        Page::Palette | Page::Everywhere => Some(page.clone()),
+        Page::Picker {
+            provider,
+            title,
+            commands,
+        } => {
+            if !next
+                .plugins
+                .iter()
+                .any(|plugin| plugin.id == *provider && plugin.enabled)
+            {
+                return None;
+            }
+            let commands = next
+                .commands
+                .iter()
+                .filter(|command| command.plugin_id == *provider && commands.contains(&command.id))
+                .map(|command| command.id.clone())
+                .collect::<Vec<_>>();
+            if commands.is_empty() {
+                None
+            } else {
+                Some(Page::Picker {
+                    provider: provider.clone(),
+                    title: title.clone(),
+                    commands,
+                })
+            }
+        }
+        Page::Panel {
+            provider,
+            id,
+            content,
+        } => {
+            if !next
+                .plugins
+                .iter()
+                .any(|plugin| plugin.id == *provider && plugin.enabled)
+            {
+                return None;
+            }
+            let refreshed = next.extensions.iter().find(|extension| {
+                extension.id == *id
+                    && extension.plugin_id == *provider
+                    && extension.point == "ui.toolWindow"
+                    && extension.version == 1
+            });
+            match refreshed {
+                Some(extension) if &extension.config != content => Some(Page::Panel {
+                    provider: provider.clone(),
+                    id: id.clone(),
+                    content: extension.config.clone(),
+                }),
+                _ => Some(page.clone()),
+            }
+        }
+    }
+}
+
 pub(crate) fn refresh_catalog() -> Arc<Catalog> {
     let next = crate::projects::local::<Host>().with_untracked(|host| host.service.catalog());
     if catalog().generation == next.generation {
         return next;
     }
     ui_state().update(|s| s.releases = None);
-    // A previously rendered form must never submit to a reloaded registry.
-    if ui_state()
-        .with_untracked(|s| matches!(s.page, Some(Page::Panel { .. } | Page::Picker { .. })))
-    {
-        show(None);
+    let current = ui_state().with_untracked(|s| s.page.clone());
+    if let Some(page) = current {
+        let refreshed = refreshed_page(&page, &next);
+        if refreshed.as_ref() != Some(&page) {
+            show(refreshed);
+        }
     }
     crate::projects::local::<Host>().update(|host| {
         host.workbench = Arc::new(Workbench::collect(&next));
@@ -124,11 +190,18 @@ pub(crate) fn workspace_changed() {
 /// Drain host progress and notifications on the UI thread. Host calls enqueue
 /// these into a bounded queue; UI state is only mutated here.
 pub(crate) fn poll_host_events() {
+    let changed = service().take_catalog_change();
     let events = service().drain_ui_events();
     for event in events {
         match event {
             PluginUiEvent::Task(update) => store::tasks::plugin_update(update),
             PluginUiEvent::Notification(notification) => store::notices::post_plugin(notification),
+        }
+    }
+    if changed.is_some() {
+        let previous = catalog().generation;
+        if refresh_catalog().generation != previous {
+            store::refresh_plugin_languages();
         }
     }
 }
