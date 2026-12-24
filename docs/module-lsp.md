@@ -31,6 +31,7 @@
 | [../crates/lsp/src/oxc_engine/constants.rs](../crates/lsp/src/oxc_engine/constants.rs) | 装饰器、ArkUI 组件、链式方法、关键字与 `@kit.*` / `@ohos.*` 模块常量表及查询 |
 | [../crates/lsp/src/oxc_engine/resources.rs](../crates/lsp/src/oxc_engine/resources.rs) | 注入 `ResourceEntry` 驱动的 `$r('app.string.xxx')` / `$rawfile('...')` 补全（按已输入前缀过滤）、多限定符 Hover 预览与 F12 资源定义跳转 |
 | [../crates/lsp/src/oxc_engine/references.rs](../crates/lsp/src/oxc_engine/references.rs) | 本地查找引用与重命名（`references_local` / `rename_local`），以及基于工作区索引的跨未打开文件与重导出链（`Index.ets` / `export * from`）引用与重命名（`references_in_workspace` / `rename_in_workspace`） |
+| [../crates/lsp/src/usages.rs](../crates/lsp/src/usages.rs) | Find Usages 标注与上下文：按源码行上下文区分声明、读取、写入、导入和类型引用；按 `RenameOptions` 扫描注释、字符串与文本出现位置并合并到重命名编辑 |
 | [../crates/lsp/src/oxc_engine/index.rs](../crates/lsp/src/oxc_engine/index.rs) | 增量感知磁盘变化的 ArkTS/TS 离线符号与模块图索引：缓存导出、重导出（`export { ... } from`、`export * from`）、导入与 `extends`/`implements` 继承边 |
 | [../crates/lsp/src/oxc_engine/actions.rs](../crates/lsp/src/oxc_engine/actions.rs) | 本地 Code Actions 快速修复与 Auto-Import、函数参数签名帮助（`signature_help_local`）、字面量类型推断 Inlay Hints（`inlay_hints_local`） |
 | [../crates/lsp/src/oxc_engine/folding.rs](../crates/lsp/src/oxc_engine/folding.rs) | ArkTS / ArkUI 折叠范围：基于 `tree-sitter-arkts` AST 计算 struct / class / function / block / comment 范围，失败时回退括号与注释扫描 |
@@ -53,7 +54,7 @@
    - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
    - ArkTS 的本地引用和重命名优先使用 OXC 的声明和引用关系，区分不同作用域中的同名变量。跨文件查询限于已打开文档中的直接命名导入与对应导出。无法绑定的成员表达式只在当前文档回退到全词匹配，仍需核对同名成员。
    - 本地签名帮助按 UTF-16 列定位调用点，优先使用内置签名，随后查找当前文件与其余已打开文件。只收集首个匹配文件内的不同重载，避免合并其他模块里的同名声明。
-   - **深度 LSP 交互本地兜底**：`references` / `rename`（按已解析的引用生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
+   - **深度 LSP 交互本地兜底**：`references` / `reference_usages`（附加用法类型与代码行上下文）/ `rename` / `rename_with_options`（可选注释、字符串和文本出现位置，按已解析的引用生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
    - JSON 与 JSON5 共用配置文件校验、补全和悬浮提示。工程检查还会根据配置引用检查资源名称、源码路径和本地依赖。
 2. **第二层（JSON-RPC 2.0 Stdio）**
 

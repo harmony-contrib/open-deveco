@@ -675,7 +675,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
     }
     if store::can_undo_plugin_workspace_edit() {
         refactorings.push(action("plugin_tools.undo", || {
-            store::undo_plugin_workspace_edit();
+            store::request_undo_plugin_workspace_edit();
         }));
     }
     if store::can_redo_plugin_workspace_edit() {

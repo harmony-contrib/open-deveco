@@ -233,6 +233,8 @@ pub fn refresh_plugin_languages() {
     crate::highlighter::register_plugin_languages(&catalog);
     state().update(|s| {
         s.plugin_preview = None;
+        s.refactor_preview = None;
+        s.undo_prompt = None;
         s.show_workspace_symbol_modal = false;
         s.workspace_symbol_results.clear();
         let prefs = s.preferences.clone();
@@ -253,6 +255,7 @@ pub fn refresh_plugin_languages() {
             s.binding_edit = None;
             s.showing_actions = false;
             s.signature_help = None;
+            s.reference_workspace.clear();
             s.reference_results.clear();
             refresh_active_lsp_analysis(&services, s);
         }
@@ -1576,12 +1579,6 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
         };
         s.promote(idx);
         super::banners::note_edit(s, &full_path);
-        if s.plugin_undo
-            .as_ref()
-            .is_some_and(|undo| undo.contains(&full_path))
-        {
-            s.plugin_undo = None;
-        }
         if !media {
             let _ = services
                 .lsp

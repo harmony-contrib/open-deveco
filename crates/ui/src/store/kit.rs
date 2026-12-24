@@ -452,6 +452,7 @@ fn buffers(s: &IdeState, p: &Preview) -> Option<Vec<super::lsp::PluginBuffer>> {
             was_dirty: file.dirty,
             after_dirty: true,
             was_open,
+            disk: false,
         });
     }
     (changes.len() == p.files.len()).then_some(changes)

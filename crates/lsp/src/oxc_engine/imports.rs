@@ -144,7 +144,7 @@ pub(super) fn find_imported_specifier_for_symbol(content: &str, symbol: &str) ->
     None
 }
 
-pub(super) fn load_doc_text(path: &Path, open_docs: &[(PathBuf, String)]) -> Option<String> {
+pub(crate) fn load_doc_text(path: &Path, open_docs: &[(PathBuf, String)]) -> Option<String> {
     if let Some((_, text)) = open_docs.iter().find(|(p, _)| p == path) {
         return Some(text.clone());
     }

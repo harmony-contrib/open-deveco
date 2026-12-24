@@ -18,6 +18,7 @@ use crate::model::{
     SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, TypeInfo,
     UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
+use crate::references::{ReferenceUsage, RenameOptions};
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
@@ -684,6 +685,21 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Vec<LocationLink>> {
         Ok(Vec::new())
     }
+    /// References with usage kind and code-line context for Find Usages.
+    /// Providers without richer data inherit `references`.
+    fn reference_usages(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        include_declaration: bool,
+    ) -> CoreResult<Vec<ReferenceUsage>> {
+        Ok(self
+            .references(path, content, pos, include_declaration)?
+            .into_iter()
+            .map(|link| ReferenceUsage::from_location(link, crate::UsageKind::Reference))
+            .collect())
+    }
     fn rename(
         &self,
         _path: &Path,
@@ -692,6 +708,18 @@ pub trait LspService: Send + Sync {
         _new_name: &str,
     ) -> CoreResult<Option<WorkspaceEdit>> {
         Ok(None)
+    }
+    /// Rename honoring optional comment/string and text occurrence scopes.
+    /// Providers that cannot extend the search keep the exact rename result.
+    fn rename_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        new_name: &str,
+        _options: RenameOptions,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        self.rename(path, content, pos, new_name)
     }
     /// Names and kinds of imported symbols from other open project buffers.
     /// The caller must explicitly opt in before sharing this context.

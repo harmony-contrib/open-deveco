@@ -127,6 +127,11 @@ pub(crate) fn watch_inlay_hints(split: bool) {
 }
 
 pub(super) mod history;
+mod preview;
+mod references;
+pub use preview::*;
+pub use references::export_references;
+pub use references::*;
 pub(crate) mod refactor;
 #[cfg(test)]
 mod request_tests;
@@ -969,88 +974,19 @@ pub fn signature_help() -> Option<SignatureHelp> {
 
 /// 查找当前光标处符号的全部引用并展示在底部 References 面板。
 pub fn find_references(line: u32, column: u32) {
-    search_locations(TextPosition { line, column }, None);
+    references::find_references_at(line, column);
 }
 
 pub(super) fn open_lens(lens: &CodeLens) {
-    search_locations(lens.range.start, Some(lens));
-}
-
-fn search_locations(pos: TextPosition, lens: Option<&CodeLens>) {
-    let Some((full_path, content)) = active_file_snapshot() else {
+    let Some((path, content)) = active_file_snapshot() else {
         return;
     };
-    let symbol = symbol_word_at(&content, pos.line, pos.column).unwrap_or_default();
-    let present = move |refs: Vec<LocationLink>| {
-        state().update(|s| {
-            let count = refs.len();
-            s.reference_symbol = symbol.clone().into();
-            s.reference_results = refs;
-            s.open_tool(BottomTab::References);
-            s.status_message = StatusText::Custom(
-                format!(
-                    "{}: {count} ({symbol})",
-                    nsh_core::t!("status.references_found")
-                )
-                .into(),
-            );
-            push_log(s, format!("[lsp] {}", s.status_message.resolve()));
-        });
-    };
-    if let Some(ranges) = lens.and_then(|l| l.targets.as_ref()) {
-        Query::References.cancel();
-        present(
-            ranges
-                .iter()
-                .map(|&range| LocationLink {
-                    file: full_path.clone(),
-                    range,
-                })
-                .collect(),
-        );
-        return;
-    }
-    let implementations = lens.is_some_and(|l| matches!(l.action, LensAction::Implementations(_)));
-    let include_declaration = lens.is_none();
-    query_document(
-        Query::References,
-        &full_path,
-        &content,
-        move |lsp, path, text| {
-            if implementations {
-                lsp.implementations(path, text, pos)
-            } else {
-                lsp.references(path, text, pos, include_declaration)
-            }
-        },
-        move |result| match result {
-            Ok(refs) => present(refs),
-            Err(e) => {
-                log::warn!("Finding locations for the current symbol failed: {e}");
-                state().update(|s| s.status_message = StatusText::Custom(e.to_string().into()));
-            }
-        },
-    );
+    references::open_lens_at(lens, path, content, lens.range.start);
 }
 
 pub fn find_references_at_cursor() {
     let (line, column) = cursor_position();
     find_references(line, column);
-}
-
-pub fn reference_results() -> Vec<LocationLink> {
-    state().with(|s| s.reference_results.clone())
-}
-
-pub fn reference_symbol() -> SharedString {
-    state().with(|s| s.reference_symbol.clone())
-}
-
-pub fn clear_reference_results() {
-    state().update(|s| {
-        s.reference_results.clear();
-        s.reference_symbol = SharedString::default();
-    });
 }
 
 pub fn editing_symbol() -> bool {
@@ -1073,6 +1009,22 @@ pub fn set_rename_symbol_new_name(name: String) {
             s.rename_symbol_new_name = name;
         }
     });
+}
+
+pub fn rename_search_comments() -> bool {
+    state().with(|s| s.rename_search_comments)
+}
+
+pub fn set_rename_search_comments(value: bool) {
+    state().update(|s| s.rename_search_comments = value);
+}
+
+pub fn rename_search_text() -> bool {
+    state().with(|s| s.rename_search_text)
+}
+
+pub fn set_rename_search_text(value: bool) {
+    state().update(|s| s.rename_search_text = value);
 }
 
 #[derive(Clone)]
@@ -1127,6 +1079,7 @@ impl PluginPreview {
     }
 }
 
+#[allow(dead_code)]
 pub fn plugin_rename_preview() -> Option<SharedString> {
     state().with(|s| s.plugin_preview.as_ref().map(|p| p.text.clone()))
 }
@@ -1273,6 +1226,7 @@ pub fn cancel_rename_symbol() {
     });
 }
 
+#[allow(dead_code)]
 pub fn commit_rename_symbol() {
     let services = app_services();
     let Some((file, position, old_name, new_name)) = state().with(|s| {
@@ -1310,13 +1264,16 @@ pub fn commit_rename_symbol() {
             .update(|s| s.rename_symbol_error = Some(nsh_core::t!("status.rename_failed").into()));
         return;
     };
-    let (line, column) = position;
     let proposed = new_name.clone();
+    let position = TextPosition {
+        line: position.0,
+        column: position.1,
+    };
     query_document(
         Query::Rename,
         &file,
         &content,
-        move |lsp, path, text| lsp.rename(path, text, TextPosition { line, column }, &proposed),
+        move |lsp, path, text| lsp.rename(path, text, position, &proposed),
         move |result| {
             if !editing_symbol() || rename_symbol_new_name().trim() != new_name {
                 return;
@@ -1334,6 +1291,125 @@ pub fn commit_rename_symbol() {
                 }
                 Ok(Some(edit)) => apply_rename(&services, edit, &old_name, &new_name),
                 Ok(None) => {
+                    state().update(|s| {
+                        s.rename_symbol_error =
+                            Some(nsh_core::t!("status.rename_no_symbol").into());
+                    });
+                }
+                Err(err) => {
+                    state().update(|s| {
+                        s.rename_symbol_error = Some(format!("{err}").into());
+                    });
+                }
+            }
+        },
+    );
+}
+
+/// Query a rename with the selected scopes and open the Refactoring Preview
+/// workbench before any file changes.
+pub fn preview_rename_symbol() {
+    let Some((file, position, old_name, new_name)) = state().with(|s| {
+        s.rename_symbol_file
+            .clone()
+            .zip(s.rename_symbol_position)
+            .map(|(file, pos)| {
+                (
+                    file,
+                    pos,
+                    s.rename_symbol_old_name.clone(),
+                    s.rename_symbol_new_name.clone(),
+                )
+            })
+    }) else {
+        return;
+    };
+    let new_name = new_name.trim().to_owned();
+    if new_name.is_empty() {
+        state().update(|s| {
+            s.rename_symbol_error = Some(nsh_core::t!("status.rename_empty_name").into());
+        });
+        return;
+    }
+    if new_name == old_name {
+        cancel_rename_symbol();
+        return;
+    }
+    let Some((_, content)) = active_file_snapshot().filter(|(active, _)| *active == file) else {
+        state()
+            .update(|s| s.rename_symbol_error = Some(nsh_core::t!("status.rename_failed").into()));
+        return;
+    };
+    let options = RenameOptions {
+        search_comments_and_strings: rename_search_comments(),
+        search_text_occurrences: rename_search_text(),
+    };
+    let open_docs: std::collections::BTreeMap<PathBuf, String> = state().with_untracked(|s| {
+        s.files
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .content
+                    .as_ref()
+                    .map(|text| (entry.full_path.clone(), text.to_string()))
+            })
+            .collect()
+    });
+    let proposed = new_name.clone();
+    let position = TextPosition {
+        line: position.0,
+        column: position.1,
+    };
+    let services = app_services();
+    request(
+        Query::Rename,
+        services,
+        &file,
+        &content,
+        move |services, path, text, _| {
+            let Some(edit) = services
+                .lsp
+                .rename_with_options(path, text, position, &proposed, options)?
+            else {
+                return Ok(None);
+            };
+            let mut sources = std::collections::BTreeMap::new();
+            if let Some(snapshot) = &edit.snapshot {
+                for (path, (_, source)) in &snapshot.documents {
+                    sources.insert(path.clone(), source.clone());
+                }
+            } else {
+                for item in &edit.file_edits {
+                    if let Some(source) = open_docs.get(&item.file) {
+                        sources.insert(item.file.clone(), source.clone());
+                    } else if let Ok(source) = services.project.read_project_file(&item.file) {
+                        sources.insert(item.file.clone(), source);
+                    }
+                }
+            }
+            Ok(Some((edit, sources)))
+        },
+        move |result| {
+            if !editing_symbol() || rename_symbol_new_name().trim() != new_name {
+                return;
+            }
+            match result {
+                Ok(Some((edit, sources))) if !edit.is_empty() => {
+                    let title = nsh_core::t!(
+                        "refactor.rename_label",
+                        old = old_name.clone(),
+                        new = new_name.clone()
+                    )
+                    .to_string();
+                    preview::open_refactor_preview_workspace(
+                        title,
+                        old_name.clone(),
+                        new_name.clone(),
+                        edit,
+                        sources,
+                    );
+                }
+                Ok(Some(_)) | Ok(None) => {
                     state().update(|s| {
                         s.rename_symbol_error =
                             Some(nsh_core::t!("status.rename_no_symbol").into());
@@ -1635,6 +1711,7 @@ fn apply_binding(edit: open_deveco_core::BindingEdit) -> bool {
             was_dirty: f.dirty,
             after_dirty: true,
             was_open: true,
+            disk: false,
         })
     });
     if !change.is_some_and(|buffer| apply_buffers(vec![buffer], EditOrigin::Binding(edit.cursor))) {
@@ -1779,6 +1856,7 @@ fn apply_resource_fix(edit: &WorkspaceEdit) -> Result<(), String> {
     let (index, before, was_dirty) = input.ok_or_else(stale)?;
     let after = TextEdit::apply_all(&before, &change.edits).map_err(|err| err.to_string())?;
     if !apply_inspection(vec![PluginBuffer {
+        disk: false,
         path: change.file.clone(),
         index,
         before,
@@ -1949,6 +2027,9 @@ pub(super) struct PluginBuffer {
     pub(super) was_dirty: bool,
     pub(super) after_dirty: bool,
     pub(super) was_open: bool,
+    /// Native edits to files that were not open are written to disk and have
+    /// no buffer transition to replay locally.
+    pub(super) disk: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1964,7 +2045,8 @@ pub(super) struct PluginUndo {
     generation: u64,
     inventory: Option<i64>,
     root: PathBuf,
-    changes: Vec<PluginBuffer>,
+    pub(super) label: String,
+    pub(super) changes: Vec<PluginBuffer>,
 }
 
 #[derive(Debug)]
@@ -1976,10 +2058,13 @@ enum PluginEditIssue {
 impl PluginUndo {
     pub(super) fn rebind(&mut self, files: &[FileEntry]) -> bool {
         for change in &mut self.changes {
-            let Some(index) = files.iter().position(|f| f.full_path == change.path) else {
+            if let Some(index) = files.iter().position(|f| f.full_path == change.path) {
+                change.index = index;
+            } else if change.disk {
+                change.index = usize::MAX;
+            } else {
                 return false;
-            };
-            change.index = index;
+            }
         }
         true
     }
@@ -2059,6 +2144,7 @@ impl PluginUndo {
                     was_dirty,
                     after_dirty: true,
                     was_open,
+                    disk: false,
                 });
             }
         }
@@ -2067,6 +2153,7 @@ impl PluginUndo {
             generation: snapshot.generation,
             inventory: snapshot.inventory_revision,
             origin: EditOrigin::Workspace,
+            label: String::new(),
             changes,
         })
     }
@@ -2106,6 +2193,20 @@ impl PluginUndo {
             s.pending_jump = Some((line, if undo { 0 } else { cursor.column }));
         }
         for change in &self.changes {
+            if change.disk {
+                if let Some(file) = s.files.get_mut(change.index)
+                    && s.open_tabs.contains(&change.index)
+                {
+                    if undo && file.content.as_deref() == Some(change.after.as_str()) {
+                        file.content = Some(change.before.clone());
+                        file.dirty = change.was_dirty;
+                    } else if !undo && file.content.as_deref() == Some(change.before.as_str()) {
+                        file.content = Some(change.after.clone());
+                        file.dirty = change.after_dirty;
+                    }
+                }
+                continue;
+            }
             let file = &mut s.files[change.index];
             if undo {
                 // A save after the refactor made the new text the disk copy.
@@ -2131,6 +2232,7 @@ impl PluginUndo {
     }
 
     fn notify(&self, services: &AppServices, s: &mut IdeState) {
+        s.reference_workspace.clear();
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
         s.code_actions.clear();
@@ -2139,7 +2241,12 @@ impl PluginUndo {
         let catalog = services.plugins.catalog();
         let mut secondary = Vec::new();
         for change in &self.changes {
-            let file = &s.files[change.index];
+            let Some(file) = s.files.get(change.index) else {
+                continue;
+            };
+            if change.disk && !s.open_tabs.contains(&change.index) {
+                continue;
+            }
             let Some(text) = file.content.as_deref() else {
                 if let Err(err) = services.lsp.close_document(&change.path) {
                     log::warn!("LSP undo close: {err}");
@@ -2232,6 +2339,7 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
             generation,
             root: s.project.root.clone(),
             inventory: None,
+            label: String::new(),
             changes,
         };
         batch.commit(s, false);
@@ -2249,20 +2357,30 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
 
 pub(crate) use history::can_undo_kit;
 pub use history::{
-    can_redo_plugin_workspace_edit, can_undo_plugin_workspace_edit, redo_plugin_workspace_edit,
-    undo_plugin_workspace_edit,
+    can_redo_plugin_workspace_edit, can_undo_plugin_workspace_edit, cancel_undo_prompt,
+    confirm_undo_prompt, redo_plugin_workspace_edit, request_undo_plugin_workspace_edit,
+    undo_plugin_workspace_edit, undo_prompt, undo_prompt_visible,
 };
 
 fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usize, String> {
+    apply_plugin_edit_labeled(services, edit, "")
+}
+
+fn apply_plugin_edit_labeled(
+    services: &AppServices,
+    edit: &WorkspaceEdit,
+    label: &str,
+) -> Result<usize, String> {
     // Validate the whole request at the UI boundary, including closed targets.
     // Snapshot validation below must also run without a reactive runtime.
     check_workspace_edit(edit)?;
-    let prepared = state()
+    let mut prepared = state()
         .with(|s| PluginUndo::prepare(s, edit, &services.plugins.catalog()))
         .map_err(|issue| match issue {
             PluginEditIssue::Stale => nsh_core::t!("refactor.stale"),
             PluginEditIssue::Invalid(detail) => detail,
         })?;
+    prepared.label = label.to_owned();
     let count = prepared.changes.len();
     if count == 0 {
         return Ok(0);
@@ -2290,11 +2408,29 @@ fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usi
     Ok(count)
 }
 
+/// Apply the selected subset of a Refactoring Preview. Snapshot edits remain
+/// memory-only; native edits use the checked workspace path and enter the
+/// same undo history with the preview title as their label.
+pub(crate) fn apply_preview_workspace_edit(
+    services: &AppServices,
+    edit: WorkspaceEdit,
+    label: &str,
+    expected_name: Option<&str>,
+) -> Result<usize, String> {
+    if edit.snapshot.is_some() {
+        apply_plugin_edit_labeled(services, &edit, label)
+    } else {
+        apply_checked_edit_labeled(services, edit, label, expected_name, Some(label))
+    }
+}
+
 struct PreparedEdit {
     file: PathBuf,
     original: String,
     updated: String,
     open: bool,
+    index: usize,
+    was_dirty: bool,
 }
 
 fn check_workspace_edit(edit: &WorkspaceEdit) -> Result<(), String> {
@@ -2324,13 +2460,23 @@ fn apply_checked_edit(
     reason: &str,
     expected_name: Option<&str>,
 ) -> Result<usize, String> {
+    apply_checked_edit_labeled(services, edit, reason, expected_name, None)
+}
+
+fn apply_checked_edit_labeled(
+    services: &AppServices,
+    edit: WorkspaceEdit,
+    reason: &str,
+    expected_name: Option<&str>,
+    label: Option<&str>,
+) -> Result<usize, String> {
     if edit.is_empty() {
         return Ok(0);
     }
     // Plugin edits are always memory-only. They never enter the built-in
     // adapter's legacy path that can write unopened files.
     if edit.snapshot.is_some() {
-        return apply_plugin_edit(services, &edit);
+        return apply_plugin_edit_labeled(services, &edit, label.unwrap_or(""));
     }
     check_workspace_edit(&edit)?;
     let mut grouped: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
@@ -2343,11 +2489,17 @@ fn apply_checked_edit(
     }
     let mut prepared: Vec<PreparedEdit> = Vec::new();
     for (file, edits) in grouped {
-        let open_content = state().with(|s| {
-            s.files
+        let (open_content, index, was_dirty) = state().with(|s| {
+            let found = s
+                .files
                 .iter()
-                .find(|f| f.full_path == file)
-                .and_then(|f| f.content.as_ref().map(|c| c.to_string()))
+                .enumerate()
+                .find(|(_, f)| f.full_path == file);
+            (
+                found.and_then(|(_, f)| f.content.as_ref().map(|c| c.to_string())),
+                found.map(|(i, _)| i).unwrap_or(usize::MAX),
+                found.is_some_and(|(_, f)| f.dirty),
+            )
         });
         let (original, open) = match open_content {
             Some(content) => (content, true),
@@ -2372,6 +2524,8 @@ fn apply_checked_edit(
             original,
             updated,
             open,
+            index,
+            was_dirty,
         });
     }
 
@@ -2400,12 +2554,14 @@ fn apply_checked_edit(
 
     let applied = prepared.len();
     let reason = SharedString::from(reason.to_owned());
-    let file_list: Vec<(PathBuf, String, String, bool)> = prepared
+    let undo_label = label.unwrap_or("").to_owned();
+    let file_list: Vec<(PathBuf, String, String, bool, usize, bool)> = prepared
         .into_iter()
-        .map(|p| (p.file, p.original, p.updated, p.open))
+        .map(|p| (p.file, p.original, p.updated, p.open, p.index, p.was_dirty))
         .collect();
     state().update(|s| {
-        for (file, original, updated, open) in &file_list {
+        let mut undo_changes = Vec::new();
+        for (file, original, updated, open, index, was_dirty) in &file_list {
             if !open {
                 crate::plugins::saved(file);
             }
@@ -2422,6 +2578,37 @@ fn apply_checked_edit(
                     .lsp
                     .change_document(file, language, updated.as_str());
             }
+            let resolved = if *index == usize::MAX {
+                s.files
+                    .iter()
+                    .position(|f| f.full_path == *file)
+                    .unwrap_or(usize::MAX)
+            } else {
+                *index
+            };
+            undo_changes.push(PluginBuffer {
+                index: resolved,
+                path: file.clone(),
+                before: original.clone().into(),
+                after: updated.clone().into(),
+                was_dirty: *was_dirty,
+                after_dirty: true,
+                was_open: *open,
+                disk: !*open,
+            });
+        }
+        if !undo_changes.is_empty() {
+            let batch = PluginUndo {
+                origin: EditOrigin::Workspace,
+                generation: services.plugins.catalog().generation,
+                root: s.project.root.clone(),
+                inventory: None,
+                label: undo_label.clone(),
+                changes: undo_changes,
+            };
+            s.plugin_undo
+                .get_or_insert_with(Default::default)
+                .record(batch);
         }
         if s.local_history.len() > 200 {
             let overflow = s.local_history.len() - 200;

@@ -448,6 +448,7 @@ pub(crate) fn edit(value: String) {
         d.busy = false;
     });
 }
+#[allow(dead_code)]
 fn preview(root: &Path, plan: &SourcePlan) -> String {
     let display = |p: &Path| {
         p.strip_prefix(root)
@@ -513,6 +514,7 @@ pub(crate) fn submit() {
                     was_dirty: f.dirty,
                     after_dirty: true,
                     was_open: true,
+                    disk: false,
                 })
             });
             if !change.is_some_and(|c| lsp::apply_inspection(vec![c])) {
@@ -535,6 +537,7 @@ pub(crate) fn submit() {
         dismiss();
         return;
     }
+    let title_key = d.title;
     draft().update(|s| {
         s.busy = true;
         s.error = None;
@@ -587,18 +590,57 @@ pub(crate) fn submit() {
                         .map_err(|e| e.to_string())?,
                 );
             }
-            Ok((preview(&root, &plan), plan))
+            Ok(plan)
         },
-        |result| match result {
-            Ok((display, plan)) => draft().update(|d| {
-                d.preview = Some(display.into());
-                d.plan = Some(Arc::new(plan));
-                d.busy = false;
-            }),
+        move |result| match result {
+            Ok(plan) => {
+                open_refactor_preview_source(crate::i18n::tr(title_key)().to_string(), plan);
+                close();
+            }
             Err(err) => error(err),
         },
     );
 }
+/// Apply the selected changes from the Refactoring Preview workbench.
+pub(crate) fn apply_preview_plan(plan: SourcePlan, _title: &str) -> Result<usize, String> {
+    let root = current_project_root();
+    let count = plan.changes.len();
+    if plan.rename.is_none() && plan.changes.len() == 1 {
+        let change = plan.changes[0].clone();
+        let path = change.path.clone();
+        let buffer = state().with_untracked(|s| {
+            let index = s.files.iter().position(|f| f.full_path == path)?;
+            let f = &s.files[index];
+            let before = f.content.clone()?;
+            if !s.open_tabs.contains(&index)
+                || before.as_str() != change.before.as_deref().unwrap_or_default()
+            {
+                return None;
+            }
+            Some(lsp::PluginBuffer {
+                index,
+                path: path.clone(),
+                before,
+                after: change.after.clone().into(),
+                was_dirty: f.dirty,
+                after_dirty: true,
+                was_open: true,
+                disk: false,
+            })
+        });
+        if let Some(buffer) = buffer {
+            if !lsp::apply_inspection(vec![buffer]) {
+                return Err(nsh_core::t!("source.stale").to_string());
+            }
+            crate::projects::local::<History>().set(History::default());
+            return Ok(count);
+        }
+    }
+    apply_disk(&root, &plan, false)?;
+    crate::projects::local::<History>().set(History(Some(Arc::new(plan))));
+    Ok(count)
+}
+
 fn relocate(path: &Path, from: &Path, to: &Path) -> PathBuf {
     match path.strip_prefix(from) {
         Ok(rest) if rest.as_os_str().is_empty() => to.to_owned(),

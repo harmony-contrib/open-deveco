@@ -33,6 +33,7 @@ mod spell;
 pub mod statement;
 pub mod templates;
 mod text;
+mod usages;
 
 pub use manager::LspManager;
 
@@ -681,6 +682,95 @@ struct Index {
         let syms = lsp.workspace_symbols("greet").unwrap();
         assert!(syms.iter().any(|s| s.name == "greet"));
         assert!(syms.iter().any(|s| s.file.ends_with("Helper.ets")));
+    }
+
+    #[test]
+    fn reference_usages_include_kinds_and_code_context() {
+        let lsp = LspManager::new();
+        let helper = Path::new("Helper.ets");
+        let index = Path::new("Index.ets");
+        let helper_src = "export function greet(name: string) {\n  return name;\n}\n";
+        let index_src = "\nimport { greet } from './Helper';\n\n@Entry\n@Component\nstruct Index {\n  build() {\n    greet('hi');\n  }\n}\n";
+        lsp.open_document(helper, LanguageId::ArkTs, helper_src)
+            .unwrap();
+        lsp.open_document(index, LanguageId::ArkTs, index_src)
+            .unwrap();
+        let usages = lsp
+            .reference_usages(index, index_src, TextPosition { line: 7, column: 6 }, true)
+            .unwrap();
+        assert!(
+            usages
+                .iter()
+                .any(|u| u.kind == open_deveco_core::UsageKind::Import
+                    && u.file.ends_with("Index.ets")
+                    && u.line_text.contains("import"))
+        );
+        assert!(
+            usages
+                .iter()
+                .any(|u| u.kind == open_deveco_core::UsageKind::Declaration
+                    && u.file.ends_with("Helper.ets")
+                    && u.line_text.contains("function greet"))
+        );
+        assert!(
+            usages
+                .iter()
+                .any(|u| u.kind == open_deveco_core::UsageKind::Read
+                    && u.file.ends_with("Index.ets")
+                    && u.line_text.contains("greet('hi')")
+                    && u.context_before.iter().any(|line| line.contains("build()")))
+        );
+    }
+
+    #[test]
+    fn rename_scopes_add_comments_strings_and_text_occurrences() {
+        let lsp = LspManager::new();
+        let path = Path::new("Scopes.ets");
+        let source = "const foo = 1; // foo\nconst text = 'foo';\nfoo = 2;\n";
+        let pos = TextPosition { line: 0, column: 7 };
+        let plain = lsp
+            .rename(path, source, pos, "bar")
+            .unwrap()
+            .expect("plain rename");
+        let plain_count: usize = plain.file_edits.iter().map(|f| f.edits.len()).sum();
+        assert!(plain_count >= 2);
+        let scoped = lsp
+            .rename_with_options(
+                path,
+                source,
+                pos,
+                "bar",
+                open_deveco_core::RenameOptions {
+                    search_comments_and_strings: true,
+                    search_text_occurrences: false,
+                },
+            )
+            .unwrap()
+            .expect("scoped rename");
+        let scoped_count: usize = scoped.file_edits.iter().map(|f| f.edits.len()).sum();
+        assert_eq!(scoped_count, plain_count + 2);
+        assert!(
+            scoped
+                .file_edits
+                .iter()
+                .flat_map(|f| &f.edits)
+                .all(|edit| edit.new_text == "bar")
+        );
+        let text = lsp
+            .rename_with_options(
+                path,
+                source,
+                pos,
+                "bar",
+                open_deveco_core::RenameOptions {
+                    search_comments_and_strings: false,
+                    search_text_occurrences: true,
+                },
+            )
+            .unwrap()
+            .expect("text rename");
+        let text_count: usize = text.file_edits.iter().map(|f| f.edits.len()).sum();
+        assert!(text_count >= scoped_count);
     }
 
     #[test]

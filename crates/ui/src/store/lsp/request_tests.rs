@@ -293,7 +293,7 @@ mod refactoring {
         menu(ui, "Plugin Refactorings")?;
         ui.wait_for("Extract example")?;
         ui.press("Extract example")?;
-        ui.wait_for("Apply changes")
+        ui.wait_for("Do Refactor")
     }
 
     #[test]
@@ -319,11 +319,11 @@ mod refactoring {
         preview(&mut ui)?;
         ui.wait_for("Buffers abc abc")?;
         ui.press("Cancel")?;
-        ui.wait_for_gone("Apply changes", Duration::from_secs(1))?;
+        ui.wait_for_gone("Do Refactor", Duration::from_secs(1))?;
         for (before, after) in [("abc", "first"), ("first", "second")] {
             preview(&mut ui)?;
             ui.wait_for(&format!("Buffers {before} {before}"))?;
-            ui.press("Apply changes")?;
+            ui.press("Do Refactor")?;
             ui.wait_for(&format!("Buffers {after} {after}"))?;
         }
         for (action, expected) in [
@@ -334,23 +334,35 @@ mod refactoring {
             ("Undo Plugin Changes", "first"),
         ] {
             menu(&mut ui, action)?;
+            if action == "Undo Plugin Changes" {
+                ui.wait_for("Undo Extract example across 2 files?")?;
+                ui.press("id:undo.confirm")?;
+            }
             ui.wait_for(&format!("Buffers {expected} {expected}"))?;
         }
 
         // A changed authorization generation retires a pending preview.
         preview(&mut ui)?;
         service.generation.store(2, Ordering::Release);
-        ui.press("Apply changes")?;
+        ui.press("Do Refactor")?;
         ui.wait_for("The files or plugins changed. Preview again.")?;
         ui.wait_for("Buffers first first")?;
         ui.press("Cancel")?;
-        ui.wait_for_gone("Apply changes", Duration::from_secs(1))?;
+        ui.wait_for_gone("Do Refactor", Duration::from_secs(1))?;
         ui.press("Change source")?;
         ui.wait_for("Buffers edited first")?;
         ui.press("Refactor")?;
         ui.wait_for("Plugin Refactorings")?;
         ui.wait_for_gone("Redo Plugin Changes", Duration::from_secs(1))?;
-        ui.wait_for_gone("Undo Plugin Changes", Duration::from_secs(1))
+        // One participating buffer changed; the other remains undoable and
+        // the prompt reports the conflicting file after the partial undo.
+        ui.press("Undo Plugin Changes")?;
+        ui.wait_for("Undo Extract example across 2 files?")?;
+        ui.press("id:undo.confirm")?;
+        ui.wait_for("Buffers edited abc")?;
+        ui.wait_for("id:undo.close")?;
+        ui.press("id:undo.close")?;
+        ui.wait_for_gone("id:undo.close", Duration::from_secs(1))
     }
 }
 
@@ -453,4 +465,439 @@ fn return_applies_the_binding_before_other_preferred_quick_fixes() -> Result<(),
     )?;
     ui.press_key("enter")?;
     ui.wait_for("Generated binding")
+}
+
+mod usage_workbench {
+    use crate::{
+        i18n::{LanguageOption, init_i18n},
+        services::{app_services, set_app_services},
+        store,
+    };
+    use nsh_base::button;
+    use nsh_core::prelude::*;
+    use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, CoreResult, Diagnostic, LanguageId, LspService, ReferenceUsage, TextPosition,
+        TextRange, UsageKind,
+    };
+    use std::{path::Path, sync::Arc, time::Duration};
+
+    struct UsageService;
+    fn range(line: u32, start: u32, end: u32) -> TextRange {
+        TextRange {
+            start: TextPosition {
+                line,
+                column: start,
+            },
+            end: TextPosition { line, column: end },
+        }
+    }
+    impl LspService for UsageService {
+        fn name(&self) -> &'static str {
+            "usage-fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![])
+        }
+        fn reference_usages(
+            &self,
+            _path: &Path,
+            _content: &str,
+            _pos: TextPosition,
+            _include_declaration: bool,
+        ) -> CoreResult<Vec<ReferenceUsage>> {
+            let entry = std::path::PathBuf::from("workspace/entry/src/Index.ets");
+            let feature = std::path::PathBuf::from("workspace/feature/src/Helper.ets");
+            let entry_src = "const greet = 1;\nreturn greet;\n";
+            let feature_src = "export function greet() {}\nreturn greet;\n";
+            Ok(vec![
+                ReferenceUsage::new(
+                    entry.clone(),
+                    range(0, 6, 11),
+                    UsageKind::Declaration,
+                    Some(entry_src),
+                ),
+                ReferenceUsage::new(
+                    entry.clone(),
+                    range(1, 7, 12),
+                    UsageKind::Read,
+                    Some(entry_src),
+                ),
+                ReferenceUsage::new(
+                    feature.clone(),
+                    range(0, 16, 21),
+                    UsageKind::Declaration,
+                    Some(feature_src),
+                ),
+                ReferenceUsage::new(
+                    feature,
+                    range(1, 7, 12),
+                    UsageKind::Write,
+                    Some(feature_src),
+                ),
+            ])
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    fn seed() {
+        crate::plugins::initialize();
+        store::state().update(|s| {
+            s.screen = store::AppScreen::Workspace;
+            s.project.root = "workspace".into();
+            s.reference_workspace.clear();
+            s.reference_results.clear();
+            s.reference_symbol = SharedString::default();
+            s.files = vec![
+                store::FileEntry {
+                    full_path: "workspace/entry/src/Index.ets".into(),
+                    path: "entry/src/Index.ets".into(),
+                    display_name: "Index.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("const greet = 1;\nreturn greet;\n".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                store::FileEntry {
+                    full_path: "workspace/feature/src/Helper.ets".into(),
+                    path: "feature/src/Helper.ets".into(),
+                    display_name: "Helper.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("export function greet() {}\nreturn greet;\n".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ];
+            s.open_tabs = vec![0, 1];
+            s.active_file_index = Some(0);
+        });
+    }
+
+    #[component]
+    fn ReferencesScreen() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        init_i18n(LanguageOption::En);
+        seed();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("test.search")
+                    .on_press(|| store::find_references(0, 7))
+                    .child(text("Search")),
+            )
+            .child(
+                button()
+                    .test_id("test.only_write")
+                    .on_press(|| store::toggle_reference_kind(UsageKind::Write))
+                    .child(text("Only Write")),
+            )
+            .child(
+                button()
+                    .test_id("test.clear_filters")
+                    .on_press(store::clear_reference_filters)
+                    .child(text("Clear Filters")),
+            )
+            .child(
+                button()
+                    .test_id("test.exclude_entry")
+                    .on_press(|| {
+                        store::exclude_reference_file("workspace/entry/src/Index.ets".into())
+                    })
+                    .child(text("Exclude Entry")),
+            )
+            .child(
+                button()
+                    .test_id("test.pin")
+                    .on_press(store::pin_reference_session)
+                    .child(text("Pin")),
+            )
+            .child(
+                button()
+                    .test_id("test.select_file")
+                    .on_press(|| {
+                        store::set_reference_group_selected_by_id(
+                            "file:workspace/entry/src/Index.ets",
+                            true,
+                        );
+                    })
+                    .child(text("Select File")),
+            )
+            .child(text(|| {
+                let session = store::active_reference_session();
+                let sessions = store::reference_sessions().len();
+                let selected = session
+                    .as_ref()
+                    .map(|session| session.selected.selected.len())
+                    .unwrap_or(0);
+                let flat = session.as_ref().is_some_and(|session| {
+                    session.view_mode == open_deveco_core::ReferenceViewMode::Flat
+                });
+                format!("Sessions {sessions} Selected {selected} Flat {flat}")
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(crate::panels::references_panel()),
+            )
+    }
+
+    #[test]
+    fn find_usages_tree_filters_excludes_previews_and_keeps_pinned_tabs() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(UsageService),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReferencesScreen>());
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = Headless::start(config).expect("references workspace");
+        ui.wait_for("Sessions 0 Selected 0 Flat false")?;
+        ui.press("id:test.search")?;
+        ui.wait_for("Find Usages 'greet' (4)")?;
+        ui.wait_for("id:references.usage.0")?;
+        ui.wait_for("id:references.preview")?;
+        assert!(ui.screen().matches("Module entry")?);
+        assert!(ui.screen().matches("Module feature")?);
+
+        ui.press("id:references.usage.1")?;
+        ui.wait_for("id:references.preview.current")?;
+        ui.wait_for("const greet = 1;")?;
+
+        ui.press("id:references.check.1")?;
+        ui.wait_for("Sessions 1 Selected 1 Flat false")?;
+        ui.press("id:test.select_file")?;
+        ui.wait_for("Sessions 1 Selected 2 Flat false")?;
+
+        ui.press("id:test.only_write")?;
+        ui.wait_for("Find Usages 'greet' (1)")?;
+        ui.wait_for_gone("id:references.usage.0", Duration::from_secs(1))?;
+        ui.press("id:test.clear_filters")?;
+        ui.wait_for("Find Usages 'greet' (4)")?;
+
+        ui.press("id:references.collapse_all")?;
+        ui.wait_for_gone("id:references.usage.1", Duration::from_secs(1))?;
+        ui.press("id:references.expand_all")?;
+        ui.wait_for("id:references.usage.1")?;
+
+        ui.press("id:references.view_mode")?;
+        ui.wait_for("Sessions 1 Selected 2 Flat true")?;
+        ui.wait_for_gone("Module entry", Duration::from_secs(1))?;
+
+        ui.press("id:test.exclude_entry")?;
+        ui.wait_for("Find Usages 'greet' (2)")?;
+        ui.wait_for_gone("id:references.usage.1", Duration::from_secs(1))?;
+
+        ui.press("id:test.pin")?;
+        ui.press("id:test.search")?;
+        ui.wait_for("Sessions 2 Selected 0 Flat false")?;
+        ui.wait_for("id:references.tab.0")?;
+        ui.wait_for("id:references.tab.1")?;
+        ui.press("id:references.tab.0")?;
+        ui.wait_for("Find Usages 'greet' (2)")?;
+        Ok(())
+    }
+}
+
+mod rename_review {
+    use crate::{
+        i18n::{LanguageOption, init_i18n},
+        services::{app_services, set_app_services},
+        store,
+    };
+    use nsh_base::button;
+    use nsh_core::prelude::*;
+    use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, CoreResult, Diagnostic, FileEdit, LanguageId, LspService, RenameOptions,
+        TextEdit, TextPosition, TextRange, WorkspaceEdit,
+    };
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    struct RenameService {
+        options: Mutex<Option<RenameOptions>>,
+    }
+    impl LspService for RenameService {
+        fn name(&self) -> &'static str {
+            "rename-fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![])
+        }
+        fn rename_with_options(
+            &self,
+            path: &Path,
+            _content: &str,
+            _pos: TextPosition,
+            new_name: &str,
+            options: RenameOptions,
+        ) -> CoreResult<Option<WorkspaceEdit>> {
+            *self.options.lock().unwrap() = Some(options);
+            let root = path.parent().unwrap_or(path);
+            let files = ["a.ets", "b.ets", "c.ets", "d.ets", "e.ets"]
+                .into_iter()
+                .map(|name| FileEdit {
+                    file: root.join(name),
+                    edits: vec![TextEdit {
+                        range: TextRange {
+                            start: TextPosition { line: 0, column: 0 },
+                            end: TextPosition { line: 0, column: 3 },
+                        },
+                        new_text: new_name.to_owned(),
+                    }],
+                })
+                .collect();
+            Ok(Some(WorkspaceEdit {
+                file_edits: files,
+                snapshot: None,
+            }))
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    fn seed() {
+        crate::plugins::initialize();
+        store::state().update(|s| {
+            s.screen = store::AppScreen::Workspace;
+            s.project.root = "workspace".into();
+            s.plugin_undo = None;
+            s.refactor_preview = None;
+            s.undo_prompt = None;
+            s.refactoring = None;
+            s.plugin_preview = None;
+            s.editing_symbol = false;
+            s.reference_workspace.clear();
+            s.reference_results.clear();
+            s.files = ["a.ets", "b.ets", "c.ets", "d.ets", "e.ets"]
+                .iter()
+                .map(|name| store::FileEntry {
+                    full_path: format!("workspace/{name}").into(),
+                    path: (*name).into(),
+                    display_name: (*name).into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("foo();".into()),
+                    dirty: false,
+                    pinned: false,
+                })
+                .collect();
+            s.open_tabs = (0..5).collect();
+            s.active_file_index = Some(0);
+        });
+    }
+
+    #[component]
+    fn RenameScreen() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        init_i18n(LanguageOption::En);
+        seed();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("test.start")
+                    .on_press(|| {
+                        store::begin_rename_symbol(0, 1);
+                        store::set_rename_symbol_new_name("bar".into());
+                    })
+                    .child(text("Start")),
+            )
+            .child(
+                button()
+                    .test_id("test.undo")
+                    .on_press(store::request_undo_plugin_workspace_edit)
+                    .child(text("Undo")),
+            )
+            .child(text(|| {
+                let (changed, original) = store::state().with(|s| {
+                    let changed = s
+                        .files
+                        .iter()
+                        .filter(|f| f.content.as_deref() == Some("bar();"))
+                        .count();
+                    (changed, s.files.len() - changed)
+                });
+                let third = store::state().with(|s| s.files[2].content.clone().unwrap_or_default());
+                format!("Changed {changed} Original {original} Third {third}")
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::workspace::workspace_shell()),
+            )
+    }
+
+    #[test]
+    fn rename_preview_applies_checked_files_and_prompts_for_undo() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let service = Arc::new(RenameService {
+            options: Mutex::new(None),
+        });
+        set_app_services(AppServices {
+            lsp: service.clone(),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RenameScreen>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(1300.), px(820.));
+        let mut ui = Headless::start(config).expect("rename workspace");
+        ui.wait_for("Changed 0 Original 5 Third foo();")?;
+        ui.press("id:test.start")?;
+        ui.wait_for("id:symbol-edit")?;
+        ui.wait_for("id:rename.search_comments")?;
+        ui.press("id:rename.search_comments")?;
+        ui.press("id:rename.search_text")?;
+        ui.press("id:rename.preview")?;
+        ui.wait_for("Refactoring Preview")?;
+        ui.wait_for("id:refactor.file.0")?;
+        ui.wait_for("id:refactor.file.4")?;
+        let options = (*service.options.lock().unwrap()).expect("rename options");
+        assert!(options.search_comments_and_strings);
+        assert!(options.search_text_occurrences);
+        ui.press("id:refactor.file.checkbox.2")?;
+        ui.wait_for("4 files selected")?;
+        ui.press("id:refactor.do")?;
+        ui.wait_for("Changed 4 Original 1 Third foo();")?;
+        ui.press("id:test.undo")?;
+        ui.wait_for("Undo Rename foo to bar across 4 files?")?;
+        ui.press("id:undo.confirm")?;
+        ui.wait_for("Changed 0 Original 5 Third foo();")?;
+        ui.wait_for_gone("id:undo.confirm", Duration::from_secs(1))
+    }
 }

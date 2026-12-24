@@ -1,10 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
     CodeAction, CompletionItem, CoreError, CoreResult, Diagnostic, DocumentationInfo, FoldingRange,
-    HoverInfo, InlayHint, LanguageId, LocationLink, LspService, QuickDefinition, ResourceEntry,
-    SignatureHelp, TextPosition, TextRange, ToolchainSettings, TypeInfo, WorkspaceEdit,
-    WorkspaceSymbol,
+    HoverInfo, InlayHint, LanguageId, LocationLink, LspService, QuickDefinition, ReferenceUsage,
+    RenameOptions, ResourceEntry, SignatureHelp, TextPosition, TextRange, ToolchainSettings,
+    TypeInfo, WorkspaceEdit, WorkspaceSymbol,
 };
 
 use crate::interfaces::language as idl;
@@ -1218,6 +1218,34 @@ impl LspService for LspManager {
         Ok(links)
     }
 
+    fn reference_usages(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        include_declaration: bool,
+    ) -> CoreResult<Vec<ReferenceUsage>> {
+        let links = if let Some(links) =
+            self.resource_links(path, content, pos, include_declaration, None)?
+        {
+            links
+        } else {
+            self.references(path, content, pos, include_declaration)?
+        };
+        let docs = self.open_docs_snapshot();
+        Ok(links
+            .into_iter()
+            .map(|link| {
+                let source = if link.file == path {
+                    Some(content.to_owned())
+                } else {
+                    crate::oxc_engine::load_doc_text(&link.file, &docs)
+                };
+                crate::usages::usage_for(&link.file, link.range, source.as_deref())
+            })
+            .collect())
+    }
+
     fn rename(
         &self,
         path: &Path,
@@ -1243,6 +1271,55 @@ impl LspService for LspManager {
             return oxc_engine::rename_in_workspace(path, content, pos, new_name, &docs, &index);
         }
         Ok(result)
+    }
+
+    fn rename_with_options(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        new_name: &str,
+        options: RenameOptions,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        let Some(mut edit) = self.rename(path, content, pos, new_name)? else {
+            return Ok(None);
+        };
+        if edit.snapshot.is_some()
+            || !(options.search_comments_and_strings || options.search_text_occurrences)
+        {
+            return Ok(Some(edit));
+        }
+        let docs = self.open_docs_snapshot();
+        let index = self.offline(&docs, Some((path, content)));
+        let mut candidates: Vec<PathBuf> = vec![path.to_owned()];
+        for (file, _) in &docs {
+            if !candidates.iter().any(|item| item == file) {
+                candidates.push(file.clone());
+            }
+        }
+        for (file, _) in index.files() {
+            if index.editable(file) && !candidates.iter().any(|item| item.as_path() == file) {
+                candidates.push(file.to_owned());
+            }
+        }
+        let mut documents = Vec::new();
+        for file in candidates {
+            let text = if file.as_path() == path {
+                Some(content.to_owned())
+            } else if let Some((_, text)) = docs
+                .iter()
+                .find(|(candidate, _)| candidate.as_path() == file.as_path())
+            {
+                Some(text.clone())
+            } else {
+                crate::oxc_engine::load_doc_text(&file, &docs)
+            };
+            if let Some(text) = text {
+                documents.push((file, text));
+            }
+        }
+        crate::usages::extend_rename_edit(&mut edit, content, pos, new_name, options, &documents);
+        Ok(Some(edit))
     }
 
     fn completion_imports(&self, path: &Path, content: &str) -> String {

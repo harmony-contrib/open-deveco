@@ -15,6 +15,7 @@ mod format;
 mod goto;
 mod hover;
 mod imports;
+pub(crate) use imports::load_doc_text;
 pub(crate) mod index;
 pub(crate) mod lint;
 pub(crate) mod policy;

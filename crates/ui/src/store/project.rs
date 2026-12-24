@@ -1194,6 +1194,9 @@ fn release_workspace_documents(services: &AppServices) {
             .lsp
             .set_workspace_files(&s.project.root, Vec::new());
         s.refactoring = None;
+        s.refactor_preview = None;
+        s.undo_prompt = None;
+        s.reference_workspace.clear();
         s.plugin_preview = None;
         s.editing_symbol = false;
         s.plugin_undo = None;
@@ -1780,8 +1783,11 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         replace_resources(s, resources);
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.refactoring = None;
+        s.refactor_preview = None;
+        s.undo_prompt = None;
         s.plugin_preview = None;
         s.workspace_symbol_results.clear();
+        s.reference_workspace.clear();
         s.reference_results.clear();
         super::banners::note_watched(s, paths);
         push_log(s, log_owned);

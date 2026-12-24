@@ -47,6 +47,8 @@ pub(crate) fn is_open() -> bool {
         || crate::plugins::vcs::workflows::visible()
         || crate::editor::templates::catalog_open()
         || crate::modals::reformat::is_open()
+        || crate::store::refactor_preview_visible()
+        || crate::store::undo_prompt_visible()
 }
 
 /// Bound to the modal's lifetime, including when an input owns focus.
@@ -73,7 +75,7 @@ mod refactor;
 pub mod reformat;
 pub(crate) mod scratch;
 mod templates;
-pub use refactor::refactor_dialog;
+pub use refactor::{refactor_dialog, refactor_preview_dialog, undo_dialog};
 pub use templates::template_modal;
 
 pub use dialogs::{clone_repo_modal, local_history_modal, new_project_modal};

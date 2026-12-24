@@ -114,6 +114,11 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::modals::refactor_dialog,
         ))
         .child(when(
+            store::refactor_preview_visible,
+            crate::modals::refactor_preview_dialog,
+        ))
+        .child(when(store::undo_prompt_visible, crate::modals::undo_dialog))
+        .child(when(
             store::migration::settings_open,
             crate::panels::migration::settings,
         ))

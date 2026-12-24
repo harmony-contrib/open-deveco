@@ -53,6 +53,7 @@ pub(super) enum Query {
     DefinitionHover,
     Signature,
     References,
+    Usages,
     Rename,
     Refactor,
     Transform,

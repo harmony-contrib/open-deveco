@@ -414,16 +414,6 @@ pub(crate) fn editor_popup() -> impl IntoElement {
         ))
         .child(when(|| draft().with(|d| d.busy), working))
         .child(when(
-            || draft().with(|d| d.preview.is_some()),
-            || {
-                scroll().w_full().max_h(px(320.)).child(
-                    text(|| draft().with(|d| d.preview.clone().unwrap_or_default()))
-                        .text_size(px(12.))
-                        .w_full(),
-                )
-            },
-        ))
-        .child(when(
             || draft().with(|d| d.error.is_some()),
             || {
                 text(|| draft().with(|d| d.error.clone().unwrap_or_default()))

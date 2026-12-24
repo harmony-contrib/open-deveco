@@ -53,8 +53,7 @@
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`programming_agent`、`assistant`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰，并支持多光标、列选择模式、大小写/排序、标尺、空白符与缩进参考线）、每个编辑窗格顶部的[上下文通知横幅](../crates/ui/src/editor/banner.rs)、带语法高亮与折叠控制的粘性行（`gutter.rs`）、编辑命令分发（`editing.rs`）、状态栏列选择指示器（`status.rs`）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
-| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
-| [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`refactor.rs` 管理重构选择、Refactoring Preview 分栏工作台与多文件撤销确认；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） || [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览）。共享 `tab_item` 可单独使用，也可通过 `tab_list` 组成单一 Tab 停靠点的水平 Tablist：左右方向键与 Home/End 移动并同步焦点和选中项，Escape 取消尚未生效的切换且不拦截窗口 Esc。 |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | 工作台外观、编辑器和终端配色、JSON 导入导出与热加载 |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
@@ -90,6 +89,12 @@
 [结构面板](../crates/ui/src/panels/structure_outline.rs)支持按名称、类型或修饰符过滤，保留匹配符号的父级。可分别控制字母排序、按类型分组、显示字段、单击打开和跟随编辑器光标。关闭单击打开后，用方向键选择符号，按 Enter 跳转到标识符。
 
 文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。主题可通过 `project-badge`、`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
+
+### 查找用法与重构预览
+
+底部「查找用法」面板按 `Module -> File -> Usage Type -> Usage` 分组展示结果，也可切换为平铺列表。每行显示用法类型、行列与高亮代码行；工具栏提供重新运行、固定标签页（新查询保留固定会话）、用法类型过滤、分组/平铺切换、全部展开/折叠、排除当前用法、导出和清空。分组与文件节点支持三态复选框，文件行显示命中数；右键可打开、复制代码行、排除用法或排除文件。右侧预览窗格同步显示选中用法的上下文代码和打开按钮；未固定会话会被下一次查询替换，固定会话保留在标签栏。
+
+`LspService::rename_with_options` 返回结果后，原生重命名、插件重构与源码重构统一进入 Refactoring Preview 工作台：左侧按文件列出改动、勾选状态、增删行数和冲突提示，支持全选/取消；右侧在 Diff、修改前和修改后之间切换，并可在分栏与统一差异视图间切换。冲突文件默认不可选，`Do Refactor` 只应用已勾选的兼容文件。应用后通过菜单撤销多文件重构时弹出 Affected Files 确认；部分文件已变化时只撤销仍兼容的文件，并在弹窗和状态栏列出冲突文件。原生重命名弹出框提供 Preview 按钮以及「在注释和字符串中搜索」「搜索文本出现位置」选项。
 
 ### 主题和配色方案
 
