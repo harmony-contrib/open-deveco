@@ -281,6 +281,13 @@ hvigor:
   device_consent: "При запросе профиля в AGC отправляются UDID выбранного устройства и открытый запрос CSR."
   changed: "Выбранная цель изменена. Повторите попытку."
   tasks_stale: "Активный продукт или режим сборки изменён. Выберите цель задачи и запустите снова."
+  task_assemble_app: "Собрать пакет приложения (App)."
+  task_assemble_hap: "Собрать пакет HAP."
+  task_assemble_hsp: "Собрать пакет HSP."
+  task_assemble_har: "Собрать пакет HAR."
+  task_clean: "Очистить кэш сборки."
+  task_tasks: "Показать задачи узла HvigorCoreNode."
+  task_task_tree: "Показать дерево зависимостей задач HvigorCoreNode."
 
   save_as_config: "Сохранить как конфигурацию"
   saved_config: "Сохранено как конфигурация"

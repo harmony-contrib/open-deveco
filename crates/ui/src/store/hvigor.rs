@@ -127,57 +127,99 @@ pub(super) fn context_changed() {
     }
 }
 
+fn builtin_tasks(s: &IdeState, scopes: &[(String, String)]) -> Vec<HvigorTask> {
+    let mut rows = Vec::new();
+    let mut add =
+        |module: Option<(String, String)>, name: &str, group: &str, description: &'static str| {
+            rows.push(HvigorTask {
+                module,
+                group: group.into(),
+                name: name.into(),
+                description: nsh_core::t!(description),
+            });
+        };
+    add(None, "assembleApp", "build", "hvigor.task_assemble_app");
+    add(None, "clean", "build", "hvigor.task_clean");
+    add(None, "tasks", "help", "hvigor.task_tasks");
+    add(None, "taskTree", "help", "hvigor.task_task_tree");
+    for scope in scopes {
+        let kind = s
+            .project
+            .modules
+            .iter()
+            .find(|m| m.name == scope.0)
+            .map(|m| &m.kind);
+        let (name, description) = match kind {
+            Some(ModuleKind::Har) => ("assembleHar", "hvigor.task_assemble_har"),
+            Some(ModuleKind::Hsp) => ("assembleHsp", "hvigor.task_assemble_hsp"),
+            _ => ("assembleHap", "hvigor.task_assemble_hap"),
+        };
+        add(Some(scope.clone()), name, "build", description);
+        add(Some(scope.clone()), "tasks", "help", "hvigor.task_tasks");
+    }
+    rows
+}
+
+/// Task identity excludes discovery details so refreshed metadata still matches
+/// the selected row while each module and target keeps its own task.
+pub(crate) fn same_task(left: &HvigorTask, right: &HvigorTask) -> bool {
+    left.module == right.module && left.name == right.name
+}
+
+fn merge_task(default: HvigorTask, discovered: HvigorTask) -> HvigorTask {
+    let mut task = discovered;
+    if task.group.is_empty() {
+        task.group = default.group;
+    }
+    if task.description.is_empty() {
+        task.description = default.description;
+    }
+    task
+}
+
+/// Real discovered metadata replaces matching built-in defaults; built-ins
+/// remain for tasks the project did not report and as the safe fallback when
+/// no discovery result is available.
+fn merge_tasks(defaults: Vec<HvigorTask>, discovered: Vec<HvigorTask>) -> Vec<HvigorTask> {
+    let mut rows = Vec::with_capacity(defaults.len().max(discovered.len()));
+    let mut matched = vec![false; discovered.len()];
+    for default in defaults {
+        if let Some(index) = discovered.iter().position(|task| same_task(&default, task)) {
+            matched[index] = true;
+            rows.push(merge_task(default, discovered[index].clone()));
+        } else {
+            rows.push(default);
+        }
+    }
+    for (index, task) in discovered.into_iter().enumerate() {
+        if !matched[index] && !rows.iter().any(|row| same_task(row, &task)) {
+            rows.push(task);
+        }
+    }
+    rows
+}
+
 pub(crate) fn tasks() -> (String, Vec<HvigorTask>) {
     state().with(|s| {
         let active = configurations::active(s);
         let scopes = modules(s);
-        let mut rows = vec![];
-        let mut add = |module: &Option<(String, String)>, name: &str, group: &str| {
-            rows.push(HvigorTask {
-                module: module.clone(),
-                group: group.into(),
-                name: name.into(),
-                description: String::new(),
-            })
-        };
-        for name in ["assembleApp", "clean"] {
-            add(&None, name, "build")
-        }
-        for name in ["tasks", "taskTree"] {
-            add(&None, name, "help")
-        }
-        for scope in &scopes {
-            let kind = s
-                .project
-                .modules
-                .iter()
-                .find(|m| m.name == scope.0)
-                .map(|m| &m.kind);
-            let name = match kind {
-                Some(ModuleKind::Har) => "assembleHar",
-                Some(ModuleKind::Hsp) => "assembleHsp",
-                _ => "assembleHap",
-            };
-            add(&Some(scope.clone()), name, "build");
-            add(&Some(scope.clone()), "tasks", "help");
-        }
-        if let Some(list) = &s.hvigor
-            && list.product == active.product_name
-            && list.mode == active.build_mode
-        {
-            for task in &list.tasks {
-                if task
-                    .module
-                    .as_ref()
-                    .is_none_or(|pair| scopes.contains(pair))
-                    && !rows
-                        .iter()
-                        .any(|row| row.module == task.module && row.name == task.name)
-                {
-                    rows.push(task.clone())
-                }
+        let defaults = builtin_tasks(s, &scopes);
+        let rows = match &s.hvigor {
+            Some(list) if list.product == active.product_name && list.mode == active.build_mode => {
+                let discovered = list
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.module
+                            .as_ref()
+                            .is_none_or(|pair| scopes.contains(pair))
+                    })
+                    .cloned()
+                    .collect();
+                merge_tasks(defaults, discovered)
             }
-        }
+            _ => defaults,
+        };
         (s.project.name.clone(), rows)
     })
 }
@@ -415,6 +457,130 @@ mod tests {
     use nsh_testing::Headless;
     use open_deveco_core::{RunConfiguration, RunConfigurationKind, RunConfigurations};
     use std::time::Duration;
+
+    fn task(
+        module: Option<(&str, &str)>,
+        group: &str,
+        name: &str,
+        description: &str,
+    ) -> HvigorTask {
+        HvigorTask {
+            module: module.map(|(module, target)| (module.into(), target.into())),
+            group: group.into(),
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+
+    #[test]
+    fn merge_prefers_discovered_metadata_and_keeps_defaults_as_fallback() {
+        let defaults = vec![
+            task(None, "build", "assembleApp", "Default app description"),
+            task(None, "build", "clean", "Default clean description"),
+        ];
+        let discovered = vec![
+            task(None, "customize", "assembleApp", "Project app description"),
+            task(None, "build", "clean", ""),
+        ];
+        let rows = merge_tasks(defaults, discovered);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "assembleApp");
+        assert_eq!(rows[0].group, "customize");
+        assert_eq!(rows[0].description, "Project app description");
+        assert_eq!(rows[1].name, "clean");
+        assert_eq!(rows[1].description, "Default clean description");
+    }
+
+    fn find<'a>(
+        rows: &'a [HvigorTask],
+        module: Option<(&str, &str)>,
+        name: &str,
+    ) -> &'a HvigorTask {
+        let module = module.map(|(module, target)| (module.to_owned(), target.to_owned()));
+        rows.iter()
+            .find(|task| task.module == module && task.name == name)
+            .expect("task row")
+    }
+
+    #[test]
+    fn merge_keeps_user_tasks_and_distinct_cross_module_descriptions() {
+        let defaults = vec![
+            task(None, "build", "assembleApp", "Default app"),
+            task(
+                Some(("entry", "default")),
+                "build",
+                "assembleHap",
+                "Default hap",
+            ),
+            task(
+                Some(("shared", "default")),
+                "build",
+                "assembleHap",
+                "Default hap",
+            ),
+        ];
+        let discovered = vec![
+            task(None, "build", "assembleApp", "Project app"),
+            task(
+                Some(("entry", "default")),
+                "build",
+                "assembleHap",
+                "Entry HAP",
+            ),
+            task(
+                Some(("shared", "default")),
+                "build",
+                "assembleHap",
+                "Shared HAP",
+            ),
+            task(None, "customize", "greetAtlas", "Custom greeting"),
+            task(
+                Some(("entry", "default")),
+                "customize",
+                "compileNative",
+                "Entry native",
+            ),
+            task(
+                Some(("shared", "default")),
+                "customize",
+                "compileNative",
+                "Shared native",
+            ),
+            task(None, "customize", "greetAtlas", "Duplicate greeting"),
+        ];
+        let rows = merge_tasks(defaults, discovered);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(find(&rows, None, "assembleApp").description, "Project app");
+        assert_eq!(
+            find(&rows, Some(("entry", "default")), "assembleHap").description,
+            "Entry HAP"
+        );
+        assert_eq!(
+            find(&rows, Some(("shared", "default")), "assembleHap").description,
+            "Shared HAP"
+        );
+        assert_eq!(
+            find(&rows, None, "greetAtlas").description,
+            "Custom greeting"
+        );
+        assert_eq!(
+            find(&rows, Some(("entry", "default")), "compileNative").description,
+            "Entry native"
+        );
+        assert_eq!(
+            find(&rows, Some(("shared", "default")), "compileNative").description,
+            "Shared native"
+        );
+    }
+
+    #[test]
+    fn merge_without_discovery_keeps_builtin_defaults() {
+        let defaults = vec![
+            task(None, "build", "assembleApp", "Default app"),
+            task(None, "help", "tasks", "Default tasks"),
+        ];
+        assert_eq!(merge_tasks(defaults.clone(), Vec::new()), defaults);
+    }
 
     #[component]
     fn BusyPanel() -> impl IntoElement {

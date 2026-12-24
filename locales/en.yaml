@@ -281,6 +281,13 @@ hvigor:
   device_consent: "Requesting a profile sends the selected device’s UDID and a public CSR to AGC."
   changed: "The selected target changed. Try again."
   tasks_stale: "The active product or build mode changed. Select a task target and run again."
+  task_assemble_app: "Assemble the task for the packaged app."
+  task_assemble_hap: "Assemble the task for the packaged HAP file."
+  task_assemble_hsp: "Assemble the task for the packaged HSP file."
+  task_assemble_har: "Assemble the task for the packaged HAR file."
+  task_clean: "Clear the cache information."
+  task_tasks: "Displays the tasks of the HvigorCoreNode."
+  task_task_tree: "Displays the task dag tree of the HvigorCoreNode."
 
   save_as_config: "Save as Run Configuration"
   saved_config: "Saved as Run Configuration"
