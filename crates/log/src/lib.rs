@@ -24,6 +24,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use open_deveco_core::LogService;
+
     use super::*;
 
     fn temp_log_dir(tag: &str) -> PathBuf {
@@ -75,6 +77,50 @@ mod tests {
         assert!(lines[3].contains("[INFO] [ui] workspace opened"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_errors_reads_only_formatted_errors_and_includes_later_records() {
+        let dir = temp_log_dir("recent_errors");
+        let cfg = LogConfig {
+            log_dir: dir.clone(),
+            level: LogLevel::Info,
+            also_stderr: false,
+            ..LogConfig::default()
+        };
+        let logger = FileLogger::new(cfg).expect("logger should initialize");
+        logger.info("ui", "not an error").unwrap();
+        logger.error("build", "first failure").unwrap();
+        logger.warning("device", "also not an error").unwrap();
+        logger.error("dap", "second failure").unwrap();
+
+        assert!(LogService::supports_recent_errors(&logger));
+        let errors = logger.read_recent_errors(10).unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("dap") && errors[0].contains("second failure"));
+        assert!(errors[1].contains("build") && errors[1].contains("first failure"));
+        assert!(errors.iter().all(|line| !line.contains("not an error")));
+        assert_eq!(LogService::recent_errors(&logger, 1).unwrap().len(), 1);
+        assert!(logger.read_recent_errors(0).unwrap().is_empty());
+
+        logger.error("ui", "third failure").unwrap();
+        let refreshed = LogService::recent_errors(&logger, 1).unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert!(refreshed[0].contains("third failure"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_errors_surfaces_an_unreadable_log_directory() {
+        let dir = temp_log_dir("recent_errors_fail");
+        let logger = FileLogger::new(LogConfig {
+            log_dir: dir.clone(),
+            ..LogConfig::default()
+        })
+        .expect("logger should initialize");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(logger.read_recent_errors(10).is_err());
     }
 
     #[test]

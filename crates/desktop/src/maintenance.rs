@@ -144,10 +144,6 @@ impl AppMaintenanceService for Maintenance {
                 log::error!("IDE update check failed: {error}");
             })
     }
-    fn recent_errors(&self, limit: usize) -> CoreResult<Vec<String>> {
-        log::logger().flush();
-        diagnostics::recent_errors(&self.dir, limit)
-    }
     fn export_bundle(&self, enabled_plugins: &[(String, String)]) -> CoreResult<DiagnosticBundle> {
         log::logger().flush();
         diagnostics::diagnostic_bundle(&self.dir, enabled_plugins)

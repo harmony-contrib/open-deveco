@@ -197,6 +197,12 @@ impl FileLogger {
         Ok(files)
     }
 
+    /// 读取最近错误记录（最新在前），与诊断导出使用相同的脱敏规则。
+    pub fn read_recent_errors(&self, limit: usize) -> CoreResult<Vec<String>> {
+        self.flush()?;
+        crate::diagnostics::recent_errors(&self.log_dir, limit)
+    }
+
     /// 读取当天日志文件的最后 `limit` 行（便于后续日志查看器展示）。
     pub fn read_recent_lines(&self, limit: usize) -> CoreResult<Vec<String>> {
         if limit == 0 {
@@ -245,6 +251,14 @@ impl LogService for FileLogger {
 
     fn recent_lines(&self, limit: usize) -> CoreResult<Vec<String>> {
         FileLogger::read_recent_lines(self, limit)
+    }
+
+    fn supports_recent_errors(&self) -> bool {
+        true
+    }
+
+    fn recent_errors(&self, limit: usize) -> CoreResult<Vec<String>> {
+        self.read_recent_errors(limit)
     }
 }
 
