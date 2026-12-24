@@ -1037,7 +1037,12 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
     let name_other_scope_label = pkg_name.clone();
 
     let pkg_for_view = pkg.clone();
-    let view_anchor = element_ref();
+    let pkg_for_card = pkg.clone();
+    let row_anchor = element_ref();
+    let view_test_id = format!("ohpm.result.view.{}", pkg_name);
+    let selected_name = pkg_name.clone();
+    let selected =
+        computed(move || store::ohpm_selected_result().is_some_and(|name| name == selected_name));
     let name_for_install = pkg_name.clone();
     let ver_for_install = pkg_ver.clone();
     let name_for_update = pkg_name.clone();
@@ -1069,6 +1074,19 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
     let popularity_str = format_metric(pkg.popularity);
 
     view()
+        .element_ref(&row_anchor)
+        .test_id(&format!("ohpm.result.{}", pkg_name))
+        .role(AccessibilityRole::Button)
+        .label(SharedString::from(pkg_name.clone()))
+        .accessibility_state(move || AccessibilityState {
+            selected: selected.get(),
+            ..Default::default()
+        })
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press(move |_: &PressEvent| {
+            detail::open(pkg_for_card.clone(), Some(row_anchor));
+        })
         .w_full()
         .min_w(px(0.0))
         .p_2p5()
@@ -1076,6 +1094,22 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().border)
+        .hover(move |s| {
+            s.bg(move || {
+                if selected.get() {
+                    theme().sidebar_primary
+                } else {
+                    theme().accent
+                }
+            })
+        })
+        .style_when(
+            move || selected.get(),
+            |s| {
+                s.bg(move || theme().sidebar_primary)
+                    .border_color(move || theme().ring)
+            },
+        )
         .flex_col()
         .gap_1p5()
         .child(
@@ -1318,10 +1352,10 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         Lucide::ExternalLink,
                         tr("panels.ohpm_view"),
                         move || {
-                            detail::open(pkg_for_view.clone(), Some(view_anchor));
+                            detail::open(pkg_for_view.clone(), Some(row_anchor));
                         },
                     )
-                    .element_ref(&view_anchor),
+                    .test_id(&view_test_id),
                 )
                 .child(when(
                     move || {
@@ -2633,6 +2667,158 @@ mod tests {
             app.wait_for(first)?;
             assert_eq!(app.screen().layout(marker)?.unwrap().bounds.top(), top);
         }
+        Ok(())
+    }
+
+    fn selection_fixture(name: &str, version: &str, description: &str) -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: Some(format!("{name}-id")),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            org: Some("openharmony-sig".to_owned()),
+            author_name: "openharmony-sig".to_owned(),
+            latest_version: version.to_owned(),
+            license: "MIT".to_owned(),
+            keywords: vec!["http".to_owned()],
+            likes: 12,
+            popularity: 34,
+        }
+    }
+
+    #[component]
+    fn SelectionHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::seed_ohpm_page(
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                2,
+                vec![
+                    selection_fixture("alpha", "1.2.3", "First package"),
+                    selection_fixture("beta", "4.5.6", "Second package"),
+                ],
+            );
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(ohpm_online_column()))
+            .child(when(store::ohpm_detail::visible, detail::modal))
+    }
+
+    #[component]
+    fn ResultRowHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::seed_ohpm_page(
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                2,
+                vec![selection_fixture("alpha", "1.2.3", "First package")],
+            );
+        });
+        view()
+            .size_full()
+            .p_3()
+            .child(ohpm_package_card(selection_fixture(
+                "alpha",
+                "1.2.3",
+                "First package",
+            )))
+            .child(when(store::ohpm_detail::visible, detail::modal))
+    }
+
+    #[test]
+    fn selecting_a_result_highlights_it_and_updates_detail_fields() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SelectionHarness>());
+        config.viewport = Size::new(Points(1100.), Points(760.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.result.alpha")?;
+        app.wait_for("id:ohpm.result.beta")?;
+        assert!(!app.screen().selected("id:ohpm.result.alpha")?);
+        assert!(!app.screen().selected("id:ohpm.result.beta")?);
+
+        app.press("id:ohpm.result.alpha")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.name")?;
+        app.wait_for("1.2.3")?;
+        app.wait_for("text:https://registry.example.test/ohpm/")?;
+        app.wait_for("id:ohpm.detail.install")?;
+        assert!(app.screen().enabled("id:ohpm.detail.install")?);
+        assert!(app.screen().texts().iter().any(|text| {
+            text.contains("entry/oh-package.json5") && text.contains("dependencies")
+        }));
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().selected("id:ohpm.result.alpha")?);
+        assert!(!app.screen().selected("id:ohpm.result.beta")?);
+
+        app.press("id:ohpm.result.beta")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("4.5.6")?;
+        assert!(!app.screen().matches("text:1.2.3")?);
+        assert!(app.screen().texts().iter().any(|text| {
+            text.contains("entry/oh-package.json5") && text.contains("dependencies")
+        }));
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().selected("id:ohpm.result.beta")?);
+        assert!(!app.screen().selected("id:ohpm.result.alpha")?);
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_activation_opens_detail_and_escape_returns_focus_to_the_row() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ResultRowHarness>());
+        config.viewport = Size::new(Points(640.), Points(640.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.result.alpha")?;
+        app.wait_for("id:ohpm.result.view.alpha")?;
+
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("1.2.3")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().selected("id:ohpm.result.alpha")?);
+
+        // Escape returns focus to the selected row, so Enter opens it again.
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.detail")?;
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_window_returns_from_package_detail_to_the_result_list() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SelectionHarness>());
+        config.viewport = Size::new(Points(360.), Points(620.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.result.alpha")?;
+        app.press("id:ohpm.result.alpha")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.close")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:ohpm.result.alpha")?;
+        assert!(app.screen().selected("id:ohpm.result.alpha")?);
         Ok(())
     }
 

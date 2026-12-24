@@ -10,6 +10,87 @@ use super::*;
 pub(crate) mod ohpm_detail;
 pub(crate) mod ohpm_tools;
 
+/// The result page a selected package belongs to. Selection is only valid on
+/// the page, query and registry that produced it, so a pagination, filter or
+/// registry change cannot leave a stale row highlighted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OhpmResultSelection {
+    pub(crate) name: String,
+    pub(crate) query: String,
+    pub(crate) source: Option<String>,
+    pub(crate) page: u32,
+}
+
+fn selection_matches_page(s: &IdeState, selection: &OhpmResultSelection) -> bool {
+    selection.query == s.ohpm_result_query
+        && selection.source == s.ohpm_result_source
+        && selection.page == s.ohpm_page
+}
+
+fn close_detail_if(name: Option<String>) {
+    if let Some(name) = name {
+        ohpm_detail::close_package(&name);
+    }
+}
+
+/// Keep a selection only when the completed search still shows the same page
+/// and package; empty results, a new query, registry or page drop it.
+pub(crate) fn keep_selection_after_search(
+    selection: Option<OhpmResultSelection>,
+    query: &str,
+    source: Option<&str>,
+    page: u32,
+    rows: &[OhpmRegistryPackage],
+) -> Option<OhpmResultSelection> {
+    selection.filter(|selection| {
+        selection.query == query
+            && selection.source.as_deref() == source
+            && selection.page == page
+            && rows.iter().any(|row| row.name == selection.name)
+    })
+}
+
+pub(crate) fn ohpm_selected_result() -> Option<String> {
+    state().with(|s| {
+        let selection = s.ohpm_selected_result.as_ref()?;
+        selection_matches_page(s, selection).then(|| selection.name.clone())
+    })
+}
+
+fn assign_selection(s: &mut IdeState, package_name: &str) -> Option<String> {
+    if s.ohpm_results
+        .iter()
+        .any(|package| package.name == package_name)
+    {
+        s.ohpm_selected_result = Some(OhpmResultSelection {
+            name: package_name.to_owned(),
+            query: s.ohpm_result_query.clone(),
+            source: s.ohpm_result_source.clone(),
+            page: s.ohpm_page,
+        });
+        None
+    } else {
+        s.ohpm_selected_result
+            .take()
+            .map(|selection| selection.name)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn ohpm_select_result(package_name: &str) {
+    let mut dropped = None;
+    state().update(|s| dropped = assign_selection(s, package_name));
+    close_detail_if(dropped);
+}
+
+/// Highlight the package whose detail is opening without closing that detail
+/// while it is being replaced.
+pub(crate) fn ohpm_link_detail_selection(package_name: &str) {
+    state().update(|s| {
+        assign_selection(s, package_name);
+    });
+}
+
 pub fn show_ohpm_window() -> bool {
     state().with(|s| s.show_ohpm_window)
 }
@@ -81,7 +162,18 @@ pub fn ohpm_search_query() -> String {
 }
 
 pub fn set_ohpm_search_query(query: String) {
-    state().update(|s| s.ohpm_search_query = query);
+    let mut dropped = None;
+    state().update(|s| {
+        let changed = s.ohpm_search_query != query;
+        s.ohpm_search_query = query;
+        if changed && s.ohpm_search_query.trim() != s.ohpm_result_query {
+            dropped = s
+                .ohpm_selected_result
+                .take()
+                .map(|selection| selection.name);
+        }
+    });
+    close_detail_if(dropped);
 }
 
 pub fn ohpm_use_custom_host() -> bool {
@@ -99,10 +191,19 @@ pub fn toggle_ohpm_custom_host() {
     let _ = app_services()
         .project
         .save_ohpm_custom_host(next_host.as_deref());
+    let mut dropped = None;
     state().update(|s| {
+        let previous = registry(s);
         s.ohpm_use_custom_host = !s.ohpm_use_custom_host;
         s.ohpm_confirmation = None;
+        if registry(s) != previous {
+            dropped = s
+                .ohpm_selected_result
+                .take()
+                .map(|selection| selection.name);
+        }
     });
+    close_detail_if(dropped);
 }
 
 pub fn ohpm_custom_host() -> String {
@@ -114,16 +215,26 @@ pub fn set_ohpm_custom_host(host: String) {
     let _ = app_services()
         .project
         .save_ohpm_custom_host((!trimmed.is_empty()).then_some(trimmed.as_str()));
+    let mut dropped = None;
     state().update(|s| {
+        let previous = registry(s);
         s.ohpm_custom_host = host;
         s.ohpm_confirmation = None;
+        if registry(s) != previous {
+            dropped = s
+                .ohpm_selected_result
+                .take()
+                .map(|selection| selection.name);
+        }
     });
+    close_detail_if(dropped);
 }
 
 pub fn ohpm_select_module(index: usize) {
     if ohpm_busy() {
         return;
     }
+    let mut dropped = None;
     if state().with_untracked(|s| index < s.ohpm_modules.len() && s.ohpm_selected_module != index) {
         ohpm_tools::invalidate();
         state().update(|s| {
@@ -134,6 +245,10 @@ pub fn ohpm_select_module(index: usize) {
             s.ohpm_result_query.clear();
             s.ohpm_resolved_source = None;
             s.ohpm_result_source = None;
+            dropped = s
+                .ohpm_selected_result
+                .take()
+                .map(|selection| selection.name);
         });
     }
     state().update(|s| {
@@ -144,6 +259,7 @@ pub fn ohpm_select_module(index: usize) {
             s.ohpm_selected_module = index;
         }
     });
+    close_detail_if(dropped);
 }
 
 pub fn ohpm_ensure_initial_search() {
@@ -632,6 +748,7 @@ pub(crate) fn seed_ohpm_window(busy: bool) {
         s.ohpm_pages = 3;
         s.ohpm_total = 25;
         s.ohpm_results = vec![tests::package("demo")];
+        s.ohpm_selected_result = None;
     });
 }
 
@@ -644,6 +761,28 @@ pub(crate) fn seed_ohpm_results(page: u32) {
         s.ohpm_results = (1..=if page == 1 { 10 } else { 9 })
             .map(|i| tests::package(&format!("sample-{page}-{i}")))
             .collect();
+        s.ohpm_selected_result = None;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_ohpm_page(
+    query: &str,
+    source: Option<&str>,
+    page: u32,
+    pages: usize,
+    packages: Vec<OhpmRegistryPackage>,
+) {
+    state().update(|s| {
+        s.ohpm_search_query = query.to_owned();
+        s.ohpm_result_query = query.to_owned();
+        s.ohpm_result_source = source.map(ToOwned::to_owned);
+        s.ohpm_resolved_source = source.map(ToOwned::to_owned);
+        s.ohpm_page = page;
+        s.ohpm_pages = pages;
+        s.ohpm_total = packages.len();
+        s.ohpm_results = packages;
+        s.ohpm_selected_result = None;
     });
 }
 
@@ -668,7 +807,7 @@ mod tests {
         }
     }
 
-    fn finish_page(result: Result<OhpmSearchResult, String>) {
+    fn finish_search(query: &str, source: Option<&str>, result: Result<OhpmSearchResult, String>) {
         let (tx, rx) = mpsc::channel();
         state().update(|s| {
             s.ohpm_busy = true;
@@ -676,12 +815,173 @@ mod tests {
         });
         tx.send(OhpmSearchOutcome {
             root: current_project_root(),
-            query: "demo".into(),
-            source: None,
+            query: query.to_owned(),
+            source: source.map(ToOwned::to_owned),
             result,
         })
         .unwrap();
         poll_runtime_streams();
+    }
+
+    fn finish_page(result: Result<OhpmSearchResult, String>) {
+        finish_search("demo", None, result);
+    }
+
+    fn search_page(page: u32, rows: Vec<OhpmRegistryPackage>) -> OhpmSearchResult {
+        OhpmSearchResult {
+            page,
+            total: rows.len(),
+            pages: 2,
+            registry: None,
+            rows,
+        }
+    }
+
+    fn seed_selection_state() {
+        state().update(|s| {
+            s.ohpm_search_query = "demo".into();
+            s.ohpm_result_query = "demo".into();
+            s.ohpm_result_source = None;
+            s.ohpm_resolved_source = None;
+            s.ohpm_page = 1;
+            s.ohpm_pages = 2;
+            s.ohpm_total = 2;
+            s.ohpm_results = vec![package("alpha"), package("beta")];
+            s.ohpm_selected_result = Some(OhpmResultSelection {
+                name: "alpha".into(),
+                query: "demo".into(),
+                source: None,
+                page: 1,
+            });
+        });
+    }
+
+    #[test]
+    fn selection_survives_only_the_same_page_with_the_same_package() {
+        let rows = vec![package("alpha"), package("beta")];
+        let selection = Some(OhpmResultSelection {
+            name: "alpha".into(),
+            query: "demo".into(),
+            source: Some("https://registry.example.test/ohpm/".into()),
+            page: 1,
+        });
+        assert_eq!(
+            keep_selection_after_search(
+                selection.clone(),
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                &rows,
+            ),
+            selection
+        );
+        for (query, source, page, rows) in [
+            (
+                "other",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                rows.clone(),
+            ),
+            (
+                "demo",
+                Some("https://other.example.test/ohpm/"),
+                1,
+                rows.clone(),
+            ),
+            (
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                2,
+                rows.clone(),
+            ),
+            (
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                vec![package("beta")],
+            ),
+            (
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                1,
+                Vec::new(),
+            ),
+        ] {
+            assert_eq!(
+                keep_selection_after_search(selection.clone(), query, source, page, &rows),
+                None
+            );
+        }
+    }
+
+    #[component]
+    fn SelectionState() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        untracked(seed_selection_state);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!("selected={:?}", ohpm_selected_result())
+            }))
+            .child(primary_button("Reset", seed_selection_state))
+            .child(primary_button("Filter", || {
+                set_ohpm_search_query("other".into())
+            }))
+            .child(primary_button("Refresh", || {
+                finish_page(Ok(search_page(1, vec![package("alpha"), package("beta")])))
+            }))
+            .child(primary_button("Select beta", || ohpm_select_result("beta")))
+            .child(primary_button("Select alpha", || {
+                ohpm_select_result("alpha")
+            }))
+            .child(primary_button("Refresh missing", || {
+                finish_page(Ok(search_page(1, vec![package("alpha")])))
+            }))
+            .child(primary_button("Page 2", || {
+                finish_page(Ok(search_page(2, vec![package("alpha"), package("beta")])))
+            }))
+            .child(primary_button("Empty", || {
+                finish_page(Ok(search_page(2, Vec::new())))
+            }))
+    }
+
+    #[test]
+    fn result_selection_tracks_filter_refresh_pagination_and_empty_results() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SelectionState,
+        >()))
+        .unwrap();
+        app.wait_for("selected=Some(\"alpha\")")?;
+
+        // Editing the query clears the old row immediately.
+        app.press("Filter")?;
+        app.wait_for("selected=None")?;
+
+        app.press("Reset")?;
+        app.wait_for("selected=Some(\"alpha\")")?;
+        // Refreshing the same query and page keeps the row while it exists.
+        app.press("Refresh")?;
+        app.wait_for("selected=Some(\"alpha\")")?;
+
+        app.press("Select beta")?;
+        app.wait_for("selected=Some(\"beta\")")?;
+        // A refresh that no longer contains the selected package clears it.
+        app.press("Refresh missing")?;
+        app.wait_for("selected=None")?;
+
+        app.press("Select alpha")?;
+        app.wait_for("selected=Some(\"alpha\")")?;
+        // Moving to another page clears the selection even if the name repeats.
+        app.press("Page 2")?;
+        app.wait_for("selected=None")?;
+
+        app.press("Select beta")?;
+        app.wait_for("selected=Some(\"beta\")")?;
+        app.press("Empty")?;
+        app.wait_for("selected=None")?;
+        Ok(())
     }
 
     #[component]
@@ -695,6 +995,7 @@ mod tests {
             s.ohpm_pages = 3;
             s.ohpm_total = 25;
             s.ohpm_results = vec![package("second")];
+            s.ohpm_selected_result = None;
         });
         view()
             .flex_col()

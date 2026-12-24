@@ -1541,6 +1541,7 @@ panels:
   ohpm_detail_keywords: "关键词"
   ohpm_detail_registry: "仓库"
   ohpm_detail_registry_page: "仓库页面"
+  ohpm_detail_target: "安装目标"
   ohpm_detail_tab_basic: "基本信息"
   ohpm_detail_tab_changelog: "更新日志"
   ohpm_detail_tab_other: "其他"

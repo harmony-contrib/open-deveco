@@ -1541,6 +1541,7 @@ panels:
   ohpm_detail_keywords: "Ключевые слова"
   ohpm_detail_registry: "Реестр"
   ohpm_detail_registry_page: "Страница реестра"
+  ohpm_detail_target: "Цель установки"
   ohpm_detail_tab_basic: "Основная информация"
   ohpm_detail_tab_changelog: "Журнал изменений"
   ohpm_detail_tab_other: "Другое"

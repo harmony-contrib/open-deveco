@@ -509,6 +509,7 @@ pub fn poll_runtime_streams() {
             matches!(outcome.kind, BuildJobKind::Debug { .. }),
         );
     }
+    let mut dropped_ohpm_selection = None;
     state().update(|s| {
         s.output.stream(streamed);
         if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
@@ -554,6 +555,20 @@ pub fn poll_runtime_streams() {
             s.ohpm_busy = false;
             match search_out.result {
                 Ok(res) => {
+                    let previous = s.ohpm_selected_result.take();
+                    let kept = super::ohpm::keep_selection_after_search(
+                        previous.clone(),
+                        &search_out.query,
+                        search_out.source.as_deref(),
+                        res.page,
+                        &res.rows,
+                    );
+                    if kept.is_none()
+                        && let Some(previous) = previous
+                    {
+                        dropped_ohpm_selection = Some(previous.name);
+                    }
+                    s.ohpm_selected_result = kept;
                     s.ohpm_page = res.page;
                     s.ohpm_pages = res.pages;
                     s.ohpm_total = res.total;
@@ -836,6 +851,10 @@ pub fn poll_runtime_streams() {
             notices::job(completed, false, s.status_message.resolve());
         }
     });
+
+    if let Some(name) = dropped_ohpm_selection {
+        super::ohpm::ohpm_detail::close_package(&name);
+    }
 
     if run_finished {
         run_output::finish(run_message.as_deref());
