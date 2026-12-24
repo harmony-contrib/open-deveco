@@ -2,7 +2,8 @@
 use crate::{
     controls::{
         button, icon_button, icon_menu, labeled_checkbox, lucide_icon, menu_action, modal_shell,
-        primary_button, scope_chip, secondary_button, spinner_icon, text_field,
+        popup, primary_button, scope_chip, secondary_button, spinner_icon, state_checkbox,
+        text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -39,6 +40,10 @@ struct State {
     selected: Option<usize>,
     filter: Option<CodeScannerCategory>,
     severity: Option<CodeScannerSeverity>,
+    /// Explicit scene selection. `None` shows every scene in the report and
+    /// `Some(empty)` shows none; stale scenes are pruned on report changes.
+    scene: Option<BTreeSet<String>>,
+    scene_open: bool,
     collapsed: BTreeSet<CodeScanRisk>,
 }
 
@@ -59,6 +64,8 @@ impl Default for State {
             selected: None,
             filter: None,
             severity: None,
+            scene: None,
+            scene_open: false,
             collapsed: BTreeSet::new(),
         }
     }
@@ -109,13 +116,79 @@ fn severity_key(severity: CodeScannerSeverity) -> &'static str {
     }
 }
 
+/// DevEco's scene filter groups results by rule set. The built-in scanner
+/// encodes that set before the first `/` (for example `security/plaintext-http`);
+/// rules without a group form a scene of their own.
+fn scene_of(finding: &CodeScannerFinding) -> &str {
+    match finding.rule.split_once('/') {
+        Some((group, _)) if !group.is_empty() => group,
+        _ => finding.rule.as_str(),
+    }
+}
+
+fn report_scenes(report: &CodeScannerReport) -> BTreeSet<String> {
+    report
+        .findings
+        .iter()
+        .map(scene_of)
+        .filter(|scene| !scene.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Normalizes a scene selection against the report: stale scenes are
+/// dropped, all scenes means no restriction (`None`) and an explicit empty
+/// set stays empty so clearing the last scene shows an empty result.
+fn effective_scene_filter(
+    report: &CodeScannerReport,
+    selected: &Option<BTreeSet<String>>,
+) -> Option<BTreeSet<String>> {
+    let selected = selected.as_ref()?;
+    if selected.is_empty() {
+        return Some(BTreeSet::new());
+    }
+    let available = report_scenes(report);
+    let kept: BTreeSet<String> = selected
+        .iter()
+        .filter(|scene| available.contains(*scene))
+        .cloned()
+        .collect();
+    if kept.is_empty() || kept.len() == available.len() {
+        None
+    } else {
+        Some(kept)
+    }
+}
+
+fn normalize_scene_selection(state: &mut State) {
+    let normalized = {
+        let Some(report) = state.report.as_ref() else {
+            return;
+        };
+        effective_scene_filter(report, &state.scene)
+    };
+    if state.scene != normalized {
+        state.scene = normalized;
+    }
+}
+
+fn install_report(state: &mut State, report: CodeScannerReport) {
+    state.report = Some(Arc::new(report));
+    state.selected = None;
+    state.scene_open = false;
+    normalize_scene_selection(state);
+    clear_hidden_selection(state);
+}
+
 fn matches_filters(
     finding: &CodeScannerFinding,
     category: Option<CodeScannerCategory>,
     severity: Option<CodeScannerSeverity>,
+    scenes: Option<&BTreeSet<String>>,
 ) -> bool {
     category.is_none_or(|category| finding.category == category)
         && severity.is_none_or(|severity| finding.risk.severity() == severity)
+        && scenes.is_none_or(|scenes| scenes.contains(scene_of(finding)))
 }
 
 /// Filtering must not leave the detail pane pointing at a hidden finding.
@@ -123,11 +196,12 @@ fn clear_hidden_selection(state: &mut State) {
     let Some(index) = state.selected else {
         return;
     };
-    let visible = state
-        .report
-        .as_ref()
-        .and_then(|report| report.findings.get(index))
-        .is_some_and(|finding| matches_filters(finding, state.filter, state.severity));
+    let visible = state.report.as_ref().is_some_and(|report| {
+        let scenes = effective_scene_filter(report, &state.scene);
+        report.findings.get(index).is_some_and(|finding| {
+            matches_filters(finding, state.filter, state.severity, scenes.as_ref())
+        })
+    });
     if !visible {
         state.selected = None;
     }
@@ -154,6 +228,60 @@ fn toggle_category(category: CodeScannerCategory) {
 fn set_severity(severity: Option<CodeScannerSeverity>) {
     state().update(|s| {
         s.severity = severity;
+        clear_hidden_selection(s);
+    });
+}
+
+fn set_scene_open(open: bool) {
+    if state().with_untracked(|s| s.scene_open) != open {
+        state().update(|s| s.scene_open = open);
+    }
+}
+
+fn scene_filter_active() -> bool {
+    state().with(|s| {
+        let Some(report) = s.report.as_ref() else {
+            return false;
+        };
+        effective_scene_filter(report, &s.scene).is_some()
+    })
+}
+
+fn set_scene(scene: &str, on: bool) {
+    state().update(|s| {
+        let Some(report) = s.report.as_ref() else {
+            return;
+        };
+        let available = report_scenes(report);
+        if available.is_empty() {
+            return;
+        }
+        let current = effective_scene_filter(report, &s.scene);
+        let mut next = current.unwrap_or_else(|| available.clone());
+        if on {
+            next.insert(scene.to_owned());
+        } else {
+            next.remove(scene);
+        }
+        s.scene = if next.len() == available.len() {
+            None
+        } else {
+            Some(next)
+        };
+        clear_hidden_selection(s);
+    });
+}
+
+fn set_all_scenes(on: bool) {
+    state().update(|s| {
+        s.scene = if on { None } else { Some(BTreeSet::new()) };
+        clear_hidden_selection(s);
+    });
+}
+
+fn clear_scenes() {
+    state().update(|s| {
+        s.scene = None;
         clear_hidden_selection(s);
     });
 }
@@ -199,6 +327,7 @@ pub(crate) fn open_config() {
         s.draft = s.config.clone();
         s.exclude_text = s.draft.exclude.join("\n");
         s.config_open = true;
+        s.scene_open = false;
         s.error = None;
     });
 }
@@ -285,6 +414,7 @@ pub(crate) fn scan() {
         s.error = None;
         s.status = None;
         s.selected = None;
+        s.scene_open = false;
         s.cancel = Some(token.clone());
     });
     let services = app_services();
@@ -313,10 +443,12 @@ pub(crate) fn scan() {
                 match result {
                     Ok(report) => {
                         s.error = None;
-                        s.selected = None;
-                        s.report = Some(Arc::new(report));
+                        install_report(s, report);
                     }
-                    Err(error) => s.error = Some(error),
+                    Err(error) => {
+                        s.selected = None;
+                        s.error = Some(error);
+                    }
                 }
             });
         },
@@ -748,7 +880,7 @@ fn filters() -> View {
                     ..Default::default()
                 },
                 move |_| {
-                    if crate::modals::is_open() {
+                    if crate::modals::is_open() || state().with_untracked(|s| s.scene_open) {
                         return;
                     }
                     if reset_severity() {
@@ -806,6 +938,202 @@ fn filters() -> View {
         .py_1()
         .child(severity_bar)
         .child(category_bar)
+        .child(scene_filter())
+}
+
+fn scene_summary() -> SharedString {
+    state().with(|s| {
+        let Some(report) = s.report.as_ref() else {
+            return tr("codescanner.scene_no_data")();
+        };
+        let available = report_scenes(report);
+        if available.is_empty() {
+            return tr("codescanner.scene_no_data")();
+        }
+        match effective_scene_filter(report, &s.scene) {
+            None => tr("codescanner.scene_all")(),
+            Some(selected) if selected.is_empty() => tr("codescanner.scene_none")(),
+            Some(selected) => SharedString::from(nsh_core::t!(
+                "codescanner.scene_selected",
+                selected = selected.len(),
+                total = available.len()
+            )),
+        }
+    })
+}
+
+fn scene_all_status() -> nsh_core::Checked {
+    state().with(|s| {
+        let Some(report) = s.report.as_ref() else {
+            return nsh_core::Checked::False;
+        };
+        let available = report_scenes(report);
+        if available.is_empty() {
+            return nsh_core::Checked::False;
+        }
+        match effective_scene_filter(report, &s.scene) {
+            None => nsh_core::Checked::True,
+            Some(selected) if selected.is_empty() => nsh_core::Checked::False,
+            Some(selected) if selected.len() == available.len() => nsh_core::Checked::True,
+            Some(_) => nsh_core::Checked::Mixed,
+        }
+    })
+}
+
+fn scene_menu_content(first: ElementRef) -> View {
+    let report = state().with(|s| s.report.clone());
+    let Some(report) = report else {
+        return view()
+            .test_id("codescanner.scene.empty")
+            .w(px(240.))
+            .p_2()
+            .child(hint("codescanner.scene_empty"));
+    };
+    let scenes = report_scenes(&report);
+    if scenes.is_empty() {
+        return view()
+            .test_id("codescanner.scene.empty")
+            .w(px(240.))
+            .p_2()
+            .child(hint("codescanner.scene_empty"));
+    }
+    let mut list = view().w(px(240.)).flex_col().gap_1().p_1();
+    list = list.child(
+        state_checkbox(
+            tr("codescanner.scene_select_all"),
+            scene_all_status,
+            || false,
+            set_all_scenes,
+        )
+        .test_id("codescanner.scene.all")
+        .element_ref(&first),
+    );
+    for scene in scenes {
+        let label = scene.clone();
+        let checked_key = scene.clone();
+        let toggle_key = scene.clone();
+        let checked = move || {
+            state().with(|s| {
+                let Some(report) = s.report.as_ref() else {
+                    return false;
+                };
+                effective_scene_filter(report, &s.scene)
+                    .is_none_or(|selected| selected.contains(&checked_key))
+            })
+        };
+        list = list.child(
+            labeled_checkbox(
+                move || SharedString::from(label.clone()),
+                checked,
+                move |on| set_scene(&toggle_key, on),
+            )
+            .test_id(&format!("codescanner.scene.{scene}")),
+        );
+    }
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .pt_1()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(
+            secondary_button(tr("codescanner.scene_clear"), clear_scenes)
+                .test_id("codescanner.scene.clear")
+                .disabled(move || !scene_filter_active()),
+        );
+    list.test_id("codescanner.scene.menu").child(footer)
+}
+
+fn scene_dropdown() -> impl IntoElement {
+    let trigger_ref = element_ref();
+    let first = element_ref();
+    let trigger_focused = signal(false);
+    trigger_ref.on_focus_in(move || trigger_focused.set(true));
+    trigger_ref.on_focus_out(move || trigger_focused.set(false));
+    effect(move || {
+        if trigger_focused.get() {
+            nsh_core::element::on_key_with(
+                "down",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| set_scene_open(true),
+            );
+        }
+    });
+    let active = computed(scene_filter_active);
+    let trigger = button()
+        .element_ref(&trigger_ref)
+        .test_id("codescanner.scene")
+        .accessibility_label(move || {
+            SharedString::from(format!(
+                "{}: {}",
+                tr("codescanner.filter_scene")(),
+                scene_summary()
+            ))
+        })
+        .selected(move || active.get())
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .h(px(24.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if active.get() {
+                theme().sidebar_primary
+            } else {
+                theme().muted
+            }
+        })
+        .border_1()
+        .border_color(move || {
+            if active.get() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            text(scene_summary)
+                .max_w(px(150.))
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }));
+    popup(Placement::Bottom)
+        .align(Align::Start)
+        .open(move || Some(state().with(|s| s.scene_open)))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = event {
+                set_scene_open(*open);
+            }
+        })
+        .on_open(move || first.focus())
+        .trigger(trigger)
+        .child(when(
+            move || state().with(|s| s.scene_open),
+            move || scene_menu_content(first),
+        ))
+}
+
+fn scene_filter() -> View {
+    row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(filter_label("codescanner.filter_scene"))
+        .child(scene_dropdown())
 }
 
 fn risk_header(risk: CodeScanRisk, count: usize, collapsed: bool) -> impl IntoElement {
@@ -909,54 +1237,64 @@ fn finding_row(report: &CodeScannerReport, index: usize) -> impl IntoElement {
         )
 }
 
+fn results_body() -> impl IntoElement {
+    dynamic(|| {
+        let Some(report) = state().with(|s| s.report.clone()) else {
+            return view().p_3().child(hint("codescanner.idle")).into_element();
+        };
+        let (filter, severity, selected_scenes) =
+            state().with(|s| (s.filter, s.severity, s.scene.clone()));
+        let scenes = effective_scene_filter(&report, &selected_scenes);
+        let mut body = view().w_full().flex_col().gap_1();
+        let mut any = false;
+        for risk in CodeScanRisk::ALL {
+            let indices: Vec<usize> = report
+                .findings
+                .iter()
+                .enumerate()
+                .filter(|(_, finding)| {
+                    finding.risk == risk
+                        && matches_filters(finding, filter, severity, scenes.as_ref())
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            any = true;
+            let collapsed = state().with(|s| s.collapsed.contains(&risk));
+            body = body.child(risk_header(risk, indices.len(), collapsed));
+            if !collapsed {
+                for index in indices {
+                    body = body.child(finding_row(&report, index));
+                }
+            }
+        }
+        if !any {
+            body = body.child(view().p_3().child(hint("codescanner.empty")));
+        }
+        body.into_element()
+    })
+}
+
 fn results_list() -> View {
     view()
         .w_full()
         .flex_col()
         .gap_1()
         .child(filters())
-        .child(dynamic(|| {
-            let Some(report) = state().with(|s| s.report.clone()) else {
-                return view().p_3().child(hint("codescanner.idle")).into_element();
-            };
-            let (filter, severity) = state().with(|s| (s.filter, s.severity));
-            let mut body = view().w_full().flex_col().gap_1();
-            let mut any = false;
-            for risk in CodeScanRisk::ALL {
-                let indices: Vec<usize> = report
-                    .findings
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, finding)| {
-                        finding.risk == risk && matches_filters(finding, filter, severity)
-                    })
-                    .map(|(index, _)| index)
-                    .collect();
-                if indices.is_empty() {
-                    continue;
-                }
-                any = true;
-                let collapsed = state().with(|s| s.collapsed.contains(&risk));
-                body = body.child(risk_header(risk, indices.len(), collapsed));
-                if !collapsed {
-                    for index in indices {
-                        body = body.child(finding_row(&report, index));
-                    }
-                }
-            }
-            if !any {
-                body = body.child(view().p_3().child(hint("codescanner.empty")));
-            }
-            body.into_element()
-        }))
+        .child(results_body())
 }
 
 fn detail_pane() -> impl IntoElement {
     dynamic(|| {
         let selected = state().with(|s| {
             let index = s.selected?;
-            let finding = s.report.as_ref()?.findings.get(index)?.clone();
-            matches_filters(&finding, s.filter, s.severity).then_some((index, finding))
+            let report = s.report.as_ref()?;
+            let finding = report.findings.get(index)?.clone();
+            let scenes = effective_scene_filter(report, &s.scene);
+            matches_filters(&finding, s.filter, s.severity, scenes.as_ref())
+                .then_some((index, finding))
         });
         let Some((index, finding)) = selected else {
             return view()
@@ -1430,5 +1768,530 @@ mod tests {
         )?;
         assert!(app.screen().selected("id:codescanner.severity.warn")?);
         Ok(())
+    }
+
+    fn report_entries(entries: &[(&str, CodeScannerCategory, CodeScanRisk)]) -> CodeScannerReport {
+        CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: entries.len().max(1),
+            duration_ms: 3,
+            config: CodeScannerConfig::default(),
+            findings: entries
+                .iter()
+                .enumerate()
+                .map(|(index, (rule, category, risk))| CodeScannerFinding {
+                    rule: (*rule).into(),
+                    category: *category,
+                    risk: *risk,
+                    title: format!("Finding {index}"),
+                    message: format!("Message {index}"),
+                    file: PathBuf::from("/tmp/Index.ets"),
+                    line: index + 1,
+                    column: 1,
+                    end_line: index + 1,
+                    end_column: 2,
+                    module: Some("entry".into()),
+                    snippet: String::new(),
+                    fix: None,
+                    reference: None,
+                })
+                .collect(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn mixed_report() -> CodeScannerReport {
+        report_entries(&[
+            (
+                "security/plaintext-http",
+                CodeScannerCategory::Security,
+                CodeScanRisk::High,
+            ),
+            (
+                "privacy/clipboard-access",
+                CodeScannerCategory::PrivacyCompliance,
+                CodeScanRisk::Medium,
+            ),
+            (
+                "api/deprecated-api",
+                CodeScannerCategory::ApiCompliance,
+                CodeScanRisk::Low,
+            ),
+        ])
+    }
+
+    fn privacy_api_report() -> CodeScannerReport {
+        report_entries(&[
+            (
+                "privacy/clipboard-access",
+                CodeScannerCategory::PrivacyCompliance,
+                CodeScanRisk::Medium,
+            ),
+            (
+                "api/deprecated-api",
+                CodeScannerCategory::ApiCompliance,
+                CodeScanRisk::Low,
+            ),
+        ])
+    }
+
+    #[test]
+    fn scenes_track_report_rule_groups_and_prune_stale_entries() {
+        let report = mixed_report();
+        assert_eq!(
+            report_scenes(&report).into_iter().collect::<Vec<_>>(),
+            vec!["api", "privacy", "security"]
+        );
+        assert!(report_scenes(&report_entries(&[])).is_empty());
+
+        let mut state = State {
+            report: Some(Arc::new(mixed_report())),
+            scene: Some(
+                ["security".to_owned(), "privacy".to_owned()]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        normalize_scene_selection(&mut state);
+        assert_eq!(
+            state.scene,
+            Some(
+                ["security".to_owned(), "privacy".to_owned()]
+                    .into_iter()
+                    .collect()
+            )
+        );
+        // The stale security scene is dropped while privacy stays selected.
+        state.report = Some(Arc::new(privacy_api_report()));
+        normalize_scene_selection(&mut state);
+        assert_eq!(
+            state.scene,
+            Some(["privacy".to_owned()].into_iter().collect())
+        );
+
+        // When all chosen scenes vanish, the new report falls back to all scenes.
+        state.scene = Some(["security".to_owned()].into_iter().collect());
+        normalize_scene_selection(&mut state);
+        assert_eq!(state.scene, None);
+
+        // Selecting every scene of the current report clears the explicit filter.
+        state.report = Some(Arc::new(report));
+        state.scene = Some(
+            ["security".to_owned(), "privacy".to_owned()]
+                .into_iter()
+                .collect(),
+        );
+        normalize_scene_selection(&mut state);
+        assert_eq!(
+            state.scene,
+            Some(
+                ["security".to_owned(), "privacy".to_owned()]
+                    .into_iter()
+                    .collect()
+            )
+        );
+        let two_scenes = report_entries(&[
+            (
+                "security/plaintext-http",
+                CodeScannerCategory::Security,
+                CodeScanRisk::High,
+            ),
+            (
+                "privacy/clipboard-access",
+                CodeScannerCategory::PrivacyCompliance,
+                CodeScanRisk::Medium,
+            ),
+        ]);
+        state.report = Some(Arc::new(two_scenes));
+        normalize_scene_selection(&mut state);
+        assert_eq!(state.scene, None);
+
+        // An explicit empty selection stays empty rather than selecting everything.
+        state.scene = Some(BTreeSet::new());
+        normalize_scene_selection(&mut state);
+        assert_eq!(state.scene, Some(BTreeSet::new()));
+    }
+
+    #[test]
+    fn scene_filter_combines_with_category_and_severity() {
+        let report = report_entries(&[
+            (
+                "security/plaintext-http",
+                CodeScannerCategory::Security,
+                CodeScanRisk::High,
+            ),
+            (
+                "privacy/clipboard-access",
+                CodeScannerCategory::PrivacyCompliance,
+                CodeScanRisk::Medium,
+            ),
+        ]);
+        let security = report.findings[0].clone();
+        let privacy = report.findings[1].clone();
+        let only_security: BTreeSet<String> = ["security".to_owned()].into();
+        assert!(matches_filters(
+            &security,
+            Some(CodeScannerCategory::Security),
+            Some(CodeScannerSeverity::Error),
+            Some(&only_security)
+        ));
+        assert!(!matches_filters(
+            &security,
+            Some(CodeScannerCategory::PrivacyCompliance),
+            Some(CodeScannerSeverity::Error),
+            Some(&only_security)
+        ));
+        assert!(!matches_filters(
+            &security,
+            Some(CodeScannerCategory::Security),
+            Some(CodeScannerSeverity::Warn),
+            Some(&only_security)
+        ));
+        assert!(!matches_filters(
+            &privacy,
+            Some(CodeScannerCategory::PrivacyCompliance),
+            Some(CodeScannerSeverity::Warn),
+            Some(&only_security)
+        ));
+        let none: BTreeSet<String> = BTreeSet::new();
+        assert!(!matches_filters(&privacy, None, None, Some(&none)));
+        assert!(matches_filters(&privacy, None, None, None));
+    }
+
+    #[component]
+    fn SceneResultsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-codescanner"));
+        state().set(State {
+            report: Some(Arc::new(mock_report())),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("codescanner.before"))
+            .child(scene_filter())
+            .child(results_body())
+    }
+
+    fn checked(app: &Headless, id: &str) -> Result<Option<nsh_core::Checked>, String> {
+        Ok(app.screen().accessibility_state(id)?.checked)
+    }
+
+    #[test]
+    fn scene_filter_generates_options_and_handles_select_all_and_clear() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SceneResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(900.), px(520.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        assert_eq!(app.screen().count("id:codescanner.scene.privacy")?, 0);
+
+        app.press("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.scene.all")?;
+        app.wait_for("id:codescanner.scene.security")?;
+        app.wait_for("id:codescanner.scene.privacy")?;
+        assert_eq!(app.screen().count("id:codescanner.scene.api")?, 0);
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.security")?,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.privacy")?,
+            Some(nsh_core::Checked::True)
+        );
+
+        // A partial selection shows the mixed state and hides the other scene.
+        app.press("id:codescanner.scene.privacy")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.finding.0")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+        app.wait_for("1 of 2 scenes")?;
+
+        // Removing the last selected scene yields an empty result, not all scenes.
+        app.press("id:codescanner.scene.security")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::False)
+        );
+        app.wait_for("No scenes selected")?;
+
+        // Select all from none, then unselect all by pressing it again.
+        app.press("id:codescanner.scene.all")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::True)
+        );
+        app.press("id:codescanner.scene.all")?;
+        app.wait_for("No findings match the current filters.")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::False)
+        );
+
+        // Delete one scene to leave a partial selection, then Clear restores all.
+        app.press("id:codescanner.scene.all")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.press("id:codescanner.scene.privacy")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.scene.clear")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::True)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scene_filter_works_with_severity_and_category_filters() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SeverityResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1000.), px(620.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+
+        app.press("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.scene.security")?;
+        // Keep privacy only.
+        app.press("id:codescanner.scene.security")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.security",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // Category Security intersects the privacy scene to an empty result.
+        app.press("id:codescanner.filter.security")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.press("id:codescanner.filter.all")?;
+        app.wait_for("id:codescanner.finding.1")?;
+
+        // Severity Error intersects the privacy scene to an empty result; Warn restores it.
+        app.press("id:codescanner.severity.error")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.press("id:codescanner.severity.warn")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[component]
+    fn SceneSwitchHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-codescanner"));
+        state().set(State {
+            report: Some(Arc::new(mixed_report())),
+            scene: Some(
+                ["security".to_owned(), "privacy".to_owned()]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .test_id("test.switch")
+                            .on_press(|| {
+                                state().update(|s| install_report(s, privacy_api_report()));
+                            })
+                            .child(text("Switch report")),
+                    )
+                    .child(
+                        button()
+                            .test_id("test.empty")
+                            .on_press(|| {
+                                state().update(|s| install_report(s, report_entries(&[])));
+                            })
+                            .child(text("Empty report")),
+                    ),
+            )
+            .child(scene_filter())
+            .child(results_body())
+    }
+
+    #[test]
+    fn scene_filter_drops_stale_scenes_and_never_invents_empty_scenes() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SceneSwitchHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1000.), px(620.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.scene")?;
+        app.wait_for("2 of 3 scenes")?;
+        app.press("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.scene.api")?;
+        app.wait_for("id:codescanner.scene.security")?;
+        app.wait_for("id:codescanner.scene.privacy")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // privacy survives, stale security is removed, new api stays unselected.
+        app.press("id:test.switch")?;
+        app.wait_for("1 of 2 scenes")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "id:codescanner.finding.2",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.scene.menu")?;
+        app.wait_for("id:codescanner.scene.privacy")?;
+        app.wait_for("id:codescanner.scene.api")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.security",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:test.empty")?;
+        app.wait_for("No scenes")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.press("id:codescanner.scene")?;
+        app.wait_for("No scenes in this report.")?;
+        assert_eq!(app.screen().count("id:codescanner.scene.all")?, 0);
+        assert_eq!(app.screen().count("id:codescanner.scene.privacy")?, 0);
+        assert_eq!(app.screen().count("id:codescanner.scene.security")?, 0);
+        assert_eq!(app.screen().count("id:codescanner.scene.api")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn scene_filter_keyboard_opens_toggles_and_returns_focus() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SceneResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(900.), px(520.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.type_text("id:codescanner.before", "x")?;
+
+        // Tab reaches the trigger; Return opens the dropdown and focuses Select all.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.scene.all")?;
+        app.press_key("return")?;
+        app.wait_for("No findings match the current filters.")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::False)
+        );
+
+        // Escape closes the popup and returns focus to the trigger.
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.all",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.scene.all")?;
+
+        // Tab moves to the first scene; Space toggles it and updates the mixed state.
+        app.press_key("tab")?;
+        app.press_key("space")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+
+        // Return toggles the next scene too, selecting both scenes again.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.scene.all")?,
+            Some(nsh_core::Checked::True)
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.all",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // Down arrow opens the focused trigger from the keyboard as well.
+        app.press_key("down")?;
+        app.wait_for("id:codescanner.scene.all")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.all",
+            std::time::Duration::from_secs(1),
+        )
     }
 }
