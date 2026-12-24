@@ -1,5 +1,7 @@
 use super::*;
-use crate::controls::{labeled_checkbox, menu_action, modal_backdrop, modal_shell, text_field};
+use crate::controls::{
+    labeled_checkbox, menu_action, modal_backdrop, modal_shell, tab_item, text_field,
+};
 use crate::i18n::tr_string;
 
 fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, String)) -> AnyElement {

@@ -55,7 +55,7 @@
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
-| [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览） |
+| [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览）。共享 `tab_item` 可单独使用，也可通过 `tab_list` 组成单一 Tab 停靠点的水平 Tablist：左右方向键与 Home/End 移动并同步焦点和选中项，Escape 取消尚未生效的切换且不拦截窗口 Esc。 |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | 工作台外观、编辑器和终端配色、JSON 导入导出与热加载 |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
@@ -372,7 +372,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 | 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。用 `F7` 和 `Shift+F7` 切换冲突。未解决块会禁用应用，取消时提示丢弃手动编辑。保存一个冲突文件并确认后，若仍有剩余冲突会自动回到冲突列表继续处理；冲突归零时提示「All conflicts resolved — Continue Merge / Rebase / Cherry-Pick?」，可直接继续合并、变基或拣选。列表还提供「Apply Non-Conflicting Changes for All Files」批量暂存可自动合并的文件。 |
 | 逐行追溯 | 开启「Annotate with Git Blame」后，编辑器在行号左侧显示按提交时间着色的作者/日期色带，与每一行对齐。悬停显示提交 SHA、作者、日期和完整提交说明；单击在差异标签打开该提交的补丁。右键菜单包含「Show Affected Files」「Show Diff」「Copy Revision Number」「Annotate Previous Revision」「Open in Git Log」以及「View Options」（忽略空白、检测文件内/跨文件移动、显示提交时间戳、相对日期）。选择上一修订后打开独立历史视图并继续递归追溯，可随时返回源码。提交面板的 `Blame` 列表复用相同提示和菜单。 |
 | 提交树右键 | 文件、目录和分组行提供按选区执行的「Show Diff」「Jump to Source」「Rollback…」「Add to .gitignore」「Shelve Changes…」「Stash Selected Files…」「Create Patch…」「Delete Untracked」「Copy Path」；冲突组可打开冲突列表。 |
-| Stash / Shelf 文件树 | Stash 与 Shelf 页签按目录树展开每条记录的变更文件，可逐文件查看 Diff、勾选文件后「Apply Selected Files」或「Unshelve Selected Files」，也可「Unstash As Branch…」创建分支并恢复内容；Stash 页签提供「Clear All Stashes」。 |
+| Stash / Shelf 文件树 | 变更、Shelf 与 Stash 二级页签组成一个 Tablist，用左右方向键或 Home/End 切换并在内容重建后保持焦点，Tab 一步进出标签组，旁边的工具按钮保持独立。Stash 与 Shelf 页签按目录树展开每条记录的变更文件，可逐文件查看 Diff、勾选文件后「Apply Selected Files」或「Unshelve Selected Files」，也可「Unstash As Branch…」创建分支并恢复内容；Stash 页签提供「Clear All Stashes」。 |
 | 无仓库或多仓库 | 底部「版本控制」提供初始化及刷新。打开或追加多个文件夹后共享仓库选择，按最深工作树匹配文件，提交草稿分仓库保存。 |
 | 状态栏分支 | 快速切换、创建分支、同步和当前行作者开关。主编辑器和分屏支持绿色新增、蓝色修改、红色删除标记，右侧滚动条同步显示位置。点击行号槽色条查看原文、复制或操作当前变更块。用 `Ctrl+Alt+Shift+↑/↓` 在变更间跳转。 |
 
@@ -554,7 +554,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 代码片段以只读语法高亮代码卡片显示，支持一键复制、**插入编辑器** 与拖拽到编辑器；**插入编辑器** 先完成与预览相同的校验和权限理由写入，再直接作为一组未保存编辑打开。预览区为每个受影响文件提供真正的 Split/Unified Diff 预览，并标出增删行数量；权限理由、只读锁定和文件变更校验与原有流程一致。
 
-**合作伙伴 SDK** 窗口读取[用户配置的目录](module-project.md#合作伙伴-sdk-目录)，可从 **工具 → Partner SDK** 或 **视图 → 工具窗口 → Partner SDK** 打开同一目录窗口。选择目标模块，核对发布方、版本、权限和接入指南，再点 **添加到工程**。**OHPM 索引** 可从 **工具 → OHPM Index** 打开，沿用依赖窗口的搜索和作用域设置。若来源尚未配置，窗口会显示仓库地址。确认后才会更新工程的 `.ohpmrc` 并开始安装。取消会保留原配置。
+**合作伙伴 SDK** 窗口读取[用户配置的目录](module-project.md#合作伙伴-sdk-目录)，可从 **工具 → Partner SDK** 或 **视图 → 工具窗口 → Partner SDK** 打开同一目录窗口。窗口顶部的视图标签与详情区的 SDK 详情、隐私与权限、兼容性等二级标签各自组成 Tablist，用左右方向键及 Home/End 切换，切换内容后焦点仍留在选中项，Escape 保留当前选择并继续交给窗口处理。选择目标模块，核对发布方、版本、权限和接入指南，再点 **添加到工程**。**OHPM 索引** 可从 **工具 → OHPM Index** 打开，沿用依赖窗口的搜索和作用域设置。若来源尚未配置，窗口会显示仓库地址。确认后才会更新工程的 `.ohpmrc` 并开始安装。取消会保留原配置。
 
 ## API Reference
 

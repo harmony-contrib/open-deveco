@@ -384,6 +384,103 @@ fn partner_list_keeps_scroll_across_selection_and_tabs_and_refresh_reloads_modul
     app.wait_for("Modules 0")
 }
 
+#[test]
+fn partner_tabs_form_keyboard_tab_lists_and_keep_focus_across_content_rebuilds()
+-> Result<(), String> {
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::prelude::AccessibilityRole;
+    use std::time::Duration;
+
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PartnerBrowser>());
+    config.environment.os = Os::MacOs;
+    config.environment.idiom = Idiom::Desktop;
+    config.viewport = nsh_engine::Size::new(px(1150.), px(705.));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("Description 0")?;
+    let tab_list = |app: &Headless, id: &str| -> Result<(usize, Vec<String>), String> {
+        let node = app
+            .screen()
+            .accessibility(Some(id))?
+            .ok_or_else(|| format!("missing {id}"))?;
+        assert_eq!(node.role, Some(AccessibilityRole::Tablist));
+        let tabs = node
+            .children
+            .iter()
+            .filter(|child| child.role == Some(AccessibilityRole::Tab))
+            .collect::<Vec<_>>();
+        assert!(
+            tabs.iter().all(|tab| tab.name != "Refresh catalog"),
+            "toolbar buttons stay outside the tab list"
+        );
+        Ok((
+            tabs.len(),
+            tabs.into_iter().map(|tab| tab.name.clone()).collect(),
+        ))
+    };
+    assert_eq!(
+        tab_list(&app, "id:partner-tabs")?,
+        (2, vec!["Partner SDK".to_owned(), "Added".to_owned()])
+    );
+    assert_eq!(
+        tab_list(&app, "id:partner-detail-tabs")?,
+        (
+            6,
+            [
+                "SDK Details",
+                "Privacy & Permissions",
+                "Compatibility",
+                "Usage Guide",
+                "API Doc",
+                "SDK Versions",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        )
+    );
+    let selected = |app: &mut Headless, name: &str| -> Result<(), String> {
+        let selector = format!("role:tab[{name}]");
+        app.wait_until(
+            &format!("`{name}` selected"),
+            Duration::from_secs(2),
+            |screen| screen.selected(&selector) == Ok(true),
+        )
+    };
+    app.press("role:tab[Privacy & Permissions]")?;
+    app.wait_for("Permission 0")?;
+    selected(&mut app, "Privacy & Permissions")?;
+    app.press_key("right")?;
+    app.wait_for("No data")?;
+    selected(&mut app, "Compatibility")?;
+    app.press_key("right")?;
+    app.wait_for("Guide 0")?;
+    selected(&mut app, "Usage Guide")?;
+    app.press_key("end")?;
+    app.wait_for("text:/@example\\/sdk-0/")?;
+    selected(&mut app, "SDK Versions")?;
+    app.press_key("home")?;
+    app.wait_for("Description 0")?;
+    selected(&mut app, "SDK Details")?;
+    // The content changed and was rebuilt; focus stayed on the selected tab.
+    app.press_key("left")?;
+    app.wait_for("text:/@example\\/sdk-0/")?;
+    selected(&mut app, "SDK Versions")?;
+    // The top partner tabs are their own group, separate from the toolbar.
+    app.press("role:tab[Partner SDK]")?;
+    app.wait_for("Description 0")?;
+    app.press_key("right")?;
+    selected(&mut app, "Added")?;
+    app.wait_for("No matching entries")?;
+    app.press_key("left")?;
+    app.wait_for("Description 0")?;
+    selected(&mut app, "Partner SDK")?;
+    // Escape leaves the selection alone and stays available to the window.
+    app.press_key("escape")?;
+    app.wait_for("Description 0")?;
+    selected(&mut app, "Partner SDK")?;
+    Ok(())
+}
+
 #[component]
 fn LockedScreen() -> impl IntoElement {
     crate::theme::apply_ide_theme();

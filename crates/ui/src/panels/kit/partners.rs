@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::{menu_action, tab_item, top_menu};
+use crate::controls::{TabListState, menu_action, tab_list, top_menu};
 use crate::windows::{tool_window, window_title_bar};
 use nsh_core::desktop::WindowKind;
 
@@ -57,7 +57,12 @@ fn module_picker() -> impl IntoElement {
     )
 }
 
-fn details(item: &PartnerSdk, tab: Signal<usize>, installed: bool) -> AnyElement {
+fn details(
+    item: &PartnerSdk,
+    tab: Signal<usize>,
+    focus: Signal<TabListState>,
+    installed: bool,
+) -> AnyElement {
     let tabs = [
         "kit.details",
         "kit.privacy",
@@ -66,23 +71,37 @@ fn details(item: &PartnerSdk, tab: Signal<usize>, installed: bool) -> AnyElement
         "kit.api_doc",
         "kit.versions",
     ];
-    let mut strip = view().w_full().flex_row().flex_wrap().gap_1();
+    let mut strip = tab_list(move || focus.get(), move |state| focus.set(state));
     for (i, label) in tabs.into_iter().enumerate() {
-        strip = strip.child(tab_item(
-            tr(label),
-            move || tab.get() == i,
-            move || tab.set(i),
-        ));
+        strip = strip.tab(tr(label), move || tab.get() == i, move || tab.set(i));
     }
+    let strip = strip
+        .into_element()
+        .test_id("partner-detail-tabs")
+        .w_full()
+        .flex_wrap()
+        .gap_1();
     let copy = item.clone();
-    let content = match tab.get() {
-        1 => item.permissions.join("\n"),
-        2 => item.compatibility.clone(),
-        3 => item.guide.clone(),
-        4 => item.api.clone(),
-        5 => format!("{} · {}", item.package, item.version),
-        _ => item.description.clone(),
-    };
+    let content_item = item.clone();
+    let content = dynamic(move || {
+        let content = match tab.get() {
+            1 => content_item.permissions.join("\n"),
+            2 => content_item.compatibility.clone(),
+            3 => content_item.guide.clone(),
+            4 => content_item.api.clone(),
+            5 => format!("{} · {}", content_item.package, content_item.version),
+            _ => content_item.description.clone(),
+        };
+        vec![
+            text(SharedString::from(if content.is_empty() {
+                nsh_core::t!("kit.no_data")
+            } else {
+                content
+            }))
+            .text_size(px(13.))
+            .into_element(),
+        ]
+    });
     view()
         .w_full()
         .min_w(px(0.))
@@ -125,14 +144,7 @@ fn details(item: &PartnerSdk, tab: Signal<usize>, installed: bool) -> AnyElement
                 .unwrap_or_else(|| "https://ohpm.openharmony.cn/ohpm/".into()),
         )))
         .child(strip)
-        .child(
-            text(SharedString::from(if content.is_empty() {
-                nsh_core::t!("kit.no_data")
-            } else {
-                content
-            }))
-            .text_size(px(13.)),
-        )
+        .child(content)
         .into_element()
 }
 
@@ -142,10 +154,14 @@ pub(crate) fn body() -> impl IntoElement {
     let installed = signal(false);
     let selection = signal(String::new());
     let tab = signal(0usize);
+    let top_focus = signal(TabListState::default());
+    let detail_focus = signal(TabListState::default());
     kit::watch_catalog(move || {
         category.set(String::new());
         selection.set(String::new());
         tab.set(0);
+        top_focus.set(TabListState::default());
+        detail_focus.set(TabListState::default());
         store::refresh_ohpm_modules();
     });
     let catalog = computed(kit::catalog);
@@ -196,16 +212,21 @@ pub(crate) fn body() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(tab_item(
-                    tr("kit.partner"),
-                    move || !installed.get(),
-                    move || installed.set(false),
-                ))
-                .child(tab_item(
-                    tr("kit.added"),
-                    move || installed.get(),
-                    move || installed.set(true),
-                ))
+                .child(
+                    tab_list(move || top_focus.get(), move |state| top_focus.set(state))
+                        .tab(
+                            tr("kit.partner"),
+                            move || !installed.get(),
+                            move || installed.set(false),
+                        )
+                        .tab(
+                            tr("kit.added"),
+                            move || installed.get(),
+                            move || installed.set(true),
+                        )
+                        .into_element()
+                        .test_id("partner-tabs"),
+                )
                 .child(view().flex_1())
                 .child(dynamic(|| vec![module_picker().into_element()]))
                 .child(
@@ -323,6 +344,7 @@ pub(crate) fn body() -> impl IntoElement {
                                 return vec![details(
                                     item,
                                     tab,
+                                    detail_focus,
                                     packages.with(|deps| deps.contains(&item.package)),
                                 )];
                             }
