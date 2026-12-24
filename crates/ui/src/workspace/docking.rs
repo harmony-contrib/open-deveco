@@ -115,6 +115,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::References => references_panel().into_element(),
             B::Reports => store::report_panel().into_element(),
         },
+        Tool::Ohpm => crate::windows::ohpm::panel().into_element(),
         Tool::Right(t) => match t {
             R::Previewer => previewer_body().into_element(),
             R::GraphicsProfiler => crate::panels::graphics_profiler_panel().into_element(),
@@ -277,6 +278,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
             )) => 440.,
             Some(Tool::Right(RightPanelTab::GraphicsProfiler | RightPanelTab::Simulator)) => 460.,
             Some(Tool::Right(RightPanelTab::Documentation)) => 430.,
+            Some(Tool::Ohpm) => 860.,
             _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
         })
     };
@@ -362,9 +364,12 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         )
 }
 
-fn detached(t: Tool, mode: Mode) -> impl IntoElement {
+fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
     if t == Tool::Right(RightPanelTab::ApiReference) && mode == Mode::Window {
         return crate::panels::source::api_window(t);
+    }
+    if t == Tool::Ohpm {
+        return crate::windows::ohpm::detached_window(mode);
     }
     let kind = if mode == Mode::Float {
         WindowKind::Panel
@@ -816,6 +821,252 @@ mod tests {
             app.wait_for("id:dock.RightTop")?;
             assert_eq!(app.window_ids()?, ["main"]);
         }
+        Ok(())
+    }
+
+    #[component]
+    fn OhpmDockHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::open_ohpm_window();
+        crate::store::seed_ohpm_window(false);
+        let tool = store::dock::Tool::Ohpm;
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || format!("placement {:?} {:?}", tool.slot(), tool.mode()))
+                    .test_id("ohpm-test-placement"),
+            )
+            .child(
+                text(
+                    move || match store::dock::at(store::dock::Slot::RightBottom) {
+                        Some(tool) => format!("visible {}", tool.key()),
+                        None => "visible none".to_owned(),
+                    },
+                )
+                .test_id("ohpm-test-visible"),
+            )
+            .child(
+                text(move || {
+                    format!(
+                        "scope {}",
+                        crate::windows::ohpm::selected_scope_for_test().short_label()
+                    )
+                })
+                .test_id("ohpm-test-scope"),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn ohpm_index_switches_modes_preserves_state_and_restores_position() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OhpmDockHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1920.), px(1000.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("id:ohpm.query")?;
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("entry (2)")?;
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        assert!(app.screen().selected("id:ohpm.module.0")?);
+        assert!(app.screen().enabled("id:ohpm.search")?);
+        app.press("id:ohpm.scope.devDependencies")?;
+        app.wait_for("scope devDependencies")?;
+
+        // Dock -> Window -> Dock preserves query, module, scope and page.
+        app.press("id:ohpm.options")?;
+        app.press("View Mode")?;
+        app.press("Window")?;
+        app.wait_for("id:ohpm.window-title")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.ohpm")),
+            "{:?}",
+            app.window_ids()?
+        );
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("entry (2)")?;
+        app.press("id:ohpm.dock")?;
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("scope devDependencies")?;
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("entry (2)")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+
+        // Move to a chosen dock slot, hide, and reopen there.
+        app.press("id:ohpm.options")?;
+        app.press("Move to")?;
+        app.press("Right Bottom")?;
+        app.wait_for("placement RightBottom Dock")?;
+        app.wait_for("visible tabs.ohpm")?;
+        app.press("id:ohpm.hide")?;
+        app.wait_for_gone("id:ohpm.tool-header", Duration::from_secs(1))?;
+        app.wait_for("visible none")?;
+        app.wait_for("placement RightBottom Dock")?;
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "tabs.ohpm")?;
+        app.wait_for("id:stripe.open.tabs.ohpm")?;
+        app.press("id:stripe.open.tabs.ohpm")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("visible tabs.ohpm")?;
+        app.wait_for("scope devDependencies")?;
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.wait_for("25 · 2/3")?;
+
+        // Hide in standalone mode keeps Window mode; reopening restores the
+        // standalone window and Dock returns to the same slot.
+        app.press("id:ohpm.options")?;
+        app.press("View Mode")?;
+        app.press("Window")?;
+        app.wait_for("id:ohpm.window-title")?;
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.press("id:ohpm.hide")?;
+        app.wait_for("placement RightBottom Window")?;
+        app.wait_for("visible none")?;
+        app.wait_for_gone("id:ohpm.window-title", Duration::from_secs(1))?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "tabs.ohpm")?;
+        app.wait_for("id:stripe.open.tabs.ohpm")?;
+        app.press("id:stripe.open.tabs.ohpm")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:ohpm.window-title")?;
+        app.wait_for("id:ohpm.query")?;
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.press("id:ohpm.dock")?;
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("placement RightBottom Dock")?;
+        app.wait_for("visible tabs.ohpm")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.wait_for("25 · 2/3")?;
+
+        // Closing the native detached window returns to the original slot.
+        app.press("id:ohpm.options")?;
+        app.press("View Mode")?;
+        app.press("Window")?;
+        app.wait_for("id:ohpm.window-title")?;
+        let window = app
+            .window_ids()?
+            .into_iter()
+            .find(|id| id.starts_with("tabs.ohpm"))
+            .ok_or_else(|| "missing OHPM Index window".to_owned())?;
+        app.press_window_close(&window)?;
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("placement RightBottom Dock")?;
+        app.wait_for("visible tabs.ohpm")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        app.wait_for("25 · 2/3")?;
+        Ok(())
+    }
+
+    #[component]
+    fn OhpmDetailHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::open_ohpm_window();
+        crate::store::seed_ohpm_window(false);
+        crate::store::ohpm_detail::seed(
+            open_deveco_core::OhpmRegistryPackage {
+                id: Some("1".into()),
+                name: "demo".into(),
+                description: "Selected package".into(),
+                org: None,
+                author_name: String::new(),
+                latest_version: "1.0.0".into(),
+                license: "MIT".into(),
+                keywords: Vec::new(),
+                likes: 0,
+                popularity: 0,
+            },
+            crate::store::ohpm_detail::DetailTab::Basic,
+            crate::store::ohpm_detail::RepositoryState::Ready(None),
+        );
+        let switched = signal(false);
+        effect(move || {
+            if !switched.get_untracked() && crate::store::ohpm_detail::visible() {
+                switched.set(true);
+                untracked(|| {
+                    store::dock::Tool::Ohpm.set_mode(store::dock::Mode::Window);
+                });
+            }
+        });
+        view().size_full().flex_col().child(workspace_shell())
+    }
+
+    #[test]
+    fn ohpm_selected_package_survives_a_mode_switch() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OhpmDetailHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1600.), px(940.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.window-title")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("Selected package")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.ohpm"))
+        );
+        assert_eq!(app.screen().input_text("id:ohpm.query")?, Some("demo"));
+        Ok(())
+    }
+
+    #[component]
+    fn OhpmKeyboardHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_ohpm_window(false);
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("menu.open_ohpm".into(), "ctrl+alt+7".into());
+        crate::workbench::apply_keymap(keys);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || format!("content {}", store::active_content()))
+                    .test_id("ohpm-test-editor"),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn ohpm_index_opens_from_keyboard_and_escape_returns_focus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OhpmKeyboardHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("content abc")?;
+        app.press_key("ctrl+alt+7")?;
+        app.wait_for("id:ohpm.tool-header")?;
+        app.wait_for("id:ohpm.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.tool-header", Duration::from_secs(1))?;
+        app.wait_for_gone("id:ohpm.query", Duration::from_secs(1))?;
+        app.press_key("x")?;
+        app.wait_for("content xabc")?;
         Ok(())
     }
 }

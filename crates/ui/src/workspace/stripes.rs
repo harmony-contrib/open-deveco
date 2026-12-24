@@ -22,25 +22,24 @@ const MODES: [(Mode, &str); 3] = [
     (Mode::Window, "dock.window"),
 ];
 
-// Device Manager and OHPM have their own windows. They participate in search
-// and pinning, but never occupy a dock slot.
+// Device Manager has its own window. It participates in search and pinning,
+// but never occupies a dock slot. OHPM Index is a dock tool whose detached
+// modes share the same geometry and actions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Panel(Tool),
     Device,
-    Ohpm,
     Survey,
     Feedback,
 }
 
 impl Entry {
-    const WINDOWS: [Self; 2] = [Self::Device, Self::Ohpm];
+    const WINDOWS: [Self; 1] = [Self::Device];
 
     fn key(self) -> &'static str {
         match self {
             Self::Panel(tool) => tool.key(),
             Self::Device => "tabs.device",
-            Self::Ohpm => "tabs.ohpm",
             Self::Survey => "maintenance.survey",
             Self::Feedback => "maintenance.feedback",
         }
@@ -62,7 +61,6 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.icon(),
             Self::Device => crate::icons::DEVICE_MANAGER_ICON,
-            Self::Ohpm => Lucide::Package,
             Self::Survey => Lucide::MessageCircleQuestionMark,
             Self::Feedback => Lucide::MessageSquare,
         }
@@ -72,7 +70,6 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.visible(),
             Self::Device => store::show_device_window(),
-            Self::Ohpm => store::show_ohpm_window(),
             Self::Survey => false,
             Self::Feedback => crate::maintenance::feedback_open(),
         }
@@ -82,7 +79,6 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.toggle(),
             Self::Device => store::toggle_device_window(),
-            Self::Ohpm => store::toggle_ohpm_window(),
             Self::Survey => crate::maintenance::open_survey(),
             Self::Feedback => crate::maintenance::open_feedback(),
         }

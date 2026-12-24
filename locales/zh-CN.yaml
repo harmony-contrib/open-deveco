@@ -88,6 +88,9 @@ ohgraph:
   cancel: "取消"
 
 ohpm_index:
+  dock: "停靠"
+  options: "选项"
+  hide: "隐藏"
   graph: "依赖拓扑"
   zoom_in: "放大"
   zoom_out: "缩小"

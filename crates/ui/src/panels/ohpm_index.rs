@@ -17,6 +17,7 @@ use open_deveco_core::{
 };
 use std::{
     collections::{BTreeSet, HashSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -48,6 +49,7 @@ struct Selected {
 #[derive(Clone)]
 struct State {
     generation: u64,
+    loaded_root: Option<PathBuf>,
     busy: bool,
     data: Arc<OhpmAnalysis>,
     query: String,
@@ -66,6 +68,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             generation: 0,
+            loaded_root: None,
             busy: false,
             data: Arc::default(),
             query: String::new(),
@@ -103,6 +106,7 @@ fn refresh() {
     let root = crate::store::current_project_root();
     state().update(|s| {
         s.generation += 1;
+        s.loaded_root = Some(root.clone());
         s.busy = true;
         s.error.clear();
         s.pending = None;
@@ -1205,12 +1209,12 @@ pub(crate) fn body() -> impl IntoElement {
         )
     });
     effect(move || {
-        let (_, running) = target.get();
-        if !running {
+        let (root, running) = target.get();
+        let stale = state().with_untracked(|s| s.loaded_root.as_deref() != Some(root.as_path()));
+        if !running && stale {
             untracked(refresh)
         }
     });
-    cleanup(reset_workspace);
     view()
         .test_id("ohpm.index")
         .w_full()
@@ -1269,9 +1273,12 @@ mod tests {
         RecentProjectRecord, ResourceEntry, ToolchainSettings,
     };
 
+    static ANALYZE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     struct Stub;
     impl ProjectService for Stub {
         fn analyze_ohpm(&self, _root: &std::path::Path) -> CoreResult<OhpmAnalysis> {
+            ANALYZE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut packages = std::collections::BTreeMap::new();
             packages.insert(
                 "pkg-b@2.1.0".into(),
@@ -1494,5 +1501,52 @@ mod tests {
             reverse_paths(&OhpmAnalysis::default(), "pkg-b", Some("2.1.0")).len(),
             0
         );
+    }
+
+    #[component]
+    fn RemountHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        let shown = signal(true);
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Toggle", move || {
+                shown.set(!shown.get_untracked())
+            }))
+            .child(when(move || shown.get(), body))
+    }
+
+    #[test]
+    fn filter_and_selection_survive_remount_without_duplicate_analysis() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            project: Arc::new(Stub),
+            ..original
+        });
+        ANALYZE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RemountHarness>());
+        config.viewport = nsh_engine::Size::new(px(520.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.node.0")?;
+        app.type_text("id:ohpm.search", "pkg-b")?;
+        app.wait_for("id:ohpm.node.0.0")?;
+        app.press("id:ohpm.node.0.0")?;
+        app.press("id:ohpm.tab.versions")?;
+        app.wait_for("id:ohpm.versions")?;
+        assert_eq!(ANALYZE_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        app.press("Toggle")?;
+        app.wait_for_gone("id:ohpm.search", std::time::Duration::from_secs(1))?;
+        app.press("Toggle")?;
+        app.wait_for("id:ohpm.search")?;
+        assert_eq!(app.screen().input_text("id:ohpm.search")?, Some("pkg-b"));
+        app.wait_for("id:ohpm.versions")?;
+        assert_eq!(ANALYZE_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        Ok(())
     }
 }

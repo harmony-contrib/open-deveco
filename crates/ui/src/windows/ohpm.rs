@@ -18,15 +18,17 @@ use nsh_core::prelude::*;
 use open_deveco_core::{OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage};
 
 use crate::controls::{
-    badge_pill, button, empty_state_card, field_frame, icon_button, inline_input, lucide_icon,
-    primary_button, primary_icon_button, scope_chip, secondary_icon_button, section_header,
-    text_field, version_badge,
+    badge_pill, button, context_menu_action, context_submenu, empty_state_card, field_frame,
+    hint_tooltip, icon_button, inline_input, lucide_icon, menu_divider, popup_menu, primary_button,
+    primary_icon_button, scope_chip, secondary_icon_button, section_header, text_field,
+    version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store;
+use crate::store::dock::{Mode, Slot, Tool};
 
-use super::{tool_window, window_title_bar};
+use super::{tool_window, track_tool_focus};
 
 const QUICK_SEARCH_PACKAGES: [&str; 4] =
     ["@ohos/axios", "@ohos/lottie", "dayjs", "@ohos/crypto-js"];
@@ -155,6 +157,11 @@ fn confirmation(pending: Removal) -> impl IntoElement {
 
 fn selected_scope() -> OhpmDepScope {
     local_state().with(|st| st.selected_scope)
+}
+
+#[cfg(test)]
+pub(crate) fn selected_scope_for_test() -> OhpmDepScope {
+    selected_scope()
 }
 
 fn set_selected_scope(scope: OhpmDepScope) {
@@ -302,49 +309,294 @@ fn filtered_scope_deps(scope: OhpmDepScope) -> Vec<(String, String)> {
     }
 }
 
-/// 独立 OHPM 包管理 OS 窗口入口。
+const TOOL_MODES: [(Mode, &str); 3] = [
+    (Mode::Dock, "dock.dock"),
+    (Mode::Float, "dock.float"),
+    (Mode::Window, "dock.window"),
+];
+const TOOL_SLOTS: [(Slot, &str); 6] = [
+    (Slot::LeftTop, "dock.left_top"),
+    (Slot::LeftBottom, "dock.left_bottom"),
+    (Slot::BottomLeft, "dock.bottom_left"),
+    (Slot::BottomRight, "dock.bottom_right"),
+    (Slot::RightBottom, "dock.right_bottom"),
+    (Slot::RightTop, "dock.right_top"),
+];
+
+fn panel_focus() -> (ElementRef, Signal<bool>) {
+    let root = element_ref();
+    let focused = signal(false);
+    root.on_focus_in(move || focused.set(true));
+    root.on_focus_out(move || focused.set(false));
+    (root, focused)
+}
+
+fn focus_editor() {
+    if let Some((_, editor)) = crate::editor::editing::target().api() {
+        editor.focus();
+    }
+}
+
+fn dismiss() {
+    if pending_removal().with_untracked(Option::is_some) {
+        cancel_removal();
+    } else if store::pending_registry().is_some() {
+        store::confirm_registry(false);
+    } else if tools::visible() {
+        tools::escape();
+    } else {
+        let docked = Tool::Ohpm.mode() == Mode::Dock;
+        store::set_ohpm_window_open(false);
+        if docked {
+            focus_editor();
+        }
+    }
+}
+
+fn hide_button() -> impl IntoElement {
+    icon_button(
+        Lucide::Minus,
+        tr("ohpm_index.hide"),
+        || false,
+        store::hide_ohpm_window,
+    )
+    .test_id("ohpm.hide")
+}
+
+fn dock_button() -> impl IntoElement {
+    icon_button(
+        Lucide::PanelBottom,
+        tr("ohpm_index.dock"),
+        move || Tool::Ohpm.mode() == Mode::Dock,
+        store::dock_ohpm_index,
+    )
+    .test_id("ohpm.dock")
+}
+
+fn options_menu() -> impl IntoElement {
+    let tool = Tool::Ohpm;
+    let label = tr("ohpm_index.options");
+    let pin = if store::stripe_tool_pinned(tool.key()) {
+        tr("stripe.unpin")
+    } else {
+        tr("stripe.pin")
+    };
+    let mut menu = popup_menu().trigger(
+        view()
+            .test_id("ohpm.options")
+            .w(px(26.))
+            .h(px(26.))
+            .flex_shrink_0()
+            .accessible(true)
+            .label(label)
+            .focusable(true)
+            .cursor_pointer()
+            .items_center()
+            .justify_center()
+            .rounded(move || theme().radius)
+            .hover(|s| s.bg(move || theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(move || theme().ring))
+            .tooltip(hint_tooltip(label))
+            .child(lucide_icon(Lucide::EllipsisVertical, 15., move || {
+                color(theme().sidebar_foreground)
+            })),
+    );
+    menu = menu.child(context_menu_action(
+        Some(Lucide::PanelBottom),
+        tr("ohpm_index.dock"),
+        None,
+        move || tool.mode() == Mode::Dock,
+        move || tool.set_mode(Mode::Dock),
+    ));
+    menu = menu.child(context_submenu(
+        None,
+        tr("stripe.view_mode"),
+        TOOL_MODES.map(|(mode, key)| {
+            context_menu_action(
+                None,
+                tr(key),
+                None,
+                move || tool.mode() == mode,
+                move || tool.set_mode(mode),
+            )
+            .into_element()
+        }),
+    ));
+    menu = menu.child(context_submenu(
+        None,
+        tr("stripe.move_to"),
+        TOOL_SLOTS.map(|(slot, key)| {
+            context_menu_action(
+                None,
+                tr(key),
+                None,
+                move || tool.slot() == slot,
+                move || tool.move_to(slot),
+            )
+            .into_element()
+        }),
+    ));
+    menu = menu
+        .child(menu_divider())
+        .child(context_menu_action(
+            Some(Lucide::Pin),
+            pin,
+            None,
+            || false,
+            move || store::toggle_stripe_pin(tool.key()),
+        ))
+        .child(menu_divider())
+        .child(context_menu_action(
+            Some(Lucide::Minus),
+            tr("ohpm_index.hide"),
+            None,
+            || false,
+            store::hide_ohpm_window,
+        ));
+    menu
+}
+
+fn docked_header() -> impl IntoElement {
+    view()
+        .test_id("ohpm.tool-header")
+        .w_full()
+        .min_w(px(0.))
+        .h(px(40.))
+        .flex_shrink_0()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .bg(|| theme().sidebar)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
+        .child(options_menu())
+        .child(hide_button())
+}
+
+fn window_header() -> impl IntoElement {
+    crate::controls::viewport::title_bar(34.)
+        .bg(|| theme().sidebar)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .test_id("ohpm.window-title")
+                .w_full()
+                .h_full()
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
+                .child(dock_button())
+                .child(options_menu())
+                .child(hide_button()),
+        )
+}
+
+/// Docked OHPM Index tool: the standalone window's contents inside a dock slot.
+pub(crate) fn panel() -> impl IntoElement {
+    view()
+        .test_id("ohpm.tool")
+        .w_full()
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(docked_header())
+        .child(ohpm_window_content())
+}
+
+fn standalone_body() -> impl IntoElement {
+    track_tool_focus("tabs.ohpm");
+    crate::controls::isolate_floating_menus();
+    view()
+        .test_id("ohpm.window")
+        .relative()
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(window_header())
+        .child(ohpm_window_content())
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+/// Desktop detached OHPM Index window (floating panel or separate window).
+pub(crate) fn detached_window(mode: Mode) -> nsh_core::element::desktop::Window {
+    let tool = Tool::Ohpm;
+    let kind = if mode == Mode::Float {
+        WindowKind::Panel
+    } else {
+        WindowKind::Normal
+    };
+    tool_window(
+        tool.key(),
+        kind,
+        (1024.0, 684.0),
+        tr_string("tabs.ohpm"),
+        move || tool.visible() && tool.mode() == mode,
+        move |open| {
+            if !open && tool.mode() == mode && tool.visible() {
+                tool.set_mode(Mode::Dock);
+            }
+        },
+        standalone_body,
+    )
+}
+
+/// Inline/embedded OHPM Index host used where native child windows do not exist.
 pub fn ohpm_window() -> impl IntoElement {
     tool_window(
         "open-deveco-ohpm",
         WindowKind::Normal,
         (1024.0, 684.0),
         tr_string("tabs.ohpm"),
-        store::show_ohpm_window,
-        store::set_ohpm_window_open,
-        ohpm_window_content,
+        move || Tool::Ohpm.visible(),
+        move |open| {
+            if !open {
+                store::set_ohpm_window_open(false);
+            }
+        },
+        standalone_body,
     )
 }
 
 fn ohpm_window_content() -> impl IntoElement {
-    super::track_tool_focus("tabs.ohpm");
     let pending = pending_removal();
     cleanup(move || pending.set(None));
+    let (root, focused) = panel_focus();
     let inline = super::inline_host();
-    crate::modals::dismiss_on_escape(move || {
-        if store::ohpm_detail::visible_untracked() {
-            store::ohpm_detail::close();
-        } else if pending.with_untracked(Option::is_some) {
-            cancel_removal();
-        } else if store::pending_registry().is_some() {
-            store::confirm_registry(false);
-        } else if tools::visible() {
-            tools::escape();
-        } else if inline {
-            store::set_ohpm_window_open(false);
+    effect(move || {
+        // The embedded host itself counts as an inline tool in modals::is_open;
+        // it still owns Escape while the OHPM layer is on top.
+        let covered = store::ohpm_detail::visible() || (!inline && crate::modals::is_open());
+        let active = inline
+            || focused.get()
+            || pending_removal().with(Option::is_some)
+            || store::pending_registry().is_some()
+            || tools::visible();
+        if !covered && active {
+            crate::modals::dismiss_on_escape(dismiss);
         }
     });
     untracked(store::ohpm_ensure_initial_search);
 
     view()
+        .element_ref(&root)
         .flex_1()
         .w_full()
-        .h_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
         .child(dynamic(|| {
             let Some(url) = store::pending_registry() else {
                 return Vec::new();
@@ -529,19 +781,25 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                                         |item, _| {
                                             let (idx, mod_info) = item.get_untracked();
                                             let pkg_path = mod_info.oh_package_path.clone();
-                                            view().flex_shrink_0().child(scope_chip(
-                                                move || -> SharedString {
-                                                    let (_, m) = item.get();
-                                                    let total = module_total_deps(&m);
-                                                    format!("{} ({total})", m.module_name).into()
-                                                },
-                                                move || {
-                                                    store::ohpm_active_module().is_some_and(
-                                                        |active| active.oh_package_path == pkg_path,
-                                                    )
-                                                },
-                                                move || store::ohpm_select_module(idx),
-                                            ))
+                                            view().flex_shrink_0().child(
+                                                scope_chip(
+                                                    move || -> SharedString {
+                                                        let (_, m) = item.get();
+                                                        let total = module_total_deps(&m);
+                                                        format!("{} ({total})", m.module_name)
+                                                            .into()
+                                                    },
+                                                    move || {
+                                                        store::ohpm_active_module().is_some_and(
+                                                            |active| {
+                                                                active.oh_package_path == pkg_path
+                                                            },
+                                                        )
+                                                    },
+                                                    move || store::ohpm_select_module(idx),
+                                                )
+                                                .test_id(&format!("ohpm.module.{idx}")),
+                                            )
                                         },
                                     )),
                                 )
@@ -643,11 +901,14 @@ fn scope_selector_bar() -> impl IntoElement {
     let mut chips = view().flex_row().flex_wrap().items_center().gap_1();
 
     for scope in OhpmDepScope::ALL {
-        chips = chips.child(scope_chip(
-            tr(scope_i18n_key(scope)),
-            move || selected_scope() == scope,
-            move || set_selected_scope(scope),
-        ));
+        chips = chips.child(
+            scope_chip(
+                tr(scope_i18n_key(scope)),
+                move || selected_scope() == scope,
+                move || set_selected_scope(scope),
+            )
+            .test_id(&format!("ohpm.scope.{}", scope.short_label())),
+        );
     }
     chips
 }

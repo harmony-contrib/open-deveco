@@ -1177,7 +1177,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.ohpm_result_query.clear();
         s.ohpm_auto_loaded_root = None;
         s.ohpm_busy = false;
-        s.show_ohpm_window = false;
+        s.hide_tool(crate::store::dock::Tool::Ohpm);
         s.ohpm_page = 1;
         s.ohpm_pages = 1;
         s.ohpm_total = 0;
@@ -2147,7 +2147,7 @@ mod tests {
                 s.ohpm_busy = true;
                 s.ohpm_page = 7;
                 s.ohpm_result_query = "old request".into();
-                s.show_ohpm_window = true;
+                s.open_tool(crate::store::dock::Tool::Ohpm);
             });
             set_hilog_filter("old tag".into());
             crate::store::transfer::draft().update(|d| {
@@ -2163,10 +2163,11 @@ mod tests {
             assert!(!build_busy());
             state().with_untracked(|s| {
                 assert_eq!(s.screen, AppScreen::Welcome);
-                assert!(!s.ohpm_busy && !s.show_ohpm_window);
+                assert!(!s.ohpm_busy);
                 assert!(s.ohpm_result_query.is_empty() && hilog_filter().is_empty());
                 assert_eq!(s.ohpm_page, 1);
             });
+            assert!(!crate::store::show_ohpm_window());
             assert!(
                 tx.send(OhpmSearchOutcome {
                     source: None,

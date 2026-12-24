@@ -69,10 +69,6 @@ pub(crate) fn visible() -> bool {
     detail().with(|s| s.view.is_some())
 }
 
-pub(crate) fn visible_untracked() -> bool {
-    detail().with_untracked(|s| s.view.is_some())
-}
-
 /// Identity of the open package, tracked so an already-visible modal follows a
 /// selection change to another package without rebuilding for tab or version
 /// updates.

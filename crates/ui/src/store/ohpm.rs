@@ -91,44 +91,64 @@ pub(crate) fn ohpm_link_detail_selection(package_name: &str) {
     });
 }
 
+fn ohpm_tool() -> super::dock::Tool {
+    super::dock::Tool::Ohpm
+}
+
 pub fn show_ohpm_window() -> bool {
-    state().with(|s| s.show_ohpm_window)
+    state().with(|s| s.dock.is_open(ohpm_tool()))
+}
+
+fn reveal_ohpm_tool() {
+    state().update(|s| s.open_tool(ohpm_tool()));
+    super::dock::set_active_tool(Some(ohpm_tool()));
+}
+
+/// Refresh module metadata once when the tool opens, never on a mode switch.
+pub(crate) fn prepare_open() {
+    if !show_ohpm_window() {
+        refresh_ohpm_modules();
+    }
+}
+
+/// Release transient package dialogs when the tool actually closes.
+pub(crate) fn closed() {
+    ohpm_detail::reset();
+    ohpm_tools::reset();
+    state().update(|s| s.ohpm_confirmation = None);
 }
 
 pub fn open_ohpm_window() {
-    refresh_ohpm_modules();
-    state().update(|s| s.show_ohpm_window = true);
+    super::dock::ensure_tool(ohpm_tool());
 }
 
 pub fn toggle_ohpm_window() {
-    let will_open = state().with(|s| !s.show_ohpm_window);
-    if will_open {
-        refresh_ohpm_modules();
+    if show_ohpm_window() {
+        hide_ohpm_window();
+    } else {
+        open_ohpm_window();
     }
-    if !will_open {
-        ohpm_detail::reset();
+}
+
+/// Move the OHPM Index window back into its dock slot without reloading data.
+pub fn dock_ohpm_index() {
+    ohpm_tool().set_mode(super::dock::Mode::Dock);
+}
+
+pub fn hide_ohpm_window() {
+    if show_ohpm_window() {
+        state().update(|s| s.hide_tool(ohpm_tool()));
+        super::dock::clear_active_tool(ohpm_tool());
+        closed();
     }
-    state().update(|s| {
-        s.show_ohpm_window = will_open;
-        if !will_open {
-            s.ohpm_confirmation = None;
-        }
-    });
 }
 
 pub fn set_ohpm_window_open(open: bool) {
     if open {
-        refresh_ohpm_modules();
+        open_ohpm_window();
     } else {
-        ohpm_detail::reset();
-        ohpm_tools::reset();
+        hide_ohpm_window();
     }
-    state().update(|s| {
-        s.show_ohpm_window = open;
-        if !open {
-            s.ohpm_confirmation = None;
-        }
-    });
 }
 
 pub fn ohpm_modules() -> Vec<OhpmModuleDeps> {
@@ -552,7 +572,7 @@ fn add_partner_dependency(item: &open_deveco_core::kit::PartnerSdk) {
         item.registry.clone(),
         false,
     );
-    state().update(|s| s.show_ohpm_window = true);
+    reveal_ohpm_tool();
 }
 
 fn package_operation(op: OhpmOperation) {

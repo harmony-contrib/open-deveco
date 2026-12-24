@@ -88,6 +88,9 @@ ohgraph:
   cancel: "Отмена"
 
 ohpm_index:
+  dock: "Закрепить"
+  options: "Параметры"
+  hide: "Скрыть"
   graph: "Топология зависимостей"
   zoom_in: "Увеличить"
   zoom_out: "Уменьшить"
