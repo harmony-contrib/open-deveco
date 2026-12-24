@@ -115,6 +115,9 @@ struct PluginRow {
     version: String,
     error: Option<String>,
     authorized: bool,
+    workspace_grants: usize,
+    workspace_only: bool,
+    generation: u64,
 }
 
 fn plugin_row(p: PluginRow, d: Option<PluginDiagnostic>) -> View {
@@ -126,11 +129,25 @@ fn plugin_row(p: PluginRow, d: Option<PluginDiagnostic>) -> View {
         .and_then(|s| s.recent_error.clone())
         .or(p.error)
         .unwrap_or_default();
-    let action = if p.authorized {
-        secondary_button(tr("plugins.disable"), move || {
+    let generation = p.generation;
+    let action = if p.workspace_only {
+        let test_id = format!("plugin-diagnosis-disable-project-{id}");
+        secondary_button(tr("plugins.disable_project"), move || {
+            let id = id.clone();
+            mutate(move |host| host.disable_in_workspace(&id, generation));
+        })
+        .test_id(&test_id)
+        .disabled(|| loading() || super::settings::busy())
+        .into_element()
+    } else if p.authorized || p.workspace_grants > 0 {
+        // Revoking globally (or clearing grants held by other projects) is
+        // always labelled with its full scope.
+        let test_id = format!("plugin-diagnosis-disable-all-{id}");
+        secondary_button(tr("plugins.disable_global"), move || {
             let id = id.clone();
             mutate(move |host| host.set_enabled(&id, false));
         })
+        .test_id(&test_id)
         .disabled(|| loading() || super::settings::busy())
         .into_element()
     } else {
@@ -151,7 +168,7 @@ fn plugin_row(p: PluginRow, d: Option<PluginDiagnostic>) -> View {
         .child(cell(error, 0.))
         .child(
             view()
-                .w(px(148.))
+                .w(px(190.))
                 .items_center()
                 .justify_center()
                 .child(action),
@@ -198,6 +215,9 @@ fn table_body() -> impl IntoElement {
                                         version: p.version.clone(),
                                         error: p.error.clone(),
                                         authorized: p.authorized,
+                                        workspace_grants: p.workspace_grants,
+                                        workspace_only: p.workspace_only,
+                                        generation: c.generation,
                                     },
                                     s.data.iter().find(|d| d.id == p.id).cloned(),
                                 )
@@ -242,7 +262,7 @@ fn content() -> View {
                         view()
                             .test_id("plugin-diagnosis-table")
                             .h_full()
-                            .min_w(px(810.))
+                            .min_w(px(852.))
                             .flex_shrink_0()
                             .w_full()
                             .flex_col()
@@ -259,7 +279,7 @@ fn content() -> View {
                                     .child(header("maintenance.timeouts", 88.))
                                     .child(header("maintenance.traps", 76.))
                                     .child(header("maintenance.error", 0.))
-                                    .child(header("maintenance.operation", 148.)),
+                                    .child(header("maintenance.operation", 190.)),
                             )
                             .child(table_body()),
                     ),

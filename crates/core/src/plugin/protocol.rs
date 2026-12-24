@@ -86,8 +86,17 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// Approved for this workspace or globally, even while waiting for a dependency.
+    /// Authorized for the active project or globally, even while waiting for a dependency.
     pub authorized: bool,
+    /// Authorized for every project by the global grant.
+    pub global_authorized: bool,
+    /// Explicitly authorized for the active project by a per-project grant.
+    pub workspace_authorized: bool,
+    /// Number of projects holding an explicit per-project grant. Global
+    /// authorization is not counted here because it covers every project.
+    pub workspace_grants: usize,
+    /// Authorized in the active project only and in no other project.
+    pub workspace_only: bool,
     pub dependencies: Vec<Dependency>,
     /// Authorized and all required dependencies are active.
     pub enabled: bool,
@@ -96,7 +105,6 @@ pub struct PluginInfo {
     /// Embedded by the host. Can be disabled but not overwritten.
     pub builtin: bool,
     pub host: super::host::HostOptions,
-    pub workspace_only: bool,
     pub permissions: Vec<String>,
     pub error: Option<String>,
     pub settings: Vec<Setting>,
@@ -119,6 +127,18 @@ pub enum SettingScope {
 }
 
 impl PluginInfo {
+    /// True when any global or per-project grant currently exists, even if
+    /// the active project is not among the granted projects.
+    pub fn has_authorization(&self) -> bool {
+        self.global_authorized || self.workspace_grants > 0
+    }
+
+    /// Per-project grants held by projects other than the active one.
+    pub fn other_workspace_grants(&self) -> usize {
+        self.workspace_grants
+            .saturating_sub(usize::from(self.workspace_authorized))
+    }
+
     pub fn localized_name(&self, locale: &str) -> &str {
         self.names.get(locale).unwrap_or(&self.name)
     }
@@ -662,4 +682,34 @@ pub struct Extension {
     pub config: Value,
     #[serde(default)]
     pub executable: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PluginInfo;
+
+    #[test]
+    fn authorization_counts_distinguish_current_global_and_other_projects() {
+        let mut plugin = PluginInfo::default();
+        assert!(!plugin.has_authorization());
+        assert_eq!(plugin.other_workspace_grants(), 0);
+
+        plugin.workspace_authorized = true;
+        plugin.workspace_grants = 1;
+        assert!(plugin.has_authorization());
+        assert_eq!(plugin.other_workspace_grants(), 0);
+
+        plugin.workspace_grants = 3;
+        assert_eq!(plugin.other_workspace_grants(), 2);
+
+        plugin.workspace_authorized = false;
+        plugin.workspace_grants = 2;
+        assert!(plugin.has_authorization());
+        assert_eq!(plugin.other_workspace_grants(), 2);
+
+        plugin.global_authorized = true;
+        plugin.workspace_grants = 0;
+        assert!(plugin.has_authorization());
+        assert_eq!(plugin.other_workspace_grants(), 0);
+    }
 }

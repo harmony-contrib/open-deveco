@@ -237,18 +237,142 @@ fn workspace_grants_are_persistent_scoped_and_revocable() {
     assert!(host.enable_in_workspace("sample", stale).is_err());
     host.enable_in_workspace("sample", host.catalog().generation)
         .unwrap();
-    assert!(host.catalog().plugins[0].workspace_only);
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.authorized && plugin.enabled);
+    assert!(plugin.workspace_authorized && plugin.workspace_only);
+    assert!(!plugin.global_authorized);
+    assert_eq!(plugin.workspace_grants, 1);
     assert_eq!(host.catalog().languages.len(), 1);
+
     host.set_workspace(Some(&b));
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(!plugin.authorized && !plugin.enabled);
+    assert!(!plugin.workspace_authorized && !plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 1);
     assert!(host.catalog().languages.is_empty());
+    host.enable_in_workspace("sample", host.catalog().generation)
+        .unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.authorized && plugin.enabled && plugin.workspace_authorized);
+    assert!(!plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 2);
+
+    host.set_workspace(Some(&a));
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.authorized && plugin.enabled && plugin.workspace_authorized);
+    assert!(!plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 2);
+    assert_eq!(host.catalog().languages.len(), 1);
+
     drop(host);
     let host = PluginHost::open(dir.path().to_owned()).unwrap();
     assert!(host.catalog().languages.is_empty());
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(!plugin.authorized && !plugin.workspace_authorized);
+    assert_eq!(plugin.workspace_grants, 2);
     host.set_workspace(Some(&a));
+    assert_eq!(host.catalog().plugins[0].workspace_grants, 2);
     assert_eq!(host.catalog().languages.len(), 1);
-    host.set_enabled("sample", false).unwrap();
-    host.set_workspace(None);
+
+    let stale = host.catalog().generation;
+    host.set_workspace(Some(&b));
+    assert!(host.disable_in_workspace("sample", stale).is_err());
+    host.disable_in_workspace("sample", host.catalog().generation)
+        .unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(!plugin.authorized && !plugin.workspace_authorized);
+    assert!(!plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 1);
+    assert!(host.catalog().languages.is_empty());
+
     host.set_workspace(Some(&a));
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.authorized && plugin.enabled && plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 1);
+    assert_eq!(host.catalog().languages.len(), 1);
+
+    host.set_enabled("sample", true).unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.global_authorized && plugin.authorized && plugin.enabled);
+    assert!(!plugin.workspace_authorized && !plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 0);
+    // Enabling in a project never downgrades or clears a global grant.
+    host.enable_in_workspace("sample", host.catalog().generation)
+        .unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.global_authorized && plugin.authorized);
+    assert_eq!(plugin.workspace_grants, 0);
+    assert!(
+        host.disable_in_workspace("sample", host.catalog().generation)
+            .is_err()
+    );
+
+    host.set_workspace(Some(&b));
+    assert!(host.catalog().plugins[0].authorized);
+    host.set_enabled("sample", false).unwrap();
+    assert!(!host.catalog().plugins[0].authorized);
+    host.set_workspace(Some(&a));
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(!plugin.authorized && !plugin.enabled);
+    assert_eq!(plugin.workspace_grants, 0);
+    assert!(host.catalog().languages.is_empty());
+    host.set_workspace(None);
+    assert!(
+        host.disable_in_workspace("sample", host.catalog().generation)
+            .is_err()
+    );
+}
+
+#[test]
+fn legacy_global_and_project_grants_migrate_without_resurrecting_access() {
+    let (dir, host) = host();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    let src = fixture(
+        "sample",
+        &format!("permissions=['editor.read-document']\n{LANGUAGE}"),
+    );
+    host.install(src.path()).unwrap();
+    host.set_workspace(Some(&a));
+    host.enable_in_workspace("sample", host.catalog().generation)
+        .unwrap();
+    drop(host);
+
+    let file = dir.path().join("registry.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    index["records"]["sample"]["enabled"] = serde_json::json!(true);
+    index["records"]["sample"]["workspaces"] = serde_json::json!([
+        serde_json::to_value(a.as_os_str().to_os_string()).unwrap(),
+        serde_json::to_value(b.as_os_str().to_os_string()).unwrap(),
+    ]);
+    fs::write(&file, serde_json::to_vec(&index).unwrap()).unwrap();
+
+    let host = PluginHost::open(dir.path().to_owned()).unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(plugin.global_authorized && plugin.authorized && plugin.enabled);
+    assert!(!plugin.workspace_authorized && !plugin.workspace_only);
+    assert_eq!(plugin.workspace_grants, 0);
+    assert_eq!(host.catalog().languages.len(), 1);
+
+    // Redundant project entries beside a global grant are dropped, not
+    // restored as project grants after the global grant is revoked.
+    host.set_enabled("sample", false).unwrap();
+    host.set_workspace(Some(&a));
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert!(!plugin.authorized && !plugin.enabled);
+    assert_eq!(plugin.workspace_grants, 0);
     assert!(host.catalog().languages.is_empty());
 }
 

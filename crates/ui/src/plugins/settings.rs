@@ -225,6 +225,103 @@ fn uninstall_action(id: String, name: SharedString, generation: u64) -> impl Int
         ))
 }
 
+fn localized_count(key: &'static str, count: usize) -> SharedString {
+    SharedString::from(tr_string(key)().replace("%{count}", &count.to_string()))
+}
+
+fn disable_project_action(id: String, generation: u64) -> impl IntoElement {
+    secondary_button(tr("plugins.disable_project"), move || {
+        let id = id.clone();
+        mutate(move |host| host.disable_in_workspace(&id, generation));
+    })
+    .test_id("plugin-disable-project")
+    .disabled(busy)
+}
+
+fn disable_all_action(
+    id: String,
+    name: SharedString,
+    generation: u64,
+    global: bool,
+    grants: usize,
+    withdrawn: bool,
+) -> impl IntoElement {
+    let confirming = signal(false);
+    view()
+        .flex_row()
+        .child(
+            secondary_icon_button(Lucide::Ban, tr("plugins.disable_global"), move || {
+                confirming.set(true)
+            })
+            .test_id("plugin-disable-all")
+            .disabled(move || busy() || withdrawn),
+        )
+        .child(when(
+            move || confirming.get(),
+            move || {
+                let dismiss = move || confirming.set(false);
+                crate::modals::dismiss_on_escape(dismiss);
+                let cancel = element_ref();
+                nsh_core::element::after_render(move || cancel.focus());
+                let id = id.clone();
+                let name = name.clone();
+                let count = (!global && grants > 1)
+                    .then(|| localized_count("plugins.scope_projects", grants));
+                let mut shell = crate::controls::modal_shell(398.)
+                    .test_id("plugin-disable-all-dialog")
+                    .child(heading(tr("plugins.confirm_disable_global")))
+                    .child(
+                        text(name)
+                            .w_full()
+                            .text_size(px(13.))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(note(tr("plugins.disable_all_hint")));
+                if let Some(count) = count {
+                    shell = shell.child(note(count));
+                }
+                crate::controls::modal_backdrop(
+                    tr("plugins.disable_global"),
+                    shell.child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                secondary_button(tr("modals.cancel"), dismiss)
+                                    .element_ref(&cancel)
+                                    .test_id("plugin-disable-all-cancel"),
+                            )
+                            .child(
+                                primary_icon_button(
+                                    Lucide::Ban,
+                                    tr("plugins.disable"),
+                                    move || {
+                                        if busy() {
+                                            return;
+                                        }
+                                        let id = id.clone();
+                                        let stale = nsh_core::t!("plugins.stale");
+                                        dismiss();
+                                        mutate(move |host| {
+                                            if host.catalog().generation != generation {
+                                                return Err(stale);
+                                            }
+                                            host.set_enabled(&id, false)
+                                        });
+                                    },
+                                )
+                                .test_id("plugin-disable-all-confirm")
+                                .disabled(busy),
+                            ),
+                    ),
+                )
+            },
+        ))
+}
+
 fn plugin_card(
     plugin: &PluginInfo,
     snapshot: &Catalog,
@@ -234,20 +331,65 @@ fn plugin_card(
 ) -> impl IntoElement {
     let enabled = plugin.enabled;
     let authorized = plugin.authorized || enabled;
+    let global_authorized = plugin.global_authorized;
+    let workspace_authorized = plugin.workspace_authorized;
+    let workspace_grants = plugin.workspace_grants;
     let builtin = plugin.builtin;
     let release = super::controller::service().marketplace_installation(&plugin.id);
     let withdrawn = release.as_ref().is_some_and(|item| item.yanked);
     let offer_workspace = !withdrawn && !builtin && !authorized && snapshot.workspace_active;
+    let show_disable_project = !builtin && authorized && workspace_authorized && !global_authorized;
+    let show_disable_all = !withdrawn
+        && (global_authorized
+            || (workspace_authorized && workspace_grants > 1)
+            || (!authorized && workspace_grants > 0));
     let generation = snapshot.generation;
     let scoped = plugin.id.clone();
-    let id = plugin.id.clone();
-    let reload = id.clone();
-    let uninstall = id.clone();
+    let disable_project = plugin.id.clone();
+    let disable_all = plugin.id.clone();
+    let enable_all = plugin.id.clone();
+    let reload = plugin.id.clone();
+    let uninstall = plugin.id.clone();
     let display = SharedString::from(format!(
         "{} · {}",
         plugin.localized_name(locale),
         plugin.version
     ));
+    let badge_label = if enabled && global_authorized {
+        "plugins.global_enabled"
+    } else if enabled && workspace_authorized {
+        if workspace_grants <= 1 {
+            "plugins.scoped"
+        } else {
+            "plugins.scoped_many"
+        }
+    } else if enabled {
+        "plugins.enabled"
+    } else if authorized {
+        "plugins.blocked"
+    } else {
+        "plugins.disabled"
+    };
+    let scope_note = if builtin {
+        None
+    } else if global_authorized {
+        (!enabled).then(|| SharedString::from(nsh_core::t!("plugins.scope_global")))
+    } else if workspace_authorized {
+        if workspace_grants > 1 {
+            Some(localized_count("plugins.scope_projects", workspace_grants))
+        } else if !enabled {
+            Some(SharedString::from(nsh_core::t!("plugins.scope_current")))
+        } else {
+            None
+        }
+    } else if workspace_grants > 0 {
+        Some(localized_count(
+            "plugins.scope_other",
+            plugin.other_workspace_grants(),
+        ))
+    } else {
+        None
+    };
     let mut card = view()
         .w_full()
         .min_w(px(0.0))
@@ -269,26 +411,18 @@ fn plugin_card(
                 )))
                 .child(version_badge(SharedString::from(plugin.version.clone())))
                 .child(view().flex_1())
-                .child(badge_pill(
-                    tr(if enabled && plugin.workspace_only {
-                        "plugins.scoped"
-                    } else if enabled {
-                        "plugins.enabled"
-                    } else if authorized {
-                        "plugins.blocked"
+                .child(badge_pill(tr(badge_label), move || {
+                    if enabled {
+                        crate::theme::success()
                     } else {
-                        "plugins.disabled"
-                    }),
-                    move || {
-                        if enabled {
-                            crate::theme::success()
-                        } else {
-                            theme().muted_foreground
-                        }
-                    },
-                )),
+                        theme().muted_foreground
+                    }
+                })),
         )
         .child(note(SharedString::from(plugin.id.clone())));
+    if let Some(label) = scope_note {
+        card = card.child(note(label));
+    }
     if builtin {
         card = card.child(note(tr("plugins.builtin_plugin")));
     }
@@ -373,24 +507,15 @@ fn plugin_card(
             }
         }
     }
-    let toggle_label = if authorized {
-        "plugins.disable"
-    } else if offer_workspace {
+    let enable_all_label = if offer_workspace {
         "plugins.global"
     } else if plugin.permissions.is_empty() {
         "plugins.enable"
     } else {
         "plugins.allow_enable"
     };
-    let toggle = move || {
-        let id = id.clone();
-        mutate(move |host| host.set_enabled(&id, !authorized));
-    };
-    let button = if authorized || offer_workspace {
-        secondary_button(tr(toggle_label), toggle)
-    } else {
-        primary_icon_button(Lucide::Check, tr(toggle_label), toggle)
-    };
+    let disable_all_display = display.clone();
+    let uninstall_display = display.clone();
     let mut card = card.child(
         view()
             .pt_1()
@@ -406,10 +531,45 @@ fn plugin_card(
                         let id = id.clone();
                         mutate(move |host| host.enable_in_workspace(&id, generation));
                     })
+                    .test_id("plugin-enable-project")
                     .disabled(busy)
                 },
             ))
-            .child(button.disabled(move || busy() || withdrawn))
+            .child(when(
+                move || show_disable_project,
+                move || disable_project_action(disable_project.clone(), generation),
+            ))
+            .child(when(
+                move || show_disable_all,
+                move || {
+                    disable_all_action(
+                        disable_all.clone(),
+                        disable_all_display.clone(),
+                        generation,
+                        global_authorized,
+                        workspace_grants,
+                        withdrawn,
+                    )
+                },
+            ))
+            .child(when(
+                move || !authorized,
+                move || {
+                    let id = enable_all.clone();
+                    let toggle = move || {
+                        let id = id.clone();
+                        mutate(move |host| host.set_enabled(&id, true));
+                    };
+                    let button = if offer_workspace {
+                        secondary_button(tr(enable_all_label), toggle)
+                    } else {
+                        primary_icon_button(Lucide::Check, tr(enable_all_label), toggle)
+                    };
+                    button
+                        .test_id("plugin-enable-all")
+                        .disabled(move || busy() || withdrawn)
+                },
+            ))
             .child(when(
                 move || !builtin,
                 move || {
@@ -442,7 +602,11 @@ fn plugin_card(
                             .disabled(busy),
                         );
                     }
-                    actions.child(uninstall_action(uninstall, display.clone(), generation))
+                    actions.child(uninstall_action(
+                        uninstall,
+                        uninstall_display.clone(),
+                        generation,
+                    ))
                 },
             )),
     );
