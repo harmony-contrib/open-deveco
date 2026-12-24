@@ -174,6 +174,7 @@ pub(crate) fn migrate_visible() -> bool {
 // Product and SDK changes do not edit the buffer. Revoke pending
 // diagnostics and fixes explicitly, even when the active file did not change.
 pub(super) fn product_changed(previous: &str) {
+    super::hvigor::context_changed();
     let product = configurations::active_product();
     if product == previous {
         modules_changed();
@@ -319,6 +320,7 @@ pub(super) fn active_levels() -> Levels {
 // to its original levels here and supersede any stale detection already in flight.
 pub(super) fn structure_saved(previous: &str, old: Levels) {
     Query::MigrationProfile.cancel();
+    super::hvigor::context_changed();
     if configurations::active_product() == previous {
         rescan_changed_levels(old, active_levels());
     } else {

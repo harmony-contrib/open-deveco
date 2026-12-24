@@ -280,6 +280,7 @@ hvigor:
   flags_hint: "所选构建后端的参数"
   device_consent: "申请时会向 AGC 发送所选设备的 UDID 和公开的 CSR。"
   changed: "所选目标已更改，请重试。"
+  tasks_stale: "当前产品或构建模式已更改。请重新选择任务目标后再运行。"
 
   save_as_config: "保存为运行配置"
   saved_config: "已保存为运行配置"

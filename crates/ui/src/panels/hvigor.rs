@@ -552,6 +552,11 @@ fn selector(product: bool) -> View {
     } else {
         "run_config.mode"
     };
+    let test_id = if product {
+        "hvigor.product"
+    } else {
+        "hvigor.mode"
+    };
     let selected = move || {
         if product {
             configurations::active_product()
@@ -572,6 +577,7 @@ fn selector(product: bool) -> View {
             popup_menu()
                 .trigger(
                     select_trigger()
+                        .test_id(test_id)
                         .flex_1()
                         .h(px(24.))
                         .child(
@@ -604,11 +610,14 @@ fn selector(product: bool) -> View {
                                 move || selected() == choice,
                                 name.clone(),
                                 move || {
-                                    if product {
-                                        hvigor::change_product(&name)
-                                    } else {
-                                        configurations::set_mode(BuildMode::from(name.as_str()))
-                                    }
+                                    let name = name.clone();
+                                    crate::projects::on_project(move || {
+                                        if product {
+                                            hvigor::change_product(&name)
+                                        } else {
+                                            configurations::set_mode(BuildMode::from(name.as_str()))
+                                        }
+                                    })
                                 },
                             )
                             .into_element()

@@ -46,6 +46,12 @@ impl Cancellation {
     pub(super) fn requested(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }
+    pub(super) fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+    }
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.flag, &other.flag)
+    }
     pub(super) fn check(&self) -> open_deveco_core::CoreResult<()> {
         if self.requested() {
             Err(open_deveco_core::CoreError::ProcessFailed(

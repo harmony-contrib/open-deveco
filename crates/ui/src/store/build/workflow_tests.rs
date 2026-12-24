@@ -9,9 +9,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HvigorRequest {
+    product: String,
+    module: String,
+    module_root: String,
+    target_name: String,
+    target: Option<BuildTarget>,
+    build_mode: String,
+    task: String,
+}
+
 #[derive(Default)]
 struct Fixture {
     events: Mutex<Vec<String>>,
+    hvigor_requests: Mutex<Vec<HvigorRequest>>,
     remote: bool,
 }
 impl Fixture {
@@ -86,7 +98,20 @@ impl BuildService for Fixture {
             ..Default::default()
         }])
     }
-    fn run_hvigor_task(&self, _: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
+    fn run_hvigor_task(&self, req: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
+        self.hvigor_requests.lock().unwrap().push(HvigorRequest {
+            product: req.product_name.clone(),
+            module: req.module_name.clone(),
+            module_root: req
+                .module_root
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            target_name: req.target_name.clone(),
+            target: req.target,
+            build_mode: req.build_mode.as_str().to_owned(),
+            task: task.name.clone(),
+        });
         self.record(&task.name);
         Ok(BuildReport {
             success: true,
@@ -869,6 +894,319 @@ fn multi_module_reload_only_confirms_patches_accepted_by_the_device() -> Result<
             "map",
             "apply shared"
         ]
+    );
+    Ok(())
+}
+
+struct PersistProject;
+
+impl ProjectService for PersistProject {
+    fn name(&self) -> &'static str {
+        "persist-project"
+    }
+    fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+        Ok(ProjectInfo {
+            arkui_x: None,
+            name: "open-deveco".into(),
+            root: root.to_path_buf(),
+            bundle_name: None,
+            modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        })
+    }
+    fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_run_configurations(&self, _: &Path, _: &RunConfigurations) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
+#[component]
+fn ProductHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.name = "Atlas".into();
+        s.project.products = ["free", "paid"]
+            .into_iter()
+            .map(|name| ProductInfo {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+        s.project.build_modes = vec!["debug".into(), "release".into()];
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            targets: vec![
+                ModuleTargetInfo {
+                    name: "lite".into(),
+                    apply_to_products: vec!["free".into()],
+                },
+                ModuleTargetInfo {
+                    name: "pro".into(),
+                    apply_to_products: vec!["paid".into()],
+                },
+            ],
+            abilities: vec![],
+            device_types: vec![],
+        }];
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration {
+                name: "entry".into(),
+                module_name: "entry".into(),
+                product_name: "free".into(),
+                target_name: "lite".into(),
+                build_mode: BuildMode::Debug,
+                target: BuildTarget::Hap,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+    });
+    let _pump = set_interval(Duration::from_millis(25), poll_runtime_streams);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .child(
+                    view()
+                        .w(px(360.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(crate::panels::hvigor::panel()),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .child(crate::panels::logs_panel()),
+                ),
+        )
+        .child(text(status_message).test_id("product-status"))
+        .child(
+            text(|| format!("active={}", configurations::active_product()))
+                .test_id("active-product"),
+        )
+        .child(text(|| format!("mode={}", configurations::mode().as_str())).test_id("active-mode"))
+}
+
+#[test]
+fn hvigor_rerun_uses_active_product_and_requires_reselect_after_product_switch()
+-> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let fixture = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: fixture.clone(),
+        project: Arc::new(PersistProject),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ProductHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(1180.), px(760.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:hvigor.panel")?;
+    ui.wait_for("id:hvigor.product")?;
+    ui.wait_for("active=free")?;
+    ui.wait_for("mode=debug")?;
+    ui.wait_for("id:build-rerun")?;
+
+    // Discovered tasks belong to the product that listed them; switching away
+    // clears the cached listing so returning does not revive stale tasks.
+    ui.press("id:hvigor.refresh")?;
+    ui.wait_for("Hvigor tasks loaded")?;
+    ui.press("id:hvigor.expand")?;
+    ui.wait_for("greetAtlas")?;
+    ui.press("id:hvigor.product")?;
+    ui.wait_for("paid")?;
+    ui.press("paid")?;
+    ui.wait_for("active=paid")?;
+    ui.press("id:hvigor.product")?;
+    ui.wait_for("free")?;
+    ui.press("free")?;
+    ui.wait_for("active=free")?;
+    ui.wait_until(
+        "stale task list cleared",
+        Duration::from_secs(2),
+        |screen| !screen.matches("greetAtlas").unwrap_or(true),
+    )?;
+
+    // Keyboard entry opens the task command; Escape cancels without launching
+    // and returns focus so Enter opens it again.
+    ui.press("id:hvigor.command")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    assert!(fixture.hvigor_requests.lock().unwrap().is_empty());
+    ui.press_key("enter")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.clear("id:hvigor.input")?;
+    ui.type_text("id:hvigor.input", "entry@lite:assembleHap")?;
+    ui.submit("id:hvigor.input")?;
+    let done = fixture.clone();
+    ui.wait_until(
+        "initial hvigor task",
+        Duration::from_secs(5),
+        move |screen| {
+            done.hvigor_requests.lock().unwrap().len() == 1
+                && screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.contains("Build finished"))
+        },
+    )?;
+    {
+        let requests = fixture.hvigor_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].product, "free");
+        assert_eq!(requests[0].module, "entry");
+        assert_eq!(requests[0].module_root, "demo/entry");
+        assert_eq!(requests[0].target_name, "lite");
+        assert_eq!(requests[0].target, Some(BuildTarget::Hap));
+        assert_eq!(requests[0].build_mode, "debug");
+        assert_eq!(requests[0].task, "assembleHap");
+    }
+    ui.wait_until("rerun available", Duration::from_secs(3), |screen| {
+        screen.enabled("id:build-rerun").unwrap_or(false)
+    })?;
+
+    // Switching to the other product updates the active target and invalidates
+    // the rerun instead of pairing paid with the old lite target.
+    ui.press("id:hvigor.product")?;
+    ui.wait_for("paid")?;
+    ui.press("paid")?;
+    ui.wait_for("active=paid")?;
+    ui.wait_until("stale target prompt", Duration::from_secs(3), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("Select a task target and run again"))
+    })?;
+    assert!(!ui.screen().enabled("id:build-rerun")?);
+    assert!(
+        fixture
+            .hvigor_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !(request.product == "paid" && request.target_name == "lite"))
+    );
+
+    // Reselecting a valid target in the new product's build mode launches with
+    // the active product, target, module root and release mode.
+    ui.press("id:hvigor.mode")?;
+    ui.wait_for("release")?;
+    ui.press("release")?;
+    ui.wait_for("mode=release")?;
+    ui.press("id:hvigor.command")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.clear("id:hvigor.input")?;
+    ui.type_text("id:hvigor.input", "entry@pro:assembleHap")?;
+    ui.submit("id:hvigor.input")?;
+    let done = fixture.clone();
+    ui.wait_until(
+        "reselect task completes",
+        Duration::from_secs(5),
+        move |screen| {
+            done.hvigor_requests.lock().unwrap().len() == 2
+                && screen.enabled("id:build-rerun").unwrap_or(false)
+        },
+    )?;
+    {
+        let requests = fixture.hvigor_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].product, "paid");
+        assert_eq!(requests[1].module, "entry");
+        assert_eq!(requests[1].module_root, "demo/entry");
+        assert_eq!(requests[1].target_name, "pro");
+        assert_eq!(requests[1].target, Some(BuildTarget::Hap));
+        assert_eq!(requests[1].build_mode, "release");
+        assert_eq!(requests[1].task, "assembleHap");
+    }
+
+    ui.press("id:build-rerun")?;
+    let done = fixture.clone();
+    ui.wait_until("rerun task completes", Duration::from_secs(5), move |_| {
+        done.hvigor_requests.lock().unwrap().len() == 3
+    })?;
+    let requests = fixture.hvigor_requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2], requests[1]);
+    assert!(
+        requests
+            .iter()
+            .all(|request| !(request.product == "paid" && request.target_name == "lite"))
     );
     Ok(())
 }

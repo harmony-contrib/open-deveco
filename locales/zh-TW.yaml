@@ -280,6 +280,7 @@ hvigor:
   flags_hint: "所選建置後端的參數"
   device_consent: "申請時會向 AGC 傳送所選裝置的 UDID 和公開的 CSR。"
   changed: "所選目標已變更，請重試。"
+  tasks_stale: "目前的產品或建置模式已變更。請重新選擇任務目標後再執行。"
 
   save_as_config: "儲存為執行設定"
   saved_config: "已儲存為執行設定"

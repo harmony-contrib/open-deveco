@@ -280,6 +280,7 @@ hvigor:
   flags_hint: "Options for the selected backend"
   device_consent: "Requesting a profile sends the selected device’s UDID and a public CSR to AGC."
   changed: "The selected target changed. Try again."
+  tasks_stale: "The active product or build mode changed. Select a task target and run again."
 
   save_as_config: "Save as Run Configuration"
   saved_config: "Saved as Run Configuration"
