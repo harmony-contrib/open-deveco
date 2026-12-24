@@ -139,7 +139,7 @@ pub(crate) fn panel_toolbar() -> View {
         .border_color(move || theme().border)
 }
 
-pub(super) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl IntoElement {
+pub(crate) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))

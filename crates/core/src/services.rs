@@ -3710,6 +3710,16 @@ pub trait TestService: Send + Sync {
     ) -> CoreResult<PathBuf> {
         Err(crate::CoreError::NotImplemented("export test coverage"))
     }
+    /// Read an existing coverage report from disk without running tests,
+    /// building, or deploying. The service maps source paths to files in
+    /// `project`.
+    fn import_coverage(
+        &self,
+        _project: &ProjectInfo,
+        _report: &Path,
+    ) -> Result<crate::plugin::CoverageImport, crate::plugin::CoverageImportError> {
+        Err(crate::plugin::CoverageImportError::Unavailable)
+    }
 
     fn create_test(
         &self,

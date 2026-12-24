@@ -104,8 +104,8 @@ pub use resources::*;
 pub use sdk::*;
 pub use settings::*;
 pub(crate) use tools::{
-    cancel_tool, coverage_decorations, discover_tests, has_report, launch_tool, report_panel,
-    run_coverage, test_document_saved, tool_running,
+    cancel_tool, coverage_decorations, coverage_importing, discover_tests, has_report,
+    import_report, launch_tool, report_panel, run_coverage, test_document_saved, tool_running,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

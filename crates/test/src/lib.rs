@@ -374,6 +374,16 @@ impl TestService for HypiumRunner {
     ) -> CoreResult<std::path::PathBuf> {
         export::coverage(project, files, format)
     }
+    fn import_coverage(
+        &self,
+        project: &ProjectInfo,
+        report: &Path,
+    ) -> Result<
+        open_deveco_core::plugin::CoverageImport,
+        open_deveco_core::plugin::CoverageImportError,
+    > {
+        coverage::import(project, report)
+    }
     fn create_test(
         &self,
         project: &ProjectInfo,

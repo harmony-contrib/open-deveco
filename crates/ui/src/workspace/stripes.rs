@@ -139,7 +139,7 @@ impl Entry {
         // Keep common menu names searchable even when the stripe uses a
         // shorter caption, and accept English names in localized workspaces.
         let aliases: &[&str] = match self {
-            Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports"],
+            Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports", "coverage.title"],
             Self::Panel(Tool::Bottom(BottomTab::Git)) => &["vcs.open", "vcs.git"],
             Self::Panel(Tool::Right(RightPanelTab::Hierarchy)) => &["source.calls", "source.types"],
             Self::Device => &["panels.device_title"],

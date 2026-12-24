@@ -40,6 +40,11 @@ fn document() -> bool {
 fn idle() -> bool {
     !store::build_busy()
 }
+fn can_import_coverage() -> bool {
+    store::current_screen() == store::AppScreen::Workspace
+        && !store::tool_running()
+        && !store::coverage_importing()
+}
 fn always() -> bool {
     true
 }
@@ -363,6 +368,7 @@ actions! {
         "testing.with_coverage", "", "", store::testing::can_cover, store::testing::run_coverage;
     }
     "menu.tools" {
+        "coverage.import", "", "", can_import_coverage, store::import_report;
         "quality.title", "", "", always, crate::panels::quality::open;
         "quality.graphics", "", "", always, crate::panels::quality::graphics;
         "menu.open_device_manager", "", "", always, crate::windows::device::open_local_manager;

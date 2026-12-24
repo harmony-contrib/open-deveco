@@ -2,8 +2,8 @@
 pub(super) mod coverage;
 mod results;
 use super::*;
-pub(crate) use coverage::coverage_decorations;
 pub(super) use coverage::invalidate_coverage;
+pub(crate) use coverage::{coverage_decorations, import_report, importing as coverage_importing};
 use open_deveco_core::{
     DebugSessionHandle,
     model::developer_tools::ToolConsole,
@@ -34,6 +34,7 @@ pub(super) fn reset_workspace() {
     cancel_tool();
     crate::projects::local::<ActiveTool>().set(ActiveTool(None));
     results::stop_watch();
+    coverage::reset();
 }
 
 pub(crate) fn launch_tool(action: ToolAction) {

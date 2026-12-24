@@ -2,20 +2,24 @@
 //! A stale run keeps its rerun button but cannot navigate or paint the editor.
 use super::{results, run_coverage, tool_running};
 use crate::{
-    controls::{button, secondary_button, secondary_icon_button},
+    controls::{button, lucide_icon, secondary_button, secondary_icon_button},
     i18n::tr,
     icons::Lucide,
     store,
 };
 use nsh_base::{
+    ButtonElement,
     editor::{EditorDecoration, EditorGutterMark, EditorPosition, EditorRange},
     theme,
 };
-use nsh_core::prelude::*;
-use open_deveco_core::plugin::{
-    CoverageCount, CoverageFile, CoverageSummary, ToolAction, ToolReport,
+use nsh_core::{
+    file_dialog::{FileFilter, OpenDialog},
+    prelude::*,
 };
-use std::collections::BTreeMap;
+use open_deveco_core::plugin::{
+    CoverageCount, CoverageFile, CoverageImportError, CoverageSummary, ToolAction, ToolReport,
+};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Default)]
 struct Tracking {
@@ -42,8 +46,29 @@ fn lookup<'a>(files: &'a [CoverageFile], path: &str) -> Option<&'a CoverageFile>
         .map(|i| &files[i])
 }
 
-pub(super) fn begin() {
-    results::clear_coverage();
+#[derive(Clone, Default)]
+struct ImportNotice {
+    message: String,
+    warning: bool,
+}
+
+#[derive(Clone, Default)]
+struct ImportState {
+    request: u64,
+    importing: bool,
+    error: Option<String>,
+    notice: Option<ImportNotice>,
+}
+
+fn import_state() -> Signal<ImportState> {
+    crate::projects::local::<ImportState>()
+}
+
+pub(crate) fn importing() -> bool {
+    import_state().with(|s| s.importing)
+}
+
+fn activate() {
     let tracking = crate::projects::local::<Tracking>();
     let first = tracking.with_untracked(|s| !s.initialized);
     tracking.set(Tracking {
@@ -76,6 +101,147 @@ pub(super) fn begin() {
             });
         });
     }
+}
+
+pub(super) fn begin() {
+    results::clear_coverage();
+    import_state().set(ImportState::default());
+    activate();
+}
+
+pub(super) fn reset() {
+    import_state().set(ImportState::default());
+    crate::projects::local::<Tracking>().set(Tracking::default());
+    results::clear_imported_coverage();
+}
+
+fn error_message(error: &CoverageImportError) -> String {
+    match error {
+        CoverageImportError::UnsupportedFormat => {
+            nsh_core::t!("coverage.import_unsupported")
+        }
+        CoverageImportError::EmptyReport => nsh_core::t!("coverage.import_empty_report"),
+        CoverageImportError::InvalidReport(_) => nsh_core::t!("coverage.import_invalid"),
+        CoverageImportError::Unreadable(_) => nsh_core::t!("coverage.import_unreadable"),
+        CoverageImportError::NoMatchingSources => nsh_core::t!("coverage.import_no_sources"),
+        CoverageImportError::Unavailable => nsh_core::t!("coverage.import_unavailable"),
+    }
+    .to_string()
+}
+
+pub(crate) fn import_report() {
+    if tool_running() || importing() {
+        return;
+    }
+    let root = store::current_project_root();
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let dialog = OpenDialog::files()
+                .title(nsh_core::t!("coverage.import_title"))
+                .button_label(nsh_core::t!("modals.ok"))
+                .filter(FileFilter::new(
+                    nsh_core::t!("coverage.import_filter"),
+                    ["info", "lcov", "json", "xml"],
+                ));
+            let picked = pick_paths(dialog).await;
+            if root != store::current_project_root() {
+                return;
+            }
+            match picked {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        import_file(root, path);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("Cannot open the coverage report dialog: {error}");
+                    import_state().update(|s| {
+                        s.importing = false;
+                        s.error = Some(nsh_core::t!("coverage.import_unreadable").to_string());
+                        s.notice = None;
+                    });
+                }
+            }
+        });
+    });
+}
+
+fn import_file(root: PathBuf, path: PathBuf) {
+    if tool_running() || importing() {
+        return;
+    }
+    let project = store::state().with_untracked(|s| s.project.clone());
+    let service = crate::services::app_services().tests;
+    let token = {
+        let state = import_state();
+        let token = state.with_untracked(|s| s.request).wrapping_add(1);
+        state.update(|s| {
+            s.request = token;
+            s.importing = true;
+            s.error = None;
+            s.notice = None;
+        });
+        token
+    };
+    let title = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    crate::plugins::background_task(
+        move |_| Ok(service.import_coverage(&project, &path)),
+        move |result| {
+            let state = import_state();
+            if root != store::current_project_root() || state.with_untracked(|s| s.request != token)
+            {
+                return;
+            }
+            state.update(|s| s.importing = false);
+            match result {
+                Ok(Ok(imported)) => {
+                    let count = imported.files.len();
+                    let unmapped = imported.unmapped.len();
+                    results::publish_imported_coverage(title, imported.files);
+                    activate();
+                    let message = if unmapped == 0 {
+                        nsh_core::t!("coverage.imported", count = count)
+                    } else {
+                        nsh_core::t!(
+                            "coverage.imported_partial",
+                            count = count,
+                            unmapped = unmapped
+                        )
+                    };
+                    state.update(|s| {
+                        s.error = None;
+                        s.notice = Some(ImportNotice {
+                            message,
+                            warning: unmapped > 0,
+                        });
+                    });
+                    store::state().update(|s| s.open_tool(crate::store::BottomTab::Reports));
+                }
+                Ok(Err(error)) => {
+                    log::warn!("Coverage import failed: {error}");
+                    state.update(|s| {
+                        s.error = Some(error_message(&error));
+                        s.notice = None;
+                    });
+                }
+                Err(error) => {
+                    log::warn!("Coverage import worker failed: {error}");
+                    state.update(|s| {
+                        s.error = Some(nsh_core::t!("coverage.import_failed").to_string());
+                        s.notice = None;
+                    });
+                }
+            }
+        },
+    );
 }
 
 pub(in crate::store) fn marks(file: &CoverageFile, line_count: usize) -> Vec<EditorDecoration> {
@@ -193,10 +359,113 @@ fn counters(summary: CoverageSummary) -> impl IntoElement {
     row
 }
 
+fn import_feedback() -> impl IntoElement {
+    let state = import_state();
+    dynamic(move || {
+        let (error, notice) = state.with(|s| (s.error.clone(), s.notice.clone()));
+        if let Some(error) = error {
+            return view()
+                .w_full()
+                .px_3()
+                .pt_2()
+                .child(crate::panels::error_banner(move || {
+                    SharedString::from(error.clone())
+                }))
+                .into_element();
+        }
+        if let Some(ImportNotice { message, warning }) = notice {
+            return view()
+                .w_full()
+                .px_3()
+                .pt_2()
+                .child(
+                    text(SharedString::from(message))
+                        .text_size(px(11.5))
+                        .text_color(move || {
+                            if warning {
+                                theme().destructive
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                )
+                .into_element();
+        }
+        view().into_element()
+    })
+}
+
+fn import_toolbar_button() -> ButtonElement {
+    secondary_icon_button(Lucide::Upload, tr("coverage.import"), import_report)
+        .test_id("coverage.import.toolbar")
+        .disabled(|| tool_running() || importing())
+}
+
+fn empty_body() -> impl IntoElement {
+    view()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .p_6()
+        .child(lucide_icon(Lucide::ChartNoAxesColumn, 30., || {
+            color(theme().muted_foreground)
+        }))
+        .child(
+            text(tr("coverage.empty_title"))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.)),
+        )
+        .child(
+            text(tr("coverage.empty_hint"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground)
+                .text_center(),
+        )
+        .child(
+            crate::controls::primary_icon_button(
+                Lucide::Upload,
+                tr("coverage.import_ci"),
+                import_report,
+            )
+            .test_id("coverage.import.empty")
+            .disabled(|| tool_running() || importing()),
+        )
+        .child(when(importing, || {
+            text(tr("coverage.importing"))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground)
+        }))
+}
+
+pub(super) fn empty() -> AnyElement {
+    view()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(
+            crate::panels::panel_toolbar()
+                .child(crate::controls::tool_title(
+                    crate::store::BottomTab::Reports.icon(),
+                    tr("coverage.title"),
+                ))
+                .child(view().flex_1())
+                .child(import_toolbar_button())
+                .child(crate::panels::hide_tool()),
+        )
+        .child(import_feedback())
+        .child(empty_body())
+        .into_element()
+}
+
 const PAGE: usize = 40;
 pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
-    let rerun = action.clone();
-    let heading = crate::panels::panel_toolbar()
+    let imported = results::is_imported(action);
+    let mut heading = crate::panels::panel_toolbar()
         .child(crate::controls::tool_title(
             crate::store::BottomTab::Reports.icon(),
             tr("coverage.title"),
@@ -207,19 +476,24 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                 .flex_1()
                 .text_size(px(12.)),
         )
-        .child(
+        .child(import_toolbar_button());
+    if !imported {
+        let rerun = action.clone();
+        heading = heading.child(
             secondary_icon_button(Lucide::RefreshCw, tr("plugin_tools.rerun"), move || {
                 run_coverage(rerun.clone())
             })
             .disabled(tool_running),
-        )
-        .child(crate::panels::hide_tool());
+        );
+    }
+    heading = heading.child(crate::panels::hide_tool());
     let mut body = view()
         .flex_col()
         .flex_1()
         .min_h(px(0.))
         .w_full()
-        .child(heading);
+        .child(heading)
+        .child(import_feedback());
     let tracking = crate::projects::local::<Tracking>();
     // Hiding gutter decorations must not remount the report and its controls.
     let stale = computed(move || tracking.with(|s| s.stale));
@@ -227,6 +501,9 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
         return body
             .child(text(tr("coverage.stale")).p_3().text_size(px(12.)))
             .into_element();
+    }
+    if files.is_empty() {
+        return body.child(empty_body()).into_element();
     }
     let filter = signal(false);
     let pages = [signal(0usize), signal(0usize)];
@@ -394,8 +671,8 @@ mod tests {
     };
     use nsh_testing::Headless;
     use open_deveco_core::{
-        AppServices,
-        plugin::{TestRequest, ToolRequest, ToolResult, ToolService},
+        AppServices, TestService,
+        plugin::{CoverageImport, TestRequest, ToolRequest, ToolResult, ToolService},
     };
     use serde_json::json;
     use std::{
@@ -404,6 +681,7 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         },
+        time::Duration,
     };
 
     fn sample(hits: u64) -> ToolReport {
@@ -560,6 +838,203 @@ mod tests {
         app.wait_for("1 / 2")?;
         app.press("Show all")?;
         app.wait_for("2 / 2")
+    }
+
+    struct Importer {
+        run: Arc<AtomicUsize>,
+        discover: Arc<AtomicUsize>,
+        imports: Arc<AtomicUsize>,
+    }
+
+    impl TestService for Importer {
+        fn name(&self) -> &'static str {
+            "coverage-import-fixture"
+        }
+        fn discover(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::TestSuite>> {
+            self.discover.fetch_add(1, Ordering::Relaxed);
+            Ok(Vec::new())
+        }
+        fn run(
+            &self,
+            _: &open_deveco_core::TestRunRequest,
+            _: &std::sync::atomic::AtomicBool,
+            _: &mut dyn FnMut(open_deveco_core::TestEvent),
+        ) -> open_deveco_core::CoreResult<open_deveco_core::TestRunReport> {
+            self.run.fetch_add(1, Ordering::Relaxed);
+            Ok(Default::default())
+        }
+        fn import_coverage(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+            report: &Path,
+        ) -> Result<CoverageImport, CoverageImportError> {
+            self.imports.fetch_add(1, Ordering::Relaxed);
+            let fixture = |hits: u64| -> Vec<CoverageFile> {
+                let ToolReport::Coverage { files } = sample(hits) else {
+                    unreachable!()
+                };
+                files
+            };
+            match report.file_name().and_then(|name| name.to_str()) {
+                Some("good.info") => Ok(CoverageImport {
+                    files: fixture(0),
+                    unmapped: Vec::new(),
+                }),
+                Some("good2.info") => Ok(CoverageImport {
+                    files: fixture(1),
+                    unmapped: Vec::new(),
+                }),
+                Some("partial.json") => Ok(CoverageImport {
+                    files: fixture(1),
+                    unmapped: vec!["/ci/generated/missing.ets".into()],
+                }),
+                Some("bad.info") => Err(CoverageImportError::UnsupportedFormat),
+                Some("empty.info") => Err(CoverageImportError::EmptyReport),
+                Some("invalid.info") => Err(CoverageImportError::InvalidReport("bad".into())),
+                Some("unreadable.info") => Err(CoverageImportError::Unreadable("denied".into())),
+                Some("unmapped.info") => Err(CoverageImportError::NoMatchingSources),
+                Some("unavailable.info") => Err(CoverageImportError::Unavailable),
+                _ => Err(CoverageImportError::InvalidReport("unknown".into())),
+            }
+        }
+    }
+
+    #[component]
+    fn ImportHarness() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        plugins::initialize();
+        crate::plugins::bind_shortcuts();
+        store::seed_plugin_editor();
+        store::state().update(|s| {
+            s.project.root = "workspace".into();
+            for file in &mut s.files {
+                file.full_path = s.project.root.join(file.path.as_str());
+            }
+            s.files[0].content = Some("first\nsecond".into());
+        });
+        let gutter = coverage_decorations(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || format!("Marks {}", gutter.get().len())))
+            .child(text(|| {
+                store::state()
+                    .with(|s| format!("Cursor {:?} {:?}", s.active_file_index, s.pending_jump))
+            }))
+            .child(results::report_panel())
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn imports_ci_coverage_from_empty_and_toolbar_and_recovers_from_cancel_and_errors()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let run = Arc::new(AtomicUsize::new(0));
+        let discover = Arc::new(AtomicUsize::new(0));
+        let imports = Arc::new(AtomicUsize::new(0));
+        set_app_services(AppServices {
+            tests: Arc::new(Importer {
+                run: run.clone(),
+                discover: discover.clone(),
+                imports: imports.clone(),
+            }),
+            ..original
+        });
+        let mut ui = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(980.), px(580.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ImportHarness>())
+        })
+        .expect("coverage import");
+        ui.wait_for("No coverage report")?;
+        ui.wait_for("Import a report collected in CI from disk")?;
+        ui.on_pick_paths(vec![Path::new("/ci/good.info").to_path_buf()])?;
+        ui.press("Import a report collected in CI from disk")?;
+        ui.wait_for("66.7%  2/3")?;
+        ui.wait_for("Marks 2")?;
+        ui.wait_for("Imported 2 coverage file(s).")?;
+        assert_eq!(imports.load(Ordering::Relaxed), 1);
+        assert_eq!(run.load(Ordering::Relaxed), 0);
+        assert_eq!(discover.load(Ordering::Relaxed), 0);
+
+        ui.press("inactive.rs")?;
+        ui.wait_for("Cursor Some(1) Some((0, 0))")?;
+        ui.wait_for("Marks 1")?;
+
+        // Cancelling the picker keeps the current report and shows no error.
+        ui.on_pick_paths(Vec::new())?;
+        ui.press("Import Coverage Report")?;
+        ui.wait(Duration::from_millis(120))?;
+        assert_eq!(imports.load(Ordering::Relaxed), 1);
+        assert_eq!(ui.screen().count("text:active.ets")?, 1);
+        assert!(!ui.screen().matches("import failed")?);
+
+        // Invalid files show an error but never replace the valid report.
+        ui.on_pick_paths(vec![Path::new("/ci/bad.info").to_path_buf()])?;
+        ui.press("Import Coverage Report")?;
+        ui.wait_for("Unsupported coverage report format. Select LCOV, Istanbul JSON, coverageReport.json or Cobertura XML.")?;
+        assert_eq!(imports.load(Ordering::Relaxed), 2);
+        assert_eq!(ui.screen().count("text:active.ets")?, 1);
+        ui.wait_for("66.7%  2/3")?;
+
+        // Any error variant leaves the existing report in place.
+        for (name, expected) in [
+            (
+                "empty.info",
+                "The coverage report contains no coverage records.",
+            ),
+            (
+                "invalid.info",
+                "The coverage report is invalid or corrupted.",
+            ),
+            (
+                "unreadable.info",
+                "Cannot read the selected coverage report.",
+            ),
+            (
+                "unmapped.info",
+                "No files in the coverage report match sources in this project.",
+            ),
+            ("unavailable.info", "Coverage import is not available."),
+        ] {
+            ui.on_pick_paths(vec![Path::new("/ci").join(name)])?;
+            ui.press("Import Coverage Report")?;
+            ui.wait_for(expected)?;
+            ui.wait_for("66.7%  2/3")?;
+        }
+
+        // Keyboard entry from the command palette imports and clears the error.
+        ui.press_key("mod+shift+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "coverage.import")?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        ui.wait_for("66.7%  2/3")?;
+        ui.press_key("mod+shift+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "coverage.import")?;
+        ui.wait_for("id:workbench.result-0")?;
+        ui.on_pick_paths(vec![Path::new("/ci/good2.info").to_path_buf()])?;
+        ui.press_key("enter")?;
+        ui.wait_for("100.0%  3/3")?;
+        ui.wait_for("Imported 2 coverage file(s).")?;
+        ui.wait_for_gone("Coverage import is not available.", Duration::from_secs(1))?;
+
+        // Partial path mapping reports unmapped paths and uses the mapped files.
+        ui.on_pick_paths(vec![Path::new("/ci/partial.json").to_path_buf()])?;
+        ui.press("Import Coverage Report")?;
+        ui.wait_for(
+            "Imported 2 coverage file(s). 1 report path(s) were not found in this project.",
+        )?;
+        ui.wait_for("100.0%  3/3")?;
+        assert_eq!(run.load(Ordering::Relaxed), 0);
+        assert_eq!(discover.load(Ordering::Relaxed), 0);
+        Ok(())
     }
 
     #[test]

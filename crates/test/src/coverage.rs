@@ -1,10 +1,12 @@
 use crate::{failure, invalid};
 use open_deveco_core::{
-    CoreResult, FileCoverage,
-    plugin::{CoverageBranch, CoverageFunction, CoverageLine},
+    CoreError, CoreResult, FileCoverage, ProjectInfo,
+    plugin::{CoverageBranch, CoverageFunction, CoverageImport, CoverageImportError, CoverageLine},
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
+
+const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
 struct Counts(
@@ -54,6 +56,16 @@ impl Counts {
             entry.0 += u32::from(hit);
             entry.1 += 1;
         }
+    }
+    fn branch_totals(&mut self, row: u32, covered: u32, total: u32) {
+        if row > 0 && covered <= total {
+            let entry = self.1.entry(row).or_default();
+            entry.0 = entry.0.max(covered);
+            entry.1 = entry.1.max(total);
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty() && self.2.is_empty()
     }
     fn finish(self, root: &Path, module: &Path, name: &str) -> Option<FileCoverage> {
         let file = [root, module]
@@ -113,8 +125,8 @@ fn function_hits(source: &str) -> CoreResult<BTreeMap<&str, u64>> {
     Ok(hits)
 }
 
-pub(super) fn lcov(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<FileCoverage>> {
-    let mut rows = BTreeMap::<&str, Counts>::new();
+fn lcov_rows(source: &str) -> CoreResult<Vec<(String, Counts)>> {
+    let mut rows = BTreeMap::<String, Counts>::new();
     for record in source.split("end_of_record") {
         let mut file = None;
         let hits = function_hits(record)?;
@@ -131,7 +143,7 @@ pub(super) fn lcov(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
                     .split_once(',')
                     .ok_or_else(|| invalid("Invalid FN record"))?;
                 let function = fn_name(rest);
-                rows.entry(name).or_default().function(
+                rows.entry(name.to_owned()).or_default().function(
                     line.parse().map_err(failure)?,
                     function,
                     hits.get(function).copied().unwrap_or_default(),
@@ -140,7 +152,7 @@ pub(super) fn lcov(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
                 let (row, hits) = data
                     .split_once(',')
                     .ok_or_else(|| invalid("Invalid DA record"))?;
-                rows.entry(name).or_default().line(
+                rows.entry(name.to_owned()).or_default().line(
                     row.parse().map_err(failure)?,
                     hits.split(',').next().unwrap().parse().map_err(failure)?,
                 );
@@ -149,16 +161,20 @@ pub(super) fn lcov(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
                 let [row, _, _, hits] = parts[..] else {
                     return Err(invalid("Invalid BRDA record"));
                 };
-                rows.entry(name).or_default().branch(
+                rows.entry(name.to_owned()).or_default().branch(
                     row.parse().map_err(failure)?,
                     hits != "-" && hits.parse::<u64>().map_err(failure)? > 0,
                 );
             }
         }
     }
-    Ok(rows
+    Ok(rows.into_iter().collect())
+}
+
+pub(super) fn lcov(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<FileCoverage>> {
+    Ok(lcov_rows(source)?
         .into_iter()
-        .filter_map(|(name, c)| c.finish(root, module, name))
+        .filter_map(|(name, c)| c.finish(root, module, &name))
         .collect())
 }
 
@@ -166,9 +182,9 @@ fn row(n: &Value) -> u32 {
     n.as_u64().and_then(|v| v.try_into().ok()).unwrap_or(0)
 }
 
-pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<FileCoverage>> {
+fn json_rows(source: &str) -> CoreResult<Vec<(String, Counts)>> {
     let doc: Value = serde_json::from_str(source).map_err(failure)?;
-    let mut files = vec![];
+    let mut files = Vec::new();
     if let Some(entries) = doc["files"].as_array() {
         // Hvigor coverageReport.json uses a one-based array. Negative counts are non-executable.
         for f in entries {
@@ -198,11 +214,8 @@ pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
                     }
                 }
             }
-            if let Some(item) = f["path"]
-                .as_str()
-                .and_then(|name| counts.finish(root, module, name))
-            {
-                files.push(item);
+            if let Some(name) = f["path"].as_str() {
+                files.push((name.to_owned(), counts));
             }
         }
     } else {
@@ -273,12 +286,17 @@ pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
                     counts.branch(line, hit.as_u64().is_some_and(|h| h > 0));
                 }
             }
-            if let Some(item) = counts.finish(root, module, f["path"].as_str().unwrap_or(name)) {
-                files.push(item);
-            }
+            files.push((f["path"].as_str().unwrap_or(name).to_owned(), counts));
         }
     }
     Ok(files)
+}
+
+pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<FileCoverage>> {
+    Ok(json_rows(source)?
+        .into_iter()
+        .filter_map(|(name, c)| c.finish(root, module, &name))
+        .collect())
 }
 
 /// Resolve instrumented LCOV positions before filtering on original project paths.
@@ -377,4 +395,179 @@ pub(super) fn merge(files: &mut Vec<FileCoverage>) {
         }
     }
     files.extend(grouped.into_iter().map(|(path, c)| c.into_file(path)));
+}
+
+fn condition_counts(value: &str) -> Option<(u32, u32)> {
+    let inside = value.split_once('(')?.1.split_once(')')?.0;
+    let (covered, total) = inside.split_once('/')?;
+    let covered = covered.trim().parse::<u32>().ok()?;
+    let total = total.trim().parse::<u32>().ok()?;
+    (covered <= total).then_some((covered, total))
+}
+
+fn cobertura_rows(source: &str) -> CoreResult<Vec<(String, Counts)>> {
+    let doc = roxmltree::Document::parse(source).map_err(failure)?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "coverage" {
+        return Err(invalid("Invalid Cobertura report"));
+    }
+    let mut rows = BTreeMap::<String, Counts>::new();
+    for class in root
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "class")
+    {
+        let Some(name) = class.attribute("filename") else {
+            continue;
+        };
+        let counts = rows.entry(name.to_owned()).or_default();
+        for node in class.descendants().filter(|node| node.is_element()) {
+            match node.tag_name().name() {
+                "line" => {
+                    let number = node
+                        .attribute("number")
+                        .and_then(|value| value.trim().parse::<u32>().ok())
+                        .ok_or_else(|| invalid("Invalid Cobertura line"))?;
+                    let hits = node
+                        .attribute("hits")
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .ok_or_else(|| invalid("Invalid Cobertura line hits"))?;
+                    counts.line(number, hits);
+                    if let Some((covered, total)) = node
+                        .attribute("condition-coverage")
+                        .and_then(condition_counts)
+                    {
+                        counts.branch_totals(number, covered, total);
+                    }
+                }
+                "method" => {
+                    let first = node
+                        .descendants()
+                        .find(|child| child.is_element() && child.tag_name().name() == "line");
+                    let line = first
+                        .and_then(|line| line.attribute("number"))
+                        .and_then(|value| value.trim().parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let hits = first
+                        .and_then(|line| line.attribute("hits"))
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .or_else(|| {
+                            node.attribute("line-rate")
+                                .and_then(|value| value.trim().parse::<f64>().ok())
+                                .map(|rate| u64::from(rate > 0.0))
+                        })
+                        .unwrap_or(0);
+                    counts.function(line, node.attribute("name").unwrap_or("(anonymous)"), hits);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(rows.into_iter().collect())
+}
+
+fn check_source(root: &Path, candidate: &Path) -> Option<String> {
+    if !candidate.is_file() {
+        return None;
+    }
+    let canonical = candidate.canonicalize().ok()?;
+    let relative = canonical.strip_prefix(root).ok()?;
+    Some(relative.to_string_lossy().replace('\\', "/"))
+}
+
+/// Map CI-absolute, module-relative or workspace-relative report paths to
+/// existing workspace files. Nothing outside the workspace can be selected.
+fn resolve_source(root: &Path, project: &ProjectInfo, name: &str) -> Option<String> {
+    let raw = name.trim();
+    if raw.is_empty() || raw.contains(['\0', '\r', '\n']) {
+        return None;
+    }
+    let normalized = raw.replace('\\', "/");
+    let normalized = normalized.strip_prefix("file://").unwrap_or(&normalized);
+    let parts: Vec<_> = normalized
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
+        return None;
+    }
+    for start in 0..parts.len() {
+        let suffix = parts[start..].join("/");
+        if let Some(path) = check_source(root, &root.join(suffix.as_str())) {
+            return Some(path);
+        }
+        for module in &project.modules {
+            if let Some(path) = check_source(root, &module.root.join(suffix.as_str())) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn invalid_report(error: CoreError) -> CoverageImportError {
+    match error {
+        CoreError::InvalidInput(message) => CoverageImportError::InvalidReport(message),
+        other => CoverageImportError::InvalidReport(other.to_string()),
+    }
+}
+
+/// Read a coverage report collected elsewhere. Never runs a test runner,
+/// build or device command.
+pub(super) fn import(
+    project: &ProjectInfo,
+    path: &Path,
+) -> Result<CoverageImport, CoverageImportError> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| CoverageImportError::Unreadable(error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(CoverageImportError::Unreadable("not a regular file".into()));
+    }
+    if metadata.len() > MAX_REPORT_BYTES {
+        return Err(CoverageImportError::InvalidReport(
+            "report is too large".into(),
+        ));
+    }
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| CoverageImportError::Unreadable(error.to_string()))?;
+    let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
+    let trimmed = source.trim_start();
+    let rows = if trimmed.is_empty() {
+        return Err(CoverageImportError::EmptyReport);
+    } else if trimmed.starts_with('{') {
+        json_rows(source).map_err(invalid_report)?
+    } else if trimmed.starts_with('<') {
+        cobertura_rows(source).map_err(invalid_report)?
+    } else if source
+        .lines()
+        .any(|line| line.trim_start().starts_with("SF:"))
+    {
+        lcov_rows(source).map_err(invalid_report)?
+    } else {
+        return Err(CoverageImportError::UnsupportedFormat);
+    };
+    let root = project
+        .root
+        .canonicalize()
+        .map_err(|error| CoverageImportError::Unreadable(error.to_string()))?;
+    let mut files = Vec::new();
+    let mut unmapped = Vec::new();
+    for (name, counts) in rows {
+        if counts.is_empty() {
+            continue;
+        }
+        if let Some(relative) = resolve_source(&root, project, &name) {
+            files.push(counts.into_file(relative));
+        } else {
+            unmapped.push(name);
+        }
+    }
+    if files.is_empty() {
+        return Err(if unmapped.is_empty() {
+            CoverageImportError::EmptyReport
+        } else {
+            CoverageImportError::NoMatchingSources
+        });
+    }
+    merge(&mut files);
+    Ok(CoverageImport { files, unmapped })
 }
