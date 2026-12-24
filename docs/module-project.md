@@ -233,9 +233,9 @@
 
 ### 迁移计划与应用
 
-`ProjectService::plan_migration` 根据模块、API 范围与类别生成可审阅的 `MigrationPlan`，每个 `MigrationChange` 带有完整文件前后内容、类别、严重度、模块、位置和稳定 ID。配置类变更包括 Hvigor `modelVersion` 升级与 `compileSdkVersion` 提升；依赖类变更把 `package.json` 中的依赖同步到 `oh-package.json5`，或为其生成新的 OHPM 清单并保留原 `package.json`；模型与权限类变更以 `manual` 标记提示 FA 模块迁移和缺失的权限理由，不会被自动应用。
+`ProjectService::migration_model_versions` 读取根目录 `hvigor/hvigor-config.json5`（缺失时回退旧 `hvigor-config.json5`）与 `oh-package.json5` 的 `modelVersion`，并按当前版本列出受支持且不早于当前值的目标版本。`ProjectService::plan_migration` 根据模块、API 范围与类别生成可审阅的 `MigrationPlan`，每个 `MigrationChange` 带有完整文件前后内容、类别、严重度、模块、位置和稳定 ID。显式 `to_model_version` 必须是受支持的版本且不得低于任一当前清单；未知目标、降级目标、缺失或无法解析的清单都会直接返回错误，不会静默只生成单个清单的变更。配置类变更包括 Hvigor 与 OHPM 根清单的 `modelVersion` 升级和 `compileSdkVersion` 提升；依赖类变更把 `package.json` 中的依赖同步到 `oh-package.json5`，或为其生成新的 OHPM 清单并保留原 `package.json`；模型与权限类变更以 `manual` 标记提示 FA 模块迁移和缺失的权限理由，不会被自动应用。
 
-`ProjectService::apply_migration` 要求每个目标文件仍与预览中的 `before` 一致且不存在多个变更写同一文件，先保存本地历史快照，再通过交换模块的原子写入与回滚流程提交。`MigrationPlan::render_report` 输出 Markdown 或 HTML 迁移总结，包含按类别计数、每条变更的已应用/待处理/手动状态和备注。
+`ProjectService::apply_migration` 要求每个目标文件仍与预览中的 `before` 一致且不存在多个变更写同一文件，先保存本地历史快照，再通过交换模块的原子写入与回滚流程提交；任一清单写入失败时会回滚已写入的其余清单。`MigrationPlan::render_report` 输出 Markdown 或 HTML 迁移总结，包含按类别计数、每条变更的已应用/待处理/手动状态和备注。
 
 ### 欢迎页与示例库
 

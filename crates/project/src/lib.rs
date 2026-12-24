@@ -832,6 +832,12 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<()> {
         ohpm::analysis::pin(root, conflict, version)
     }
+    fn migration_model_versions(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::migration::MigrationModelVersions> {
+        migration::model_versions(root)
+    }
     fn plan_migration(
         &self,
         request: &open_deveco_core::migration::MigrationPlanRequest,
