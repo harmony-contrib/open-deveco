@@ -1064,6 +1064,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         &saved.maintenance,
         &incoming.maintenance,
     );
+    sync(
+        &mut draft.dismissed_editor_banners,
+        &saved.dismissed_editor_banners,
+        &incoming.dismissed_editor_banners,
+    );
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;

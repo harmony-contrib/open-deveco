@@ -103,6 +103,7 @@ fn try_trigger_sync() -> bool {
     let (job, tx) = execution::Job::channel(Activity::Sync);
     state().update(|s| {
         s.job = Some(job);
+        super::banners::sync_started(s);
         build_output::begin(s, Some(build_output::Rerun::Sync), true);
         s.status_message = StatusText::Key("status.syncing");
         push_log(
@@ -659,6 +660,7 @@ pub fn poll_runtime_streams() {
                     match kind {
                         BuildJobKind::Sync => {
                             if rep.success {
+                                super::banners::sync_started(s);
                                 s.status_message = StatusText::Custom(
                                     format!(
                                         "{} ({} ms)",

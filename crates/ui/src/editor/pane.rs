@@ -210,6 +210,7 @@ fn source_editor(split: bool) -> View {
         .min_w(px(0.))
         .min_h(px(0.))
         .child(breadcrumbs.slot(Position::Top))
+        .child(super::banner::slot(split))
         .child(
             when(
                 move || {
@@ -907,6 +908,7 @@ fn code_editor_pane(
     });
     let syntax_viewport = signal((0, 127));
     let syntax = target.syntax(display, syntax_viewport);
+    let simplified = computed(move || store::banners::simplified(split));
     let todo = computed(move || {
         path.get()
             .map(|file| todo_decorations(&file, &display.get()))
@@ -1020,10 +1022,6 @@ fn code_editor_pane(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
-        .child(crate::windows::resources::string_notice(
-            mounted_path.as_deref(),
-            split,
-        ))
         .child(super::find::bar(target))
         .font_feature_settings(font_features(false))
         .style_when(
@@ -1147,14 +1145,22 @@ fn code_editor_pane(
                         .min_w(px(0.0))
                         .min_h(px(0.0))
                         .value(move || Some(display.get()))
-                        .language(move || Some(store::pane_language(split)))
+                        .language(move || {
+                            Some(if simplified.get() {
+                                SharedString::from("plaintext")
+                            } else {
+                                store::pane_language(split)
+                            })
+                        })
                         .diagnostics(move || to_editor_diagnostics(diagnostics.get()))
                         .decorations(move || {
                             let (breakpoints, paused_line) = debug_marks.get();
                             let mut decorations = coverage.get();
                             decorations.extend(hypium.get());
                             decorations.extend(to_editor_decorations(breakpoints, paused_line));
-                            decorations.extend(syntax.get());
+                            if !simplified.get() {
+                                decorations.extend(syntax.get());
+                            }
                             decorations.extend(store::semantic_decorations(split));
                             decorations.extend(todo.get());
                             if active() {
