@@ -1,14 +1,121 @@
 //! IDE-level preferences and explicit, bounded local palette exchange.
 use crate::ProjectManager;
 use open_deveco_core::{
-    CoreError, CoreResult, ProjectService, ThemeDocument, ThemeMode, ThemeSettings, ThemeUpdate,
+    CoreError, CoreResult, ProjectService, THEME_BASE_JSON, THEME_SURFACE_ROLES, ThemeDocument,
+    ThemeMode, ThemeSettings, ThemeUpdate,
 };
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::Path,
+    sync::LazyLock,
     time::SystemTime,
 };
+
+static BASE_ROLES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let document: serde_json::Value =
+        serde_json::from_str(THEME_BASE_JSON).expect("built-in theme palette");
+    let vars = &document["cssVars"];
+    ["light", "dark"]
+        .into_iter()
+        .flat_map(|mode| {
+            vars[mode]
+                .as_object()
+                .into_iter()
+                .flat_map(|colors| colors.keys().cloned())
+        })
+        .collect()
+});
+
+fn known_color_role(key: &str) -> bool {
+    BASE_ROLES.contains(key)
+        || key
+            .strip_prefix("editor-")
+            .or_else(|| key.strip_prefix("terminal-"))
+            .is_some_and(|role| THEME_SURFACE_ROLES.contains(&role))
+}
+
+// Simple capture names understood by the editor scheme plus the capture
+// families that TextMate/tree-sitter scopes start with.
+const SYNTAX_SCOPES: &[&str] = &[
+    "attribute",
+    "attr",
+    "title",
+    "type",
+    "builtin",
+    "operator",
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "invalid",
+    "error",
+    "ERROR",
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "typeParameter",
+    "macro",
+    "decorator",
+    "annotation",
+    "enumMember",
+    "event",
+    "member",
+    "variable",
+    "modifier",
+    "preproc",
+    "directive",
+    "conditional",
+    "regex",
+    "characterLiteral",
+    "literal",
+    "integer",
+    "numeric",
+    "character",
+    "escape",
+    "regexp",
+    "parameter",
+    "property",
+    "field",
+    "label",
+    "key",
+    "float",
+    "boolean",
+    "constant",
+    "function",
+    "method",
+    "constructor",
+    "module",
+    "namespace",
+    "tag",
+    "storage",
+    "repeat",
+    "include",
+    "exception",
+    "entity",
+    "support",
+    "markup",
+    "diff",
+];
+
+fn known_syntax_scope(scope: &str) -> bool {
+    scope
+        .trim_start_matches('@')
+        .split('.')
+        .any(|part| SYNTAX_SCOPES.contains(&part))
+}
+
+fn summary(names: &BTreeSet<&str>) -> String {
+    let total = names.len();
+    let listed = names.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+    if total > 8 {
+        format!("{listed} (+{} more)", total - 8)
+    } else {
+        listed
+    }
+}
 
 const KEY: &str = "ide.appearance";
 const LIMIT: u64 = 256 * 1024;
@@ -54,14 +161,14 @@ fn validate(doc: &ThemeDocument) -> CoreResult<()> {
     let hex = |s: &str| {
         s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|c| c.is_ascii_hexdigit())
     };
-    if doc.name.chars().any(char::is_control)
-        || doc.name.len() > 128
-        || !matches!(doc.ansi.len(), 0 | 16 | 256)
-        || doc.ansi.iter().any(|color| !hex(color))
-        || (doc.ansi.is_empty() && palettes.iter().all(|colors| colors.is_empty()))
-    {
+    if doc.name.chars().any(char::is_control) || doc.name.len() > 128 {
         return Err(invalid(
-            "Expected theme colors and a palette of 16 or 256 RGB entries",
+            "Theme name must be at most 128 characters without control characters",
+        ));
+    }
+    if !matches!(doc.ansi.len(), 0 | 16 | 256) || doc.ansi.iter().any(|color| !hex(color)) {
+        return Err(invalid(
+            "Theme ANSI palette must contain 16 or 256 #RRGGBB entries",
         ));
     }
     for colors in palettes {
@@ -77,6 +184,43 @@ fn validate(doc: &ThemeDocument) -> CoreResult<()> {
         {
             return Err(invalid("Expected named theme colors in #RRGGBB notation"));
         }
+    }
+    let mut recognized = !doc.ansi.is_empty();
+    let mut unknown = BTreeSet::new();
+    for colors in [&doc.colors.light, &doc.colors.dark] {
+        for key in colors.keys() {
+            if known_color_role(key) {
+                recognized = true;
+            } else {
+                unknown.insert(key.as_str());
+            }
+        }
+    }
+    let mut unknown_syntax = BTreeSet::new();
+    for scope in doc.syntax.keys() {
+        if known_syntax_scope(scope) {
+            recognized = true;
+        } else {
+            unknown_syntax.insert(scope.as_str());
+        }
+    }
+    if !recognized {
+        let mut detail =
+            String::from("Theme contains no recognized color roles, syntax rules, or ANSI colors");
+        if !unknown.is_empty() {
+            detail.push_str(&format!("; unknown color roles: {}", summary(&unknown)));
+        }
+        if !unknown_syntax.is_empty() {
+            detail.push_str(&format!(
+                "; unknown syntax scopes: {}",
+                summary(&unknown_syntax)
+            ));
+        }
+        if unknown.is_empty() && unknown_syntax.is_empty() {
+            detail = "Theme must define at least one recognized color role, syntax rule, or ANSI palette"
+                .to_owned();
+        }
+        return Err(invalid(detail));
     }
     Ok(())
 }
@@ -195,5 +339,120 @@ mod tests {
             assert!(read(&link, None).is_err());
             assert!(export(&link, &update.document).is_err());
         }
+    }
+    #[test]
+    fn rejects_only_unknown_roles_but_accepts_mixed_partial_and_ansi_themes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("theme.json");
+        let read_source = |source: &str| {
+            fs::write(&path, source).unwrap();
+            read(&path, None)
+        };
+
+        let error = read_source(r##"{"name":"Typo","cssVars":{"light":{"backgroud":"#112233"}}}"##)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("backgroud"), "{error}");
+        assert!(error.contains("unknown color roles"), "{error}");
+        assert!(error.contains("recognized"), "{error}");
+
+        let mixed = read_source(
+            r##"{"name":"Mixed","cssVars":{"light":{"backgroud":"#112233","editor-background":"#AABBCC"},"dark":{"terminal-foreground":"#DDEEFF"}}}"##,
+        )
+        .unwrap()
+        .unwrap()
+        .document;
+        assert_eq!(
+            mixed
+                .colors
+                .light
+                .get("editor-background")
+                .map(String::as_str),
+            Some("#AABBCC")
+        );
+        assert_eq!(
+            mixed
+                .colors
+                .dark
+                .get("terminal-foreground")
+                .map(String::as_str),
+            Some("#DDEEFF")
+        );
+        assert_eq!(
+            mixed.colors.light.get("backgroud").map(String::as_str),
+            Some("#112233")
+        );
+
+        let dark_only =
+            read_source(r##"{"name":"Night","cssVars":{"dark":{"background":"#133A55"}}}"##)
+                .unwrap()
+                .unwrap()
+                .document;
+        assert_eq!(
+            dark_only.colors.dark.get("background").map(String::as_str),
+            Some("#133A55")
+        );
+        assert!(dark_only.colors.light.is_empty());
+
+        let ansi_only = ThemeDocument {
+            name: "Console".into(),
+            ansi: vec!["#112233".into(); 16],
+            ..Default::default()
+        };
+        let serialized = serde_json::to_string(&ansi_only).unwrap();
+        assert_eq!(
+            read_source(&serialized).unwrap().unwrap().document,
+            ansi_only
+        );
+        let syntax_only = read_source(
+            r##"{"name":"Syntax","syntax":{"keyword":"#223344","function.method":"#445566"}}"##,
+        )
+        .unwrap()
+        .unwrap()
+        .document;
+        assert_eq!(
+            syntax_only.syntax.get("keyword").map(String::as_str),
+            Some("#223344")
+        );
+        assert_eq!(
+            syntax_only
+                .syntax
+                .get("function.method")
+                .map(String::as_str),
+            Some("#445566")
+        );
+        let syntax_error = read_source(
+            r##"{"name":"Syntax","cssVars":{"light":{"backgroud":"#112233"}},"syntax":{"bogus":"#223344"}}"##,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(syntax_error.contains("bogus"), "{syntax_error}");
+        assert!(
+            syntax_error.contains("unknown syntax scopes"),
+            "{syntax_error}"
+        );
+        let mixed_unknown_ansi = read_source(
+            r##"{"name":"Mixed","cssVars":{"light":{"backgroud":"#112233"}},"ansi":["#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233","#112233"]}"##,
+        )
+        .unwrap()
+        .unwrap()
+        .document;
+        assert_eq!(mixed_unknown_ansi.ansi.len(), 16);
+
+        assert!(read_source(r##"{"name":"Empty"}"##).is_err());
+        assert!(
+            read_source(r##"{"name":"Mixed","cssVars":{"light":{"background":"#112233","unknown-role":"#112233"}}}"##)
+                .is_ok()
+        );
+
+        let mut unknown_only = ThemeDocument {
+            name: "Typo".into(),
+            ..Default::default()
+        };
+        unknown_only
+            .colors
+            .light
+            .insert("backgroud".into(), "#112233".into());
+        assert!(export(&path, &unknown_only).is_err());
     }
 }

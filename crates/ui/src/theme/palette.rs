@@ -122,15 +122,7 @@ pub(super) fn compose(
         }
         (name, pair)
     };
-    for key in [
-        "background",
-        "foreground",
-        "muted",
-        "muted-foreground",
-        "sidebar-primary",
-        "sidebar-primary-foreground",
-        "ring",
-    ] {
+    for key in open_deveco_core::THEME_SURFACE_ROLES {
         let (name, editor) = surface("editor", key, prefs.editor, out.color(key).unwrap());
         out.set_color(&name, editor);
         let (name, terminal) = surface("terminal", key, prefs.terminal, editor);
@@ -307,6 +299,63 @@ mod tests {
         );
         assert_eq!(result.color("ansi-255"), None);
     }
+    #[test]
+    fn custom_themes_with_unknown_roles_or_partial_ansi_overrides_keep_base_colors() {
+        let mut mixed = ThemeDocument::default();
+        mixed
+            .colors
+            .light
+            .insert("backgroud".into(), "#112233".into());
+        mixed
+            .colors
+            .light
+            .insert("background".into(), "#AABBCC".into());
+        mixed
+            .colors
+            .dark
+            .insert("background".into(), "#133A55".into());
+        let palette = compose(&Default::default(), Some(&mixed), None);
+        assert_eq!(
+            palette.color("background").unwrap().light.to_hex(),
+            "#AABBCC"
+        );
+        assert_eq!(
+            palette.color("background").unwrap().dark.to_hex(),
+            "#133A55"
+        );
+        assert_eq!(palette.color("foreground"), BASE.color("foreground"));
+        assert!(palette.color("backgroud").is_none());
+
+        let mut unknown = ThemeDocument::default();
+        unknown
+            .colors
+            .light
+            .insert("backgroud".into(), "#112233".into());
+        let fallback = compose(&Default::default(), Some(&unknown), None);
+        assert_eq!(fallback.color("background"), BASE.color("background"));
+        assert!(fallback.color("backgroud").is_none());
+
+        let mut dark_only = ThemeDocument::default();
+        dark_only
+            .colors
+            .dark
+            .insert("background".into(), "#133A55".into());
+        let night = compose(&Default::default(), Some(&dark_only), None);
+        assert_eq!(night.color("background").unwrap().dark.to_hex(), "#133A55");
+        assert_eq!(
+            night.color("background").unwrap().light,
+            BASE.color("background").unwrap().light
+        );
+
+        let ansi_only = ThemeDocument {
+            ansi: vec!["#135579".into(); 16],
+            ..Default::default()
+        };
+        let terminal = compose(&Default::default(), Some(&ansi_only), None);
+        assert_eq!(terminal.color("ansi-15").unwrap().light.to_hex(), "#135579");
+        assert_eq!(terminal.color("background"), BASE.color("background"));
+    }
+
     #[test]
     fn custom_scheme_maps_scopes_and_round_trips_surface_overrides() {
         let mut doc = ThemeDocument::default();

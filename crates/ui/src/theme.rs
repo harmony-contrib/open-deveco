@@ -14,7 +14,7 @@ pub(crate) use palette::{editor_classes, role};
 pub(crate) use preferences::{
     apply_plugin_theme, initialize, persist, preview, restore, saved, use_plugin_syntax,
 };
-pub(crate) const DEVECO_THEME_JSON: &str = include_str!("theme/base.json");
+pub(crate) const DEVECO_THEME_JSON: &str = open_deveco_core::THEME_BASE_JSON;
 
 /// Choosing a plugin or JSON theme is an explicit switch away from an
 /// active high-contrast palette. Keep both sub-schemes and the user's

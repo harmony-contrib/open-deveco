@@ -2,6 +2,22 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
+/// Built-in light and dark palette shared by UI composition and document
+/// validation.
+pub const THEME_BASE_JSON: &str = include_str!("theme/base.json");
+
+/// Built-in roles that custom themes may also set independently for the
+/// editor and terminal surfaces.
+pub const THEME_SURFACE_ROLES: [&str; 7] = [
+    "background",
+    "foreground",
+    "muted",
+    "muted-foreground",
+    "sidebar-primary",
+    "sidebar-primary-foreground",
+    "ring",
+];
+
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ThemeMode {
     Light,

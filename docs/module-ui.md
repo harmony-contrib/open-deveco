@@ -114,9 +114,11 @@
 }
 ~~~
 
-颜色采用 `#RRGGBB` 格式。内置角色见[明暗配色](../crates/ui/src/theme/base.json)和[高对比度配色](../crates/ui/src/theme/contrast.json)。`cssVars` 还支持分别指定 `editor-background`、`terminal-background` 等颜色。`syntax` 同时覆盖明暗两套语法颜色，装饰器和属性共用 `syntax-attribute`。可选的 `ansi` 数组按照颜色编号提供 16 或 256 项。固定选择编辑器或终端方案后，对应的内置颜色优先。
+颜色采用 `#RRGGBB` 格式。内置角色见[明暗配色](../crates/core/src/theme/base.json)和[高对比度配色](../crates/ui/src/theme/contrast.json)。`cssVars` 还支持分别指定 `editor-background`、`terminal-background` 等颜色。`syntax` 同时覆盖明暗两套语法颜色，装饰器和属性共用 `syntax-attribute`。可选的 `ansi` 数组按照颜色编号提供 16 或 256 项。固定选择编辑器或终端方案后，对应的内置颜色优先。
 
-应用只跟踪主动导入的文件。每秒检查文件版本，内容校验成功后刷新打开的窗口。文件删除、损坏或尚未写完时，保留上一次有效的配色并显示错误。重新保存有效文件即可恢复。文件约束见[主题服务](module-project.md#偏好与项目结构)。
+只覆盖暗色、只提供 `ansi` 或同时包含未知键与合法键的文件仍会生效；仅含无法识别的颜色角色且没有语法或 ANSI 设置的文件会被拒绝并显示诊断，当前主题和文件路径保持不变。
+
+应用只跟踪主动导入的文件。每秒检查文件版本，内容校验成功后刷新打开的窗口。文件删除、损坏、尚未写完或校验失败时，保留上一次有效的配色并显示错误。重新保存有效文件即可恢复。文件约束见[主题服务](module-project.md#偏好与项目结构)。
 
 ### 命名工具窗口布局
 
