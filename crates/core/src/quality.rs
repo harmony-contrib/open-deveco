@@ -23,6 +23,18 @@ impl AppAnalyzerCategory {
         Self::Compatibility,
         Self::Security,
     ];
+
+    /// Stable wire name used by external cloud testing providers.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ux => "ux",
+            Self::Performance => "performance",
+            Self::Stability => "stability",
+            Self::Compliance => "compliance",
+            Self::Compatibility => "compatibility",
+            Self::Security => "security",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]

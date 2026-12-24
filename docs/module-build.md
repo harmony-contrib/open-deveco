@@ -159,6 +159,8 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 云操作以操作名作为唯一参数，每次调用接收一个标准输入 JSON 对象并输出一行 `{"ok":true,"result":...}`。无返回值的操作可省略 `result`。失败时返回 `{"ok":false}` 或非零退出码。响应不超过 4 MiB，超时 120 秒。适配器应在读取文件时重新检查目录边界，拒绝链接和不属于指定资源的内容。
 
+云测试预检只读，不编译、不上传；测试服务构建签名 APP 后，`cloud-test-submit` 只接受不超过 4 GiB 的 `.app` 包，设备与检查项来自预检确认的范围。包路径、任务 ID、账号和应用字段都会校验，不合法时拒绝。
+
 | 操作 | 输入字段 | 结果 |
 | --- | --- | --- |
 | `cloud-account`、`cloud-sign-in` | 空对象 | `{"label":"…"}`，未登录时前者返回 `null` |
@@ -169,6 +171,9 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 | `apm-metrics` | `app`、`days` | 含 `name`、`value`、`unit` 和 `timestamp` 的指标数组 |
 | `apm-upload-mapping` | `app`、`sourceMap`、`nameCache` | 上传单个模块的映射，缺少名称缓存时 `nameCache` 为 `null` |
 | `cloud-review-status` | `app` | `{"status":"…"}` |
+| `cloud-test-preflight` | `bundle` | `{"status":"ready","account":"…","app":{…},"devices":[…]}`, `{"status":"signed-out"}`, `{"status":"permission","reason":"app-not-registered"}` 或 `{"status":"permission","appId":"…","reason":"missing-permission"}`；`{"status":"unavailable"}` 表示适配器未实现该能力 |
+| `cloud-test-submit` | `app`、`package`、`bundle`、`product`、`module`、`buildMode`、`categories`、`deviceIds` | `{"id":"…","status":"queued|running|completed|failed|cancelled","message":"…"}` |
+| `cloud-test-status` | `app`、`taskId` | 与提交返回相同的任务对象，任务 ID 必须与查询一致 |
 
 “上传产品”复核发布签名、包摘要和签名类型后，由 `AppDistributionProvider` 执行 `paccheck` 并调用适配器的 `distribute` 操作。缺少分发提供者时操作失败。进度显示开始、包预检通过和上传完成三个阶段。关闭窗口可取消本地进程，无法撤回已由远端接受的包。
 

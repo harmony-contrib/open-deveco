@@ -39,6 +39,12 @@
 
 启用失败采集后，运行器在收到失败事件时尝试采集设备画面和控件树。当前项目仅在内存中保留本次运行的有限快照，历史记录和导出报告不包含截图。
 
+## 云测试
+
+`TestService` 的云测试接口把 AppAnalyzer 的云端体检放在测试模块编排：[`cloud_test`](../crates/test/src/cloud_test.rs) 只调用 `BuildService` 和外部 `CloudTestProvider`，界面不直接执行构建或上传。`cloud_test_preflight` 读取工程模型和适配器状态，返回测试范围以及未配置、未登录、权限不足或无设备等状态；`cloud_test_sign_in` 只完成登录，不启动任务。
+
+`cloud_test_start` 必须收到由就绪预检生成的 `CloudTestConfirmation`，且确认中的包名、产品、模块、目标、构建模式、检查项与设备范围必须与当前请求一致；状态变化或取消都会在构建前被拒绝。通过校验后才以 `BuildTarget::App` 构建已签名的 APP 包，检查产物为 `.app` 后提交云端任务。构建后若收到取消标记，不会上传或创建任务。`cloud_test_status` 通过任务所属应用和任务 ID 刷新状态，已创建的任务可重复查询。
+
 ## 结果与覆盖率
 
 - [输出解析器](../crates/test/src/output.rs) 处理 Hypium 日志、`OHOS_REPORT_STATUS`、原生结果和 JUnit XML。进程成功退出时仍要检查断言状态。未完成的用例、无结果或选择范围不匹配会显示运行错误。

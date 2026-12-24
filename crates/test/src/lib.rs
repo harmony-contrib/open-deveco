@@ -1,4 +1,5 @@
 //! Hypium test discovery and execution, independent of the desktop and plugin runners.
+mod cloud_test;
 mod coverage;
 mod debug;
 mod deploy;
@@ -390,6 +391,34 @@ impl TestService for HypiumRunner {
         format: open_deveco_core::TestReportFormat,
     ) -> CoreResult<std::path::PathBuf> {
         export::write(project, results, format)
+    }
+    fn cloud_test_preflight(
+        &self,
+        project: &ProjectInfo,
+        request: &open_deveco_core::CloudTestRequest,
+        cancel: &AtomicBool,
+    ) -> CoreResult<open_deveco_core::CloudTestPreflight> {
+        cloud_test::preflight(self, project, request, cancel)
+    }
+    fn cloud_test_sign_in(&self, cancel: &AtomicBool) -> CoreResult<String> {
+        cloud_test::sign_in(self, cancel)
+    }
+    fn cloud_test_start(
+        &self,
+        project: &ProjectInfo,
+        request: &open_deveco_core::CloudTestRequest,
+        confirmation: &open_deveco_core::CloudTestConfirmation,
+        cancel: &AtomicBool,
+    ) -> CoreResult<open_deveco_core::CloudTestTask> {
+        cloud_test::start(self, project, request, confirmation, cancel)
+    }
+    fn cloud_test_status(
+        &self,
+        project: &ProjectInfo,
+        task: &open_deveco_core::CloudTestTask,
+        cancel: &AtomicBool,
+    ) -> CoreResult<open_deveco_core::CloudTestTask> {
+        cloud_test::status(self, project, task, cancel)
     }
     fn name(&self) -> &'static str {
         "hypium(hvigor+hdc)"

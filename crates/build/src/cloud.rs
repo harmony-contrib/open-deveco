@@ -4,7 +4,11 @@ use crate::{
     BuildRunner,
     runner::{self, cloud::Process},
 };
-use open_deveco_core::{CoreError, CoreResult, cloud::*};
+use open_deveco_core::{
+    CloudTestDevice, CloudTestPermissionIssue, CloudTestProviderTask, CloudTestState,
+    CloudTestSubmission, CloudTestTaskStatus, CloudTestUnavailableReason, CoreError, CoreResult,
+    cloud::*,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -54,6 +58,11 @@ fn function_path(root: &Path, name: &str) -> CoreResult<PathBuf> {
 impl CloudRuntime for BuildRunner {
     fn provider(&self) -> Option<&dyn Agc> {
         self.adapters.has_cloud().then_some(self)
+    }
+    fn cloud_test_provider(&self) -> Option<&dyn CloudTestProvider> {
+        self.adapters
+            .has_cloud()
+            .then_some(self as &dyn CloudTestProvider)
     }
     fn invoke(
         &self,
@@ -324,6 +333,173 @@ impl ApmProvider for BuildRunner {
         .map(drop)
     }
 }
+fn cloud_text(value: &str, what: &str) -> CoreResult<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+        return Err(invalid(what));
+    }
+    Ok(value.to_owned())
+}
+
+fn cloud_app(app: &App) -> CoreResult<()> {
+    cloud_text(&app.id, "Invalid AGC application")?;
+    cloud_text(&app.name, "Invalid AGC application")?;
+    cloud_text(&app.bundle, "Invalid AGC application")?;
+    Ok(())
+}
+
+fn cloud_devices(devices: Vec<CloudTestDevice>) -> CoreResult<Vec<CloudTestDevice>> {
+    for device in &devices {
+        cloud_text(&device.id, "Invalid AGC cloud device")?;
+        cloud_text(&device.name, "Invalid AGC cloud device")?;
+        if device.device_type.len() > 64 || device.device_type.chars().any(char::is_control) {
+            return Err(invalid("Invalid AGC cloud device"));
+        }
+    }
+    Ok(devices)
+}
+
+fn cloud_task(value: &Value) -> CoreResult<CloudTestProviderTask> {
+    let id = label(&value["id"]).map_err(|_| invalid("Invalid AGC cloud test task"))?;
+    let status = value["status"]
+        .as_str()
+        .and_then(CloudTestTaskStatus::parse)
+        .ok_or_else(|| invalid("Invalid AGC cloud test status"))?;
+    let message = match value.get("message") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => {
+            if text.len() > 2048
+                || text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+            {
+                return Err(invalid("Invalid AGC cloud test message"));
+            }
+            text.clone()
+        }
+        _ => return Err(invalid("Invalid AGC cloud test message")),
+    };
+    Ok(CloudTestProviderTask {
+        id,
+        status,
+        message,
+    })
+}
+
+impl CloudTestProvider for BuildRunner {
+    fn cloud_test_access(&self, bundle: &str, cancel: &AtomicBool) -> CoreResult<CloudTestState> {
+        let bundle = cloud_text(bundle, "Invalid cloud test bundle")?;
+        let value = self.cloud_call("cloud-test-preflight", json!({"bundle": bundle}), cancel)?;
+        match value["status"].as_str() {
+            Some("signed-out") => Ok(CloudTestState::SignedOut),
+            Some("unavailable") => Ok(CloudTestState::Unavailable(
+                CloudTestUnavailableReason::AdapterUnsupported,
+            )),
+            Some("permission") => match value["reason"].as_str() {
+                Some("app-not-registered") => Ok(CloudTestState::PermissionDenied(
+                    CloudTestPermissionIssue::AppNotRegistered { bundle },
+                )),
+                Some("missing-permission") => {
+                    let app_id = label(&value["appId"])
+                        .map_err(|_| invalid("Invalid AGC cloud test permission"))?;
+                    Ok(CloudTestState::PermissionDenied(
+                        CloudTestPermissionIssue::MissingPermission { app_id },
+                    ))
+                }
+                _ => Err(invalid("Invalid AGC cloud test permission")),
+            },
+            Some("ready") => {
+                let account = label(&value["account"])
+                    .map_err(|_| invalid("Invalid AGC cloud test account"))?;
+                let app: App = serde_json::from_value(value["app"].clone())
+                    .map_err(|_| invalid("Invalid AGC application"))?;
+                cloud_app(&app)?;
+                let devices: Vec<CloudTestDevice> =
+                    serde_json::from_value(value["devices"].clone())
+                        .map_err(|_| invalid("Invalid AGC cloud devices"))?;
+                Ok(CloudTestState::Ready {
+                    account,
+                    app,
+                    devices: cloud_devices(devices)?,
+                })
+            }
+            _ => Err(invalid("Invalid AGC cloud test response")),
+        }
+    }
+
+    fn cloud_test_sign_in(&self, cancel: &AtomicBool) -> CoreResult<String> {
+        CredentialStore::sign_in(self, cancel)
+    }
+
+    fn cloud_test_submit(
+        &self,
+        app: &App,
+        request: &CloudTestSubmission,
+        cancel: &AtomicBool,
+    ) -> CoreResult<CloudTestProviderTask> {
+        cloud_app(app)?;
+        cloud_text(&request.bundle, "Invalid cloud test bundle")?;
+        cloud_text(&request.product, "Invalid cloud test product")?;
+        cloud_text(&request.module, "Invalid cloud test module")?;
+        cloud_text(&request.build_mode, "Invalid cloud test build mode")?;
+        if request.categories.is_empty() || request.device_ids.is_empty() {
+            return Err(invalid("Cloud test scope is incomplete"));
+        }
+        for device in &request.device_ids {
+            cloud_text(device, "Invalid cloud test device")?;
+        }
+        let package = checked(&request.package)?;
+        let metadata = package
+            .metadata()
+            .map_err(|_| invalid("Missing APP package"))?;
+        if !metadata.is_file() || package.extension().is_none_or(|ext| ext != "app") {
+            return Err(invalid("Select an APP package"));
+        }
+        if metadata.len() > 4 * 1024 * 1024 * 1024 {
+            return Err(invalid("APP package exceeds 4 GiB"));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(invalid("Cloud test upload cancelled"));
+        }
+        let categories: Vec<&str> = request.categories.iter().map(|c| c.as_str()).collect();
+        let value = self.cloud_call(
+            "cloud-test-submit",
+            json!({
+                "app": app.id,
+                "package": package,
+                "bundle": request.bundle,
+                "product": request.product,
+                "module": request.module,
+                "buildMode": request.build_mode,
+                "categories": categories,
+                "deviceIds": request.device_ids,
+            }),
+            cancel,
+        )?;
+        cloud_task(&value)
+    }
+
+    fn cloud_test_status(
+        &self,
+        app: &App,
+        task_id: &str,
+        cancel: &AtomicBool,
+    ) -> CoreResult<CloudTestProviderTask> {
+        cloud_app(app)?;
+        let task_id = cloud_text(task_id, "Invalid cloud test task")?;
+        let value = self.cloud_call(
+            "cloud-test-status",
+            json!({"app": app.id, "taskId": task_id}),
+            cancel,
+        )?;
+        let task = cloud_task(&value)?;
+        if task.id != task_id {
+            return Err(invalid("Mismatched AGC cloud test task"));
+        }
+        Ok(task)
+    }
+}
+
 impl AppDistributionProvider for BuildRunner {
     fn upload(
         &self,
@@ -482,12 +658,16 @@ mod tests {
 body=$(cat)
 case "$1" in
  cloud-account) echo '{"ok":true,"result":{"label":"review"}}';;
+ cloud-sign-in) echo '{"ok":true,"result":{"label":"review"}}';;
  cloud-projects) echo '{"ok":true,"result":[{"id":"one","name":"Notes","bundle":"dev.example.notes"}]}';;
  cloud-deploy) case "$body" in *cloudfunctions/hello*) echo '{"ok":true}' ;; *) exit 3 ;; esac;;
  apm-faults) echo '{"ok":true,"result":[{"kind":"ANR","fingerprint":"abcd","appVersion":"1"}]}';;
  apm-metrics) echo '{"ok":true,"result":[{"name":"CPU","value":25,"unit":"%","timestamp":"12:00"}]}';;
  apm-upload-mapping) echo '{"ok":true}';;
  cloud-review-status) echo '{"ok":true,"result":{"status":"Approved"}}';;
+ cloud-test-preflight) case "$body" in *'"bundle":"org.demo"'*) echo '{"ok":true,"result":{"status":"ready","account":"review","app":{"id":"one","name":"Notes","bundle":"org.demo"},"devices":[{"id":"cloud-1","name":"Cloud Mate","api":23,"deviceType":"phone"}]}}';; *) echo '{"ok":true,"result":{"status":"permission","reason":"app-not-registered"}}';; esac;;
+ cloud-test-submit) echo '{"ok":true,"result":{"id":"task-1","status":"queued"}}';;
+ cloud-test-status) echo '{"ok":true,"result":{"id":"task-1","status":"running","message":"working"}}';;
  *) echo '{"ok":false,"message":"private detail"}';;
 esac
 "#).unwrap();
@@ -530,6 +710,55 @@ esac
         fs::write(&package, "").unwrap();
         assert!(
             agc.upload("team", &package, &c, &mut |_| unreachable!())
+                .is_err()
+        );
+
+        let cloud_test: &dyn CloudTestProvider = &runner;
+        assert_eq!(cloud_test.cloud_test_sign_in(&c).unwrap(), "review");
+        let access = cloud_test.cloud_test_access("org.demo", &c).unwrap();
+        let (account, cloud_app, devices) = match access {
+            CloudTestState::Ready {
+                account,
+                app,
+                devices,
+            } => (account, app, devices),
+            other => panic!("unexpected cloud test access: {other:?}"),
+        };
+        assert_eq!(account, "review");
+        assert_eq!(cloud_app.id, "one");
+        assert_eq!(devices[0].id, "cloud-1");
+        assert_eq!(
+            cloud_test.cloud_test_access("org.other", &c),
+            Ok(CloudTestState::PermissionDenied(
+                CloudTestPermissionIssue::AppNotRegistered {
+                    bundle: "org.other".into(),
+                }
+            ))
+        );
+        let package = request.root.join("cloud-test.app");
+        fs::write(&package, "app").unwrap();
+        let submission = CloudTestSubmission {
+            bundle: "org.demo".into(),
+            product: "default".into(),
+            module: "entry".into(),
+            build_mode: "debug".into(),
+            package: package.clone(),
+            categories: vec![open_deveco_core::AppAnalyzerCategory::Ux],
+            device_ids: vec!["cloud-1".into()],
+        };
+        let task = cloud_test
+            .cloud_test_submit(&cloud_app, &submission, &c)
+            .unwrap();
+        assert_eq!(task.id, "task-1");
+        assert_eq!(task.status, CloudTestTaskStatus::Queued);
+        let status = cloud_test
+            .cloud_test_status(&cloud_app, "task-1", &c)
+            .unwrap();
+        assert_eq!(status.status, CloudTestTaskStatus::Running);
+        assert_eq!(status.message, "working");
+        assert!(
+            cloud_test
+                .cloud_test_status(&cloud_app, "task-2", &c)
                 .is_err()
         );
     }

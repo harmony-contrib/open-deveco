@@ -1083,6 +1083,10 @@ pub(crate) fn project_modules() -> Vec<open_deveco_core::ModuleInfo> {
     state().with(|s| s.project.modules.clone())
 }
 
+pub(crate) fn project_info() -> ProjectInfo {
+    state().with(|s| s.project.clone())
+}
+
 #[cfg(test)]
 pub(crate) fn seed_project_context(
     root: PathBuf,

@@ -92,6 +92,35 @@ pub trait CloudRuntime: Send + Sync {
         on_inspector: &mut dyn FnMut(Inspector) -> CoreResult<()>,
     ) -> CoreResult<String>;
     fn provider(&self) -> Option<&dyn Agc>;
+    /// Optional AppAnalyzer cloud testing capability on the same AGC adapter.
+    fn cloud_test_provider(&self) -> Option<&dyn CloudTestProvider> {
+        None
+    }
+}
+
+/// AppAnalyzer Cloud Testing hosted by the configured AGC adapter. The host
+/// owns authentication, application permissions and remote task status.
+pub trait CloudTestProvider: Send + Sync {
+    /// Read-only preflight for `bundle`; must not build or upload anything.
+    fn cloud_test_access(
+        &self,
+        bundle: &str,
+        cancel: &AtomicBool,
+    ) -> CoreResult<crate::CloudTestState>;
+    /// Complete the provider's interactive sign-in flow and return its label.
+    fn cloud_test_sign_in(&self, cancel: &AtomicBool) -> CoreResult<String>;
+    fn cloud_test_submit(
+        &self,
+        app: &App,
+        request: &crate::CloudTestSubmission,
+        cancel: &AtomicBool,
+    ) -> CoreResult<crate::CloudTestProviderTask>;
+    fn cloud_test_status(
+        &self,
+        app: &App,
+        task_id: &str,
+        cancel: &AtomicBool,
+    ) -> CoreResult<crate::CloudTestProviderTask>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
