@@ -132,3 +132,159 @@ mod tests {
         assert_eq!(lookup(&entries, "feature", "$r('app.color.missing')"), None);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Persistent gutter providers. Parse results stay while a same-file buffer is
+// edited and are replaced once the new revision finishes on the worker.
+
+use open_deveco_core::{GutterNavigationMarker, GutterPreviewMarker, GutterTestMarker};
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct MarkerSet {
+    pub path: PathBuf,
+    pub tests: Vec<GutterTestMarker>,
+    pub previews: Vec<GutterPreviewMarker>,
+    pub navigation: Vec<GutterNavigationMarker>,
+}
+
+#[derive(Clone, Default)]
+struct MarkerState([MarkerSet; 2]);
+
+pub(crate) fn markers(split: bool) -> MarkerSet {
+    crate::projects::local::<MarkerState>().with(|s| s.0[split as usize].clone())
+}
+
+fn same_document(split: bool, path: &std::path::Path, text: &str) -> bool {
+    document(split).is_some_and(|(current, raw, _)| {
+        current == path && crate::store::format::display(raw).as_str() == text
+    })
+}
+
+fn merge_tests(mut items: Vec<GutterTestMarker>) -> Vec<GutterTestMarker> {
+    items.sort_by_key(|m| (m.line, m.column, m.kind as u8));
+    items.dedup_by(|a, b| {
+        a.line == b.line && a.kind == b.kind && a.name == b.name && a.suite == b.suite
+    });
+    items.truncate(512);
+    items
+}
+
+fn merge_previews(mut items: Vec<GutterPreviewMarker>) -> Vec<GutterPreviewMarker> {
+    items.sort_by_key(|m| (m.line, m.column, m.kind as u8));
+    items.dedup_by(|a, b| {
+        a.line == b.line && a.kind == b.kind && a.component == b.component && a.title == b.title
+    });
+    items.truncate(256);
+    items
+}
+
+fn merge_navigation(mut items: Vec<GutterNavigationMarker>) -> Vec<GutterNavigationMarker> {
+    items.sort_by_key(|m| (m.line, m.column, m.kind as u8));
+    let mut out: Vec<GutterNavigationMarker> = Vec::new();
+    for item in items.drain(..) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|m| m.line == item.line && m.kind == item.kind)
+        {
+            for target in item.targets {
+                if !existing
+                    .targets
+                    .iter()
+                    .any(|t| t.file == target.file && t.range.start == target.range.start)
+                {
+                    existing.targets.push(target);
+                }
+            }
+        } else {
+            out.push(item);
+        }
+    }
+    out.truncate(512);
+    out
+}
+
+pub(crate) fn watch_markers(split: bool) {
+    let lane = if split {
+        Query::GutterSplit
+    } else {
+        Query::GutterPrimary
+    };
+    let doc = computed(move || {
+        let (path, text, _) = document(split)?;
+        Some((path, crate::store::format::display(text)))
+    });
+    effect(move || {
+        let snapshot = doc.get();
+        untracked(|| {
+            lane.cancel();
+            let Some((path, text)) = snapshot else {
+                crate::projects::local::<MarkerState>()
+                    .update(|s| s.0[split as usize] = MarkerSet::default());
+                return;
+            };
+            let previous = crate::projects::local::<MarkerState>()
+                .with_untracked(|s| s.0[split as usize].clone());
+            if previous.path != path {
+                // A file switch must never show markers from the previous file.
+                crate::projects::local::<MarkerState>().update(|s| {
+                    s.0[split as usize] = MarkerSet {
+                        path: path.clone(),
+                        ..Default::default()
+                    }
+                });
+            }
+            let services = app_services();
+            let syntax = services.syntax.clone();
+            let lsp = services.lsp.clone();
+            let worker_path = path.clone();
+            let worker_text = text.clone();
+            let guard_path = path.clone();
+            let guard_text = text.clone();
+            lane.schedule(
+                move |_, ticket| {
+                    let mut tests = syntax
+                        .gutter_tests(&worker_path, &worker_text)
+                        .unwrap_or_else(|e| {
+                            log::debug!("Gutter tests: {e}");
+                            Vec::new()
+                        });
+                    if let Ok(extra) = lsp.gutter_tests(&worker_path, &worker_text) {
+                        tests.extend(extra);
+                    }
+                    let mut previews = syntax
+                        .gutter_previews(&worker_path, &worker_text)
+                        .unwrap_or_else(|e| {
+                            log::debug!("Gutter previews: {e}");
+                            Vec::new()
+                        });
+                    if let Ok(extra) = lsp.gutter_previews(&worker_path, &worker_text) {
+                        previews.extend(extra);
+                    }
+                    let navigation = lsp
+                        .gutter_navigation(&worker_path, &worker_text)
+                        .unwrap_or_else(|e| {
+                            log::debug!("Gutter navigation: {e}");
+                            Vec::new()
+                        });
+                    if ticket.cancelled() {
+                        return Err("superseded gutter query".into());
+                    }
+                    Ok(MarkerSet {
+                        path: worker_path,
+                        tests: merge_tests(tests),
+                        previews: merge_previews(previews),
+                        navigation: merge_navigation(navigation),
+                    })
+                },
+                move |result| {
+                    if let Ok(set) = result
+                        && same_document(split, &guard_path, &guard_text)
+                    {
+                        crate::projects::local::<MarkerState>()
+                            .update(|s| s.0[split as usize] = set);
+                    }
+                },
+            );
+        });
+    });
+}

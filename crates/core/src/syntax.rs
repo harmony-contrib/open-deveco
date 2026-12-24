@@ -45,6 +45,22 @@ pub trait SyntaxService: Send + Sync {
     fn structure(&self, _language: &str, _path: &Path, _text: &str) -> CoreResult<SyntaxStructure> {
         Ok(SyntaxStructure::default())
     }
+    /// Runnable tests in the exact in-memory buffer, independent of disk state.
+    fn gutter_tests(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::GutterTestMarker>> {
+        Ok(Vec::new())
+    }
+    /// ArkUI `@Entry` / `@Preview` quick-launch markers for the current buffer.
+    fn gutter_previews(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::GutterPreviewMarker>> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct NoSyntax;

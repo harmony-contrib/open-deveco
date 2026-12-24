@@ -632,6 +632,15 @@ editing:
   expand_level_5: "Expand to Level 5"
 
 editor:
+  gutter_preview_entry: "Open Entry Preview"
+  gutter_preview: "Open Preview"
+  gutter_override: "Override"
+  gutter_implemented: "Implemented"
+  gutter_subclass: "Subclasses"
+  gutter_supermethod: "Supertype"
+  gutter_declaration: "Go to Declaration"
+  gutter_definition: "Go to Definition"
+  gutter_linter_fix: "Click to view quick fixes"
   close_changed: "The files have changed. Cancel and try closing them again."
   discard_changes: "Don't Save"
   save_changes: "Save changes before closing?"
@@ -3081,6 +3090,7 @@ emulator:
   confirm_image: "Permanently delete this system image from disk? You can download it again."
 
 testing:
+  gutter_actions: "Run or Debug Test"
   create_ui: "Create UI Test"
   configure: "Edit Test Configurations…"
   duration: "Sort by Duration"

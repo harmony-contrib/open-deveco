@@ -4,6 +4,7 @@ mod doc;
 pub(crate) mod docs;
 mod extract;
 mod graph;
+pub(crate) mod gutter;
 mod moves;
 mod parameter;
 mod resources;
@@ -107,6 +108,7 @@ struct Type {
     parents: Vec<String>,
     component: bool,
     v2: bool,
+    interface: bool,
 }
 #[derive(Debug)]
 struct Method {
@@ -231,7 +233,8 @@ impl Model {
                             body: range(x.body.span),
                             parents: parents(id.span, x.body.span),
                             component: false,
-                    v2:false,
+                            v2: false,
+                            interface: false,
                         })
                     }
                 }
@@ -240,14 +243,16 @@ impl Model {
                     body: range(x.body.span),
                     parents: parents(x.id.span, x.body.span),
                     component: true,
-                    v2:x.decorators.iter().any(|d| d.expression.is_specific_id("ComponentV2") || matches!(&d.expression,Expression::CallExpression(c) if c.callee.is_specific_id("ComponentV2"))),
+                    v2: x.decorators.iter().any(|d| d.expression.is_specific_id("ComponentV2") || matches!(&d.expression, Expression::CallExpression(c) if c.callee.is_specific_id("ComponentV2"))),
+                    interface: false,
                 }),
                 AstKind::TSInterfaceDeclaration(x) => out.types.push(Type {
                     name: range(x.id.span),
                     body: range(x.body.span),
                     parents: parents(x.id.span, x.body.span),
                     component: false,
-                    v2:false,
+                    v2: false,
+                    interface: true,
                 }),
                 AstKind::MethodDefinition(x) => out.methods.push(Method {
                     name: range(x.key.span()),
@@ -383,7 +388,7 @@ impl LspManager {
         }
         fs::read_to_string(path).map_err(|e| invalid(format!("{}: {e}", path.display())))
     }
-    fn root_for(&self, path: &Path) -> CoreResult<PathBuf> {
+    pub(crate) fn root_for(&self, path: &Path) -> CoreResult<PathBuf> {
         self.workspace_root_snapshot()
             .filter(|p| path.starts_with(p))
             .ok_or_else(|| invalid("Choose a file inside the current project"))

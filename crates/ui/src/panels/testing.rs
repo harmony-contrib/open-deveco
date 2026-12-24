@@ -725,8 +725,19 @@ pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
     let Some(file) = index.and_then(store::plugin_file) else {
         return vec![];
     };
-    if file.dirty || !file.path.ends_with(".test.ets") {
+    if !file.path.ends_with(".test.ets") {
         return vec![];
+    }
+    if file.dirty {
+        return store::gutter::markers(split)
+            .tests
+            .into_iter()
+            .enumerate()
+            .filter(|(_, marker)| !marker.skipped)
+            .map(|(index, marker)| {
+                EditorBlock::above(format!("hypium-live:{split}:{index}"), marker.line, px(22.))
+            })
+            .collect();
     }
     let path = std::path::Path::new(file.path.as_str());
     tree().with(|t| {
@@ -776,11 +787,31 @@ fn lens_target(block: &EditorBlock) -> Option<TestId> {
 }
 
 pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
-    let Some(id) = lens_target(block) else {
-        return view().into_element();
+    let (id, name) = if let Some(rest) = block.id.strip_prefix("hypium-live:") {
+        let mut parts = rest.split(':');
+        let (Some(split), Some(index)) = (
+            parts.next().and_then(|value| value.parse::<bool>().ok()),
+            parts.next().and_then(|value| value.parse::<usize>().ok()),
+        ) else {
+            return view().into_element();
+        };
+        let markers = store::gutter::markers(split);
+        let Some(marker) = markers.tests.get(index) else {
+            return view().into_element();
+        };
+        (
+            store::testing::gutter_target(&markers.path, marker),
+            marker.name.clone(),
+        )
+    } else {
+        let Some(id) = lens_target(block) else {
+            return view().into_element();
+        };
+        let name = id.case.as_ref().unwrap_or(&id.suite).clone();
+        (id, name)
     };
-    let name = id.case.as_ref().unwrap_or(&id.suite).clone();
     let debug_id = id.clone();
+    let cover_id = id.clone();
     let mut lens = row().size_full().pl_2().child(
         button()
             .h(px(21.))
@@ -823,6 +854,27 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
                 }))
                 .child(
                     text(tr("plugin_tools.debug_case"))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+        lens = lens.child(
+            button()
+                .h(px(21.))
+                .px_1()
+                .rounded(px(3.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .disabled(disabled)
+                .on_press(move || testing::cover(cover_id.clone()))
+                .child(lucide_icon(Lucide::ChartNoAxesColumn, 12., || {
+                    color(crate::theme::success())
+                }))
+                .child(
+                    text(tr("testing.with_coverage"))
                         .text_size(px(11.))
                         .text_color(|| theme().muted_foreground),
                 ),

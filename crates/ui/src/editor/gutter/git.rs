@@ -326,6 +326,65 @@ fn operation(pane: Pane, change: GitLineChange) -> Signal<Option<Operation>> {
     result
 }
 
+fn line_offset(starts: &[usize], len: usize, line: usize) -> usize {
+    starts.get(line).copied().unwrap_or(len)
+}
+
+fn editor_position(text: &str, offset: usize) -> EditorPosition {
+    let offset = offset.min(text.len());
+    let prefix = &text[..offset];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let column = text[start..offset].encode_utf16().count() as u32;
+    EditorPosition::new(line, column)
+}
+
+/// Replace one Git hunk in the displayed buffer with its HEAD lines. The edit
+/// is applied through `EditorApi::edit` so the editor's undo stack restores it.
+fn rollback_edit(text: &str, change: &GitLineChange) -> Option<(EditorRange, String)> {
+    let starts = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect::<Vec<_>>();
+    let start_line = change.start as usize;
+    let end_line = start_line.checked_add(change.added as usize)?;
+    let start = line_offset(&starts, text.len(), start_line);
+    let end = if change.added == 0 {
+        start
+    } else {
+        line_offset(&starts, text.len(), end_line)
+    };
+    if start > end || end > text.len() {
+        return None;
+    }
+    let replacement = change.original.replace("\r\n", "\n").replace('\r', "\n");
+    Some((
+        EditorRange::new(editor_position(text, start), editor_position(text, end)),
+        replacement,
+    ))
+}
+
+fn apply_rollback(pane: Pane, doc: &Document, change: &GitLineChange) -> bool {
+    let Some((range, replacement)) = rollback_edit(&doc.text, change) else {
+        return false;
+    };
+    let Some(api) = pane.handle.api::<EditorApi>() else {
+        return false;
+    };
+    if api.value().as_str() != doc.text.as_str() {
+        return false;
+    }
+    store::focus_group(pane.split);
+    api.focus();
+    api.edit(vec![EditorEdit::new(range, replacement)]);
+    true
+}
+
+fn dirty_file(pane: Pane, doc: &Document) -> bool {
+    store::pane_file_index(pane.split)
+        .and_then(store::plugin_file)
+        .is_some_and(|file| file.dirty && file.full_path == doc.path)
+}
+
 fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) -> View {
     let change = info.changes[index].clone();
     let last = index + 1 == info.changes.len();
@@ -342,24 +401,37 @@ fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) 
         })
     };
     let path = doc.path.clone();
+    let write_doc = Rc::clone(&doc);
+    let write_change = change.clone();
     let write = move |discard: bool| {
-        let Some(mut op) = action.get_untracked() else {
-            return;
-        };
-        let Some((root, _)) = store::git::locate(&doc.path) else {
-            return;
-        };
-        if pane.doc.get_untracked().as_deref() != Some(doc.as_ref())
+        let is_dirty = dirty_file(pane, &write_doc);
+        let file = store::pane_file_index(pane.split).and_then(store::plugin_file);
+        if pane.doc.get_untracked().as_deref() != Some(write_doc.as_ref())
             || !Arc::ptr_eq(&info, &store::git::editor_info(pane.split))
             || store::format::locked(store::split_focused() != pane.split)
-            || store::pane_file_index(pane.split)
-                .and_then(store::plugin_file)
-                .is_none_or(|f| f.dirty || f.full_path != doc.path)
+            || file.as_ref().is_none_or(|f| f.full_path != write_doc.path)
         {
             store::set_status_custom(nsh_core::t!("vcs.save_first"));
             pane.close();
             return;
         }
+        if is_dirty {
+            if !discard {
+                store::set_status_custom(nsh_core::t!("vcs.save_first"));
+                pane.close();
+                return;
+            }
+            if apply_rollback(pane, &write_doc, &write_change) {
+                pane.active.set(None);
+            }
+            return;
+        }
+        let Some(mut op) = action.get_untracked() else {
+            return;
+        };
+        let Some((root, _)) = store::git::locate(&write_doc.path) else {
+            return;
+        };
         let accepted = if discard {
             let Operation::Hunk { action, .. } = &mut op else {
                 return;
@@ -378,6 +450,16 @@ fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) 
     };
     let rollback = write.clone();
     let old = change.original.clone();
+    let dirty_doc = Rc::clone(&doc);
+    let dirty_disabled = move || {
+        let dirty = dirty_file(pane, &dirty_doc);
+        if dirty {
+            staged()
+        } else {
+            action.with(Option::is_none) || staged()
+        }
+    };
+    let stage_dirty = Rc::clone(&doc);
     view()
         .flex_row()
         .items_center()
@@ -412,7 +494,7 @@ fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) 
             )
             .test_id("git-hunk-rollback")
             .tooltip(hint_tooltip(tr("vcs.confirm_rollback_lines")))
-            .disabled(move || action.with(Option::is_none) || staged()),
+            .disabled(dirty_disabled),
         )
         .child(
             icon_button(
@@ -447,9 +529,10 @@ fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) 
                 (Lucide::Plus, "vcs.stage_hunk")
             };
             let stage = write.clone();
+            let dirty = Rc::clone(&stage_dirty);
             icon_button(icon, tr(key), || false, move || stage(false))
                 .test_id("git-hunk-stage")
-                .disabled(move || action.with(Option::is_none))
+                .disabled(move || dirty_file(pane, &dirty) || action.with(Option::is_none))
         }))
         .child(view().flex_1())
         .child(
@@ -667,4 +750,77 @@ pub(super) fn layer(
         .child(dynamic(move || {
             active.get().and_then(|i| untracked(|| popover(pane, i)))
         }))
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+
+    fn change(start: u32, added: u32, removed: u32, original: &str) -> GitLineChange {
+        GitLineChange {
+            start,
+            added,
+            removed,
+            original: original.into(),
+        }
+    }
+
+    fn apply(text: &str, edit: (EditorRange, String)) -> String {
+        let bytes = |p: EditorPosition| -> usize {
+            let mut offset = 0;
+            for _ in 0..p.line {
+                offset = text[offset..]
+                    .find('\n')
+                    .map(|i| offset + i + 1)
+                    .unwrap_or(text.len());
+            }
+            let tail = &text[offset..];
+            let mut units = 0;
+            let mut end = offset;
+            for ch in tail.chars() {
+                if units >= p.column as usize {
+                    break;
+                }
+                if ch == '\n' {
+                    break;
+                }
+                units += ch.len_utf16();
+                end += ch.len_utf8();
+            }
+            end
+        };
+        let (range, replacement) = edit;
+        let mut out = String::new();
+        out.push_str(&text[..bytes(range.start)]);
+        out.push_str(&replacement);
+        out.push_str(&text[bytes(range.end)..]);
+        out
+    }
+
+    #[test]
+    fn rollback_replaces_added_modified_and_removed_line_ranges() {
+        let modified = "one\nnew\nthree\n";
+        let range = rollback_edit(modified, &change(1, 1, 1, "old\n")).unwrap();
+        assert_eq!(apply(modified, range), "one\nold\nthree\n");
+
+        let added = "one\nthree\ninserted\n";
+        let range = rollback_edit(added, &change(2, 1, 0, "")).unwrap();
+        assert_eq!(apply(added, range), "one\nthree\n");
+
+        let removed = "one\nthree\n";
+        let range = rollback_edit(removed, &change(1, 0, 1, "two\n")).unwrap();
+        assert_eq!(apply(removed, range), "one\ntwo\nthree\n");
+
+        let last = "one\nnew";
+        let range = rollback_edit(last, &change(1, 1, 1, "old")).unwrap();
+        assert_eq!(apply(last, range), "one\nold");
+    }
+
+    #[test]
+    fn rollback_normalizes_head_line_endings_into_the_display_buffer() {
+        let text = "a\nb\n";
+        let range = rollback_edit(text, &change(1, 1, 1, "old\r\n")).unwrap();
+        assert_eq!(range.1, "old\n");
+        assert_eq!(apply(text, range), "a\nold\n");
+    }
 }

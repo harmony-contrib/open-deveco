@@ -5,8 +5,8 @@ use super::{Activity, BottomTab, StatusText, app_services, execution, state};
 use nsh_base::editor::EditorDecoration;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    CoreResult, FileCoverage, TestEvent, TestId, TestKind, TestResult, TestRunReport,
-    TestRunRequest, TestStatus, TestSuite,
+    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, TestEvent, TestId, TestKind,
+    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
 };
 use std::{
     cell::RefCell,
@@ -716,6 +716,101 @@ pub(crate) fn decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
                 .unwrap_or_default()
         })
     })
+}
+
+fn same_test_file(suite_file: &std::path::Path, full: &std::path::Path) -> bool {
+    suite_file == full
+        || full.ends_with(suite_file)
+        || suite_file
+            .file_name()
+            .is_some_and(|name| full.file_name() == Some(name))
+}
+
+/// Map a live buffer marker onto the canonical Hypium/TestId namespace.
+pub(crate) fn gutter_target(full_path: &std::path::Path, marker: &GutterTestMarker) -> TestId {
+    let suites = tree().with_untracked(|t| t.suites.clone());
+    let matched = suites
+        .iter()
+        .find(|suite| same_test_file(&suite.file, full_path));
+    let module = state().with_untracked(|s| {
+        s.project
+            .modules
+            .iter()
+            .filter(|m| full_path.starts_with(&m.root))
+            .max_by_key(|m| m.root.components().count())
+            .map(|m| m.name.clone())
+    });
+    let module = module
+        .or_else(|| matched.map(|s| s.module.clone()))
+        .unwrap_or_else(|| "entry".into());
+    let kind = matched.map(|s| s.kind).unwrap_or_else(|| {
+        if full_path.components().any(|c| c.as_os_str() == "ohosTest") {
+            TestKind::OhosInstrumentTest
+        } else {
+            TestKind::LocalTest
+        }
+    });
+    match marker.kind {
+        GutterTestKind::Suite => TestId {
+            module,
+            kind,
+            suite: marker.suite.clone(),
+            case: None,
+        },
+        GutterTestKind::Case => TestId {
+            module,
+            kind,
+            suite: marker.suite.clone(),
+            case: Some(marker.name.clone()),
+        },
+        GutterTestKind::Function => TestId {
+            module,
+            kind,
+            suite: if marker.suite.is_empty() {
+                marker.name.clone()
+            } else {
+                format!("{}::{}", marker.suite, marker.name)
+            },
+            case: None,
+        },
+    }
+}
+
+/// Last recorded result for an exact case or aggregated suite status.
+pub(crate) fn gutter_status(id: &TestId) -> Option<TestStatus> {
+    tree().with(|t| {
+        if let Some(exact) = t.results.get(id) {
+            return Some(exact.status);
+        }
+        if id.case.is_some() {
+            return None;
+        }
+        let prefix = format!("{}.", id.suite);
+        let rank = |status: TestStatus| match status {
+            TestStatus::Failed => 3,
+            TestStatus::Running => 2,
+            TestStatus::Passed => 1,
+            TestStatus::Skipped => 0,
+        };
+        let mut best: Option<TestStatus> = None;
+        for row in t.results.values() {
+            if row.id.module == id.module
+                && row.id.kind == id.kind
+                && (row.id.suite == id.suite || row.id.suite.starts_with(&prefix))
+                && best.is_none_or(|current| rank(row.status) > rank(current))
+            {
+                best = Some(row.status);
+            }
+        }
+        best
+    })
+}
+
+pub(crate) fn gutter_status_for(
+    full_path: &std::path::Path,
+    marker: &GutterTestMarker,
+) -> Option<TestStatus> {
+    gutter_status(&gutter_target(full_path, marker))
 }
 
 #[cfg(test)]
