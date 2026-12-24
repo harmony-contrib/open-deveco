@@ -254,6 +254,9 @@ actions! {
     }
     "menu.window" {
         "window.group_tabs", "", "", store::dock::can_group_active_tabs, store::dock::toggle_active_tabs_grouped;
+        "window.close_active_tab", "ctrl+shift+f4", "", store::dock::can_close_active_tab, store::dock::close_active_tab;
+        "window.close_other_tabs", "", "", store::dock::can_close_other_tabs, store::dock::close_other_tabs;
+        "window.close_all_tabs", "", "", store::dock::can_close_all_tabs, store::dock::close_all_tabs;
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);

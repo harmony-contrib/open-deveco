@@ -343,12 +343,19 @@ impl FieldValue {
     }
 }
 
+fn invoke_dirty(dirty: Option<fn()>) {
+    if let Some(mark) = dirty {
+        mark();
+    }
+}
+
 struct Field {
     key: String,
     title: String,
     description: String,
     kind: InputKind,
     value: FieldValue,
+    dirty: Option<fn()>,
 }
 
 impl Field {
@@ -363,6 +370,7 @@ impl Field {
             field = field.child(note(SharedString::from(self.description.clone())));
         }
         let input_id = format!("plugin-field-{namespace}-{}", self.key);
+        let mark = self.dirty;
         match (&self.kind, &self.value) {
             (InputKind::Boolean, FieldValue::Scalar(value)) => {
                 let value = *value;
@@ -374,7 +382,10 @@ impl Field {
                             scope_chip(
                                 tr("plugins.value_on"),
                                 move || value.get() == "true",
-                                move || value.set("true".to_owned()),
+                                move || {
+                                    value.set("true".to_owned());
+                                    invoke_dirty(mark);
+                                },
                             )
                             .disabled(busy),
                         )
@@ -382,7 +393,10 @@ impl Field {
                             scope_chip(
                                 tr("plugins.value_off"),
                                 move || value.get() == "false",
-                                move || value.set("false".to_owned()),
+                                move || {
+                                    value.set("false".to_owned());
+                                    invoke_dirty(mark);
+                                },
                             )
                             .disabled(busy),
                         ),
@@ -398,7 +412,10 @@ impl Field {
                         scope_chip(
                             SharedString::from(choice.clone()),
                             move || value.with(|s| s == &selected),
-                            move || value.set(choice.clone()),
+                            move || {
+                                value.set(choice.clone());
+                                invoke_dirty(mark);
+                            },
                         )
                         .disabled(busy),
                     );
@@ -425,6 +442,7 @@ impl Field {
                                         list.push(choice.clone());
                                     }
                                 });
+                                invoke_dirty(mark);
                             },
                         )
                         .disabled(busy),
@@ -476,6 +494,7 @@ impl Field {
                                         .on_change(move |input: &str| {
                                             if !busy() {
                                                 value.set(input.to_owned());
+                                                invoke_dirty(mark);
                                             }
                                         }),
                                 )
@@ -486,6 +505,7 @@ impl Field {
                                         move || {
                                             items_remove.borrow_mut().remove(index);
                                             revision_remove.set(revision_remove.get() + 1);
+                                            invoke_dirty(mark);
                                         },
                                     )
                                     .test_id(&format!("{row_prefix}-remove-{index}"))
@@ -507,6 +527,7 @@ impl Field {
                             let next = owner.run(|| signal(initial));
                             items.borrow_mut().push(next);
                             revision.set(revision.get() + 1);
+                            invoke_dirty(mark);
                         }
                     })
                     .test_id(&add_id)
@@ -536,6 +557,7 @@ impl Field {
                                 .on_change(move |input: &str| {
                                     if !busy() {
                                         value.set(input.to_owned());
+                                        invoke_dirty(mark);
                                     }
                                 }),
                         )
@@ -557,6 +579,7 @@ impl Field {
                                             && !busy()
                                         {
                                             value.set(path.display().to_string());
+                                            invoke_dirty(mark);
                                         }
                                     });
                                 },
@@ -579,6 +602,7 @@ impl Field {
                         .on_change(move |input: &str| {
                             if !busy() {
                                 value.set(input.to_owned());
+                                invoke_dirty(mark);
                             }
                         }),
                 );
@@ -596,6 +620,7 @@ impl Field {
                         .on_change(move |input: &str| {
                             if !busy() {
                                 value.set(input.to_owned());
+                                invoke_dirty(mark);
                             }
                         }),
                 );
@@ -717,6 +742,7 @@ impl Drafts {
                     description: schema.description.clone(),
                     kind: setting_kind(schema),
                     value: value.clone(),
+                    dirty: None,
                 })
                 .collect(),
         ))
@@ -725,7 +751,7 @@ impl Drafts {
 
 impl Form {
     /// Reject malformed or duplicate fields instead of submitting ambiguous data.
-    pub(super) fn panel(content: &Value) -> Option<Self> {
+    pub(super) fn panel(content: &Value, dirty: Option<fn()>) -> Option<Self> {
         let Some(fields) = content.get("fields") else {
             return Some(Self(Rc::default()));
         };
@@ -786,6 +812,7 @@ impl Form {
                 description: String::new(),
                 kind,
                 value: FieldValue::Scalar(value),
+                dirty,
             });
         }
         Some(Self(Rc::new(inputs)))

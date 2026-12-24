@@ -492,6 +492,62 @@ pub(crate) fn live(id: u64) -> bool {
 pub(crate) fn pinned(id: u64) -> bool {
     observe(|s| s.get(id).is_some_and(|r| r.pinned))
 }
+pub(crate) fn needs_confirmation(id: u64) -> bool {
+    observe(|s| {
+        s.get(id)
+            .is_some_and(|r| r.pending || r.launched || r.stopping.is_some())
+            || (s.cross == Some(id) && super::arkui_x::running())
+    })
+}
+
+enum ClosePlan {
+    None,
+    Remove,
+    Stop,
+    StopCross,
+}
+
+/// Close one tab after the user confirmed stopping a running session.
+pub(crate) fn close_now(id: u64) {
+    let plan = change(|s| {
+        let Some(run) = s.get(id) else {
+            return ClosePlan::None;
+        };
+        if run.pinned {
+            return ClosePlan::None;
+        }
+        if run.stopping.is_some() {
+            if let Some(run) = s.get_mut(id) {
+                run.close_after_stop = true;
+            }
+            return ClosePlan::None;
+        }
+        if run.pending {
+            return ClosePlan::Remove;
+        }
+        if run.launched && run.identity.is_some() {
+            if let Some(run) = s.get_mut(id) {
+                run.close_after_stop = true;
+            }
+            return ClosePlan::Stop;
+        }
+        if s.cross == Some(id) && super::arkui_x::running() {
+            if let Some(run) = s.get_mut(id) {
+                run.close_after_stop = true;
+            }
+            return ClosePlan::StopCross;
+        }
+        ClosePlan::Remove
+    });
+    match plan {
+        ClosePlan::None => {}
+        ClosePlan::Remove => {
+            change(|s| s.remove(id));
+        }
+        ClosePlan::Stop => process::stop(id, STOP_TIMEOUT),
+        ClosePlan::StopCross => super::arkui_x::stop(),
+    }
+}
 pub(crate) fn select(id: u64) {
     change(|s| {
         if s.get(id).is_some() {

@@ -419,6 +419,10 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
                         ),
                 )
                 .child(view().flex_1().w_full().min_h(px(0.)).child(panel(t)))
+                .child(when(
+                    move || dock::close_confirm_for_detached(t),
+                    crate::workspace::tool_close::dialog,
+                ))
                 .child(floating_context_menu_layer())
         },
     )

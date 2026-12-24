@@ -1429,6 +1429,34 @@ fn tool_window_keeps_drafts_and_uses_tab_id_after_reordering() -> Result<(), Str
     ui.wait_for("Draft submitted")
 }
 
+#[test]
+fn closing_plugin_tool_window_with_unsaved_draft_requires_confirmation() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(880.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<FormPanel>())
+    })
+    .expect("draft guard");
+    ui.wait_for("Tools")?;
+    ui.press("Tools")?;
+    ui.press("Notebook · example.tools")?;
+    ui.wait_for("Notes text")?;
+    ui.press("Compose")?;
+    ui.wait_for("Draft")?;
+    let field = "id:plugin-field-example.tools.tabs-compose-phrase";
+    ui.type_text(field, "draft")?;
+    ui.press("Done")?;
+    ui.wait_for("id:plugin-draft-confirm")?;
+    ui.press("id:plugin-draft-cancel")?;
+    ui.wait_for_gone("id:plugin-draft-confirm", Duration::from_secs(1))?;
+    ui.wait_for("Draft")?;
+    assert_eq!(ui.screen().input_text(field)?, Some("draft"));
+    ui.press("Done")?;
+    ui.wait_for("id:plugin-draft-close")?;
+    ui.press("id:plugin-draft-close")?;
+    ui.wait_for_gone("Draft", Duration::from_secs(1))?;
+    Ok(())
+}
+
 #[component]
 fn BuiltinPlugin() -> impl IntoElement {
     setup_with(false, true, |catalog| {

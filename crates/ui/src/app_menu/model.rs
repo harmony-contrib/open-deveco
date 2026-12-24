@@ -1272,6 +1272,106 @@ mod tests {
             .wait_for("Group tabs menu")
     }
 
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn CloseTabsMenu() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let active_menu = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+        };
+        let close_item = |key: &'static str| {
+            active_menu()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap()
+        };
+        let idle = close_item("window.close_active_tab");
+        assert_eq!(idle.label, "Close Active Tab");
+        assert!(idle.disabled && idle.run.is_none());
+        assert!(close_item("window.close_other_tabs").disabled);
+        assert!(close_item("window.close_all_tabs").disabled);
+
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        store::terminal::reset();
+        store::terminal::new_session();
+        terminal.set_mode(Mode::Dock);
+
+        let active = close_item("window.close_active_tab");
+        assert_eq!(active.label, "Close Active Tab");
+        assert!(!active.disabled && active.run.is_some());
+        assert!(active.detail.is_none());
+        let other = close_item("window.close_other_tabs");
+        assert_eq!(other.label, "Close Other Tabs");
+        assert!(other.disabled && other.run.is_none());
+        assert_eq!(other.detail.as_deref(), Some("No other tabs can be closed"));
+        let all = close_item("window.close_all_tabs");
+        assert_eq!(all.label, "Close All Tabs");
+        assert!(!all.disabled && all.run.is_some());
+
+        (active.run.as_ref().unwrap())();
+        assert!(store::dock::close_confirm_open());
+        let pending = store::dock::pending_close().unwrap();
+        assert_eq!(pending.tabs.len(), 1);
+        assert_eq!(pending.tabs[0].key.as_str(), "1");
+        assert!(pending.tabs[0].risk.is_some());
+        store::dock::cancel_pending_close();
+        assert_eq!(store::terminal::tabs().len(), 1);
+
+        store::terminal::new_session();
+        let other = close_item("window.close_other_tabs");
+        assert!(!other.disabled && other.run.is_some());
+        (other.run.as_ref().unwrap())();
+        let pending = store::dock::pending_close().unwrap();
+        assert_eq!(pending.tabs.len(), 1);
+        assert_eq!(pending.tabs[0].key.as_str(), "1");
+        store::dock::cancel_pending_close();
+        assert_eq!(store::terminal::tabs().len(), 2);
+
+        let all = close_item("window.close_all_tabs");
+        (all.run.as_ref().unwrap())();
+        let pending = store::dock::pending_close().unwrap();
+        assert_eq!(pending.tabs.len(), 2);
+        store::dock::cancel_pending_close();
+        assert_eq!(store::terminal::tabs().len(), 2);
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Dock);
+        for key in [
+            "window.close_active_tab",
+            "window.close_other_tabs",
+            "window.close_all_tabs",
+        ] {
+            let item = close_item(key);
+            assert!(item.disabled && item.run.is_none(), "{key}");
+            assert!(item.detail.is_some(), "{key}");
+        }
+        text("Close tabs menu")
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn active_tool_window_menu_closes_tool_tabs_with_confirmation() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CloseTabsMenu>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        Headless::start(config)
+            .expect("close tabs menu")
+            .wait_for("Close tabs menu")
+    }
+
     #[component]
     fn ViewDebuggingMenuUi() -> impl IntoElement {
         crate::projects::test_scope();

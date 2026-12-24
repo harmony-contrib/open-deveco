@@ -51,6 +51,8 @@ pub(super) struct UiState {
     pub active_tab: usize,
     pub revision: u64,
     pub running: bool,
+    pub panel_dirty: bool,
+    pub panel_close_confirm: bool,
     pub panel_error: Option<String>,
     pub error: Option<String>,
     pub busy: bool,
@@ -222,6 +224,8 @@ pub(super) fn show(page: Option<Page>) {
     ui_state().update(|state| {
         state.revision += 1;
         state.running = false;
+        state.panel_dirty = false;
+        state.panel_close_confirm = false;
         state.panel_error = None;
         state.active_tab = match (&state.page, &page) {
             (
