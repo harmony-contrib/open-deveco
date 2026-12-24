@@ -343,7 +343,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 `AppMaintenanceService::memory_snapshot` 返回可选的 `MemorySnapshot` 实现。调用方先征得用户同意，再在后台执行 `capture`。采集范围限于 IDE 自身。成功时返回本地文件路径，取消时返回 `Ok(None)`。
 
-`AppMaintenanceService` 供桌面宿主提供更新检查、诊断包导出、上次崩溃报告和进程内存采样。最近错误由文件日志服务 `LogService::recent_errors` 提供，`supports_recent_errors` 用于区分宿主是否具备读取能力。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。
+`AppMaintenanceService` 供桌面宿主提供更新检查、诊断包导出、上次崩溃报告和进程内存采样。`memory_sampling` 返回 `MemorySamplingCapability`，缺省为 `Unsupported(ServiceUnsupported)`；界面在宿主未注入维护服务时视为 `Unsupported(NoMaintenanceService)`。只有 `Supported` 的宿主才启用状态栏内存监视与阈值提醒并调用 `memory_bytes`，避免无采样能力的宿主显示占位值或保留无效开关。`MemorySamplingUnavailableReason` 区分缺少维护服务与维护服务不支持采样，供界面说明能力原因。最近错误由文件日志服务 `LogService::recent_errors` 提供，`supports_recent_errors` 用于区分宿主是否具备读取能力。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值；无采样能力的宿主保存其他设置时保留已有的内存键值，不改写其他宿主写入的配置。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。
 
 ## ArkUI-X 服务边界
 

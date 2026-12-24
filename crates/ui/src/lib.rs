@@ -143,6 +143,7 @@ fn root_content() -> impl IntoElement {
 
 fn shell() -> impl IntoElement {
     store::notices::start_clock();
+    maintenance::start_monitor();
     if !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal {
         provide_context(windows::InlineHost);
     }

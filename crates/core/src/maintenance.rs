@@ -95,6 +95,33 @@ pub trait MemorySnapshot: Send + Sync {
     fn capture(&self, cancel: &std::sync::atomic::AtomicBool) -> CoreResult<Option<PathBuf>>;
 }
 
+/// Describes whether the host can sample its own process memory for the
+/// status-bar monitor and warning threshold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemorySamplingCapability {
+    /// The host samples resident memory through
+    /// [`AppMaintenanceService::memory_bytes`].
+    Supported,
+    /// The host cannot sample process memory. The UI must explain this reason
+    /// instead of offering monitor and threshold controls.
+    Unsupported(MemorySamplingUnavailableReason),
+}
+
+impl MemorySamplingCapability {
+    pub fn is_supported(self) -> bool {
+        matches!(self, Self::Supported)
+    }
+}
+
+/// Why the current host cannot sample its own memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemorySamplingUnavailableReason {
+    /// The host did not register an [`AppMaintenanceService`].
+    NoMaintenanceService,
+    /// The registered maintenance service does not implement memory sampling.
+    ServiceUnsupported,
+}
+
 /// Calling code schedules blocking file and network operations off the UI thread.
 pub trait AppMaintenanceService: Send + Sync {
     fn check_update(
@@ -105,6 +132,13 @@ pub trait AppMaintenanceService: Send + Sync {
     fn export_bundle(&self, enabled_plugins: &[(String, String)]) -> CoreResult<DiagnosticBundle>;
     /// Consume the previous session's notice once, keeping the report on disk.
     fn take_crash_report(&self) -> Option<PathBuf>;
+    /// Report whether the host can sample process memory. Only a supported
+    /// host is sampled and offered status-bar monitoring and warning controls.
+    fn memory_sampling(&self) -> MemorySamplingCapability {
+        MemorySamplingCapability::Unsupported(MemorySamplingUnavailableReason::ServiceUnsupported)
+    }
+    /// Read current resident memory in bytes. Hosts report
+    /// [`MemorySamplingCapability::Supported`] when this data is available.
     fn memory_bytes(&self) -> Option<u64>;
     fn memory_snapshot(&self) -> Option<&dyn MemorySnapshot> {
         None
@@ -250,6 +284,36 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.survey_url(), Some(url));
+    }
+
+    struct DefaultMaintenance;
+
+    impl AppMaintenanceService for DefaultMaintenance {
+        fn check_update(&self, _: UpdateChannel, _: &str) -> CoreResult<Option<AppUpdateInfo>> {
+            Ok(None)
+        }
+        fn export_bundle(&self, _: &[(String, String)]) -> CoreResult<DiagnosticBundle> {
+            Err(crate::CoreError::NotImplemented("diagnostic bundle"))
+        }
+        fn take_crash_report(&self) -> Option<PathBuf> {
+            None
+        }
+        fn memory_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn maintenance_service_reports_unsupported_memory_sampling_by_default() {
+        let service = DefaultMaintenance;
+        assert_eq!(
+            service.memory_sampling(),
+            MemorySamplingCapability::Unsupported(
+                MemorySamplingUnavailableReason::ServiceUnsupported
+            )
+        );
+        assert!(!service.memory_sampling().is_supported());
+        assert!(MemorySamplingCapability::Supported.is_supported());
     }
 
     #[test]
