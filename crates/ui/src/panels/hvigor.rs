@@ -1,4 +1,5 @@
-//! Right-hand build tool window. Keep tree state local to its owning panel.
+//! Right-hand build tool window. Keep selection local to the panel and tree
+//! expansion per project window so remounting or refreshing retains it.
 use crate::{
     controls::{
         icon_button, icon_menu_check_action, lucide_icon, popup_menu, rows::Rows, select_trigger,
@@ -40,19 +41,52 @@ fn keys(anchor: ElementRef, bindings: &'static [&'static str], action: impl Fn(&
     });
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Expansion {
     collapsed: bool,
     exceptions: BTreeSet<String>,
 }
+impl Default for Expansion {
+    /// The project root opens on first use; deeper folders stay folded so
+    /// module entries and tool headings remain visible.
+    fn default() -> Self {
+        Self {
+            collapsed: true,
+            exceptions: BTreeSet::from(["/".to_owned()]),
+        }
+    }
+}
 impl Expansion {
+    fn all_open() -> Self {
+        Self {
+            collapsed: false,
+            exceptions: BTreeSet::new(),
+        }
+    }
+    fn all_collapsed() -> Self {
+        Self {
+            collapsed: true,
+            exceptions: BTreeSet::new(),
+        }
+    }
     fn open(&self, id: &str) -> bool {
         self.collapsed == self.exceptions.contains(id)
     }
-    fn toggle(&mut self, id: &str) {
-        if !self.exceptions.remove(id) {
+    fn set_open(&mut self, id: &str, open: bool) {
+        if self.collapsed == open {
             self.exceptions.insert(id.into());
+        } else {
+            self.exceptions.remove(id);
         }
+    }
+    fn expand(&mut self, id: &str) {
+        self.set_open(id, true);
+    }
+    fn collapse(&mut self, id: &str) {
+        self.set_open(id, false);
+    }
+    fn toggle(&mut self, id: &str) {
+        self.set_open(id, !self.open(id));
     }
 }
 
@@ -78,9 +112,15 @@ impl Tree {
         let test_id = format!("hvigor.folder:{id}");
         let id = stored(id);
         let open = computed(move || id.with(|id| self.expansion.with(|s| s.open(id))));
-        let toggle = move || {
-            id.with(|key| self.expansion.update(|s| s.toggle(key)));
+        let with_id = move |action: fn(&mut Expansion, &str)| {
+            let key = id.with(|key| key.clone());
+            self.expansion.update(|s| action(s, &key));
         };
+        let toggle = move || with_id(Expansion::toggle);
+        let expand = move || with_id(Expansion::expand);
+        let collapse = move || with_id(Expansion::collapse);
+        let expand_all = move || self.expansion.set(Expansion::all_open());
+        let collapse_all = move || self.expansion.set(Expansion::all_collapsed());
         let focused = signal(false);
         self.rows.bind(
             move || rank.get(),
@@ -96,57 +136,94 @@ impl Tree {
             focused.set(true);
         });
         anchor.on_focus_out(move || focused.set(false));
-        row()
-            .element_ref(&anchor)
-            .focusable(true)
-            .test_id(&test_id)
-            .role(AccessibilityRole::TreeItem)
-            .label(SharedString::from(label.clone()))
-            .accessibility_state(move || AccessibilityState {
-                expanded: Some(open.get()),
-                selected: focused.get(),
-                ..Default::default()
-            })
-            .on_press(move |ev: &PressEvent| {
-                anchor.focus();
-                if ev.clicks == 2 {
-                    toggle();
-                }
-            })
-            .pl(px(6. + level as f32 * 14.))
-            .h(px(23.))
-            .gap_1()
-            .hover(|s| s.bg(|| theme().accent))
-            .style_when(move || focused.get(), |s| s.bg(|| theme().accent))
-            .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
-            .child(
-                view()
-                    .w(px(15.))
-                    .h_full()
-                    .items_center()
-                    .justify_center()
-                    .on_press(move |_: &PressEvent| toggle())
-                    .rotate(move || if open.get() { deg(90.) } else { deg(0.) })
-                    .child(lucide_icon(Lucide::ChevronRight, 13., || {
-                        color(theme().muted_foreground)
-                    })),
-            )
-            .child(lucide_icon(
-                if level == 0 {
-                    Lucide::FolderRoot
-                } else {
-                    Lucide::Folder
-                },
-                15.,
-                || color(theme().muted_foreground),
-            ))
-            .child(
-                text(label)
-                    .text_size(px(13.))
-                    .truncate()
-                    .text_color(|| theme().foreground),
-            )
-            .into_element()
+        crate::controls::with_context_menu(
+            row()
+                .element_ref(&anchor)
+                .focusable(true)
+                .test_id(&test_id)
+                .role(AccessibilityRole::TreeItem)
+                .label(SharedString::from(label.clone()))
+                .accessibility_state(move || AccessibilityState {
+                    expanded: Some(open.get()),
+                    selected: focused.get(),
+                    ..Default::default()
+                })
+                .on_press(move |ev: &PressEvent| {
+                    anchor.focus();
+                    if ev.clicks == 2 {
+                        toggle();
+                    }
+                })
+                .pl(px(6. + level as f32 * 14.))
+                .h(px(23.))
+                .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .style_when(move || focused.get(), |s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
+                .child(
+                    view()
+                        .w(px(15.))
+                        .h_full()
+                        .items_center()
+                        .justify_center()
+                        .on_press(move |_: &PressEvent| toggle())
+                        .rotate(move || if open.get() { deg(90.) } else { deg(0.) })
+                        .child(lucide_icon(Lucide::ChevronRight, 13., || {
+                            color(theme().muted_foreground)
+                        })),
+                )
+                .child(lucide_icon(
+                    if level == 0 {
+                        Lucide::FolderRoot
+                    } else {
+                        Lucide::Folder
+                    },
+                    15.,
+                    || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(label)
+                        .text_size(px(13.))
+                        .truncate()
+                        .text_color(|| theme().foreground),
+                ),
+            [
+                crate::controls::context_menu_action(
+                    Some(Lucide::ChevronRight),
+                    tr("hvigor.expand_node"),
+                    None,
+                    move || open.get(),
+                    expand,
+                )
+                .into_element(),
+                crate::controls::context_menu_action(
+                    Some(Lucide::ChevronDown),
+                    tr("hvigor.collapse_node"),
+                    None,
+                    move || !open.get(),
+                    collapse,
+                )
+                .into_element(),
+                crate::controls::menu_divider().into_element(),
+                crate::controls::context_menu_action(
+                    Some(Lucide::ChevronsUpDown),
+                    tr("hvigor.expand"),
+                    None,
+                    || false,
+                    expand_all,
+                )
+                .into_element(),
+                crate::controls::context_menu_action(
+                    Some(Lucide::ChevronsDownUp),
+                    tr("hvigor.collapse"),
+                    None,
+                    || false,
+                    collapse_all,
+                )
+                .into_element(),
+            ],
+        )
+        .into_element()
     }
 }
 
@@ -539,10 +616,7 @@ fn selector(product: bool) -> View {
 }
 
 pub(crate) fn panel() -> View {
-    let expansion = signal(Expansion {
-        collapsed: true,
-        exceptions: BTreeSet::from(["/".to_owned()]),
-    });
+    let expansion = crate::projects::local::<Expansion>();
     let selected = signal(None::<HvigorTask>);
     let selected_config = signal(None::<usize>);
     let config_anchors = stored(BTreeMap::<usize, ElementRef>::new());
@@ -637,7 +711,7 @@ pub(crate) fn panel() -> View {
                         Lucide::ChevronsUpDown,
                         tr("hvigor.expand"),
                         || false,
-                        move || expansion.set(Expansion::default()),
+                        move || expansion.set(Expansion::all_open()),
                     )
                     .test_id("hvigor.expand"),
                 )
@@ -646,12 +720,7 @@ pub(crate) fn panel() -> View {
                         Lucide::ChevronsDownUp,
                         tr("hvigor.collapse"),
                         || false,
-                        move || {
-                            expansion.set(Expansion {
-                                collapsed: true,
-                                ..Default::default()
-                            })
-                        },
+                        move || expansion.set(Expansion::all_collapsed()),
                     )
                     .test_id("hvigor.collapse"),
                 )
@@ -835,16 +904,50 @@ fn build_variants_matrix() -> impl IntoElement {
 }
 
 #[test]
+fn initial_expansion_opens_only_the_project_root() {
+    let expansion = Expansion::default();
+    assert!(expansion.open("/"));
+    for id in [
+        "/tasks",
+        "/configs",
+        "/group/build",
+        "entry@default",
+        "entry@default/tasks",
+        "entry@default/group/build",
+    ] {
+        assert!(!expansion.open(id), "{id} should start folded");
+    }
+}
+
+#[test]
 fn collapsing_then_opening_a_folder_preserves_nested_disclosures() {
     let mut expansion = Expansion::default();
+    expansion.expand("entry");
     assert!(expansion.open("entry"));
-    expansion.toggle("entry");
-    assert!(!expansion.open("entry"));
-    expansion = Expansion {
-        collapsed: true,
-        ..Default::default()
-    };
-    expansion.toggle("/");
+    expansion.collapse("/");
+    assert!(!expansion.open("/"));
+    assert!(expansion.open("entry"));
+    expansion.expand("/");
     assert!(expansion.open("/"));
+    assert!(expansion.open("entry"));
+    expansion.collapse("entry");
     assert!(!expansion.open("entry"));
+    expansion.toggle("entry");
+    assert!(expansion.open("entry"));
+}
+
+#[test]
+fn expand_all_and_collapse_all_cover_every_folder() {
+    let mut expansion = Expansion::all_open();
+    for id in ["/", "/tasks", "entry@default", "entry@default/group/build"] {
+        assert!(expansion.open(id), "{id} should be open");
+    }
+    expansion = Expansion::all_collapsed();
+    for id in ["/", "/tasks", "entry@default", "entry@default/group/build"] {
+        assert!(!expansion.open(id), "{id} should be closed");
+    }
+    expansion.expand("/");
+    assert!(expansion.open("/"));
+    assert!(!expansion.open("/tasks"));
+    assert!(!expansion.open("entry@default"));
 }

@@ -364,6 +364,282 @@ fn auto_apply_coalesces_saves_and_hvigor_discovers_custom_tasks() -> Result<(), 
     Ok(())
 }
 
+#[component]
+fn ExpansionHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.name = "Atlas".into();
+        s.project.bundle_name = Some("org.example".into());
+        let module = |name: &str, kind| ModuleInfo {
+            name: name.into(),
+            kind,
+            root: Path::new("demo").join(name),
+            targets: vec![ModuleTargetInfo {
+                name: "default".into(),
+                apply_to_products: Vec::new(),
+            }],
+            abilities: vec![],
+            device_types: vec![],
+        };
+        s.project.modules = vec![
+            module("entry", ModuleKind::Entry),
+            module("shared", ModuleKind::Hsp),
+        ];
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration::default()],
+            active: 0,
+        };
+    });
+    let mounted = signal(true);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .test_id("remount")
+                .on_press(move || mounted.set(!mounted.get_untracked()))
+                .child(text("Remount")),
+        )
+        .child(text(status_message))
+        .child(when(
+            move || mounted.get(),
+            move || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::hvigor::panel())
+            },
+        ))
+}
+
+fn start_expansion_harness() -> Headless {
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ExpansionHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = nsh_engine::Size::new(px(720.), px(760.));
+    Headless::start(cfg).unwrap()
+}
+
+fn expansion_services() -> (Restore, Arc<Fixture>) {
+    let original = app_services();
+    let fixture = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: fixture.clone(),
+        device: fixture.clone(),
+        dap: fixture.clone(),
+        ..original.clone()
+    });
+    (Restore(original), fixture)
+}
+
+#[test]
+fn hvigor_tree_opens_with_project_root_and_keyboard_controls_expansion() -> Result<(), String> {
+    let (_restore, _fixture) = expansion_services();
+    let mut ui = start_expansion_harness();
+    ui.wait_for("id:hvigor.folder:/tasks")?;
+    ui.wait_for("id:hvigor.folder:/configs")?;
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+    ui.wait_for("id:hvigor.folder:shared@default")?;
+
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/tasks")?
+            .expanded,
+        Some(false)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/configs")?
+            .expanded,
+        Some(false)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(false)
+    );
+    assert!(!ui.screen().matches("id:hvigor.folder:/group/build")?);
+    assert!(
+        !ui.screen()
+            .matches("id:hvigor.folder:entry@default/tasks")?
+    );
+    assert!(!ui.screen().matches("assembleApp")?);
+    assert!(!ui.screen().matches("assembleHap")?);
+
+    // Left folds the focused root and keeps every child reachable again.
+    ui.press("id:hvigor.folder:/")?;
+    ui.press_key("left")?;
+    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(false)
+    );
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+
+    // Down reaches Tasks; Right, Enter and Space toggle it.
+    ui.press_key("down")?;
+    ui.wait_until("Tasks focused", Duration::from_secs(1), |screen| {
+        screen.selected("id:hvigor.folder:/tasks").unwrap_or(false)
+    })?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:/group/build")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/tasks")?
+            .expanded,
+        Some(true)
+    );
+    ui.press_key("enter")?;
+    ui.wait_for_gone("id:hvigor.folder:/group/build", Duration::from_secs(1))?;
+    ui.press_key("space")?;
+    ui.wait_for("id:hvigor.folder:/group/build")?;
+
+    // Toolbar collapse closes the whole tree; Expand All opens every level.
+    ui.press("id:hvigor.collapse")?;
+    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(false)
+    );
+    ui.press("id:hvigor.expand")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+    ui.wait_for("assembleHap")?;
+    ui.press("id:hvigor.collapse")?;
+    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
+
+    // Reopening only the root keeps task groups folded.
+    ui.press("id:hvigor.folder:/")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/tasks")?
+            .expanded,
+        Some(false)
+    );
+    assert!(!ui.screen().matches("id:hvigor.folder:/group/build")?);
+    Ok(())
+}
+
+#[test]
+fn hvigor_tree_keeps_manual_expansion_across_menu_refresh_and_remount() -> Result<(), String> {
+    let (_restore, _fixture) = expansion_services();
+    let mut ui = start_expansion_harness();
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+
+    // Expand module, its Tasks folder and the build group by keyboard.
+    ui.press("id:hvigor.folder:entry@default")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+    ui.press_key("down")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default/group/build")?;
+    ui.press_key("down")?;
+    ui.press_key("right")?;
+    ui.wait_for("assembleHap")?;
+
+    // The node context menu collapses and reopens it without losing nested
+    // disclosures.
+    ui.right_click("id:hvigor.folder:entry@default")?;
+    ui.wait_for("Collapse")?;
+    ui.press("Collapse")?;
+    ui.wait_for_gone(
+        "id:hvigor.folder:entry@default/tasks",
+        Duration::from_secs(1),
+    )?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(false)
+    );
+    ui.right_click("id:hvigor.folder:entry@default")?;
+    ui.wait_for("Expand")?;
+    ui.press("Expand")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+    ui.wait_for("id:hvigor.folder:entry@default/group/build")?;
+    ui.wait_for("assembleHap")?;
+
+    // A manual Tasks expansion survives a refresh that discovers new groups.
+    ui.press("id:hvigor.folder:/tasks")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:/group/build")?;
+    ui.press("id:hvigor.refresh")?;
+    ui.wait_for("Hvigor tasks loaded")?;
+    ui.wait_for("id:hvigor.folder:/group/customize")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/tasks")?
+            .expanded,
+        Some(true)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(true)
+    );
+    for selector in [
+        "id:hvigor.folder:entry@default/tasks",
+        "id:hvigor.folder:entry@default/group/build",
+    ] {
+        assert_eq!(
+            ui.screen().accessibility_state(selector)?.expanded,
+            Some(true),
+            "{selector} should stay open after refresh"
+        );
+    }
+    ui.wait_for("assembleHap")?;
+
+    // Switching the tool away and back keeps the project window's expansion.
+    ui.press("id:remount")?;
+    ui.wait_for_gone("id:hvigor.panel", Duration::from_secs(1))?;
+    ui.press("id:remount")?;
+    ui.wait_for("id:hvigor.panel")?;
+    ui.wait_for("id:hvigor.folder:/group/customize")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(true)
+    );
+    ui.wait_for("assembleHap")?;
+
+    // Esc closes Execute Hvigor Task and returns focus to its toolbar button.
+    ui.press("id:hvigor.command")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    ui.press_key("enter")?;
+    ui.wait_for("id:hvigor.input")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    Ok(())
+}
+
 #[test]
 fn multi_module_reload_only_confirms_patches_accepted_by_the_device() -> Result<(), String> {
     let original = app_services();

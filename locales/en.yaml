@@ -270,6 +270,8 @@ hvigor:
   refresh: "Refresh Hvigor Tasks"
   expand: "Expand All"
   collapse: "Collapse All"
+  expand_node: "Expand"
+  collapse_node: "Collapse"
   settings: "Build Tool Settings"
   run: "Run Task"
   loaded: "Hvigor tasks loaded"

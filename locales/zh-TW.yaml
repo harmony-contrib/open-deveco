@@ -270,6 +270,8 @@ hvigor:
   refresh: "重新整理 Hvigor 工作"
   expand: "全部展開"
   collapse: "全部摺疊"
+  expand_node: "展開"
+  collapse_node: "摺疊"
   settings: "建置工具設定"
   run: "執行工作"
   loaded: "已載入 Hvigor 工作"
