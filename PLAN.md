@@ -198,6 +198,7 @@
 - [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动和 ArkTSDoc 导出。
 - [x] [API 参考窗口](docs/module-ui.md#arkts-重构与导航)支持按当前产品与 SDK 查询声明、浏览详情和打开 SDK 管理器。
 - [x] [语言服务](docs/module-lsp.md#postfix-补全实时模板与-arkui-智能编辑)与[编辑器](docs/module-ui.md#编辑器后缀补全实时模板与格式化弹窗)提供 Postfix 补全、多语境 Live Templates（`Cmd+J` / `Cmd+Alt+J`）、ArkUI Wrap With / Remove Wrap、ArkTSDoc、参数对象、资源创建弹窗、Complete Current Statement 与 Reformat File 弹窗。
+- [x] [#479](https://github.com/harmony-contrib/open-deveco/issues/479) [编辑器顶部通知横幅](docs/module-ui.md#编辑器顶部通知横幅)为每个编辑窗格提供配置同步、CMake 重载、资源编辑器、只读/大文件说明、解析失败简化高亮、Clang-Tidy、C++ 附加源码和 AI Fix 等上下文横幅，支持多动作、堆叠上限与会话/持久关闭。
 - [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、[插件接口](docs/module-plugin.md)的第三方仓库写入。
 - [x] [#232](https://github.com/harmony-contrib/open-deveco/issues/232) [MCP 工具](docs/module-mcp.md)可经授权编辑未保存缓冲区并撤销。[AI 助手](docs/module-ai.md)支持多服务连接复用、前后文补全、设备截图和用量显示。
 - [x] [#84](https://github.com/harmony-contrib/open-deveco/issues/84) [MCP 服务端](docs/module-mcp.md)支持 stdio、回环 HTTP、工程工具、调用审计和执行授权。

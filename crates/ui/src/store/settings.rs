@@ -910,6 +910,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
     );
     page!(customization, colors, live_templates, file_templates, todo);
     page!(developer_tools, debugger, ohpm, hvigor, graphics_profiler);
+    sync(
+        &mut draft.dismissed_editor_banners,
+        &saved.dismissed_editor_banners,
+        &incoming.dismissed_editor_banners,
+    );
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;
