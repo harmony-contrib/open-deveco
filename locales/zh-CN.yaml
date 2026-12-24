@@ -260,6 +260,7 @@ tabs:
   graphics_profiler: "图形分析"
   simulator: "模拟器"
   simulator_profiler: "模拟器分析"
+  notifications: "通知"
 
 hvigor:
   daemon: "启用 Hvigor 守护进程"

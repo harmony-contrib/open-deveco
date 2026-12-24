@@ -260,6 +260,7 @@ tabs:
   graphics_profiler: "Профилировщик графики"
   simulator: "Симулятор"
   simulator_profiler: "Профилировщик симулятора"
+  notifications: "Уведомления"
 
 hvigor:
   daemon: "Использовать демон Hvigor"

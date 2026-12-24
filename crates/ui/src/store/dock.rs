@@ -697,6 +697,9 @@ fn toggle(t: Tool) {
         }
     });
     if opening {
+        if t == Tool::Right(RightPanelTab::Notifications) {
+            super::notices::request_focus();
+        }
         set_active_tool(Some(t));
     } else {
         clear_active_tool(t);

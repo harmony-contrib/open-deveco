@@ -178,7 +178,7 @@ pub(crate) fn lsp_status_control() -> impl IntoElement {
 }
 
 pub(crate) fn notification_bell() -> impl IntoElement {
-    let count = computed(|| store::notices::history().len());
+    let unread = computed(store::notices::unread_count);
     crate::controls::button()
         .test_id("status-notifications")
         .accessibility_label(tr("tabs.notifications"))
@@ -187,22 +187,41 @@ pub(crate) fn notification_bell() -> impl IntoElement {
         .on_press(|| store::select_right_stripe_tab(RightPanelTab::Notifications))
         .h(px(22.))
         .px_1p5()
+        .relative()
         .flex_row()
         .items_center()
         .gap_1()
         .rounded(px(3.))
         .hover(|s| s.bg(|| theme().accent))
         .child(lucide_icon(Lucide::Bell, 12., move || {
-            if count.get() > 0 {
+            if unread.get() > 0 {
                 color(theme().ring)
             } else {
                 color(theme().muted_foreground)
             }
         }))
         .child(when(
-            move || count.get() > 0,
+            move || unread.get() > 0,
             move || {
-                text(move || count.get().to_string())
+                view()
+                    .test_id("status.notifications.unread")
+                    .accessible(true)
+                    .label(tr("interaction.unread"))
+                    .pointer_events(PointerEvents::None)
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(2.))
+                    .w(px(7.))
+                    .h(px(7.))
+                    .rounded_full()
+                    .bg(|| theme().ring)
+            },
+        ))
+        .child(when(
+            move || unread.get() > 0,
+            move || {
+                text(move || unread.get().to_string())
+                    .test_id("status.notifications.count")
                     .text_size(px(11.))
                     .text_color(|| theme().foreground)
             },

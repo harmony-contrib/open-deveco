@@ -260,6 +260,7 @@ tabs:
   graphics_profiler: "圖形分析"
   simulator: "模擬器"
   simulator_profiler: "模擬器分析"
+  notifications: "通知"
 
 hvigor:
   daemon: "啟用 Hvigor 常駐程序"

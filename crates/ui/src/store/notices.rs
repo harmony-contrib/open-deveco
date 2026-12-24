@@ -1,6 +1,7 @@
 //! Transient notifications share a bounded history split into actionable
 //! suggestions and ordinary timeline records. Do Not Disturb keeps recording
-//! events without presenting toast bubbles.
+//! events without presenting toast bubbles. Unread records stay pending per
+//! project until a mounted Timeline views them.
 use nsh_base::{ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus};
 use nsh_core::{
     prelude::*,
@@ -272,6 +273,10 @@ struct Center {
     history: VecDeque<Notice>,
     serial: u64,
     paused: bool,
+    /// Messages shown as new during the currently open Timeline panel.
+    fresh: BTreeSet<u64>,
+    /// Whether a Timeline panel is mounted and viewing this project's history.
+    viewing: bool,
 }
 
 impl Default for Center {
@@ -281,6 +286,8 @@ impl Default for Center {
             history: VecDeque::new(),
             serial: 0,
             paused: false,
+            fresh: BTreeSet::new(),
+            viewing: false,
         }
     }
 }
@@ -385,6 +392,13 @@ impl Center {
         };
         self.history.push_front(notice.clone());
         self.history.truncate(100);
+        self.fresh
+            .retain(|id| self.history.iter().any(|notice| notice.id == *id));
+        // A notice that arrives while the Timeline is open is still unread
+        // until the next viewing, but marks the new row in the current view.
+        if self.viewing {
+            self.fresh.insert(notice.id);
+        }
         if !silent {
             let seconds = if level == Level::Error { 9 } else { 5 };
             self.manager.push(
@@ -399,10 +413,54 @@ impl Center {
     fn handle(&mut self, id: u64, at: Instant) {
         self.manager.dismiss(&id, at);
         self.paused = false;
+        self.fresh.remove(&id);
         if let Some(notice) = self.history.iter_mut().find(|notice| notice.id == id) {
             notice.handled = true;
             notice.read = true;
         }
+    }
+
+    /// Mark everything currently unread as read once the Timeline is shown
+    /// and remember those rows as new for this viewing session.
+    fn mark_viewed(&mut self) {
+        if !self.viewing {
+            self.viewing = true;
+            self.fresh.clear();
+        }
+        for notice in &mut self.history {
+            if !notice.read {
+                notice.read = true;
+                self.fresh.insert(notice.id);
+            }
+        }
+    }
+
+    fn end_view(&mut self) {
+        self.viewing = false;
+        self.fresh.clear();
+    }
+
+    fn dismiss_toast(&mut self, id: u64, at: Instant) {
+        self.manager.dismiss(&id, at);
+        self.paused = false;
+    }
+
+    fn mark_all_read(&mut self) {
+        self.fresh.clear();
+        for notice in &mut self.history {
+            notice.read = true;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.manager.dismiss_all(now());
+        self.history.clear();
+        self.fresh.clear();
+        self.paused = false;
+    }
+
+    fn unread_count(&self) -> usize {
+        self.history.iter().filter(|notice| !notice.read).count()
     }
 }
 
@@ -609,22 +667,30 @@ pub(crate) fn history() -> Vec<Notice> {
     crate::projects::local::<Center>().with(|c| c.history.iter().cloned().collect())
 }
 pub(crate) fn unread_count() -> usize {
-    crate::projects::local::<Center>().with(|c| c.history.iter().filter(|n| !n.read).count())
+    crate::projects::local::<Center>().with(Center::unread_count)
+}
+pub(crate) fn is_fresh(id: u64) -> bool {
+    crate::projects::local::<Center>().with(|c| c.fresh.contains(&id))
+}
+/// Called when the Timeline panel mounts: clear the unread bell and keep
+/// the rows that were unread highlighted for this viewing session.
+pub(crate) fn mark_viewed() {
+    crate::projects::local::<Center>().update(Center::mark_viewed);
+}
+/// Called when the Timeline panel unmounts: a later opening starts fresh.
+pub(crate) fn end_view() {
+    crate::projects::local::<Center>().update(Center::end_view);
 }
 pub(crate) fn pause(paused: bool) {
     crate::projects::local::<Center>().update(|c| c.paused = paused);
 }
+/// Hide a transient toast without marking its history record as read.
 pub(crate) fn dismiss(id: u64) {
-    crate::projects::local::<Center>().update(|c| {
-        c.manager.dismiss(&id, now());
-        c.paused = false;
-        if let Some(notice) = c.history.iter_mut().find(|n| n.id == id) {
-            notice.read = true;
-        }
-    });
+    crate::projects::local::<Center>().update(|c| c.dismiss_toast(id, now()));
 }
 pub(crate) fn mark_read(id: u64) {
     crate::projects::local::<Center>().update(|c| {
+        c.fresh.remove(&id);
         if let Some(notice) = c.history.iter_mut().find(|n| n.id == id) {
             notice.read = true;
         }
@@ -634,18 +700,22 @@ pub(crate) fn handle(id: u64) {
     crate::projects::local::<Center>().update(|c| c.handle(id, now()));
 }
 pub(crate) fn mark_all_read() {
-    crate::projects::local::<Center>().update(|c| {
-        for notice in &mut c.history {
-            notice.read = true;
-        }
-    });
+    crate::projects::local::<Center>().update(Center::mark_all_read);
 }
 pub(crate) fn clear() {
-    crate::projects::local::<Center>().update(|c| {
-        c.manager.dismiss_all(now());
-        c.history.clear();
-        c.paused = false;
-    });
+    crate::projects::local::<Center>().update(Center::clear);
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FocusRequest(pub bool);
+
+/// Ask the next mounted Timeline to take keyboard focus after it renders.
+pub(crate) fn request_focus() {
+    crate::projects::local::<FocusRequest>().set(FocusRequest(true));
+}
+
+pub(crate) fn focus_request() -> Signal<FocusRequest> {
+    crate::projects::local::<FocusRequest>()
 }
 
 #[cfg(test)]
@@ -761,6 +831,141 @@ mod tests {
         assert_eq!(center.history[0].timestamp, updated);
         assert_eq!(center.history[0].time.as_str(), "09:16");
         assert_eq!(center.history[0].full_time.as_str(), "2026-12-21 09:16:05");
+    }
+
+    #[test]
+    fn viewing_marks_unread_new_and_keeps_later_arrivals_unread() {
+        let mut center = Center::default();
+        let start = now();
+        center.add(
+            NotificationGroup::Build,
+            Level::Success,
+            "sync done".into(),
+            vec![Action::Output],
+            start,
+        );
+        center.add(
+            NotificationGroup::General,
+            Level::Info,
+            "device online".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 2);
+        assert!(!center.fresh.contains(&1));
+
+        center.mark_viewed();
+        assert_eq!(center.unread_count(), 0);
+        assert!(center.fresh.contains(&1));
+        assert!(center.fresh.contains(&2));
+
+        // A message arriving while the Timeline is open stays unread and is
+        // highlighted in the current view instead of being lost as read.
+        center.add(
+            NotificationGroup::Git,
+            Level::Warning,
+            "fetch failed".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 1);
+        assert!(center.fresh.contains(&3));
+
+        center.end_view();
+        assert!(!center.fresh.contains(&1));
+        assert!(!center.fresh.contains(&3));
+
+        // A fresh opening highlights only messages that are still unread.
+        center.mark_viewed();
+        assert_eq!(center.unread_count(), 0);
+        assert!(!center.fresh.contains(&1));
+        assert!(center.fresh.contains(&3));
+
+        // Coalescing a read notice while viewing counts it as unread again.
+        center.add(
+            NotificationGroup::Git,
+            Level::Warning,
+            "fetch failed".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 1);
+        assert_eq!(center.history[0].count, 2);
+        assert!(center.fresh.contains(&3));
+    }
+
+    #[test]
+    fn dismissing_a_transient_toast_keeps_the_record_unread() {
+        let mut center = Center::default();
+        let start = now();
+        center.add(
+            NotificationGroup::Toolchain,
+            Level::Warning,
+            "configure toolchain".into(),
+            vec![Action::Toolchain],
+            start,
+        );
+        center.dismiss_toast(1, start + Duration::from_secs(1));
+        assert_eq!(center.unread_count(), 1);
+        assert!(!center.history[0].read);
+        assert!(!center.history[0].handled);
+        assert_eq!(
+            center.manager.iter().next().map(|(_, _, status)| status),
+            Some(ToastTransitionStatus::Ending)
+        );
+    }
+
+    #[test]
+    fn mark_all_read_clear_and_new_messages_update_unread_and_fresh() {
+        let mut center = Center::default();
+        let start = now();
+        center.add(
+            NotificationGroup::General,
+            Level::Info,
+            "first".into(),
+            vec![],
+            start,
+        );
+        center.mark_viewed();
+        center.add(
+            NotificationGroup::General,
+            Level::Info,
+            "second".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 1);
+        assert!(center.fresh.contains(&2));
+
+        // Marking all read clears the unread prompt and current highlights.
+        center.mark_all_read();
+        assert_eq!(center.unread_count(), 0);
+        assert!(center.fresh.is_empty());
+        assert!(center.history.iter().all(|notice| notice.read));
+
+        center.add(
+            NotificationGroup::General,
+            Level::Info,
+            "third".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 1);
+        center.clear();
+        assert_eq!(center.unread_count(), 0);
+        assert!(center.history.is_empty());
+        assert!(center.fresh.is_empty());
+
+        // Clearing the list keeps the unread boundary working for new input.
+        center.add(
+            NotificationGroup::General,
+            Level::Info,
+            "fourth".into(),
+            vec![],
+            start,
+        );
+        assert_eq!(center.unread_count(), 1);
+        assert_eq!(center.history.len(), 1);
     }
 
     #[test]
