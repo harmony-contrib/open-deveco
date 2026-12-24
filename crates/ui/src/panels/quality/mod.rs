@@ -1,5 +1,6 @@
 //! AppAnalyzer shares the workspace's active product, build mode and device.
 mod cloud;
+mod remote;
 mod results;
 mod settings;
 
@@ -63,6 +64,7 @@ struct State {
     stage: QualityStage,
     progress: Option<Arc<AtomicU8>>,
     cloud: cloud::CloudUi,
+    remote: remote::RemoteUi,
 }
 
 fn state() -> Signal<State> {
@@ -88,6 +90,7 @@ fn cancel() {
 pub(crate) fn reset() {
     cancel();
     cloud::cancel();
+    remote::cancel();
     state().set(State::default())
 }
 fn go(page: Page) {
@@ -168,6 +171,10 @@ fn run(mode: Option<QualityMode>) {
     }
     if !config::active_variant_valid() {
         error(nsh_core::t!("quality.target"));
+        return;
+    }
+    if device_required && remote::selected_device().is_some() {
+        error(nsh_core::t!("quality.remote_local_guard"));
         return;
     }
     if request.launch.bundle_name.is_empty()
@@ -400,7 +407,11 @@ fn selectors() -> impl IntoElement {
             .filter(|d| d.state == DeviceState::Online)
             .map(|d| {
                 let label = store::device_label(&d.name, &d.id);
-                menu_action(label, move || store::select_device(d.id.clone())).into_element()
+                menu_action(label, move || {
+                    remote::clear_selection();
+                    store::select_device(d.id.clone())
+                })
+                .into_element()
             })
             .collect();
         devices
@@ -443,8 +454,21 @@ fn selectors() -> impl IntoElement {
                         tr("menu.refresh_devices"),
                         store::devices_refreshing,
                         store::refresh_devices,
-                    )),
+                    ))
+                    .child(
+                        text(|| {
+                            if store::selected_online_device().is_some() {
+                                tr("quality.remote_local_connected")()
+                            } else {
+                                tr("quality.remote_local_none")()
+                            }
+                        })
+                        .test_id("quality.local-status")
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                    ),
             )
+            .child(remote::selector())
             .child(
                 row()
                     .child(view().test_id("quality.product-menu").child(config_menu(
@@ -815,6 +839,7 @@ pub(crate) fn body() -> impl IntoElement {
             }),
         )
         .child(when(cloud::dialog_open, cloud::dialog))
+        .child(when(remote::dialog_open, remote::dialog))
 }
 
 #[cfg(test)]
@@ -1570,10 +1595,14 @@ mod tests {
         access: std::sync::Mutex<Option<CloudTestState>>,
         sign_in_access: std::sync::Mutex<Option<CloudTestState>>,
         task: std::sync::Mutex<Option<CloudTestTask>>,
+        remote: std::sync::Mutex<Option<CloudTestState>>,
+        remote_sign_in: std::sync::Mutex<Option<CloudTestState>>,
         preflight_calls: AtomicUsize,
         start_calls: AtomicUsize,
         status_calls: AtomicUsize,
         sign_in_calls: AtomicUsize,
+        remote_calls: AtomicUsize,
+        remote_sign_in_calls: AtomicUsize,
     }
 
     impl CloudMock {
@@ -1582,10 +1611,43 @@ mod tests {
                 access: std::sync::Mutex::new(access),
                 sign_in_access: std::sync::Mutex::new(None),
                 task: std::sync::Mutex::new(None),
+                remote: std::sync::Mutex::new(None),
+                remote_sign_in: std::sync::Mutex::new(None),
                 preflight_calls: AtomicUsize::new(0),
                 start_calls: AtomicUsize::new(0),
                 status_calls: AtomicUsize::new(0),
                 sign_in_calls: AtomicUsize::new(0),
+                remote_calls: AtomicUsize::new(0),
+                remote_sign_in_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn set_remote(&self, state: Option<CloudTestState>) {
+            *self.remote.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        }
+
+        fn ready_remote() -> CloudTestState {
+            CloudTestState::Ready {
+                account: "Dev".into(),
+                app: open_deveco_core::cloud::App {
+                    id: "app-1".into(),
+                    name: "Demo".into(),
+                    bundle: "org.demo".into(),
+                },
+                devices: vec![
+                    CloudTestDevice {
+                        id: "phone-1".into(),
+                        name: "Remote Mate".into(),
+                        api: Some(23),
+                        device_type: "phone".into(),
+                    },
+                    CloudTestDevice {
+                        id: "tablet-2".into(),
+                        name: "Remote Pad".into(),
+                        api: Some(24),
+                        device_type: "tablet".into(),
+                    },
+                ],
             }
         }
 
@@ -1708,6 +1770,33 @@ mod tests {
             next.message = "Cloud task running".into();
             *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(next.clone());
             Ok(next)
+        }
+        fn remote_real_device_state(
+            &self,
+            _bundle: &str,
+            _: &AtomicBool,
+        ) -> CoreResult<CloudTestState> {
+            self.remote_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self
+                .remote
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or(CloudTestState::Unavailable(
+                    open_deveco_core::CloudTestUnavailableReason::NotConfigured,
+                )))
+        }
+        fn remote_real_device_sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
+            self.remote_sign_in_calls.fetch_add(1, Ordering::SeqCst);
+            let next = self
+                .remote_sign_in
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if next.is_some() {
+                self.set_remote(next);
+            }
+            Ok("Dev".into())
         }
     }
 
@@ -1875,6 +1964,242 @@ mod tests {
         app.wait_for("Permission required")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:quality.cloud-dialog", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+    #[component]
+    fn RemoteHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let (project, profile) = cloud_project();
+        config::seed_quality_fixture(project, profile);
+        view()
+            .size_full()
+            .w(px(460.))
+            .h_full()
+            .flex_col()
+            .child(
+                text_field()
+                    .auto_focus(true)
+                    .test_id("quality.focus-anchor"),
+            )
+            .child(
+                scroll().flex_1().min_h(px(0.)).child(
+                    view()
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .gap_2()
+                        .child(super::remote::selector())
+                        .child(
+                            secondary_button(tr("quality.auto"), || {
+                                run(Some(QualityMode::Automatic))
+                            })
+                            .test_id("quality.remote-run"),
+                        )
+                        .child(
+                            text(|| state().with(|s| s.error.clone().unwrap_or_default()))
+                                .test_id("quality.remote-error-text"),
+                        ),
+                ),
+            )
+            .child(
+                text(|| {
+                    format!(
+                        "toolbar target {}",
+                        store::selected_device_id().unwrap_or_default()
+                    )
+                })
+                .test_id("quality.toolbar-target"),
+            )
+            .child(
+                button()
+                    .test_id("quality.seed-local")
+                    .on_press(|| store::select_device("local-phone".into()))
+                    .child(text(tr("quality.local"))),
+            )
+            .child(when(super::remote::dialog_open, super::remote::dialog))
+    }
+
+    #[test]
+    fn remote_real_device_picker_distinguishes_states_and_preserves_toolbar_target()
+    -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mock = Arc::new(CloudMock::new(None));
+        mock.set_remote(Some(CloudTestState::Unavailable(
+            open_deveco_core::CloudTestUnavailableReason::NotConfigured,
+        )));
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RemoteHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+
+        // The local run target exists before the remote picker is touched.
+        app.wait_for("id:quality.seed-local")?;
+        app.press("id:quality.seed-local")?;
+        app.wait_for("toolbar target local-phone")?;
+
+        // Open from the remote entry; later Escape/Return verifies the opener
+        // regains keyboard focus.
+        app.press("id:quality.remote-open")?;
+        app.wait_for("id:quality.remote-dialog")?;
+        app.wait_for("Not configured")?;
+        app.wait_for("Configure provider…")?;
+        app.wait_for("id:quality.remote-configure")?;
+        assert_eq!(app.screen().count("id:quality.remote-list")?, 0);
+        assert_eq!(mock.remote_calls.load(Ordering::SeqCst), 1);
+
+        // Escape closes and returns focus to the entry; Return opens it again.
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Remote Real Device · Not configured")?;
+        app.press_key("return")?;
+        app.wait_for("id:quality.remote-dialog")?;
+        app.wait_for("id:quality.remote-cancel")?;
+        app.press("id:quality.remote-cancel")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("toolbar target local-phone")?;
+
+        // Sign-in state explains the requirement, then exposes only actual
+        // devices returned by the provider.
+        mock.set_remote(Some(CloudTestState::SignedOut));
+        *mock
+            .remote_sign_in
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(CloudMock::ready_remote());
+        app.press("id:quality.remote-open")?;
+        app.wait_for("Sign in required")?;
+        app.wait_for("id:quality.remote-sign-in")?;
+        app.press("id:quality.remote-sign-in")?;
+        app.wait_for("Connected as Dev")?;
+        app.wait_for("id:quality.remote-list")?;
+        app.wait_for("Remote Mate (phone-1) · phone · API 23")?;
+        app.wait_for("Remote Pad (tablet-2) · tablet · API 24")?;
+        assert_eq!(mock.remote_sign_in_calls.load(Ordering::SeqCst), 1);
+        app.wait_for("toolbar target local-phone")?;
+
+        // Filtering narrows the provider list without fabricating entries.
+        app.type_text("id:quality.remote-filter", "tablet")?;
+        app.wait_for("Remote Pad (tablet-2) · tablet · API 24")?;
+        app.wait_for_gone(
+            "Remote Mate (phone-1) · phone · API 23",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // Selecting a remote device closes the picker and leaves the toolbar target.
+        app.press("id:quality.remote-device-tablet-2")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Remote: Remote Pad (tablet-2) · tablet · API 24")?;
+        app.wait_for("toolbar target local-phone")?;
+        app.wait_for("id:quality.remote-clear")?;
+        app.wait_for(
+            "Remote real device selected. The run toolbar device stays unchanged; local checks still require a local device.",
+        )?;
+        // Local checks must not silently run on the toolbar device while a
+        // remote device is selected.
+        app.press("id:quality.remote-run")?;
+        app.wait_for(
+            "A remote real device is selected. Switch to a local device or use Cloud Testing.",
+        )?;
+
+        // A filter with no matches explains the empty result, and closing with
+        // Escape keeps both the selected remote device and toolbar target.
+        app.press("id:quality.remote-open")?;
+        app.wait_for("id:quality.remote-filter")?;
+        app.type_text("id:quality.remote-filter", "-zzz")?;
+        app.wait_for("No remote devices match “tablet-zzz”.")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Remote: Remote Pad (tablet-2) · tablet · API 24")?;
+        app.wait_for("toolbar target local-phone")?;
+
+        // Clearing the remote selection also keeps the toolbar target intact.
+        app.press("id:quality.remote-clear")?;
+        app.wait_for("Remote Real Device · 2 available")?;
+        app.wait_for("toolbar target local-phone")?;
+        Ok(())
+    }
+
+    #[test]
+    fn remote_real_device_picker_shows_no_fake_targets_for_empty_and_denied_states()
+    -> Result<(), String> {
+        let _lock = QUALITY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mock = Arc::new(CloudMock::new(None));
+        let empty = CloudTestState::Ready {
+            account: "Dev".into(),
+            app: open_deveco_core::cloud::App {
+                id: "app-1".into(),
+                name: "Demo".into(),
+                bundle: "org.demo".into(),
+            },
+            devices: Vec::new(),
+        };
+        mock.set_remote(Some(empty));
+        let _restore = install_cloud_services(mock.clone());
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RemoteHarness>());
+        config.viewport = Size::new(px(460.), px(760.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:quality.remote-open")?;
+        app.press("id:quality.remote-open")?;
+        app.wait_for("Connected as Dev")?;
+        app.wait_for("No remote real devices are available.")?;
+        assert_eq!(app.screen().count("id:quality.remote-list")?, 0);
+        assert_eq!(app.screen().count("id:quality.remote-device-phone-1")?, 0);
+        app.press("id:quality.remote-cancel")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Remote Real Device · No devices")?;
+
+        // Permission failures explain the cause and offer recovery actions.
+        mock.set_remote(Some(CloudTestState::PermissionDenied(
+            open_deveco_core::CloudTestPermissionIssue::AppNotRegistered {
+                bundle: "org.demo".into(),
+            },
+        )));
+        app.press("id:quality.remote-open")?;
+        app.wait_for("Permission required")?;
+        app.wait_for(
+            "No application with bundle org.demo exists in AppGallery Connect. Create it first.",
+        )?;
+        app.wait_for("id:quality.remote-open-clouddev")?;
+        let before = mock.remote_calls.load(Ordering::SeqCst);
+        app.press("id:quality.remote-dialog-refresh")?;
+        app.wait_for("Permission required")?;
+        assert_eq!(mock.remote_calls.load(Ordering::SeqCst), before + 1);
+        app.press("id:quality.remote-close")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // An unsupported provider is distinguished from an unconfigured one.
+        mock.set_remote(Some(CloudTestState::Unavailable(
+            open_deveco_core::CloudTestUnavailableReason::AdapterUnsupported,
+        )));
+        app.press("id:quality.remote-open")?;
+        app.wait_for("The configured provider does not support remote real devices.")?;
+        app.wait_for("id:quality.remote-configure")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:quality.remote-dialog",
+            std::time::Duration::from_secs(1),
+        )?;
         Ok(())
     }
 }

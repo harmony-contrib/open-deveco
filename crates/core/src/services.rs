@@ -3746,6 +3746,26 @@ pub trait TestService: Send + Sync {
     ) -> CoreResult<crate::CloudTestTask> {
         Err(crate::CoreError::NotImplemented("cloud testing"))
     }
+    /// Read-only connection and authorization state for AppAnalyzer's remote
+    /// real-device selector. The provider owns authentication and the returned
+    /// devices are the only selectable remote targets. Hosts without a remote
+    /// real-device provider report it as unconfigured and must not invent one.
+    fn remote_real_device_state(
+        &self,
+        _bundle: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::CloudTestState> {
+        Ok(crate::CloudTestState::Unavailable(
+            crate::CloudTestUnavailableReason::NotConfigured,
+        ))
+    }
+    /// Complete the provider's interactive sign-in for remote real devices.
+    fn remote_real_device_sign_in(
+        &self,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<String> {
+        self.cloud_test_sign_in(cancel)
+    }
     fn name(&self) -> &'static str;
     fn discover(&self, project: &ProjectInfo) -> CoreResult<Vec<crate::TestSuite>>;
     fn run(
