@@ -1,10 +1,14 @@
 //! Read-only, module-scoped package search. Never persist an rc or redirect credentials.
 use std::{path::Path, time::Duration};
 
-use super::{parse_package_detail_response, parse_registry_response, percent_encode_component};
+use super::{
+    parse_package_detail_metadata, parse_package_detail_response, parse_registry_response,
+    percent_encode_component,
+};
 use ohpm_core::{config::Config, constants::DEFAULT_REGISTRY, install::packument::registry_list};
 use open_deveco_core::{
-    CoreError, CoreResult, IdePreferences, OhpmPackageDetail, OhpmSearchResult,
+    CoreError, CoreResult, IdePreferences, OhpmPackageChangelog, OhpmPackageDetail,
+    OhpmSearchResult,
 };
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 
@@ -166,6 +170,22 @@ pub(crate) fn search_ohpm_registry(
     query(&config, source, keywords, page)
 }
 
+fn package_detail_url(source: &Endpoint, encoded_name: &str, version: Option<&str>) -> String {
+    let version_segment = version
+        .map(|version| format!("/{}", percent_encode_component(version)))
+        .unwrap_or_default();
+    if source.base != DEFAULT_REGISTRY {
+        format!(
+            "{}api/packages/{encoded_name}{version_segment}",
+            source.base
+        )
+    } else {
+        format!(
+            "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/detail/{encoded_name}{version_segment}"
+        )
+    }
+}
+
 pub(crate) fn fetch_ohpm_package_detail(
     dir: Option<&Path>,
     custom_host: Option<&str>,
@@ -178,13 +198,7 @@ pub(crate) fn fetch_ohpm_package_detail(
     }
     let (config, source) = load_config(dir, custom_host, name, prefs)?;
     let encoded = percent_encode_component(name);
-    let url = if source.base != DEFAULT_REGISTRY {
-        format!("{}api/packages/{encoded}", source.base)
-    } else {
-        format!(
-            "https://ohpm.openharmony.cn/ohpmweb/registry/oh-package/openapi/v1/detail/{encoded}"
-        )
-    };
+    let url = package_detail_url(&source, &encoded, None);
     let body = request_text(&config, &source, &url)?;
     let mut detail = parse_package_detail_response(&body)?;
     if detail.name.is_empty() {
@@ -193,7 +207,92 @@ pub(crate) fn fetch_ohpm_package_detail(
     Ok(detail)
 }
 
+/// Read the selected version's changelog. The versioned detail metadata
+/// supplies the URL; only absolute web URLs are fetched and private registry
+/// credentials are sent only to the registry's own origin.
+pub(crate) fn fetch_ohpm_package_changelog(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    package_name: &str,
+    version: Option<&str>,
+    language: Option<&str>,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmPackageChangelog> {
+    let name = package_name.trim();
+    if name.is_empty() {
+        return Err(invalid("Missing OHPM package name"));
+    }
+    let version = version.map(str::trim).filter(|version| !version.is_empty());
+    let (config, source) = load_config(dir, custom_host, name, prefs)?;
+    let encoded = percent_encode_component(name);
+    let url = package_detail_url(&source, &encoded, version);
+    let body = request_text(&config, &source, &url)?;
+    let (mut detail, urls) = parse_package_detail_metadata(&body)?;
+    if detail.name.is_empty() {
+        detail.name = name.to_owned();
+    }
+    if detail.version.is_empty()
+        && let Some(version) = version
+    {
+        detail.version = version.to_owned();
+    }
+    let Some(raw_url) = urls.select(language) else {
+        return Ok(OhpmPackageChangelog {
+            name: detail.name,
+            version: detail.version,
+            content: None,
+        });
+    };
+    let changelog_url = validate_changelog_url(raw_url)?;
+    let content = request_text_with(&config, &source, &changelog_url, false)?;
+    Ok(OhpmPackageChangelog {
+        name: detail.name,
+        version: detail.version,
+        content: Some(content),
+    })
+}
+
+fn validate_changelog_url(raw: &str) -> CoreResult<String> {
+    let bad = || invalid("Invalid OHPM changelog URL");
+    let url = raw.trim();
+    let uri = url.parse::<ureq::http::Uri>().map_err(|_| bad())?;
+    let host = uri.host().ok_or_else(bad)?;
+    let secure = uri.scheme_str() == Some("https");
+    let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    if !(secure || (uri.scheme_str() == Some("http") && loopback)) {
+        return Err(bad());
+    }
+    if uri
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Err(bad());
+    }
+    Ok(url.to_owned())
+}
+
+fn same_origin(base: &str, url: &str) -> bool {
+    let Ok(base) = base.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Ok(url) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    base.scheme_str() == url.scheme_str()
+        && base.host() == url.host()
+        && base.port_u16() == url.port_u16()
+}
+
 fn request_text(config: &Config, source: &Endpoint, url: &str) -> CoreResult<String> {
+    request_text_with(config, source, url, true)
+}
+
+fn request_text_with(
+    config: &Config,
+    source: &Endpoint,
+    url: &str,
+    registry_request: bool,
+) -> CoreResult<String> {
     let mut cfg = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
         .max_redirects(0)
@@ -212,11 +311,13 @@ fn request_text(config: &Config, source: &Endpoint, url: &str) -> CoreResult<Str
     let agent: ureq::Agent = cfg.build().into();
     let custom = source.base != DEFAULT_REGISTRY;
     let mut req = agent.get(url);
-    if !custom {
+    if registry_request && !custom {
         req = req
             .header("Origin", "https://ohpm.openharmony.cn")
             .header("Referer", "https://ohpm.openharmony.cn");
-    } else if !source.authorization.is_empty() {
+    } else if !source.authorization.is_empty()
+        && (registry_request || same_origin(&source.base, url))
+    {
         req = req.header("Authorization", source.authorization.as_str());
     }
     let mut response = req.call().map_err(|err| {
@@ -435,6 +536,165 @@ mod tests {
             detail.repository.as_deref(),
             Some("https://git.example.test/s/test.git")
         );
+    }
+
+    #[test]
+    fn changelog_request_uses_selected_version_and_reads_declared_url() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/r/");
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut seen = vec![];
+            for index in 0..2 {
+                let start = std::time::Instant::now();
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(4) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(err) => panic!("Expected loopback request: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let headers = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>();
+                let body = if index == 0 {
+                    format!(
+                        r#"{{"code":200,"body":{{"name":"@s/test","version":"1.3.0","changelogEnUrl":"http://{addr}/files/en.md","changelogCnUrl":"http://{addr}/files/cn.md"}}}}"#
+                    )
+                } else {
+                    "# Changelog\n## 1.3.0\n- Fixed bug".to_owned()
+                };
+                let content_type = if index == 0 {
+                    "application/json"
+                } else {
+                    "text/markdown"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                seen.push(headers);
+            }
+            seen
+        });
+        let changelog = fetch_ohpm_package_changelog(
+            None,
+            Some(url.as_str()),
+            "@s/test",
+            Some("1.3.0"),
+            Some("en"),
+            &IdePreferences::default(),
+        )
+        .unwrap();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0][0].starts_with("GET /r/api/packages/%40s%2Ftest/1.3.0 "));
+        assert!(requests[1][0].starts_with("GET /files/en.md "));
+        assert!(
+            requests
+                .iter()
+                .flatten()
+                .all(|header| !header.to_lowercase().starts_with("authorization:"))
+        );
+        assert_eq!(changelog.name, "@s/test");
+        assert_eq!(changelog.version, "1.3.0");
+        assert_eq!(
+            changelog.content.as_deref(),
+            Some("# Changelog\n## 1.3.0\n- Fixed bug")
+        );
+    }
+
+    #[test]
+    fn changelog_request_reports_missing_url_without_fetching_another_page() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(4) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("Expected loopback request: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            let body = r#"{"data":{"name":"@s/test","version":"1.3.0"}}"#;
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            headers
+        });
+        let changelog = fetch_ohpm_package_changelog(
+            None,
+            Some(url.as_str()),
+            "@s/test",
+            Some("1.3.0"),
+            Some("en"),
+            &IdePreferences::default(),
+        )
+        .unwrap();
+        let headers = worker.join().unwrap();
+        assert!(headers[0].starts_with("GET /r/api/packages/%40s%2Ftest/1.3.0 "));
+        assert_eq!(changelog.name, "@s/test");
+        assert_eq!(changelog.version, "1.3.0");
+        assert_eq!(changelog.content, None);
+    }
+
+    #[test]
+    fn changelog_urls_must_be_absolute_web_urls_and_auth_is_origin_bound() {
+        assert!(validate_changelog_url("https://cdn.example.test/pkg/CHANGELOG.md").is_ok());
+        assert!(validate_changelog_url("http://127.0.0.1:8080/CHANGELOG.md").is_ok());
+        for invalid in [
+            "http://cdn.example.test/CHANGELOG.md",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@cdn.example.test/CHANGELOG.md",
+            "not a url",
+        ] {
+            assert!(validate_changelog_url(invalid).is_err(), "{invalid}");
+        }
+        assert!(same_origin(
+            "https://packages.example.test/r/",
+            "https://packages.example.test/files/CHANGELOG.md"
+        ));
+        assert!(!same_origin(
+            "https://packages.example.test/r/",
+            "https://cdn.example.test/CHANGELOG.md"
+        ));
+        assert!(!same_origin(
+            "https://packages.example.test/r/",
+            "http://packages.example.test/files/CHANGELOG.md"
+        ));
     }
 
     #[test]

@@ -648,6 +648,17 @@ pub struct OhpmPackageDetail {
     pub name: String,
     pub version: String,
     pub repository: Option<String>,
+    /// 注册表声明的历史版本，新版本在前。
+    pub versions: Vec<String>,
+}
+
+/// OHPM 指定版本在注册表元数据中提供的更新日志内容。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmPackageChangelog {
+    pub name: String,
+    pub version: String,
+    /// 缺失 `None` 表示该版本未声明更新日志；`Some` 保留原始 Markdown。
+    pub content: Option<String>,
 }
 
 /// OHPM 仓库分页搜索结果。
