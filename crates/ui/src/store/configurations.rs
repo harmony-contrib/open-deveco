@@ -135,6 +135,11 @@ pub(crate) fn active_product() -> String {
     state().with(|s| active(s).product_name.clone())
 }
 
+/// Bundle of the active product, matching the scope used by AppAnalyzer.
+pub(crate) fn active_bundle_name() -> String {
+    state().with(active_bundle)
+}
+
 /// Cloud Testing shares the active product, module, target and build mode
 /// with local AppAnalyzer sessions, but always builds an APP package.
 pub(crate) fn cloud_test_request(

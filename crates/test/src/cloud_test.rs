@@ -42,6 +42,24 @@ pub(super) fn preflight(
     CloudTestPreflight::evaluate(project, request, Some(access))
 }
 
+/// Read-only remote real-device catalog for AppAnalyzer. A host without a
+/// provider reports unconfigured instead of inventing a selectable target.
+pub(super) fn remote_device_state(
+    runner: &HypiumRunner,
+    bundle: &str,
+    cancel: &AtomicBool,
+) -> CoreResult<CloudTestState> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    let Some(provider) = provider(runner) else {
+        return Ok(CloudTestState::Unavailable(
+            CloudTestUnavailableReason::NotConfigured,
+        ));
+    };
+    provider.cloud_test_access(bundle, cancel)
+}
+
 pub(super) fn sign_in(runner: &HypiumRunner, cancel: &AtomicBool) -> CoreResult<String> {
     let provider = provider(runner).ok_or(CoreError::NotImplemented("cloud testing"))?;
     let account = provider.cloud_test_sign_in(cancel)?;
@@ -540,6 +558,45 @@ mod tests {
         assert_eq!(updated.status, CloudTestTaskStatus::Running);
         assert_eq!(updated.message, "running");
         assert_eq!(host.status_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn remote_device_state_is_read_only_and_uses_provider_auth_states() {
+        let (temp, _project, _request) = fixture("6.1.0(23)");
+        let package = temp.path().canonicalize().unwrap().join("demo.app");
+        let cancel = AtomicBool::new(false);
+
+        let host = Arc::new(Host::new(false, None, package.clone()));
+        let runner = make_runner(host.clone());
+        assert_eq!(
+            remote_device_state(&runner, "org.demo", &cancel).unwrap(),
+            CloudTestState::Unavailable(CloudTestUnavailableReason::NotConfigured)
+        );
+        assert_eq!(host.build_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(host.submit_calls.load(Ordering::SeqCst), 0);
+
+        let host = Arc::new(Host::new(
+            true,
+            Some(CloudTestState::SignedOut),
+            package.clone(),
+        ));
+        *host.signed_in.lock().unwrap() = Some(ready());
+        let runner = make_runner(host.clone());
+        assert_eq!(
+            remote_device_state(&runner, "org.demo", &cancel).unwrap(),
+            CloudTestState::SignedOut
+        );
+        assert_eq!(sign_in(&runner, &cancel).unwrap(), "Dev");
+        assert_eq!(host.sign_in_calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            remote_device_state(&runner, "org.demo", &cancel).unwrap(),
+            CloudTestState::Ready { devices, .. } if devices == vec![device()]
+        ));
+        assert_eq!(host.build_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(host.submit_calls.load(Ordering::SeqCst), 0);
+
+        let cancelled = AtomicBool::new(true);
+        assert!(remote_device_state(&runner, "org.demo", &cancelled).is_err());
     }
 
     #[test]

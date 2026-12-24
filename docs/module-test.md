@@ -45,6 +45,8 @@
 
 `cloud_test_start` 必须收到由就绪预检生成的 `CloudTestConfirmation`，且确认中的包名、产品、模块、目标、构建模式、检查项与设备范围必须与当前请求一致；状态变化或取消都会在构建前被拒绝。通过校验后才以 `BuildTarget::App` 构建已签名的 APP 包，检查产物为 `.app` 后提交云端任务。构建后若收到取消标记，不会上传或创建任务。`cloud_test_status` 通过任务所属应用和任务 ID 刷新状态，已创建的任务可重复查询。
 
+AppAnalyzer 的远程真机选择器复用同一提供方的只读访问状态：`remote_real_device_state(bundle, cancel)` 在未配置提供方时返回 `Unavailable(NotConfigured)`，配置后返回提供方的未登录、权限不足或就绪设备列表；`remote_real_device_sign_in` 完成交互登录。该路径不构建包、不上传，也不读取或写入本地运行目标，取消时返回错误且不返回设备。
+
 ## 结果与覆盖率
 
 - [输出解析器](../crates/test/src/output.rs) 处理 Hypium 日志、`OHOS_REPORT_STATUS`、原生结果和 JUnit XML。进程成功退出时仍要检查断言状态。未完成的用例、无结果或选择范围不匹配会显示运行错误。

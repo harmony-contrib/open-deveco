@@ -420,6 +420,16 @@ impl TestService for HypiumRunner {
     ) -> CoreResult<open_deveco_core::CloudTestTask> {
         cloud_test::status(self, project, task, cancel)
     }
+    fn remote_real_device_state(
+        &self,
+        bundle: &str,
+        cancel: &AtomicBool,
+    ) -> CoreResult<open_deveco_core::CloudTestState> {
+        cloud_test::remote_device_state(self, bundle, cancel)
+    }
+    fn remote_real_device_sign_in(&self, cancel: &AtomicBool) -> CoreResult<String> {
+        cloud_test::sign_in(self, cancel)
+    }
     fn name(&self) -> &'static str {
         "hypium(hvigor+hdc)"
     }
