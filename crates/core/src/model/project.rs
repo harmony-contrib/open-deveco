@@ -642,6 +642,14 @@ pub struct OhpmRegistryPackage {
     pub popularity: i64,
 }
 
+/// OHPM 包元数据中的源码仓库与版本信息（由注册表详情接口返回）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmPackageDetail {
+    pub name: String,
+    pub version: String,
+    pub repository: Option<String>,
+}
+
 /// OHPM 仓库分页搜索结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OhpmSearchResult {

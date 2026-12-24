@@ -10,8 +10,8 @@ use crate::model::{
     HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
     LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
     LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
-    OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
-    PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
+    OhpmPackageDetail, OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest,
+    PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
     ProjectTemplateKind, ProjectTreeItem, QuickDefinition, RecentProjectRecord, ResourceEntry,
     RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
     SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig, SigningSettings,
@@ -1382,6 +1382,18 @@ pub trait ProjectService: Send + Sync {
         page: u32,
     ) -> CoreResult<OhpmSearchResult> {
         self.search_ohpm_registry(custom_host, keywords, page)
+    }
+    /// Read registered package metadata (currently the declared source
+    /// repository) through the configured OHPM registry and project `.ohpmrc`.
+    /// Implementations must apply the same transport and credential rules as
+    /// registry search and must not fall back to the registry detail page.
+    fn fetch_ohpm_package_detail(
+        &self,
+        _dir: &Path,
+        _custom_host: Option<&str>,
+        _package_name: &str,
+    ) -> CoreResult<OhpmPackageDetail> {
+        Err(crate::CoreError::NotImplemented("ohpm package detail"))
     }
     fn update_ohpm_dependency_scoped(
         &self,
