@@ -8,7 +8,7 @@ use super::{
 use ohpm_core::{config::Config, constants::DEFAULT_REGISTRY, install::packument::registry_list};
 use open_deveco_core::{
     CoreError, CoreResult, IdePreferences, OhpmPackageChangelog, OhpmPackageDetail,
-    OhpmSearchResult,
+    OhpmPackageReadme, OhpmSearchResult,
 };
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 
@@ -236,14 +236,14 @@ pub(crate) fn fetch_ohpm_package_changelog(
     {
         detail.version = version.to_owned();
     }
-    let Some(raw_url) = urls.select(language) else {
+    let Some(raw_url) = urls.changelog.select(language) else {
         return Ok(OhpmPackageChangelog {
             name: detail.name,
             version: detail.version,
             content: None,
         });
     };
-    let changelog_url = validate_changelog_url(raw_url)?;
+    let changelog_url = validate_content_url(raw_url)?;
     let content = request_text_with(&config, &source, &changelog_url, false)?;
     Ok(OhpmPackageChangelog {
         name: detail.name,
@@ -252,8 +252,55 @@ pub(crate) fn fetch_ohpm_package_changelog(
     })
 }
 
-fn validate_changelog_url(raw: &str) -> CoreResult<String> {
-    let bad = || invalid("Invalid OHPM changelog URL");
+/// Read the selected version's README. The versioned detail metadata supplies
+/// the URL; only absolute web URLs are fetched and private registry
+/// credentials are sent only to the registry's own origin.
+pub(crate) fn fetch_ohpm_package_readme(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    package_name: &str,
+    version: Option<&str>,
+    language: Option<&str>,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmPackageReadme> {
+    let name = package_name.trim();
+    if name.is_empty() {
+        return Err(invalid("Missing OHPM package name"));
+    }
+    let version = version.map(str::trim).filter(|version| !version.is_empty());
+    let (config, source) = load_config(dir, custom_host, name, prefs)?;
+    let encoded = percent_encode_component(name);
+    let url = package_detail_url(&source, &encoded, version);
+    let body = request_text(&config, &source, &url)?;
+    let (mut detail, urls) = parse_package_detail_metadata(&body)?;
+    if detail.name.is_empty() {
+        detail.name = name.to_owned();
+    }
+    if detail.version.is_empty()
+        && let Some(version) = version
+    {
+        detail.version = version.to_owned();
+    }
+    let Some(raw_url) = urls.readme.select(language) else {
+        return Ok(OhpmPackageReadme {
+            name: detail.name,
+            version: detail.version,
+            content: None,
+            source_url: None,
+        });
+    };
+    let readme_url = validate_content_url(raw_url)?;
+    let content = request_text_with(&config, &source, &readme_url, false)?;
+    Ok(OhpmPackageReadme {
+        name: detail.name,
+        version: detail.version,
+        content: Some(content),
+        source_url: Some(readme_url),
+    })
+}
+
+fn validate_content_url(raw: &str) -> CoreResult<String> {
+    let bad = || invalid("Invalid OHPM document URL");
     let url = raw.trim();
     let uri = url.parse::<ureq::http::Uri>().map_err(|_| bad())?;
     let host = uri.host().ok_or_else(bad)?;
@@ -672,8 +719,8 @@ mod tests {
 
     #[test]
     fn changelog_urls_must_be_absolute_web_urls_and_auth_is_origin_bound() {
-        assert!(validate_changelog_url("https://cdn.example.test/pkg/CHANGELOG.md").is_ok());
-        assert!(validate_changelog_url("http://127.0.0.1:8080/CHANGELOG.md").is_ok());
+        assert!(validate_content_url("https://cdn.example.test/pkg/CHANGELOG.md").is_ok());
+        assert!(validate_content_url("http://127.0.0.1:8080/CHANGELOG.md").is_ok());
         for invalid in [
             "http://cdn.example.test/CHANGELOG.md",
             "file:///etc/passwd",
@@ -681,7 +728,7 @@ mod tests {
             "https://user:pass@cdn.example.test/CHANGELOG.md",
             "not a url",
         ] {
-            assert!(validate_changelog_url(invalid).is_err(), "{invalid}");
+            assert!(validate_content_url(invalid).is_err(), "{invalid}");
         }
         assert!(same_origin(
             "https://packages.example.test/r/",
@@ -695,6 +742,141 @@ mod tests {
             "https://packages.example.test/r/",
             "http://packages.example.test/files/CHANGELOG.md"
         ));
+    }
+
+    #[test]
+    fn readme_request_uses_selected_version_and_localized_url() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/r/");
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut seen = vec![];
+            for index in 0..2 {
+                let start = std::time::Instant::now();
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(4) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(err) => panic!("Expected loopback request: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let headers = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>();
+                let body = if index == 0 {
+                    format!(
+                        r#"{{"code":200,"body":{{"name":"@s/test","version":"1.3.0","readmeEnUrl":"http://{addr}/files/readme_en.md","readmeCnUrl":"http://{addr}/files/readme_cn.md"}}}}"#
+                    )
+                } else {
+                    "# README\n\n```ts\nconst answer = 42;\n```".to_owned()
+                };
+                let content_type = if index == 0 {
+                    "application/json"
+                } else {
+                    "text/markdown"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                seen.push(headers);
+            }
+            seen
+        });
+        let readme = fetch_ohpm_package_readme(
+            None,
+            Some(url.as_str()),
+            "@s/test",
+            Some("1.3.0"),
+            Some("en"),
+            &IdePreferences::default(),
+        )
+        .unwrap();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0][0].starts_with("GET /r/api/packages/%40s%2Ftest/1.3.0 "));
+        assert!(requests[1][0].starts_with("GET /files/readme_en.md "));
+        assert!(
+            requests
+                .iter()
+                .flatten()
+                .all(|header| !header.to_lowercase().starts_with("authorization:"))
+        );
+        assert_eq!(readme.name, "@s/test");
+        assert_eq!(readme.version, "1.3.0");
+        assert_eq!(
+            readme.content.as_deref(),
+            Some("# README\n\n```ts\nconst answer = 42;\n```")
+        );
+        let expected_source = format!("http://{addr}/files/readme_en.md");
+        assert_eq!(readme.source_url.as_deref(), Some(expected_source.as_str()));
+    }
+
+    #[test]
+    fn readme_request_reports_missing_url_without_fetching_another_page() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(4) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("Expected loopback request: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            let body = r#"{"data":{"name":"@s/test","version":"1.3.0"}}"#;
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            headers
+        });
+        let readme = fetch_ohpm_package_readme(
+            None,
+            Some(url.as_str()),
+            "@s/test",
+            Some("1.3.0"),
+            Some("en"),
+            &IdePreferences::default(),
+        )
+        .unwrap();
+        let headers = worker.join().unwrap();
+        assert!(headers[0].starts_with("GET /r/api/packages/%40s%2Ftest/1.3.0 "));
+        assert_eq!(readme.name, "@s/test");
+        assert_eq!(readme.version, "1.3.0");
+        assert_eq!(readme.content, None);
+        assert_eq!(readme.source_url, None);
     }
 
     #[test]

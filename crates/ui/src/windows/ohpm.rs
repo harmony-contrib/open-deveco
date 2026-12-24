@@ -2386,6 +2386,21 @@ mod tests {
         }
     }
 
+    fn readme_fixture() -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: Some("101".to_owned()),
+            name: "@ohos/axios".to_owned(),
+            description: String::new(),
+            org: None,
+            author_name: String::new(),
+            latest_version: "2.2.4".to_owned(),
+            license: String::new(),
+            keywords: Vec::new(),
+            likes: 0,
+            popularity: 0,
+        }
+    }
+
     #[component]
     fn DetailHarness() -> impl IntoElement {
         untracked(|| {
@@ -2472,6 +2487,49 @@ mod tests {
                     vec!["2.2.4".to_owned()],
                     Some("2.2.4".to_owned()),
                     store::ohpm_detail::ChangelogState::Failed("network down".to_owned()),
+                )
+            }))
+            .child(primary_button("Seed readme ready", || {
+                store::ohpm_detail::seed_readme(
+                    readme_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    store::ohpm_detail::ReadmeState::Ready {
+                        content: "# Axios README\n\n[Safe guide](https://docs.example.test/guide) [Unsafe](javascript:alert(1)) [Relative](docs/guide.md)\n\n```ts\nconst answer = 42;\n```\n\n![Remote logo](https://cdn.other.test/logo.png)\n".to_owned(),
+                        source_url: Some("https://content.example.test/readme.md".to_owned()),
+                    },
+                )
+            }))
+            .child(primary_button("Seed readme loading", || {
+                store::ohpm_detail::seed_readme(
+                    readme_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    store::ohpm_detail::ReadmeState::Loading,
+                )
+            }))
+            .child(primary_button("Seed readme empty", || {
+                store::ohpm_detail::seed_readme(
+                    readme_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    store::ohpm_detail::ReadmeState::Empty,
+                )
+            }))
+            .child(primary_button("Seed readme unavailable", || {
+                store::ohpm_detail::seed_readme(
+                    readme_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    store::ohpm_detail::ReadmeState::Unavailable,
+                )
+            }))
+            .child(primary_button("Seed readme failed", || {
+                store::ohpm_detail::seed_readme(
+                    readme_fixture(),
+                    store::ohpm_detail::DetailTab::Basic,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    store::ohpm_detail::ReadmeState::Failed("network down".to_owned()),
                 )
             }))
             .child(ohpm_window_content())
@@ -2648,11 +2706,99 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn package_detail_basic_tab_renders_readme_code_links_and_restricted_images()
+    -> Result<(), String> {
+        let mut app = detail_app();
+        app.wait_for("Seed readme ready")?;
+        app.wait_for("Online Registry")?;
+        app.press("Seed readme ready")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.readme")?;
+        app.wait_for("Axios README")?;
+        app.wait_for("id:ohpm.detail.readme.notice")?;
+        app.wait_for("id:ohpm.detail.readme.image.restricted")?;
+        app.wait_for("text:/Image hidden/")?;
+
+        app.press("label:Copy code >> nth=0")?;
+        assert!(
+            app.screen()
+                .clipboard()
+                .is_some_and(|text| text.contains("const answer = 42;")),
+            "copy code should write the code block"
+        );
+
+        app.press("Safe guide")?;
+        assert_eq!(
+            app.screen().opened_urls(),
+            ["https://docs.example.test/guide"]
+        );
+        app.press("Unsafe")?;
+        app.press("Relative")?;
+        assert_eq!(
+            app.screen().opened_urls(),
+            ["https://docs.example.test/guide"]
+        );
+
+        app.press("id:ohpm.detail.readme.notice.dismiss")?;
+        app.wait_for_gone(
+            "id:ohpm.detail.readme.notice",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:ohpm.detail.readme.image.restricted")?;
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_readme_shows_loading_empty_unavailable_and_failed_states()
+    -> Result<(), String> {
+        for (button, id, message) in [
+            (
+                "Seed readme loading",
+                "id:ohpm.detail.readme.loading",
+                "Loading README...",
+            ),
+            (
+                "Seed readme empty",
+                "id:ohpm.detail.readme.empty",
+                "The README is empty.",
+            ),
+            (
+                "Seed readme unavailable",
+                "id:ohpm.detail.readme.unavailable",
+                "No README is provided for this package version.",
+            ),
+            (
+                "Seed readme failed",
+                "id:ohpm.detail.readme.failed",
+                "Could not load the README.",
+            ),
+        ] {
+            let mut app = detail_app();
+            app.wait_for(button)?;
+            app.wait_for("Online Registry")?;
+            app.press(button)?;
+            app.wait_for("id:ohpm.detail")?;
+            app.wait_for(id)?;
+            app.wait_for(message)?;
+            assert!(app.screen().opened_urls().is_empty());
+            app.press_key("escape")?;
+            app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+            app.wait_for("Online Registry")?;
+        }
+        Ok(())
+    }
+
     type ChangelogCalls = Vec<(String, Option<String>, Option<String>)>;
+    type ReadmeCalls = Vec<(String, Option<String>, Option<String>)>;
 
     #[derive(Default)]
     struct DetailStubState {
         changelog_calls: std::sync::Mutex<ChangelogCalls>,
+        readme_calls: std::sync::Mutex<ReadmeCalls>,
         updates: std::sync::atomic::AtomicUsize,
     }
 
@@ -2809,6 +2955,33 @@ mod tests {
                 content,
             })
         }
+        fn fetch_ohpm_package_readme(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+            package_name: &str,
+            version: Option<&str>,
+            language: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageReadme> {
+            let version = version.unwrap_or("2.2.4").to_owned();
+            self.0.readme_calls.lock().unwrap().push((
+                package_name.to_owned(),
+                Some(version.clone()),
+                language.map(ToOwned::to_owned),
+            ));
+            let content = match (package_name, version.as_str()) {
+                ("@ohos/axios", "2.2.4") => Some("# Axios README\n\nLatest docs"),
+                ("@ohos/axios", "2.2.3") => Some("# Older README\n\nOlder docs"),
+                ("@ohos/other", _) => Some("# Other README\n\nOther docs"),
+                _ => None,
+            };
+            Ok(open_deveco_core::OhpmPackageReadme {
+                name: package_name.to_owned(),
+                version,
+                content: content.map(ToOwned::to_owned),
+                source_url: Some("https://content.example.test/README.md".to_owned()),
+            })
+        }
         fn update_ohpm_dependency_scoped(
             &self,
             _: &Path,
@@ -2844,6 +3017,16 @@ mod tests {
             .flex_col()
             .child(primary_button("Open live detail", || {
                 store::ohpm_detail::open(detail_fixture(), None);
+            }))
+            .child(primary_button("Open other live detail", || {
+                store::ohpm_detail::open(
+                    OhpmRegistryPackage {
+                        name: "@ohos/other".to_owned(),
+                        latest_version: "1.0.0".to_owned(),
+                        ..detail_fixture()
+                    },
+                    None,
+                );
             }))
             .child(ohpm_window_content())
     }
@@ -2892,6 +3075,60 @@ mod tests {
             }));
         }
         assert_eq!(stub.0.updates.load(std::sync::atomic::Ordering::SeqCst), 0);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_readme_tracks_package_and_version_switches() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        let stub = DetailStub::default();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(stub.clone()),
+            ..original
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<LiveDetailHarness>());
+        config.viewport = Size::new(Points(1100.), Points(760.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Open live detail")?;
+        app.press("Open live detail")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.readme")?;
+        app.wait_for("Latest docs")?;
+
+        app.press("id:ohpm.detail.tab.changelog")?;
+        app.wait_for("Newest changelog entry")?;
+        app.press("id:ohpm.detail.changelog.version")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Older changelog entry")?;
+        app.press("id:ohpm.detail.tab.basic")?;
+        app.wait_for("Older docs")?;
+        assert!(!app.screen().matches("Latest docs")?);
+
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        app.press("Open other live detail")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.readme")?;
+        app.wait_for("Other docs")?;
+        assert!(!app.screen().matches("Older docs")?);
+
+        let calls = stub.0.readme_calls.lock().unwrap();
+        assert!(calls.iter().any(|(name, version, _)| {
+            name == "@ohos/axios" && version.as_deref() == Some("2.2.4")
+        }));
+        assert!(calls.iter().any(|(name, version, _)| {
+            name == "@ohos/axios" && version.as_deref() == Some("2.2.3")
+        }));
+        assert!(calls.iter().any(|(name, version, _)| {
+            name == "@ohos/other" && version.as_deref() == Some("1.0.0")
+        }));
+        drop(calls);
         app.press_key("escape")?;
         app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
         Ok(())

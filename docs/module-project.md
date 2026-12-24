@@ -32,7 +32,7 @@
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）、`bookmarks`（按工程保存位置、描述、助记符与列表）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
-| [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页、包详情元数据（声明的源码仓库地址与历史版本）与指定版本更新日志读取（参考 `dove-ohos/ohpm_dashboard`） |
+| [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页、包详情元数据（声明的源码仓库地址与历史版本）、指定版本更新日志与 README 读取（参考 `dove-ohos/ohpm_dashboard`） |
 | [../crates/project/src/git.rs](../crates/project/src/git.rs) | 系统 `git` CLI 安全封装（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`），含命令超时、URL/Commit 参数注入防护与工作区边界校验 |
 | [../crates/project/src/watcher.rs](../crates/project/src/watcher.rs) | `WorkspaceWatcher` 基于 `notify` 的工作区监听与构建缓存过滤 |
 
@@ -231,7 +231,7 @@
 
 分析结果同时按 `name@version` 收集包元数据：从工程内安装的 `oh_modules`（含 `.ohpm` 存储布局）读取 `oh-package.json5`/`package.json` 的 `license`、`description`、`homepage`，只读读取有大小上限的 `README.md` 与 `CHANGELOG.md`，并统计安装目录体积。所有锁文件记录的同名版本合并为版本列表。工程根目录存在 `.open-deveco/advisories.json` 或 `ohpm-advisories.json`（与 OHPM audit feed 相同的 `version: 1` 结构）时，按 semver 范围匹配安全公告并附加到对应包；读取过程不访问网络、不跟随符号链接。
 
-在线仓库包详情由注册表详情接口读取，保留声明源码仓库地址，并按发布时间倒序或 semver 整理历史版本。指定版本更新日志先请求该版本的详情元数据，再按界面语言选择英文或中文日志地址，最后读取 Markdown 原文。日志地址只接受绝对网页地址，不跟随重定向；自定义私服凭据只会发往注册表自身来源，不会带给外部日志域名。未声明日志地址返回空内容，由界面区分缺失、空内容、加载中与读取失败状态。
+在线仓库包详情由注册表详情接口读取，保留声明源码仓库地址，并按发布时间倒序或 semver 整理历史版本。指定版本更新日志先请求该版本的详情元数据，再按界面语言选择英文或中文日志地址，最后读取 Markdown 原文。日志地址只接受绝对网页地址，不跟随重定向；自定义私服凭据只会发往注册表自身来源，不会带给外部日志域名。未声明日志地址返回空内容，由界面区分缺失、空内容、加载中与读取失败状态。 README 采用同一版本元数据与语言选择流程读取 `readmeUrl` / `readmeEnUrl` / `readmeCnUrl`，响应携带实际 Markdown 源地址，供界面限定远程图片来源。
 
 ### 迁移计划与应用
 

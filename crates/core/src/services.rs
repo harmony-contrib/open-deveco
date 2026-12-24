@@ -10,13 +10,14 @@ use crate::model::{
     HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
     LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
     LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
-    OhpmPackageChangelog, OhpmPackageDetail, OhpmSearchResult, OutlineSymbol, PreviewInputEvent,
-    PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind,
-    ProjectInfo, ProjectTemplateKind, ProjectTreeItem, QuickDefinition, RecentProjectRecord,
-    ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion,
-    SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig,
-    SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, TypeInfo,
-    UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme, OhpmSearchResult, OutlineSymbol,
+    PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
+    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, QuickDefinition,
+    RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureVerification,
+    SigningConfig, SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
+    TypeInfo, UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -1432,6 +1433,20 @@ pub trait ProjectService: Send + Sync {
         _language: Option<&str>,
     ) -> CoreResult<OhpmPackageChangelog> {
         Err(crate::CoreError::NotImplemented("ohpm package changelog"))
+    }
+    /// Read the README declared by the selected package version through the
+    /// configured OHPM registry and project `.ohpmrc`. `version` selects the
+    /// version metadata; `None` lets the registry choose its latest.
+    /// `language` selects localized README metadata when available.
+    fn fetch_ohpm_package_readme(
+        &self,
+        _dir: &Path,
+        _custom_host: Option<&str>,
+        _package_name: &str,
+        _version: Option<&str>,
+        _language: Option<&str>,
+    ) -> CoreResult<OhpmPackageReadme> {
+        Err(crate::CoreError::NotImplemented("ohpm package readme"))
     }
     fn update_ohpm_dependency_scoped(
         &self,

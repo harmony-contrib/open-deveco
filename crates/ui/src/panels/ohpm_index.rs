@@ -1,5 +1,6 @@
 //! Docked OHPM Index: interactive dependency topology, reverse dependency
 //! paths, package badges and inline README/Versions details.
+use crate::store::ohpm_detail::ReadmeState;
 use crate::{
     controls::{
         code, hint_tooltip, icon_button, lucide_icon, primary_button, scope_chip, secondary_button,
@@ -10,7 +11,7 @@ use crate::{
     services::app_services,
 };
 use nsh_base::theme;
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::{LineHeight, element::ImageSrc, prelude::*};
 use open_deveco_core::{
     OhpmAnalysis, OhpmDependencyNode as Node, OhpmPackageInfo as Package,
     OhpmVersionConflict as Conflict,
@@ -32,6 +33,7 @@ const ZOOM_STEP: f32 = 0.15;
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum DetailTab {
     #[default]
+    Basic,
     Readme,
     Versions,
     Why,
@@ -49,6 +51,7 @@ struct Selected {
 #[derive(Clone)]
 struct State {
     generation: u64,
+    readme_generation: u64,
     loaded_root: Option<PathBuf>,
     busy: bool,
     data: Arc<OhpmAnalysis>,
@@ -59,6 +62,8 @@ struct State {
     zoom: f32,
     selected: Option<Selected>,
     tab: DetailTab,
+    readme: ReadmeState,
+    readme_notice_dismissed: bool,
     show_conflicts: bool,
     pending: Option<(Conflict, String)>,
     error: String,
@@ -68,6 +73,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             generation: 0,
+            readme_generation: 0,
             loaded_root: None,
             busy: false,
             data: Arc::default(),
@@ -77,7 +83,9 @@ impl Default for State {
             closed: HashSet::new(),
             zoom: 1.,
             selected: None,
-            tab: DetailTab::Readme,
+            tab: DetailTab::Basic,
+            readme: ReadmeState::Unavailable,
+            readme_notice_dismissed: false,
             show_conflicts: false,
             pending: None,
             error: String::new(),
@@ -88,6 +96,13 @@ impl Default for State {
 fn state() -> Signal<State> {
     crate::projects::local::<State>()
 }
+
+#[derive(Clone, Copy, Default)]
+struct FocusSelectedTab(bool);
+
+fn focus_selected_tab() -> Signal<FocusSelectedTab> {
+    crate::projects::local::<FocusSelectedTab>()
+}
 fn busy() -> bool {
     state().with(|s| s.busy) || crate::store::ohpm_busy() || crate::store::build_busy()
 }
@@ -96,6 +111,7 @@ pub(crate) fn reset_workspace() {
     state().update(|s| {
         *s = State {
             generation: s.generation + 1,
+            readme_generation: s.readme_generation.wrapping_add(1),
             ..Default::default()
         };
     });
@@ -106,12 +122,16 @@ fn refresh() {
     let root = crate::store::current_project_root();
     state().update(|s| {
         s.generation += 1;
+        s.readme_generation = s.readme_generation.wrapping_add(1);
         s.loaded_root = Some(root.clone());
         s.busy = true;
         s.error.clear();
         s.pending = None;
         s.opened.clear();
         s.closed.clear();
+        s.selected = None;
+        s.readme = ReadmeState::Unavailable;
+        s.readme_notice_dismissed = false;
     });
     let generation = state().with_untracked(|s| s.generation);
     crate::plugins::background_task(
@@ -137,11 +157,123 @@ fn refresh() {
     );
 }
 
+#[derive(Clone)]
+struct ReadmeRequest {
+    generation: u64,
+    request: u64,
+    name: String,
+    version: Option<String>,
+}
+
 fn select_node(selected: Selected) {
+    let mut fetch = None;
     state().update(|s| {
+        let changed = s.selected.as_ref().is_none_or(|current| {
+            current.name != selected.name || current.version != selected.version
+        });
+        s.tab = DetailTab::Basic;
+        if !changed {
+            s.selected = Some(selected);
+            return;
+        }
+        let local_readme = package_meta(&s.data, &selected)
+            .map(|meta| meta.readme.trim().to_owned())
+            .filter(|readme| !readme.is_empty());
+        s.readme_notice_dismissed = false;
+        s.readme_generation = s.readme_generation.wrapping_add(1);
+        s.readme = if let Some(content) = local_readme {
+            ReadmeState::Ready {
+                content,
+                source_url: None,
+            }
+        } else if selected.path.len() == 1 {
+            ReadmeState::Unavailable
+        } else {
+            fetch = Some(ReadmeRequest {
+                generation: s.generation,
+                request: s.readme_generation,
+                name: selected.name.clone(),
+                version: selected.version.clone(),
+            });
+            ReadmeState::Loading
+        };
         s.selected = Some(selected);
-        s.tab = DetailTab::Readme;
     });
+    if let Some(request) = fetch {
+        fetch_readme(request);
+    }
+}
+
+fn fetch_readme(request: ReadmeRequest) {
+    let project = app_services().project;
+    let root = crate::store::current_project_root();
+    let source = crate::store::ohpm_registry();
+    let language = crate::store::ohpm_detail::current_language();
+    let name = request.name.clone();
+    let version = request.version.clone();
+    crate::plugins::background_task(
+        move |_| {
+            project
+                .fetch_ohpm_package_readme(
+                    &root,
+                    source.as_deref(),
+                    &name,
+                    version.as_deref(),
+                    language.as_deref(),
+                )
+                .map_err(|error| error.to_string())
+        },
+        move |result| {
+            state().update(|s| {
+                if s.generation != request.generation || s.readme_generation != request.request {
+                    return;
+                }
+                let matches = s.selected.as_ref().is_some_and(|selected| {
+                    selected.name == request.name && selected.version == request.version
+                });
+                if !matches {
+                    return;
+                }
+                if let Some(next) = crate::store::ohpm_detail::readme_state_from_result(
+                    &request.name,
+                    request.version.as_deref(),
+                    result,
+                ) {
+                    s.readme = next;
+                }
+            });
+        },
+    );
+}
+
+fn retry_readme() {
+    let mut request = None;
+    state().update(|s| {
+        let target = s
+            .selected
+            .as_ref()
+            .filter(|selected| selected.path.len() > 1)
+            .map(|selected| (selected.name.clone(), selected.version.clone()));
+        let Some((name, version)) = target else {
+            return;
+        };
+        s.readme_generation = s.readme_generation.wrapping_add(1);
+        s.readme = ReadmeState::Loading;
+        s.readme_notice_dismissed = false;
+        request = Some(ReadmeRequest {
+            generation: s.generation,
+            request: s.readme_generation,
+            name,
+            version,
+        });
+    });
+    if let Some(request) = request {
+        fetch_readme(request);
+    }
+}
+
+fn dismiss_readme_notice() {
+    state().update(|s| s.readme_notice_dismissed = true);
 }
 
 fn toggle_path(path: Vec<usize>, children: bool) {
@@ -968,6 +1100,125 @@ fn detail_badges(meta: Option<&Package>) -> View {
     badges
 }
 
+fn detail_info_row(label_key: &'static str, value: SharedString, id: &'static str) -> View {
+    view()
+        .test_id(id)
+        .w_full()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(
+            text(tr(label_key))
+                .w(px(88.))
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(value)
+                .flex_1()
+                .min_w(px(0.))
+                .whitespace_normal()
+                .text_size(px(12.))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().foreground),
+        )
+}
+
+fn detail_readme_panel(s: &State) -> AnyElement {
+    crate::ohpm_readme::readme_panel(
+        "ohpm.readme",
+        s.readme.clone(),
+        s.readme_notice_dismissed,
+        dismiss_readme_notice,
+        Some(retry_readme),
+    )
+}
+
+fn detail_basic_tab(s: &State, meta: Option<&Package>, selected: &Selected) -> AnyElement {
+    let mut column = view().w_full().flex_col().gap_1p5();
+    if let Some(meta) = meta
+        && !meta.description.trim().is_empty()
+    {
+        column = column.child(
+            text(SharedString::from(meta.description.trim().to_owned()))
+                .test_id("ohpm.basic.description")
+                .w_full()
+                .whitespace_normal()
+                .text_size(px(12.))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().foreground),
+        );
+    }
+    column = column
+        .child(
+            text(tr("panels.ohpm_readme_title"))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        .child(detail_readme_panel(s));
+    let version = selected
+        .version
+        .clone()
+        .filter(|version| !version.trim().is_empty())
+        .or_else(|| {
+            meta.map(|meta| meta.version.clone())
+                .filter(|version| !version.trim().is_empty())
+        })
+        .unwrap_or_else(|| nsh_core::t!("ohgraph.missing"));
+    column = column.child(detail_info_row(
+        "panels.ohpm_detail_version",
+        SharedString::from(version),
+        "ohpm.basic.version",
+    ));
+    if let Some(meta) = meta {
+        let license = if meta.license.trim().is_empty() {
+            nsh_core::t!("ohpm_index.unknown")
+        } else {
+            meta.license.trim().to_owned()
+        };
+        column = column.child(detail_info_row(
+            "panels.ohpm_detail_license",
+            SharedString::from(license),
+            "ohpm.basic.license",
+        ));
+        let size = if meta.installed {
+            code::format_bytes(meta.size_bytes)
+        } else {
+            nsh_core::t!("ohpm_index.not_installed")
+        };
+        column = column.child(detail_info_row(
+            "ohpm_index.size",
+            SharedString::from(size),
+            "ohpm.basic.size",
+        ));
+        if !meta.homepage.trim().is_empty() {
+            column = column.child(detail_info_row(
+                "ohpm_index.homepage",
+                SharedString::from(meta.homepage.trim().to_owned()),
+                "ohpm.basic.homepage",
+            ));
+        }
+    }
+    scroll()
+        .test_id("ohpm.basic")
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .child(column)
+        .into_element()
+}
+
+fn detail_readme_tab(s: &State) -> AnyElement {
+    scroll()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .child(view().w_full().p_1().child(detail_readme_panel(s)))
+        .into_element()
+}
+
 fn detail_body() -> AnyElement {
     let s = state().get();
     let Some(selected) = s.selected.clone() else {
@@ -983,6 +1234,7 @@ fn detail_body() -> AnyElement {
     };
     let meta = package_meta(&s.data, &selected);
     let tabs = [
+        (DetailTab::Basic, "ohpm_index.tab_basic", "ohpm.tab.basic"),
         (
             DetailTab::Readme,
             "ohpm_index.tab_readme",
@@ -996,15 +1248,34 @@ fn detail_body() -> AnyElement {
         (DetailTab::Why, "ohpm_index.tab_why", "ohpm.tab.why"),
     ];
     let mut strip = view().w_full().flex_row().flex_wrap().gap_1();
+    let mut active_anchor = None;
     for (tab, key, id) in tabs {
+        let anchor = element_ref();
+        if s.tab == tab {
+            active_anchor = Some(anchor);
+        }
         strip = strip.child(
-            scope_chip(
-                tr(key),
-                move || s.tab == tab,
-                move || state().update(|s| s.tab = tab),
-            )
-            .test_id(id),
+            view().key(format!("ohpm-detail-tab-{id}")).child(
+                scope_chip(
+                    tr(key),
+                    move || s.tab == tab,
+                    move || {
+                        focus_selected_tab().set(FocusSelectedTab(true));
+                        state().update(|s| s.tab = tab);
+                    },
+                )
+                .element_ref(&anchor)
+                .test_id(id),
+            ),
         );
+    }
+    if focus_selected_tab().get_untracked().0
+        && let Some(anchor) = active_anchor
+    {
+        crate::projects::after_render(move || {
+            focus_selected_tab().set(FocusSelectedTab(false));
+            anchor.focus();
+        });
     }
     let name_label = selected.name.clone();
     let version_label = selected
@@ -1041,28 +1312,8 @@ fn detail_body() -> AnyElement {
             .into_element()
     } else {
         match s.tab {
-            DetailTab::Readme => match meta {
-                Some(meta) if !meta.readme.trim().is_empty() => {
-                    let readme = meta.readme.clone();
-                    scroll()
-                        .w_full()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .child(
-                            view().w_full().p_1().child(
-                                nsh_base::text_view()
-                                    .test_id("ohpm.readme")
-                                    .markdown(move || Some(SharedString::from(readme.clone())))
-                                    .selectable(true),
-                            ),
-                        )
-                        .into_element()
-                }
-                _ => text(tr("ohpm_index.no_readme"))
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground)
-                    .into_element(),
-            },
+            DetailTab::Basic => detail_basic_tab(&s, meta, &selected),
+            DetailTab::Readme => detail_readme_tab(&s),
             DetailTab::Versions => {
                 let versions = meta
                     .as_ref()
@@ -1252,7 +1503,7 @@ pub(crate) fn body() -> impl IntoElement {
                 .child(
                     view()
                         .w_full()
-                        .h(px(230.))
+                        .h(px(320.))
                         .flex_shrink_0()
                         .border_t_1()
                         .border_color(|| theme().border)
@@ -1269,13 +1520,22 @@ mod tests {
     use nsh_testing::Headless;
     use open_deveco_core::{
         AppServices, CoreResult, LogRecordLevel, OhpmAdvisory, OhpmDependencyTree, OhpmPackageInfo,
-        OhpmVersionConflict, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-        RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        OhpmPackageReadme, OhpmVersionConflict, OutlineSymbol, ProjectInfo, ProjectService,
+        ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
     };
 
     static ANALYZE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    struct Stub;
+    type ReadmeGate = Arc<std::sync::Mutex<Option<(String, std::sync::mpsc::Receiver<()>)>>>;
+
+    #[derive(Clone, Default)]
+    struct Stub {
+        readme_gate: ReadmeGate,
+        readme_content:
+            Arc<std::sync::Mutex<std::collections::HashMap<String, Result<String, String>>>>,
+        readme_calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
     impl ProjectService for Stub {
         fn analyze_ohpm(&self, _root: &std::path::Path) -> CoreResult<OhpmAnalysis> {
             ANALYZE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1417,6 +1677,52 @@ mod tests {
         fn resolve_resource(&self, _: &std::path::Path, _: &str) -> CoreResult<Option<String>> {
             Ok(None)
         }
+        fn fetch_ohpm_package_readme(
+            &self,
+            _: &std::path::Path,
+            _: Option<&str>,
+            package_name: &str,
+            version: Option<&str>,
+            _: Option<&str>,
+        ) -> CoreResult<OhpmPackageReadme> {
+            let version = version.unwrap_or("1.0.0").to_owned();
+            self.readme_calls
+                .lock()
+                .unwrap()
+                .push(format!("{package_name}@{version}"));
+            let gate = {
+                let mut guard = self.readme_gate.lock().unwrap();
+                if guard.as_ref().is_some_and(|(name, _)| name == package_name) {
+                    guard.take().map(|(_, receiver)| receiver)
+                } else {
+                    None
+                }
+            };
+            if let Some(receiver) = gate {
+                let _ = receiver.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            match self
+                .readme_content
+                .lock()
+                .unwrap()
+                .get(package_name)
+                .cloned()
+            {
+                Some(Ok(content)) => Ok(OhpmPackageReadme {
+                    name: package_name.to_owned(),
+                    version,
+                    content: Some(content),
+                    source_url: Some("https://registry.example.test/readme.md".to_owned()),
+                }),
+                Some(Err(error)) => Err(open_deveco_core::CoreError::ProcessFailed(error)),
+                None => Ok(OhpmPackageReadme {
+                    name: package_name.to_owned(),
+                    version,
+                    content: None,
+                    source_url: None,
+                }),
+            }
+        }
     }
 
     struct Restore(AppServices);
@@ -1435,12 +1741,22 @@ mod tests {
         view().size_full().flex_col().child(body())
     }
 
+    #[component]
+    fn ReadmeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        view().size_full().flex_col().child(dynamic(body))
+    }
+
     #[test]
     fn topology_expands_zooms_and_shows_why_readme_versions_and_badges() -> Result<(), String> {
         let original = app_services();
         let _restore = Restore(original.clone());
         set_app_services(AppServices {
-            project: Arc::new(Stub),
+            project: Arc::new(Stub::default()),
             ..original
         });
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -1521,11 +1837,186 @@ mod tests {
     }
 
     #[test]
+    fn basic_information_readme_loading_content_copy_notice_and_package_sync() -> Result<(), String>
+    {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let stub = Stub::default();
+        let (release, gate) = std::sync::mpsc::channel();
+        stub.readme_gate
+            .lock()
+            .unwrap()
+            .replace(("pkg-a".to_owned(), gate));
+        stub.readme_content.lock().unwrap().insert(
+            "pkg-a".to_owned(),
+            Ok("# Registry README\n\n```ts\nconst remote = 1;\n```\n\n![Remote](https://cdn.other.test/logo.png)".to_owned()),
+        );
+        set_app_services(AppServices {
+            project: Arc::new(stub.clone()),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReadmeHarness>());
+        config.viewport = nsh_engine::Size::new(px(520.), px(720.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.node.0.0")?;
+
+        app.press("id:ohpm.node.0.0")?;
+        app.wait_for("id:ohpm.readme.loading")?;
+        app.wait_for("id:ohpm.basic.version")?;
+
+        // Selecting another package replaces the pending request with local content.
+        app.wait_for("id:ohpm.node.0.0.0")?;
+        app.press("id:ohpm.node.0.0.0")?;
+        app.wait_for("text:/Useful library/")?;
+        release.send(()).unwrap();
+        app.wait(std::time::Duration::from_millis(120))?;
+        assert!(!app.screen().matches("Registry README")?);
+        assert!(app.screen().matches("text:/Useful library/")?);
+
+        // Returning to the first package loads the registry README.
+        app.press("id:ohpm.node.0.0")?;
+        app.wait_for("id:ohpm.readme")?;
+        app.wait_for("Registry README")?;
+        app.wait_for("id:ohpm.readme.notice")?;
+        app.wait_for("id:ohpm.readme.image.restricted")?;
+
+        app.press("label:Copy code >> nth=0")?;
+        assert!(
+            app.screen()
+                .clipboard()
+                .is_some_and(|text| text.contains("const remote = 1;")),
+            "copy code should write the registry README block"
+        );
+
+        app.press("id:ohpm.readme.notice.dismiss")?;
+        app.wait_for_gone("id:ohpm.readme.notice", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:ohpm.readme.image.restricted")?;
+
+        app.press("id:ohpm.tab.versions")?;
+        app.wait_for("id:ohpm.versions")?;
+        app.press("id:ohpm.tab.basic")?;
+        app.wait_for("Registry README")?;
+        assert!(
+            stub.readme_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call == "pkg-a@1.0.0"),
+            "registry README should be requested for the selected version"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn basic_information_readme_shows_empty_unavailable_and_error_states() -> Result<(), String> {
+        for (content, id, message) in [
+            (
+                Some(Ok("   \n".to_owned())),
+                "id:ohpm.readme.empty",
+                "The README is empty.",
+            ),
+            (
+                None,
+                "id:ohpm.readme.unavailable",
+                "No README is provided for this package version.",
+            ),
+            (
+                Some(Err("offline".to_owned())),
+                "id:ohpm.readme.failed",
+                "Could not load the README.",
+            ),
+        ] {
+            let original = app_services();
+            let _restore = Restore(original.clone());
+            let stub = Stub::default();
+            if let Some(result) = content {
+                stub.readme_content
+                    .lock()
+                    .unwrap()
+                    .insert("pkg-a".to_owned(), result);
+            }
+            set_app_services(AppServices {
+                project: Arc::new(stub),
+                ..original
+            });
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReadmeHarness>());
+            config.viewport = nsh_engine::Size::new(px(520.), px(720.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:ohpm.node.0.0")?;
+            app.press("id:ohpm.node.0.0")?;
+            app.wait_for(id)?;
+            app.wait_for(message)?;
+            app.press("id:ohpm.tab.readme")?;
+            app.wait_for(id)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn DetailKeyboardHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        state().update(|s| {
+            s.data = Arc::default();
+            s.loaded_root = Some(crate::store::current_project_root());
+            s.readme = ReadmeState::Ready {
+                content: "# pkg-b\n\nKeyboard README".into(),
+                source_url: None,
+            };
+            s.selected = Some(Selected {
+                path: vec![0, 0],
+                name: "pkg-b".into(),
+                version: Some("2.1.0".into()),
+                module: ".".into(),
+                module_idx: 0,
+            });
+            s.tab = DetailTab::Basic;
+        });
+        view().size_full().p_3().child(dynamic(detail_body))
+    }
+
+    #[test]
+    fn detail_tabs_work_from_the_keyboard() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DetailKeyboardHarness>());
+        config.viewport = nsh_engine::Size::new(px(520.), px(420.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.basic.version")?;
+        app.wait_for("Keyboard README")?;
+
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for_gone("id:ohpm.basic.version", std::time::Duration::from_secs(1))?;
+        app.wait_for("id:ohpm.readme")?;
+        app.wait_for("Keyboard README")?;
+
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.versions")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.why")?;
+        Ok(())
+    }
+
+    #[test]
     fn filter_and_selection_survive_remount_without_duplicate_analysis() -> Result<(), String> {
         let original = app_services();
         let _restore = Restore(original.clone());
         set_app_services(AppServices {
-            project: Arc::new(Stub),
+            project: Arc::new(Stub::default()),
             ..original
         });
         ANALYZE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);

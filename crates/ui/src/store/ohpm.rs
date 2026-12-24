@@ -517,6 +517,10 @@ pub(super) fn registry(s: &IdeState) -> Option<String> {
     let host = s.ohpm_custom_host.trim();
     (s.ohpm_use_custom_host && !host.is_empty()).then(|| host.to_owned())
 }
+/// Registry host configured for the current project, when a custom host is active.
+pub(crate) fn ohpm_registry() -> Option<String> {
+    state().with(registry)
+}
 
 #[derive(Clone)]
 pub(super) struct Confirmation {
