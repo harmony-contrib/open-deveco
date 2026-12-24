@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 mod registry;
-pub(super) use registry::{fetch_ohpm_package_detail, search_ohpm_registry};
+pub(super) use registry::{
+    fetch_ohpm_package_changelog, fetch_ohpm_package_detail, search_ohpm_registry,
+};
 
 use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{
@@ -288,10 +290,143 @@ fn parse_repository(value: Option<&Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Parse the registry's package metadata response. Official registries wrap
-/// the object in `body`; custom registries may return `data` or the object
-/// directly. Only metadata fields needed by the IDE are kept.
-pub fn parse_package_detail_response(raw_json: &str) -> CoreResult<OhpmPackageDetail> {
+fn non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Registry changelog URL variants; official responses publish Chinese and
+/// English URLs separately and older/private servers may expose only one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct OhpmChangelogUrls {
+    pub generic: Option<String>,
+    pub en: Option<String>,
+    pub cn: Option<String>,
+}
+
+impl OhpmChangelogUrls {
+    pub(super) fn select(&self, language: Option<&str>) -> Option<&str> {
+        let prefer_cn =
+            language.is_some_and(|language| language.trim().to_ascii_lowercase().starts_with("zh"));
+        let candidates = if prefer_cn {
+            [
+                self.cn.as_deref(),
+                self.generic.as_deref(),
+                self.en.as_deref(),
+            ]
+        } else {
+            [
+                self.en.as_deref(),
+                self.generic.as_deref(),
+                self.cn.as_deref(),
+            ]
+        };
+        candidates.into_iter().flatten().next()
+    }
+}
+
+fn parse_changelog_urls(body: &Value) -> OhpmChangelogUrls {
+    OhpmChangelogUrls {
+        generic: non_empty_str(
+            body.get("changelogUrl")
+                .or_else(|| body.get("changelog_url")),
+        ),
+        en: non_empty_str(
+            body.get("changelogEnUrl")
+                .or_else(|| body.get("changelog_en_url")),
+        ),
+        cn: non_empty_str(
+            body.get("changelogCnUrl")
+                .or_else(|| body.get("changelog_cn_url")),
+        ),
+    }
+}
+
+fn insert_version(
+    versions: &mut BTreeMap<String, Option<i64>>,
+    raw: &str,
+    publish_time: Option<i64>,
+) {
+    let version = raw.trim();
+    if version.is_empty() {
+        return;
+    }
+    let entry = versions.entry(version.to_owned()).or_insert(None);
+    if publish_time.is_some() {
+        *entry = publish_time;
+    }
+}
+
+fn parse_publish_time(value: &Value) -> Option<i64> {
+    value
+        .get("publishTime")
+        .or_else(|| value.get("publish_time"))
+        .and_then(Value::as_i64)
+}
+
+fn parse_versions(body: &Value) -> Vec<String> {
+    fn add_items(versions: &mut BTreeMap<String, Option<i64>>, items: &[Value]) {
+        for item in items {
+            if let Some(version) = item
+                .as_str()
+                .or_else(|| item.get("version").and_then(Value::as_str))
+            {
+                insert_version(versions, version, parse_publish_time(item));
+            }
+        }
+    }
+    fn parse_semver(raw: &str) -> Option<semver::Version> {
+        let raw = raw.trim();
+        semver::Version::parse(raw.strip_prefix('v').unwrap_or(raw)).ok()
+    }
+    let mut versions = BTreeMap::<String, Option<i64>>::new();
+    match body
+        .get("versionsDetail")
+        .or_else(|| body.get("versions_detail"))
+    {
+        Some(Value::Object(map)) => {
+            for (version, entry) in map {
+                insert_version(&mut versions, version, parse_publish_time(entry));
+            }
+        }
+        Some(Value::Array(items)) => add_items(&mut versions, items),
+        _ => {}
+    }
+    match body.get("versions") {
+        Some(Value::Object(map)) => {
+            for (version, entry) in map {
+                insert_version(&mut versions, version, entry.as_i64());
+            }
+        }
+        Some(Value::Array(items)) => add_items(&mut versions, items),
+        _ => {}
+    }
+    for key in ["version", "latestVersion", "latest_version"] {
+        if let Some(version) = non_empty_str(body.get(key)) {
+            insert_version(&mut versions, &version, None);
+        }
+    }
+    let mut ordered = versions.into_iter().collect::<Vec<_>>();
+    ordered.sort_by(|(left, left_time), (right, right_time)| {
+        if let (Some(left_time), Some(right_time)) = (left_time, right_time)
+            && left_time != right_time
+        {
+            return right_time.cmp(left_time);
+        }
+        match (parse_semver(left), parse_semver(right)) {
+            (Some(left), Some(right)) => right.cmp_precedence(&left),
+            _ => right.cmp(left),
+        }
+    });
+    ordered.into_iter().map(|(version, _)| version).collect()
+}
+
+fn parse_package_detail_metadata(
+    raw_json: &str,
+) -> CoreResult<(OhpmPackageDetail, OhpmChangelogUrls)> {
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|err| CoreError::Internal(format!("invalid OHPM detail JSON: {err}")))?;
     let body = ["body", "data"]
@@ -316,11 +451,22 @@ pub fn parse_package_detail_response(raw_json: &str) -> CoreResult<OhpmPackageDe
             .or_else(|| body.get("repositoryUrl"))
             .or_else(|| body.get("repoUrl")),
     );
-    Ok(OhpmPackageDetail {
-        name,
-        version,
-        repository,
-    })
+    Ok((
+        OhpmPackageDetail {
+            name,
+            version,
+            repository,
+            versions: parse_versions(body),
+        },
+        parse_changelog_urls(body),
+    ))
+}
+
+/// Parse the registry's package metadata response. Official registries wrap
+/// the object in `body`; custom registries may return `data` or the object
+/// directly. Only metadata fields needed by the IDE are kept.
+pub fn parse_package_detail_response(raw_json: &str) -> CoreResult<OhpmPackageDetail> {
+    Ok(parse_package_detail_metadata(raw_json)?.0)
 }
 
 pub fn parse_registry_response(
@@ -574,6 +720,68 @@ mod tests {
         let detail = parse_package_detail_response(missing).unwrap();
         assert_eq!(detail.repository, None);
         assert!(parse_package_detail_response("not json").is_err());
+    }
+
+    #[test]
+    fn parses_sorted_versions_and_localized_changelog_urls() {
+        let raw = r#"{
+            "code": 200,
+            "body": {
+                "name": "@ohos/axios",
+                "version": "2.2.15",
+                "repository": "https://gitcode.com/CPF-ApplicationTPC/ohos_axios.git",
+                "changelogUrl": "https://cdn.example.test/generic/CHANGELOG.md",
+                "changelogEnUrl": "https://cdn.example.test/en/CHANGELOG.md",
+                "changelogCnUrl": "https://cdn.example.test/cn/CHANGELOG.md",
+                "versions": {
+                    "2.2.9": 1730000000000,
+                    "2.2.15": 1760000000000,
+                    "2.2.13": 1750000000000
+                },
+                "versionsDetail": {
+                    "2.2.15": { "publishTime": 1760000000000, "tags": [] },
+                    "2.2.13": { "publishTime": 1750000000000, "tags": [] }
+                }
+            }
+        }"#;
+        let (detail, urls) = parse_package_detail_metadata(raw).unwrap();
+        assert_eq!(detail.versions, ["2.2.15", "2.2.13", "2.2.9"]);
+        assert_eq!(
+            urls.select(Some("en")),
+            Some("https://cdn.example.test/en/CHANGELOG.md")
+        );
+        assert_eq!(
+            urls.select(Some("zh-CN")),
+            Some("https://cdn.example.test/cn/CHANGELOG.md")
+        );
+        assert_eq!(
+            urls.select(Some("ru")),
+            Some("https://cdn.example.test/en/CHANGELOG.md")
+        );
+
+        let custom = r#"{
+            "code": 200,
+            "data": {
+                "name": "@corp/ui-kit",
+                "latestVersion": "1.3.0",
+                "changelogUrl": "https://cdn.example.test/kit.md",
+                "versions": ["1.0.0", "1.2.0", "1.3.0"]
+            }
+        }"#;
+        let (detail, urls) = parse_package_detail_metadata(custom).unwrap();
+        assert_eq!(detail.versions, ["1.3.0", "1.2.0", "1.0.0"]);
+        assert_eq!(urls.select(None), Some("https://cdn.example.test/kit.md"));
+        assert_eq!(
+            urls.select(Some("zh-TW")),
+            Some("https://cdn.example.test/kit.md")
+        );
+
+        let (detail, urls) = parse_package_detail_metadata(
+            r#"{"code":200,"body":{"name":"@ohos/plain","version":"1.0.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(detail.versions, ["1.0.0"]);
+        assert_eq!(urls.select(Some("en")), None);
     }
 
     #[test]

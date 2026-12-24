@@ -2127,6 +2127,58 @@ mod tests {
                     )),
                 )
             }))
+            .child(primary_button("Seed changelog ready", || {
+                store::ohpm_detail::seed_changelog(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Changelog,
+                    store::ohpm_detail::RepositoryState::Ready(Some(repo.to_owned())),
+                    vec!["2.2.4".to_owned(), "2.2.3".to_owned()],
+                    Some("2.2.4".to_owned()),
+                    store::ohpm_detail::ChangelogState::Ready(
+                        "## v2.2.4\n\n- Unique changelog detail".to_owned(),
+                    ),
+                )
+            }))
+            .child(primary_button("Seed changelog loading", || {
+                store::ohpm_detail::seed_changelog(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Changelog,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    vec!["2.2.4".to_owned()],
+                    Some("2.2.4".to_owned()),
+                    store::ohpm_detail::ChangelogState::Loading,
+                )
+            }))
+            .child(primary_button("Seed changelog empty", || {
+                store::ohpm_detail::seed_changelog(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Changelog,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    vec!["2.2.4".to_owned()],
+                    Some("2.2.4".to_owned()),
+                    store::ohpm_detail::ChangelogState::Empty,
+                )
+            }))
+            .child(primary_button("Seed changelog unavailable", || {
+                store::ohpm_detail::seed_changelog(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Changelog,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    vec!["2.2.4".to_owned()],
+                    Some("2.2.4".to_owned()),
+                    store::ohpm_detail::ChangelogState::Unavailable,
+                )
+            }))
+            .child(primary_button("Seed changelog failed", || {
+                store::ohpm_detail::seed_changelog(
+                    detail_fixture(),
+                    store::ohpm_detail::DetailTab::Changelog,
+                    store::ohpm_detail::RepositoryState::Ready(None),
+                    vec!["2.2.4".to_owned()],
+                    Some("2.2.4".to_owned()),
+                    store::ohpm_detail::ChangelogState::Failed("network down".to_owned()),
+                )
+            }))
             .child(ohpm_window_content())
     }
 
@@ -2207,13 +2259,64 @@ mod tests {
         app.press("Seed valid")?;
         app.wait_for("id:ohpm.detail")?;
         app.wait_for("Basic information")?;
-        // The modal owns focus: its first tab is focused, Tab moves to Other.
+        // The modal owns focus: its first tab is focused, Tab moves to Changelog.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("No changelog is provided for this package version.")?;
+        app.wait_for("id:ohpm.detail.changelog.version")?;
+        assert!(!app.screen().matches("id:ohpm.detail.repository")?);
+        // Tab moves from the Changelog tab to Other.
         app.press_key("tab")?;
         app.press_key("return")?;
         app.wait_for("id:ohpm.detail.repository")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
         app.wait_for("Online Registry")?;
+        Ok(())
+    }
+
+    #[test]
+    fn package_detail_changelog_tab_shows_loading_content_and_empty_states() -> Result<(), String> {
+        for (button, id, message) in [
+            (
+                "Seed changelog loading",
+                "id:ohpm.detail.changelog.loading",
+                "Loading changelog...",
+            ),
+            (
+                "Seed changelog ready",
+                "id:ohpm.detail.changelog",
+                "Unique changelog detail",
+            ),
+            (
+                "Seed changelog empty",
+                "id:ohpm.detail.changelog.empty",
+                "The changelog is empty.",
+            ),
+            (
+                "Seed changelog unavailable",
+                "id:ohpm.detail.changelog.unavailable",
+                "No changelog is provided for this package version.",
+            ),
+            (
+                "Seed changelog failed",
+                "id:ohpm.detail.changelog.failed",
+                "Could not load the changelog.",
+            ),
+        ] {
+            let mut app = detail_app();
+            app.wait_for(button)?;
+            app.wait_for("Online Registry")?;
+            app.press(button)?;
+            app.wait_for("id:ohpm.detail")?;
+            app.wait_for("id:ohpm.detail.changelog.version")?;
+            app.wait_for(id)?;
+            app.wait_for(message)?;
+            assert!(app.screen().opened_urls().is_empty());
+            app.press_key("escape")?;
+            app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+            app.wait_for("Online Registry")?;
+        }
         Ok(())
     }
 
@@ -2246,6 +2349,255 @@ mod tests {
         app.press("Seed valid")?;
         app.wait_for("id:ohpm.detail")?;
         app.press("id:ohpm.detail.close")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    type ChangelogCalls = Vec<(String, Option<String>, Option<String>)>;
+
+    #[derive(Default)]
+    struct DetailStubState {
+        changelog_calls: std::sync::Mutex<ChangelogCalls>,
+        updates: std::sync::atomic::AtomicUsize,
+    }
+
+    #[derive(Clone, Default)]
+    struct DetailStub(std::sync::Arc<DetailStubState>);
+
+    impl open_deveco_core::ProjectService for DetailStub {
+        fn name(&self) -> &'static str {
+            "ohpm-detail-stub"
+        }
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "OHPM Detail".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn fetch_ohpm_package_detail(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+            package_name: &str,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageDetail> {
+            Ok(open_deveco_core::OhpmPackageDetail {
+                name: package_name.to_owned(),
+                version: "2.2.4".to_owned(),
+                repository: Some("https://git.example.test/ohos/axios.git".to_owned()),
+                versions: vec!["2.2.4".to_owned(), "2.2.3".to_owned()],
+            })
+        }
+        fn fetch_ohpm_package_changelog(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+            package_name: &str,
+            version: Option<&str>,
+            language: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageChangelog> {
+            let version = version.unwrap_or("2.2.4").to_owned();
+            self.0.changelog_calls.lock().unwrap().push((
+                package_name.to_owned(),
+                Some(version.clone()),
+                language.map(ToOwned::to_owned),
+            ));
+            let content = match version.as_str() {
+                "2.2.4" => Some("## v2.2.4\n\n- Newest changelog entry".to_owned()),
+                "2.2.3" => Some("## v2.2.3\n\n- Older changelog entry".to_owned()),
+                _ => None,
+            };
+            Ok(open_deveco_core::OhpmPackageChangelog {
+                name: package_name.to_owned(),
+                version,
+                content,
+            })
+        }
+        fn update_ohpm_dependency_scoped(
+            &self,
+            _: &Path,
+            _: OhpmDepScope,
+            _: &str,
+            _: Option<&str>,
+        ) -> open_deveco_core::CoreResult<PathBuf> {
+            self.0
+                .updates
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(PathBuf::new())
+        }
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn LiveDetailHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(primary_button("Open live detail", || {
+                store::ohpm_detail::open(detail_fixture(), None);
+            }))
+            .child(ohpm_window_content())
+    }
+
+    #[test]
+    fn package_detail_changelog_switches_versions_and_never_updates_the_package()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        let stub = DetailStub::default();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(stub.clone()),
+            ..original
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<LiveDetailHarness>());
+        config.viewport = Size::new(Points(1100.), Points(760.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Open live detail")?;
+        app.press("Open live detail")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("Basic information")?;
+        // Wait for package metadata (and its version list) before switching.
+        app.press("id:ohpm.detail.tab.other")?;
+        app.wait_for("id:ohpm.detail.repository")?;
+        app.press("id:ohpm.detail.tab.changelog")?;
+        app.wait_for("Newest changelog entry")?;
+        app.wait_for("id:ohpm.detail.changelog.version")?;
+        {
+            let calls = stub.0.changelog_calls.lock().unwrap();
+            assert!(calls.iter().any(|(name, version, _)| {
+                name == "@ohos/axios" && version.as_deref() == Some("2.2.4")
+            }));
+        }
+
+        app.press("id:ohpm.detail.changelog.version")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Older changelog entry")?;
+        assert!(!app.screen().matches("Newest changelog entry")?);
+        {
+            let calls = stub.0.changelog_calls.lock().unwrap();
+            assert!(calls.iter().any(|(name, version, _)| {
+                name == "@ohos/axios" && version.as_deref() == Some("2.2.3")
+            }));
+        }
+        assert_eq!(stub.0.updates.load(std::sync::atomic::Ordering::SeqCst), 0);
+        app.press_key("escape")?;
         app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
         Ok(())
     }

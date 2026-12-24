@@ -1,11 +1,14 @@
-//! OHPM 包详情与源码仓库元数据状态。注册表访问统一通过 `ProjectService`。
+//! OHPM 包详情、源码仓库与版本更新日志状态。注册表访问统一通过 `ProjectService`。
+use std::path::PathBuf;
+
 use super::*;
-use open_deveco_core::OhpmRegistryPackage;
+use open_deveco_core::{OhpmPackageChangelog, OhpmRegistryPackage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum DetailTab {
     #[default]
     Basic,
+    Changelog,
     Other,
 }
 
@@ -23,12 +26,24 @@ pub(crate) enum RepositoryUrl {
     Valid(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChangelogState {
+    Loading,
+    Ready(String),
+    Empty,
+    Unavailable,
+    Failed(String),
+}
+
 #[derive(Clone)]
 pub(crate) struct DetailView {
     pub package: OhpmRegistryPackage,
     pub source: Option<String>,
     pub tab: DetailTab,
     pub repository: RepositoryState,
+    pub versions: Vec<String>,
+    pub selected_version: Option<String>,
+    pub changelog: ChangelogState,
     pub anchor: Option<ElementRef>,
 }
 
@@ -36,6 +51,14 @@ pub(crate) struct DetailView {
 pub(crate) struct DetailState {
     pub generation: u64,
     pub view: Option<DetailView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChangelogRequest {
+    generation: u64,
+    name: String,
+    source: Option<String>,
+    version: Option<String>,
 }
 
 fn detail() -> Signal<DetailState> {
@@ -66,6 +89,43 @@ pub(crate) fn repository() -> RepositoryState {
     })
 }
 
+pub(crate) fn versions() -> Vec<String> {
+    detail().with(|s| {
+        s.view
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.versions.clone())
+    })
+}
+
+pub(crate) fn selected_version() -> Option<String> {
+    detail().with(|s| s.view.as_ref().and_then(|v| v.selected_version.clone()))
+}
+
+pub(crate) fn changelog() -> ChangelogState {
+    detail().with(|s| {
+        s.view
+            .as_ref()
+            .map_or(ChangelogState::Loading, |v| v.changelog.clone())
+    })
+}
+
+fn normalized_version(raw: &str) -> Option<String> {
+    let version = raw.trim();
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+fn module_dir() -> PathBuf {
+    let root = current_project_root();
+    ohpm_active_module()
+        .map(|module| module.package_dir)
+        .unwrap_or(root)
+}
+
+fn current_language() -> Option<String> {
+    let language = nsh_core::element::locale().language().trim().to_owned();
+    (!language.is_empty()).then_some(language)
+}
+
 /// Only absolute web URLs from package metadata may be opened in a browser.
 /// Missing or malformed values never fall back to the registry detail page.
 pub(crate) fn classify_repository(raw: Option<&str>) -> RepositoryUrl {
@@ -94,12 +154,115 @@ pub(crate) fn copy_repository(raw: &str) {
     }
 }
 
+fn apply_changelog_result(
+    state: &mut DetailState,
+    request: &ChangelogRequest,
+    result: Result<OhpmPackageChangelog, String>,
+) -> bool {
+    if state.generation != request.generation {
+        return false;
+    }
+    let Some(view) = state.view.as_mut() else {
+        return false;
+    };
+    if view.package.name != request.name
+        || view.source != request.source
+        || view.selected_version != request.version
+    {
+        return false;
+    }
+    match result {
+        Ok(changelog) => {
+            if !changelog.name.is_empty() && changelog.name != view.package.name {
+                return false;
+            }
+            if let Some(requested) = request.version.as_deref()
+                && !changelog.version.is_empty()
+                && changelog.version != requested
+            {
+                return false;
+            }
+            if view.selected_version.is_none() && !changelog.version.is_empty() {
+                view.selected_version = Some(changelog.version.clone());
+            }
+            if !changelog.version.is_empty() && !view.versions.contains(&changelog.version) {
+                view.versions.insert(0, changelog.version.clone());
+            }
+            view.changelog = match changelog.content {
+                Some(content) if content.trim().is_empty() => ChangelogState::Empty,
+                Some(content) => ChangelogState::Ready(content),
+                None => ChangelogState::Unavailable,
+            };
+        }
+        Err(error) => {
+            log::debug!("OHPM package changelog request failed: {error}");
+            view.changelog = ChangelogState::Failed(error);
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_changelog(
+    project: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+    signal: Signal<DetailState>,
+    generation: u64,
+    dir: PathBuf,
+    source: Option<String>,
+    name: String,
+    version: Option<String>,
+    language: Option<String>,
+) {
+    let request = ChangelogRequest {
+        generation,
+        name: name.clone(),
+        source: source.clone(),
+        version: version.clone(),
+    };
+    crate::plugins::background_task(
+        move |_| {
+            project
+                .fetch_ohpm_package_changelog(
+                    &dir,
+                    source.as_deref(),
+                    &name,
+                    version.as_deref(),
+                    language.as_deref(),
+                )
+                .map_err(|error| error.to_string())
+        },
+        move |result| {
+            signal.update(|state| {
+                apply_changelog_result(state, &request, result);
+            });
+        },
+    );
+}
+
+fn start_changelog_fetch(
+    generation: u64,
+    dir: PathBuf,
+    source: Option<String>,
+    name: String,
+    version: Option<String>,
+    language: Option<String>,
+) {
+    fetch_changelog(
+        app_services().project,
+        detail(),
+        generation,
+        dir,
+        source,
+        name,
+        version,
+        language,
+    );
+}
+
 pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
-    let root = current_project_root();
-    let dir = ohpm_active_module()
-        .map(|module| module.package_dir)
-        .unwrap_or_else(|| root.clone());
+    let dir = module_dir();
     let source = state().with(|s| s.ohpm_resolved_source.clone());
+    let selected_version = normalized_version(&package.latest_version);
     let mut generation = 0;
     detail().update(|s| {
         s.generation = s.generation.wrapping_add(1);
@@ -109,19 +272,31 @@ pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
             source: source.clone(),
             tab: DetailTab::Basic,
             repository: RepositoryState::Loading,
+            versions: selected_version.iter().cloned().collect(),
+            selected_version: selected_version.clone(),
+            changelog: ChangelogState::Loading,
             anchor,
         });
     });
-    let name = package.name.clone();
+    let language = current_language();
+    let detail_dir = dir.clone();
+    let detail_source = source.clone();
+    let detail_name = package.name.clone();
+    let changelog_dir = dir.clone();
+    let changelog_source = source.clone();
+    let changelog_name = package.name.clone();
     let finish_name = package.name;
+    let finish_source = source;
+    let finish_language = language.clone();
     let project = app_services().project;
     crate::plugins::background_task(
         move |_| {
             project
-                .fetch_ohpm_package_detail(&dir, source.as_deref(), &name)
+                .fetch_ohpm_package_detail(&detail_dir, detail_source.as_deref(), &detail_name)
                 .map_err(|error| error.to_string())
         },
         move |result| {
+            let mut restart = None;
             detail().update(|s| {
                 if s.generation != generation {
                     return;
@@ -129,15 +304,98 @@ pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
                 let Some(view) = s.view.as_mut() else {
                     return;
                 };
-                if view.package.name != finish_name {
+                if view.package.name != finish_name || view.source != finish_source {
                     return;
                 }
-                view.repository = match result {
-                    Ok(metadata) => RepositoryState::Ready(metadata.repository),
-                    Err(error) => RepositoryState::Failed(error),
-                };
+                match result {
+                    Ok(metadata) => {
+                        view.repository = RepositoryState::Ready(metadata.repository);
+                        let mut versions = Vec::new();
+                        for version in metadata.versions {
+                            let Some(version) = normalized_version(&version) else {
+                                continue;
+                            };
+                            if !versions.contains(&version) {
+                                versions.push(version);
+                            }
+                        }
+                        if let Some(current) = view.selected_version.clone() {
+                            if !versions.contains(&current) {
+                                versions.insert(0, current);
+                            }
+                        } else if let Some(version) = normalized_version(&metadata.version) {
+                            if !versions.contains(&version) {
+                                versions.insert(0, version.clone());
+                            }
+                            view.selected_version = Some(version.clone());
+                            view.changelog = ChangelogState::Loading;
+                            restart = Some(version);
+                        }
+                        view.versions = versions;
+                    }
+                    Err(error) => {
+                        view.repository = RepositoryState::Failed(error);
+                    }
+                }
             });
+            if let Some(version) = restart {
+                start_changelog_fetch(
+                    generation,
+                    dir.clone(),
+                    finish_source.clone(),
+                    finish_name.clone(),
+                    Some(version),
+                    finish_language.clone(),
+                );
+            }
         },
+    );
+    start_changelog_fetch(
+        generation,
+        changelog_dir,
+        changelog_source,
+        changelog_name,
+        selected_version,
+        language,
+    );
+}
+
+pub(crate) fn select_version(version: String) {
+    let Some(version) = normalized_version(&version) else {
+        return;
+    };
+    let project = app_services().project;
+    let signal = detail();
+    let mut target = None;
+    signal.update(|s| {
+        let generation = s.generation;
+        let Some(view) = s.view.as_mut() else {
+            return;
+        };
+        if view.selected_version.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        view.selected_version = Some(version.clone());
+        if !view.versions.contains(&version) {
+            view.versions.push(version.clone());
+        }
+        view.changelog = ChangelogState::Loading;
+        target = Some((generation, view.package.name.clone(), view.source.clone()));
+    });
+    let Some((generation, name, source)) = target else {
+        return;
+    };
+    let dir = module_dir();
+    let language = current_language();
+    fetch_changelog(
+        project,
+        signal,
+        generation,
+        dir,
+        source,
+        name,
+        Some(version),
+        language,
     );
 }
 
@@ -173,6 +431,27 @@ pub(crate) fn reset() {
 
 #[cfg(test)]
 pub(crate) fn seed(package: OhpmRegistryPackage, tab: DetailTab, repository: RepositoryState) {
+    let selected_version = normalized_version(&package.latest_version);
+    let versions = selected_version.iter().cloned().collect();
+    seed_changelog(
+        package,
+        tab,
+        repository,
+        versions,
+        selected_version,
+        ChangelogState::Unavailable,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn seed_changelog(
+    package: OhpmRegistryPackage,
+    tab: DetailTab,
+    repository: RepositoryState,
+    versions: Vec<String>,
+    selected_version: Option<String>,
+    changelog: ChangelogState,
+) {
     detail().update(|s| {
         s.generation = s.generation.wrapping_add(1);
         s.view = Some(DetailView {
@@ -180,6 +459,9 @@ pub(crate) fn seed(package: OhpmRegistryPackage, tab: DetailTab, repository: Rep
             source: None,
             tab,
             repository,
+            versions,
+            selected_version,
+            changelog,
             anchor: None,
         });
     });
@@ -188,6 +470,136 @@ pub(crate) fn seed(package: OhpmRegistryPackage, tab: DetailTab, repository: Rep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn detail_package() -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: Some("101".to_owned()),
+            name: "@ohos/axios".to_owned(),
+            description: String::new(),
+            org: None,
+            author_name: String::new(),
+            latest_version: "2.2.4".to_owned(),
+            license: String::new(),
+            keywords: Vec::new(),
+            likes: 0,
+            popularity: 0,
+        }
+    }
+
+    fn detail_state(selected_version: Option<&str>, changelog: ChangelogState) -> DetailState {
+        DetailState {
+            generation: 7,
+            view: Some(DetailView {
+                package: detail_package(),
+                source: Some("https://registry.example.test".to_owned()),
+                tab: DetailTab::Changelog,
+                repository: RepositoryState::Ready(None),
+                versions: vec!["2.2.4".to_owned(), "2.2.3".to_owned()],
+                selected_version: selected_version.map(ToOwned::to_owned),
+                changelog,
+                anchor: None,
+            }),
+        }
+    }
+
+    fn request(version: Option<&str>) -> ChangelogRequest {
+        ChangelogRequest {
+            generation: 7,
+            name: "@ohos/axios".to_owned(),
+            source: Some("https://registry.example.test".to_owned()),
+            version: version.map(ToOwned::to_owned),
+        }
+    }
+
+    fn changelog(version: &str, content: Option<&str>) -> OhpmPackageChangelog {
+        OhpmPackageChangelog {
+            name: "@ohos/axios".to_owned(),
+            version: version.to_owned(),
+            content: content.map(ToOwned::to_owned),
+        }
+    }
+
+    #[test]
+    fn changelog_result_requires_the_same_generation_package_version_and_source() {
+        let result = Ok(changelog("2.2.4", Some("## 2.2.4\n- Current")));
+        let mut stale_generation = request(Some("2.2.4"));
+        stale_generation.generation = 6;
+        let mut wrong_package = request(Some("2.2.4"));
+        wrong_package.name = "@ohos/other".to_owned();
+        let mut wrong_source = request(Some("2.2.4"));
+        wrong_source.source = Some("https://other.example.test".to_owned());
+        let wrong_version = request(Some("2.2.3"));
+        let current_version = request(Some("2.2.4"));
+        let wrong_result_package = Ok(OhpmPackageChangelog {
+            name: "@ohos/other".to_owned(),
+            ..changelog("2.2.4", Some("## wrong"))
+        });
+        let wrong_result_version = Ok(changelog("2.2.3", Some("## wrong")));
+
+        for (request, result) in [
+            (&stale_generation, result.clone()),
+            (&wrong_package, result.clone()),
+            (&wrong_source, result.clone()),
+            (&wrong_version, result.clone()),
+            (&current_version, wrong_result_package),
+            (&current_version, wrong_result_version),
+        ] {
+            let mut state = detail_state(Some("2.2.4"), ChangelogState::Loading);
+            assert!(!apply_changelog_result(&mut state, request, result));
+            assert_eq!(state.view.unwrap().changelog, ChangelogState::Loading);
+        }
+
+        let mut state = detail_state(Some("2.2.4"), ChangelogState::Loading);
+        assert!(apply_changelog_result(
+            &mut state,
+            &request(Some("2.2.4")),
+            Ok(changelog("2.2.4", Some("## 2.2.4\n- Current"))),
+        ));
+        assert_eq!(
+            state.view.unwrap().changelog,
+            ChangelogState::Ready("## 2.2.4\n- Current".to_owned())
+        );
+    }
+
+    #[test]
+    fn changelog_result_maps_empty_missing_and_failure_states() {
+        for (content, expected) in [
+            (Some("   \n"), ChangelogState::Empty),
+            (None, ChangelogState::Unavailable),
+        ] {
+            let mut state = detail_state(Some("2.2.4"), ChangelogState::Loading);
+            assert!(apply_changelog_result(
+                &mut state,
+                &request(Some("2.2.4")),
+                Ok(changelog("2.2.4", content)),
+            ));
+            assert_eq!(state.view.unwrap().changelog, expected);
+        }
+        let mut state = detail_state(Some("2.2.4"), ChangelogState::Loading);
+        assert!(apply_changelog_result(
+            &mut state,
+            &request(Some("2.2.4")),
+            Err("network down".to_owned()),
+        ));
+        assert_eq!(
+            state.view.unwrap().changelog,
+            ChangelogState::Failed("network down".to_owned())
+        );
+    }
+
+    #[test]
+    fn changelog_result_adopts_the_registry_version_when_none_was_selected() {
+        let mut state = detail_state(None, ChangelogState::Loading);
+        assert!(apply_changelog_result(
+            &mut state,
+            &request(None),
+            Ok(changelog("2.2.4", Some("## 2.2.4"))),
+        ));
+        let view = state.view.unwrap();
+        assert_eq!(view.selected_version.as_deref(), Some("2.2.4"));
+        assert!(view.versions.contains(&"2.2.4".to_owned()));
+        assert_eq!(view.changelog, ChangelogState::Ready("## 2.2.4".to_owned()));
+    }
 
     #[test]
     fn repository_url_requires_an_absolute_web_url() {

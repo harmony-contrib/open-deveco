@@ -32,10 +32,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
-    OhpmDepScope, OhpmModuleDeps, OhpmPackageDetail, OhpmSearchResult, OutlineSymbol, ProjectInfo,
-    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
-    ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
-    ToolchainSettings, WorkspaceSearchMatch,
+    OhpmDepScope, OhpmModuleDeps, OhpmPackageChangelog, OhpmPackageDetail, OhpmSearchResult,
+    OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion,
+    SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -989,6 +989,24 @@ impl ProjectService for ProjectManager {
             Some(dir),
             custom_host,
             package_name,
+            &self.db.load_preferences()?,
+        )
+    }
+
+    fn fetch_ohpm_package_changelog(
+        &self,
+        dir: &Path,
+        custom_host: Option<&str>,
+        package_name: &str,
+        version: Option<&str>,
+        language: Option<&str>,
+    ) -> CoreResult<OhpmPackageChangelog> {
+        ohpm::fetch_ohpm_package_changelog(
+            Some(dir),
+            custom_host,
+            package_name,
+            version,
+            language,
             &self.db.load_preferences()?,
         )
     }

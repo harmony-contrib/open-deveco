@@ -1,11 +1,12 @@
-//! OHPM 包详情：基本信息与包元数据声明的源码仓库地址（Other 标签）。
+//! OHPM 包详情：基本信息、版本更新日志（Changelog）与包元数据声明的源码仓库地址（Other 标签）。
 //!
-//! 仓库地址只来自注册表详情元数据，缺少或无效时不会回退到包注册中心页面。
+//! 仓库地址与更新日志只来自注册表详情元数据，缺少或无效时不会回退到包注册中心页面。
 use super::*;
 use crate::controls::{
-    modal_backdrop, modal_shell, secondary_button, secondary_icon_button, spinner_icon,
+    modal_backdrop, modal_shell, secondary_button, secondary_icon_button, select_trigger,
+    spinner_icon,
 };
-use crate::store::ohpm_detail::{self, DetailTab, RepositoryState, RepositoryUrl};
+use crate::store::ohpm_detail::{self, ChangelogState, DetailTab, RepositoryState, RepositoryUrl};
 
 pub(super) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
     ohpm_detail::open(package, anchor);
@@ -38,7 +39,35 @@ fn info_row(label: &'static str, value: String) -> View {
         )
 }
 
+fn version_row(fallback: String) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(
+            text(tr("panels.ohpm_detail_version"))
+                .w(px(112.))
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(move || -> SharedString {
+                ohpm_detail::selected_version()
+                    .unwrap_or_else(|| fallback.clone())
+                    .into()
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .whitespace_normal()
+            .text_size(px(12.5))
+            .text_color(move || theme().foreground),
+        )
+}
+
 fn header(package: OhpmRegistryPackage) -> View {
+    let fallback_version = package.latest_version;
     view()
         .w_full()
         .flex_row()
@@ -56,7 +85,11 @@ fn header(package: OhpmRegistryPackage) -> View {
                 .text_size(px(14.))
                 .text_color(move || theme().foreground),
         )
-        .child(version_badge(package.latest_version))
+        .child(version_badge(move || -> SharedString {
+            ohpm_detail::selected_version()
+                .unwrap_or_else(|| fallback_version.clone())
+                .into()
+        }))
 }
 
 fn tab_button(tab: DetailTab, key: &'static str, id: &'static str) -> impl IntoElement {
@@ -109,6 +142,11 @@ fn tab_bar() -> View {
             "ohpm.detail.tab.basic",
         ))
         .child(tab_button(
+            DetailTab::Changelog,
+            "panels.ohpm_detail_tab_changelog",
+            "ohpm.detail.tab.changelog",
+        ))
+        .child(tab_button(
             DetailTab::Other,
             "panels.ohpm_detail_tab_other",
             "ohpm.detail.tab.other",
@@ -133,6 +171,7 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
         .join(", ");
     let name = package.name;
     let id = package.id;
+    let version = package.latest_version;
     view()
         .w_full()
         .flex_col()
@@ -147,10 +186,7 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
                     .text_color(move || theme().foreground),
             )
         })
-        .child(info_row(
-            "panels.ohpm_detail_version",
-            package.latest_version,
-        ))
+        .child(version_row(version))
         .when_some(source, |v, source| {
             v.child(info_row("panels.ohpm_detail_registry", source))
         })
@@ -213,12 +249,13 @@ fn repository_actions(url: Option<String>) -> View {
         )
 }
 
-fn repository_message(key: &'static str) -> View {
+fn info_message(key: &'static str, id: &'static str) -> View {
     view()
         .w_full()
         .flex_row()
         .items_start()
         .gap_2()
+        .test_id(id)
         .child(lucide_icon(Lucide::Info, 13., move || {
             color(theme().muted_foreground)
         }))
@@ -260,7 +297,10 @@ fn repository_panel() -> AnyElement {
                 .w_full()
                 .flex_col()
                 .gap_2()
-                .child(repository_message("panels.ohpm_repository_load_failed"))
+                .child(info_message(
+                    "panels.ohpm_repository_load_failed",
+                    "ohpm.detail.repository.failed",
+                ))
                 .child(repository_actions(None))
                 .into_element()
         }
@@ -294,14 +334,20 @@ fn repository_panel() -> AnyElement {
                 .w_full()
                 .flex_col()
                 .gap_2()
-                .child(repository_message("panels.ohpm_repository_missing"))
+                .child(info_message(
+                    "panels.ohpm_repository_missing",
+                    "ohpm.detail.repository.missing",
+                ))
                 .child(repository_actions(None))
                 .into_element(),
             RepositoryUrl::Invalid => view()
                 .w_full()
                 .flex_col()
                 .gap_2()
-                .child(repository_message("panels.ohpm_repository_invalid"))
+                .child(info_message(
+                    "panels.ohpm_repository_invalid",
+                    "ohpm.detail.repository.invalid",
+                ))
                 .child(repository_actions(None))
                 .into_element(),
         },
@@ -322,12 +368,154 @@ fn other_tab() -> View {
         .child(dynamic(repository_panel))
 }
 
+fn version_selector() -> impl IntoElement {
+    let field = element_ref();
+    nsh_base::select()
+        .test_id("ohpm.detail.changelog.version")
+        .w(px(190.))
+        .max_w(relative(1.))
+        .cover(false)
+        .disabled(move || {
+            ohpm_detail::versions().is_empty() && ohpm_detail::selected_version().is_none()
+        })
+        .accessibility_label(tr("panels.ohpm_detail_version"))
+        .on_open(move || nsh_core::element::after_render(move || field.focus()))
+        .items(move || {
+            let mut versions = ohpm_detail::versions();
+            if let Some(current) = ohpm_detail::selected_version()
+                && !versions.contains(&current)
+            {
+                versions.insert(0, current);
+            }
+            versions
+                .into_iter()
+                .map(|version| nsh_base::SelectItem::new(version.clone(), version))
+                .collect::<Vec<_>>()
+        })
+        .value(move || ohpm_detail::selected_version().map(SharedString::from))
+        .trigger(
+            select_trigger()
+                .element_ref(&field)
+                .h(px(26.))
+                .max_w(relative(1.))
+                .label(tr("panels.ohpm_detail_version"))
+                .child(
+                    text(move || ohpm_detail::selected_version().unwrap_or_default())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 12., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(190.))
+                .bg(|| theme().popover)
+                .rounded_md()
+                .border_1()
+                .border_color(|| theme().border)
+                .shadow_md()
+        })
+        .list_style(|s| s.max_h(px(240.)))
+        .item_class("focus:bg-accent hover:bg-accent")
+        .render_item(|entry: &nsh_base::SelectEntry| {
+            text(entry.title.clone())
+                .h(px(28.))
+                .w_full()
+                .px_2()
+                .py_1()
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground)
+        })
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(version) = value {
+                ohpm_detail::select_version(version.to_string());
+            }
+        })
+}
+
+fn changelog_panel() -> AnyElement {
+    match ohpm_detail::changelog() {
+        ChangelogState::Loading => view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .test_id("ohpm.detail.changelog.loading")
+            .child(spinner_icon(14., move || color(theme().ring)))
+            .child(
+                text(tr("panels.ohpm_changelog_loading"))
+                    .text_size(px(12.))
+                    .text_color(move || theme().muted_foreground),
+            )
+            .into_element(),
+        ChangelogState::Failed(error) => {
+            log::debug!("OHPM package changelog request failed: {error}");
+            info_message(
+                "panels.ohpm_changelog_load_failed",
+                "ohpm.detail.changelog.failed",
+            )
+            .into_element()
+        }
+        ChangelogState::Unavailable => info_message(
+            "panels.ohpm_changelog_unavailable",
+            "ohpm.detail.changelog.unavailable",
+        )
+        .into_element(),
+        ChangelogState::Empty => {
+            info_message("panels.ohpm_changelog_empty", "ohpm.detail.changelog.empty")
+                .into_element()
+        }
+        ChangelogState::Ready(markdown) => view()
+            .w_full()
+            .rounded(move || theme().radius)
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
+            .p_2()
+            .child(
+                nsh_base::text_view()
+                    .test_id("ohpm.detail.changelog")
+                    .markdown(move || Some(SharedString::from(markdown.clone())))
+                    .selectable(true),
+            )
+            .into_element(),
+    }
+}
+
+fn changelog_tab() -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr("panels.ohpm_detail_version"))
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(version_selector()),
+        )
+        .child(dynamic(changelog_panel))
+}
+
 fn content(package: OhpmRegistryPackage, source: Option<String>) -> View {
     view()
         .w_full()
         .flex_col()
         .child(dynamic(move || match ohpm_detail::tab() {
             DetailTab::Basic => basic_tab(package.clone(), source.clone()).into_element(),
+            DetailTab::Changelog => changelog_tab().into_element(),
             DetailTab::Other => other_tab().into_element(),
         }))
 }
