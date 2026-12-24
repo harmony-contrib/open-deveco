@@ -241,6 +241,7 @@ impl LeftToolTab {
             Self::Structure => Lucide::ListTree,
             Self::Search => Lucide::SearchCode,
             Self::Git => Lucide::GitCommitHorizontal,
+            Self::ProgrammingAgent => Lucide::SquareCode,
             Self::OhpmIndex => Lucide::PackageSearch,
         }
     }
@@ -438,6 +439,7 @@ mod tests {
                     LeftToolTab::Structure,
                     LeftToolTab::Search,
                     LeftToolTab::Git,
+                    LeftToolTab::ProgrammingAgent,
                     LeftToolTab::OhpmIndex,
                 ]
                 .map(LeftToolTab::icon),

@@ -74,9 +74,9 @@ pub mod whitescan;
 pub use model::{
     ApplicationAgentPreferences, ArchivedRelease, ArkOptions, Bookmark, BreadcrumbPosition,
     BreadcrumbSymbol, ExternalNativeOptions, IdePreferences, ModuleBuildOptions, NativeLibOptions,
-    NotificationPreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
-    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, StructureSymbol,
-    StructureTarget, WelcomeSettings,
+    NotificationPreferences, Obfuscation, ProgrammingAgentPreferences, ProjectOpening,
+    ProjectStructureSnapshot, PullStrategy, ReleaseArchive, ReleaseModule, ReleasePlan,
+    SampleProject, StructureModule, StructureSymbol, StructureTarget, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{BOOKMARK_MNEMONICS, bookmark_mnemonic};

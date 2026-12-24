@@ -51,7 +51,7 @@
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
-| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`assistant`） |
+| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`programming_agent`、`assistant`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
@@ -247,7 +247,7 @@
 
 首次打开工程时预览器默认收起。点击右侧的预览器图标或使用「工具」菜单可打开预览器。[预览器](module-preview.md) 的工具栏可切换预览目标、设备形态、源码选取与缩放。通过「配置」管理并排设备。各视口默认独立接收输入与设备设置，可按需开启输入同步。打开组件树或检查器可对照真实画面和运行时属性。底部 PreviewerLog 是独立工具窗口，按视口编号显示输出、失败原因与可跳转的源码或堆栈位置；收起预览或切换右侧工具后日志仍保留，可从工具条、视图菜单或 `Alt+8` 打开。异常堆栈可按帧上下跳转并定位到编辑器行列，无可用帧或处于边界时禁用导航。收起时结束 SDK 会话。
 
-[工具条](../crates/ui/src/workspace/stripes.rs)贯穿工作区两侧。左上方默认固定项目、提交和结构，左下方放置构建、调试、终端等常用工具；右上方默认固定 Application Agent、AppAnalyzer 等常用工具，其中 Application Agent 与 AI 助手入口相互独立。点击「更多工具窗口」可按名称搜索，按方向键选择，按 Enter 打开。打开过的工具保留临时入口，固定后可跨会话保留。右键图标可从侧栏移除工具、移动位置、切换视图模式或恢复默认固定项。直接拖动图标可调整同组顺序，拖到其他侧栏分组或停靠面板的上下/左右半区即可跨边栏停靠或建立同侧双分栏，拖动时显示落点高亮预览；图标顺序与停靠位置一同写入工作区会话和命名布局。独立窗口（设备管理器、OHPM）默认不占用右侧栏，可从「更多工具窗口」、工具菜单或命令打开，也可自行固定；右侧栏下组默认固定设备文件浏览器，并以分隔线与上方工具区分。右侧栏还固定显示独立的「意见反馈」入口（不参与固定、拖动或移除），「更多工具窗口」和命令面板同样可以打开它；该入口与通用报告问题命令相互独立，仅进入[反馈准备页](#反馈准备)，不会自动提交数据。引用、层次结构、检查与报告等低频工具按需出现。C++ 包含层次结构与 ArkTS 调用或类型层次结构各自保存结果。
+[工具条](../crates/ui/src/workspace/stripes.rs)贯穿工作区两侧。左上方默认固定项目、提交、编程智能体和结构，左下方放置构建、调试、终端等常用工具；右上方默认固定 Application Agent、AppAnalyzer 等常用工具，其中应用智能体、左侧编程智能体与 AI 助手入口相互独立。点击「更多工具窗口」可按名称搜索，按方向键选择，按 Enter 打开。打开过的工具保留临时入口，固定后可跨会话保留。右键图标可从侧栏移除工具、移动位置、切换视图模式或恢复默认固定项。直接拖动图标可调整同组顺序，拖到其他侧栏分组或停靠面板的上下/左右半区即可跨边栏停靠或建立同侧双分栏，拖动时显示落点高亮预览；图标顺序与停靠位置一同写入工作区会话和命名布局。独立窗口（设备管理器、OHPM）默认不占用右侧栏，可从「更多工具窗口」、工具菜单或命令打开，也可自行固定；右侧栏下组默认固定设备文件浏览器，并以分隔线与上方工具区分。右侧栏还固定显示独立的「意见反馈」入口（不参与固定、拖动或移除），「更多工具窗口」和命令面板同样可以打开它；该入口与通用报告问题命令相互独立，仅进入[反馈准备页](#反馈准备)，不会自动提交数据。引用、层次结构、检查与报告等低频工具按需出现。C++ 包含层次结构与 ArkTS 调用或类型层次结构各自保存结果。
 
 [停靠布局](../crates/ui/src/workspace/docking.rs)提供左上、左下、底部左侧、底部右侧、右下和右上六个位置。同一位置只展开一个工具；同一边缘的上下或左右两个位置可同时显示形成双分栏。将 Structure 拖到左侧面板下半区即可与上方 Project 并排显示，也可把右侧 Previewer 拖到底部面板左/右半区停靠；拖动图标经过停靠面板或侧栏分组时显示目标位置预览。拖动分隔线调整比例，收起其中一个时另一个独占该区域。右侧工具宽度受工作区剩余空间约束。浮动和窗口模式均可独立调整大小，关闭独立窗口或点击「停靠」可回到原位置。工作区会话记录固定项、打开的工具、图标顺序、位置、模式、各工具尺寸和分栏比例。
 
@@ -510,6 +510,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 通过右侧工具窗口打开对话，输入 `@` 选择上下文。编辑器中的行内修改和聊天代码块共用差异审阅，确认后再写入缓冲区。内联差异支持「Further Edit」多轮追加要求、「Accept Part」/「Refuse Part」逐行局部应用以及 `Alt+↑/↓`、`Mod+Enter`、`Esc` 快捷键；编辑器还提供内联提问气泡（`Mod+Shift+I`）。底部「UI Generation」面板根据描述或 PNG 设计稿生成 ArkUI 代码与脚手架预览，右侧「Application Agent」面板编排工程级智能体任务并列出模块清单中的 InsightIntent。助手页面提供提示词模板管理、本机 SDK 知识库索引更新以及只读的技能列表（标题栏 MCP 与模型之间的 Skills 入口，支持 `Ctrl+Alt+Shift+K` 和 `Esc` 返回）。所有发送均遵循显式确认，未配置服务商时显示配置提示。
 
 右侧「Application Agent」默认固定在右上工具条，也可从「更多工具窗口」按名称搜索后按 Enter 打开，与 AI 助手入口独立。首次打开展示可滚动的首次使用合作协议与适用的授权条款，默认聚焦「拒绝」，按 `Esc` 或选择「拒绝」关闭面板并返回工作区，不修改现有 AI 助手配置；明确接受前不读取工程内容、不发送请求或触发外部动作。接受后区分「受支持」「未配置」和「服务不可用」，不在不可用时伪造连接状态；详细配置与数据发送边界见 [AI 模块](module-ai.md#application-agent)。
+左侧「Programming Agent」默认固定在左上工具条，可取消固定或从「更多工具窗口」重新固定、按名称搜索后按 Enter 打开，也可按 `Alt+3` 打开，与右侧 AI 助手和 Application Agent 相互独立。首次打开同样显示可滚动的首次使用协议与隐私说明以及默认关闭的独立数据分析选项，默认聚焦「拒绝」；按 `Esc` 或选择「拒绝」会关闭左侧面板并把焦点返回编辑器。接受后显示实际提供方与授权边界，并区分「受支持」「未配置」和「服务不可用」，未配置时引导选择受支持的服务；详细说明见 [AI 模块](module-ai.md#programming-agent)。
 
 ## 鸿蒙宿主与远程开发
 

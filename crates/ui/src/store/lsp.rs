@@ -55,6 +55,10 @@ fn set_analysis_pending(focused: bool, pending: bool) {
     }
 }
 
+fn defer_analysis_pending(focused: bool, pending: bool) {
+    crate::projects::after_render(move || set_analysis_pending(focused, pending));
+}
+
 #[derive(Default, Clone)]
 struct Hints([Vec<InlayHint>; 2]);
 pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
@@ -710,17 +714,17 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
 pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
     let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
         Query::Analysis.cancel();
-        set_analysis_pending(true, false);
+        defer_analysis_pending(true, false);
         return;
     };
     if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
         Query::Analysis.cancel();
-        set_analysis_pending(true, false);
+        defer_analysis_pending(true, false);
         return;
     }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
-        set_analysis_pending(true, false);
+        defer_analysis_pending(true, false);
         return;
     };
     let plugin = file.language == LanguageId::Plugin;
@@ -739,7 +743,7 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
                 .language_for_path(&file.full_path)
                 .is_some_and(has_symbols));
     let words = dictionary(s);
-    set_analysis_pending(true, true);
+    defer_analysis_pending(true, true);
     request(
         Query::Analysis,
         services.clone(),

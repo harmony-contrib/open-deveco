@@ -201,18 +201,24 @@ pub(crate) fn configured_ready() -> bool {
             .is_some_and(|service| service.provider().is_ok())
 }
 
-pub(crate) fn run_agent(prompt: &str) -> bool {
+fn run_agent_task(
+    prompt: &str,
+    agreement_accepted: fn() -> bool,
+    empty_key: &'static str,
+    required_key: &'static str,
+    not_configured_key: &'static str,
+) -> bool {
     let prompt = prompt.trim();
     if prompt.is_empty() {
-        error(nsh_core::t!("application_agent.empty_prompt"));
+        error(nsh_core::t!(empty_key));
         return false;
     }
-    if !crate::store::application_agent::agreement_accepted() {
-        error(nsh_core::t!("application_agent.agreement_required"));
+    if !agreement_accepted() {
+        error(nsh_core::t!(required_key));
         return false;
     }
     if !configured_ready() {
-        error(nsh_core::t!("application_agent.not_configured"));
+        error(nsh_core::t!(not_configured_key));
         return false;
     }
     if busy() {
@@ -230,6 +236,27 @@ pub(crate) fn run_agent(prompt: &str) -> bool {
     });
     send();
     true
+}
+
+pub(crate) fn run_agent(prompt: &str) -> bool {
+    run_agent_task(
+        prompt,
+        crate::store::application_agent::agreement_accepted,
+        "application_agent.empty_prompt",
+        "application_agent.agreement_required",
+        "application_agent.not_configured",
+    )
+}
+
+/// Run a left-sidebar Programming Agent task with its own first-use gate.
+pub(crate) fn run_programming_agent(prompt: &str) -> bool {
+    run_agent_task(
+        prompt,
+        crate::store::programming_agent::agreement_accepted,
+        "programming_agent.empty_prompt",
+        "programming_agent.agreement_required",
+        "programming_agent.not_configured",
+    )
 }
 
 pub(crate) fn prepare(task: Task, diagnostic: Option<Diagnostic>) {
