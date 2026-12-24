@@ -1172,7 +1172,7 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
     menu("layouts.title", items)
 }
 
-fn active_tool_close_item(key: &'static str, enabled: bool, detail: &'static str) -> Item {
+fn active_tool_tab_item(key: &'static str, enabled: bool, detail: &'static str) -> Item {
     let action = crate::workbench::action(key);
     let item = with_shortcut(command(tr_string(key)(), enabled, action.run), key).keyed(key);
     if enabled {
@@ -1207,6 +1207,7 @@ fn active_tool_menu() -> Item {
     if !can_group {
         group_tabs = group_tabs.detail(tr_string("window.group_tabs_unavailable")());
     }
+    let can_select = active.is_some() && state.can_select_tabs;
     menu(
         "window.active_tool",
         [
@@ -1220,17 +1221,28 @@ fn active_tool_menu() -> Item {
             ),
             group_tabs,
             Item::separator(),
-            active_tool_close_item(
+            active_tool_tab_item(
+                "window.select_next_tab",
+                can_select,
+                "window.select_next_tab_unavailable",
+            ),
+            active_tool_tab_item(
+                "window.select_previous_tab",
+                can_select,
+                "window.select_previous_tab_unavailable",
+            ),
+            Item::separator(),
+            active_tool_tab_item(
                 "window.close_active_tab",
                 active.is_some() && state.can_close_active,
                 "window.close_active_tab_unavailable",
             ),
-            active_tool_close_item(
+            active_tool_tab_item(
                 "window.close_other_tabs",
                 active.is_some() && state.can_close_other,
                 "window.close_other_tabs_unavailable",
             ),
-            active_tool_close_item(
+            active_tool_tab_item(
                 "window.close_all_tabs",
                 active.is_some() && state.can_close_all,
                 "window.close_all_tabs_unavailable",

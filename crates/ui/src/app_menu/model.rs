@@ -1372,6 +1372,168 @@ mod tests {
             .wait_for("Close tabs menu")
     }
 
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn SelectTabsMenu() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        let active_menu = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+        };
+        let select_item = |key: &'static str| {
+            active_menu()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap()
+        };
+        let unavailable = Some("Requires an active tool window with multiple tabs");
+        for key in ["window.select_next_tab", "window.select_previous_tab"] {
+            let idle = select_item(key);
+            assert!(idle.disabled && idle.run.is_none(), "{key}");
+            assert_eq!(idle.detail.as_deref(), unavailable, "{key}");
+        }
+        let idle = select_item("window.select_next_tab");
+        assert_eq!(idle.label, "Select Next Tab");
+        assert_eq!(
+            select_item("window.select_previous_tab").label,
+            "Select Previous Tab"
+        );
+
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        store::terminal::reset();
+        store::terminal::new_session();
+        terminal.set_mode(Mode::Dock);
+        let single = select_item("window.select_next_tab");
+        assert!(single.disabled && single.run.is_none());
+        assert_eq!(single.detail.as_deref(), unavailable);
+        assert!(select_item("window.select_previous_tab").disabled);
+
+        store::terminal::new_session();
+        store::build_output::select(store::build_output::Page::Sync);
+        let editor_tabs = store::open_tabs();
+        let active_file = store::active_file_index();
+        let next = select_item("window.select_next_tab");
+        assert_eq!(next.label, "Select Next Tab");
+        assert_eq!(next.shortcut.as_deref(), Some("mod+shift+]"));
+        assert!(!next.disabled && next.run.is_some() && next.detail.is_none());
+        let previous = select_item("window.select_previous_tab");
+        assert_eq!(previous.label, "Select Previous Tab");
+        assert_eq!(previous.shortcut.as_deref(), Some("mod+shift+["));
+        assert!(!previous.disabled && previous.run.is_some() && previous.detail.is_none());
+
+        (next.run.as_ref().unwrap())();
+        assert_eq!(store::terminal::active(), Some(1));
+        assert_eq!(store::open_tabs(), editor_tabs);
+        assert_eq!(store::active_file_index(), active_file);
+        assert_eq!(
+            store::build_output::selected(),
+            store::build_output::Page::Sync
+        );
+        (previous.run.as_ref().unwrap())();
+        assert_eq!(store::terminal::active(), Some(2));
+        assert_eq!(store::open_tabs(), editor_tabs);
+
+        store::hilog::add();
+        Tool::Bottom(store::BottomTab::HiLog).set_mode(Mode::Dock);
+        let hilog_tabs = store::hilog::tabs();
+        assert_eq!(hilog_tabs.len(), 2);
+        let next = select_item("window.select_next_tab");
+        assert!(!next.disabled && next.run.is_some());
+        (next.run.as_ref().unwrap())();
+        assert_eq!(store::hilog::selected(), hilog_tabs[0].0);
+        let previous = select_item("window.select_previous_tab");
+        (previous.run.as_ref().unwrap())();
+        assert_eq!(store::hilog::selected(), hilog_tabs[1].0);
+        assert_eq!(store::open_tabs(), editor_tabs);
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Dock);
+        for key in ["window.select_next_tab", "window.select_previous_tab"] {
+            let item = select_item(key);
+            assert!(item.disabled && item.run.is_none(), "{key}");
+            assert_eq!(item.detail.as_deref(), unavailable, "{key}");
+        }
+        text("Select tabs menu")
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn active_tool_window_menu_selects_internal_tabs_and_wraps() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<SelectTabsMenu>());
+        Headless::start(config)
+            .expect("select tabs menu")
+            .wait_for("Select tabs menu")
+    }
+
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn SelectTabsMenuUi() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::terminal::reset();
+        store::terminal::new_session();
+        store::terminal::new_session();
+        Tool::Bottom(store::BottomTab::Terminal).set_mode(Mode::Dock);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "tabs={} active={:?} editor={:?}",
+                        store::terminal::tabs().len(),
+                        store::terminal::active(),
+                        store::open_tabs()
+                    )
+                })
+                .test_id("select-tabs-ui-state"),
+            )
+            .child(expanded_menu())
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn window_menu_selects_tool_tabs_and_escape_cancels_without_changing_selection()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SelectTabsMenuUi>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
+        let mut app = Headless::start(config).expect("select tabs menu ui");
+        app.wait_for("tabs=2 active=Some(2) editor=[0, 1]")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Select Next Tab")?;
+        app.wait_for("Select Previous Tab")?;
+        app.press("Select Next Tab")?;
+        app.wait_for("tabs=2 active=Some(1) editor=[0, 1]")?;
+
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.press_key("escape")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Select Next Tab", std::time::Duration::from_secs(1))?;
+        app.wait_for("tabs=2 active=Some(1) editor=[0, 1]")?;
+        Ok(())
+    }
+
     #[component]
     fn ViewDebuggingMenuUi() -> impl IntoElement {
         crate::projects::test_scope();

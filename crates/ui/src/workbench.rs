@@ -254,6 +254,8 @@ actions! {
     }
     "menu.window" {
         "window.group_tabs", "", "", store::dock::can_group_active_tabs, store::dock::toggle_active_tabs_grouped;
+        "window.select_next_tab", "mod+shift+]", "", store::dock::can_select_active_tabs, store::dock::select_next_active_tab;
+        "window.select_previous_tab", "mod+shift+[", "", store::dock::can_select_active_tabs, store::dock::select_previous_active_tab;
         "window.close_active_tab", "ctrl+shift+f4", "", store::dock::can_close_active_tab, store::dock::close_active_tab;
         "window.close_other_tabs", "", "", store::dock::can_close_other_tabs, store::dock::close_other_tabs;
         "window.close_all_tabs", "", "", store::dock::can_close_all_tabs, store::dock::close_all_tabs;
@@ -579,6 +581,8 @@ impl Action {
                 "lookup.replace" => keys.push("ctrl+h"),
                 "source.show_api" if apple => keys.push("alt+a"),
                 "lookup.files" => keys.push("ctrl+shift+h"),
+                "window.select_next_tab" if apple => keys.push("ctrl+right"),
+                "window.select_previous_tab" if apple => keys.push("ctrl+left"),
                 _ => {}
             }
         }
