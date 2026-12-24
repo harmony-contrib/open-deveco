@@ -185,7 +185,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 版本与数据流
 
 - 清单的 `schema_version = 1` 约束 TOML 字段，`api_version` 约束宿主 API 的 SemVer 版本（当前 `1.7.0`），`version` 使用插件自己的 SemVer。新主版本需要保留受支持的旧版解码器或明确拒绝加载。
-- `PluginService::catalog()` 返回 `Arc<Catalog>`。注册表变更会发布新一代快照。UI 与 LSP 从同一份快照取语言、命令、菜单、主题和扩展。停用的插件只保留管理信息。读取、筛选、菜单开合都不进入 Wasm。
+- `PluginService::catalog()` 返回 `Arc<Catalog>`。注册表变更会发布新一代快照。UI 与 LSP 从同一份快照取语言、命令、菜单、主题和扩展。停用的插件只保留管理信息。读取、筛选、菜单开合都不进入 Wasm。`PluginInfo.global_authorized`、`workspace_authorized`、`workspace_grants` 与 `workspace_only` 区分全局授权、当前项目授权和其他项目的授权；`enable_in_workspace` 只添加当前项目授权，`disable_in_workspace` 只撤销当前项目授权，`set_enabled` 管理全局授权并保留全量撤销语义。
 - `Setting` 描述布尔、整数、浮点、字符串与数组字段，可声明 `kind`/`items`、数值与数量范围、`format`（密码、文件/目录/路径选择器）、`section`/`subsection` 与 `order`；`PluginManifest::migrate_settings` 提供温和 schema 迁移，`effective_scoped_settings` 合并全局与工作区覆盖。`PluginInfo` 同时发布有效值、全局值和当前工作区覆盖；`PluginService::set_workspace_settings` 写入工作区层，`subscribe_changes` 与 `take_catalog_change` 发布目录变更事件。
 - [host.rs](../crates/core/src/plugin/host.rs) 定义 `HostCall`、`HostOptions`、`Project`、`SyntaxNode`、`HostEvent`，以及 API 1.7 的 `HttpMethod`、`HttpResponse`、`NotificationAction`、`PluginNotification`、`PluginTaskUpdate` 与 `PluginUiEvent`。`PluginService::set_project` 只接收当前根目录的工程模型。宿主和 SDK 共用协议，SDK 无需启用 `ide` 特性。
 - `Catalog::language_targets` 返回文件所属语言族和具体语言。`providers_for_path` 枚举附加服务，不改变文件的主语言。内置插件用 `PluginInfo.builtin` 标识，禁用后 `Catalog.builtin_languages` 保持为真，以免独立模式的默认服务重新启用。

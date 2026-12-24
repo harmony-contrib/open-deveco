@@ -21,12 +21,23 @@ use super::*;
 
 struct FakeHost(Mutex<Catalog>);
 
+static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn record_call(call: impl Into<String>) {
+    CALLS.lock().unwrap().push(call.into());
+}
+
+fn calls() -> Vec<String> {
+    CALLS.lock().unwrap().clone()
+}
+
 impl PluginService for FakeHost {
     fn catalog(&self) -> Arc<Catalog> {
         Arc::new(self.0.lock().unwrap().clone())
     }
 
     fn uninstall(&self, id: &str) -> Result<(), String> {
+        record_call("uninstall");
         let mut catalog = self.0.lock().unwrap();
         assert_eq!(id, "example.tools");
         assert_eq!(catalog.plugins.len(), 1);
@@ -51,11 +62,16 @@ impl PluginService for FakeHost {
     }
 
     fn set_enabled(&self, _: &str, enabled: bool) -> Result<(), String> {
+        record_call(format!("set_enabled:{enabled}"));
         let mut catalog = self.0.lock().unwrap();
         catalog.generation += 1;
-        catalog.plugins[0].enabled = enabled;
-        catalog.plugins[0].authorized = enabled;
-        catalog.plugins[0].workspace_only = false;
+        let plugin = &mut catalog.plugins[0];
+        plugin.enabled = enabled;
+        plugin.authorized = enabled;
+        plugin.global_authorized = enabled;
+        plugin.workspace_authorized = false;
+        plugin.workspace_grants = 0;
+        plugin.workspace_only = false;
         catalog.commands.clear();
         catalog.themes.clear();
         catalog.active_theme = None;
@@ -71,17 +87,66 @@ impl PluginService for FakeHost {
     }
 
     fn enable_in_workspace(&self, id: &str, generation: u64) -> Result<(), String> {
+        record_call("enable_in_workspace");
         assert_eq!(generation, self.catalog().generation);
-        self.set_enabled(id, true)?;
         let mut snapshot = self.0.lock().unwrap();
-        snapshot.plugins[0].workspace_only = true;
-        snapshot.commands.push(Command {
-            id: "example.tools.inspect".into(),
-            plugin_id: id.into(),
-            title: "Inspect".into(),
-            keybinding: "mod+shift+u".into(),
-            ..Command::default()
-        });
+        snapshot.generation += 1;
+        let plugin = &mut snapshot.plugins[0];
+        plugin.global_authorized = false;
+        if !plugin.workspace_authorized {
+            plugin.workspace_grants += 1;
+        }
+        plugin.workspace_authorized = true;
+        plugin.workspace_grants = plugin.workspace_grants.max(1);
+        plugin.workspace_only = plugin.workspace_grants == 1;
+        plugin.authorized = true;
+        plugin.enabled = true;
+        if !snapshot
+            .commands
+            .iter()
+            .any(|c| c.id == "example.tools.inspect")
+        {
+            snapshot.commands.push(Command {
+                id: "example.tools.inspect".into(),
+                plugin_id: id.into(),
+                title: "Inspect".into(),
+                keybinding: "mod+shift+u".into(),
+                ..Command::default()
+            });
+        }
+        if !snapshot.themes.iter().any(|t| t.id == "ocean") {
+            snapshot.themes.push(Theme {
+                id: "ocean".into(),
+                name: "Ocean".into(),
+                colors: [("background".into(), "#112233".into())].into(),
+                ..Theme::default()
+            });
+        }
+        Ok(())
+    }
+
+    fn disable_in_workspace(&self, _: &str, generation: u64) -> Result<(), String> {
+        record_call("disable_in_workspace");
+        assert_eq!(generation, self.catalog().generation);
+        let mut snapshot = self.0.lock().unwrap();
+        snapshot.generation += 1;
+        let active = {
+            let plugin = &mut snapshot.plugins[0];
+            if plugin.global_authorized {
+                return Err("Plugin is authorized in all projects; disable it everywhere".into());
+            }
+            plugin.workspace_authorized = false;
+            plugin.workspace_grants = plugin.workspace_grants.saturating_sub(1);
+            plugin.workspace_only = false;
+            plugin.authorized = plugin.global_authorized;
+            plugin.enabled = plugin.authorized;
+            plugin.enabled
+        };
+        if !active {
+            snapshot.commands.clear();
+            snapshot.themes.clear();
+            snapshot.active_theme = None;
+        }
         Ok(())
     }
 
@@ -308,12 +373,14 @@ fn setup(enabled: bool, workspace_active: bool) {
 }
 
 fn setup_with(enabled: bool, workspace_active: bool, configure: impl FnOnce(&mut Catalog)) {
+    CALLS.lock().unwrap().clear();
     let mut catalog = Catalog {
         workspace_active,
         plugins: vec![PluginInfo {
             id: "example.tools".into(),
             enabled,
             authorized: enabled,
+            global_authorized: enabled,
             name: "Tools Demo".into(),
             version: "1.2.0".into(),
             permissions: vec![
@@ -401,13 +468,23 @@ fn enabling_theme_and_revoking_permissions_activates_then_restores_tokens() -> R
     ui.clear("id:plugin-search")?;
     ui.type_text("id:plugin-search", "EXAMPLE")?;
     ui.wait_for("Read selected text")?;
-    ui.press("Allow and Enable")?;
+    ui.press("Allow and Enable in All Projects")?;
     ui.wait_for("Ocean")?;
     ui.press("Ocean")?;
     ui.wait_for("theme 1 false")?;
     ui.press("Apply")?;
     ui.wait_for("theme 2 true")?;
-    ui.press("Disable")?;
+    CALLS.lock().unwrap().clear();
+    ui.press("Disable in All Projects")?;
+    ui.wait_for("Disable this plugin in all projects?")?;
+    ui.wait_for("This removes the plugin's authorization in every project.")?;
+    assert!(calls().is_empty());
+    ui.press("id:plugin-disable-all-cancel")?;
+    ui.wait_for_gone("id:plugin-disable-all-dialog", Duration::from_secs(1))?;
+    assert!(calls().is_empty());
+    ui.press("Disable in All Projects")?;
+    ui.wait_for("id:plugin-disable-all-confirm")?;
+    ui.press("id:plugin-disable-all-confirm")?;
     ui.wait_for("theme 3 false")
 }
 
@@ -457,19 +534,196 @@ fn a_scoped_grant_adds_a_panel_command_and_revocation_releases_its_shortcut() ->
     let mut config = EngineConfig::new(nsh_testing::windowed_root::<WorkspaceManager>());
     config.environment.os = Os::MacOs;
     let mut ui = Headless::start(config).expect("start workspace");
-    ui.wait_for("Enable in This Workspace")?;
-    ui.press("Enable in This Workspace")?;
-    ui.wait_for("This workspace only")?;
+    ui.wait_for("Enable in This Project")?;
+    ui.press("Enable in This Project")?;
+    ui.wait_for("This project only")?;
     ui.press_key("mod+shift+u")?;
     ui.wait_for("Inspection")?;
     ui.wait_for("Wasm")?;
     ui.press("Done")?;
-    ui.press("Disable")?;
-    ui.wait_for("Enable in This Workspace")?;
+    ui.press("Disable in This Project")?;
+    ui.wait_for("Enable in This Project")?;
     ui.press_key("mod+shift+u")?;
     // A leaked handler would dispatch against the revoked catalog and
     // synchronously set an unavailable-command error on the status bar.
     ui.wait_for("Ready")
+}
+
+static SCOPE_SETUP: Mutex<Option<fn(&mut Catalog)>> = Mutex::new(None);
+
+#[component]
+fn ScopeManager() -> impl IntoElement {
+    setup_with(false, true, |catalog| {
+        if let Some(configure) = SCOPE_SETUP.lock().unwrap().take() {
+            configure(catalog);
+        }
+    });
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(plugins::settings_plugins())
+}
+
+fn configure_multi_project(catalog: &mut Catalog) {
+    let plugin = &mut catalog.plugins[0];
+    plugin.enabled = true;
+    plugin.authorized = true;
+    plugin.workspace_authorized = true;
+    plugin.workspace_grants = 2;
+}
+
+fn configure_single_project(catalog: &mut Catalog) {
+    let plugin = &mut catalog.plugins[0];
+    plugin.enabled = true;
+    plugin.authorized = true;
+    plugin.workspace_authorized = true;
+    plugin.workspace_grants = 1;
+    plugin.workspace_only = true;
+}
+
+fn configure_global_project(catalog: &mut Catalog) {
+    let plugin = &mut catalog.plugins[0];
+    plugin.enabled = true;
+    plugin.authorized = true;
+    plugin.global_authorized = true;
+    plugin.workspace_grants = 0;
+}
+
+fn configure_other_project(catalog: &mut Catalog) {
+    // The plugin is authorized only in a project other than the active one.
+    catalog.plugins[0].workspace_grants = 1;
+}
+
+#[test]
+fn multi_project_grant_distinguishes_scope_and_disables_only_current_project() -> Result<(), String>
+{
+    *SCOPE_SETUP.lock().unwrap() = Some(configure_multi_project);
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(900.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<ScopeManager>())
+    })
+    .expect("scope");
+    ui.wait_for("This and other projects")?;
+    ui.wait_for("Authorized in 2 projects")?;
+    ui.wait_for("Disable in This Project")?;
+    ui.wait_for("Disable in All Projects")?;
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("This project only")),
+        "a multi-project grant must not render as this project only"
+    );
+    ui.press("id:plugin-disable-all")?;
+    ui.wait_for("id:plugin-disable-all-dialog")?;
+    assert!(calls().is_empty());
+    ui.press("id:plugin-disable-all-cancel")?;
+    ui.wait_for_gone("id:plugin-disable-all-dialog", Duration::from_secs(1))?;
+    ui.press("id:plugin-disable-project")?;
+    ui.wait_for("Authorized in other projects: 1")?;
+    ui.wait_for("Enable in This Project")?;
+    assert_eq!(calls().join(","), "disable_in_workspace");
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("This project only")),
+        "revoking the current project must not relabel the remaining grant"
+    );
+    Ok(())
+}
+
+#[test]
+fn global_grant_requires_confirmation_before_revoking_all_projects() -> Result<(), String> {
+    *SCOPE_SETUP.lock().unwrap() = Some(configure_global_project);
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(900.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<ScopeManager>())
+    })
+    .expect("scope");
+    ui.wait_for("Enabled in all projects")?;
+    ui.wait_for("Disable in All Projects")?;
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Disable in This Project"))
+    );
+    ui.press("id:plugin-disable-all")?;
+    ui.wait_for("Disable this plugin in all projects?")?;
+    ui.wait_for("This removes the plugin's authorization in every project.")?;
+    assert!(calls().is_empty());
+    ui.press("id:plugin-disable-all-cancel")?;
+    ui.wait_for_gone("id:plugin-disable-all-dialog", Duration::from_secs(1))?;
+    assert!(calls().is_empty());
+    assert!(
+        ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Enabled in all projects"))
+    );
+    ui.press("id:plugin-disable-all")?;
+    ui.wait_for("id:plugin-disable-all-confirm")?;
+    ui.press("id:plugin-disable-all-confirm")?;
+    ui.wait_for_gone("id:plugin-disable-all-dialog", Duration::from_secs(1))?;
+    ui.wait_for("Enable in This Project")?;
+    ui.wait_for("Enable in All Projects")?;
+    assert_eq!(calls().join(","), "set_enabled:false");
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Enabled in all projects"))
+    );
+    Ok(())
+}
+
+#[test]
+fn single_project_grant_offers_local_revoke_only() -> Result<(), String> {
+    *SCOPE_SETUP.lock().unwrap() = Some(configure_single_project);
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(900.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<ScopeManager>())
+    })
+    .expect("scope");
+    ui.wait_for("This project only")?;
+    ui.wait_for("Disable in This Project")?;
+    ui.wait_for_gone("Disable in All Projects", Duration::from_secs(1))?;
+    ui.press("id:plugin-disable-project")?;
+    ui.wait_for("Enable in This Project")?;
+    ui.wait_for("Enable in All Projects")?;
+    ui.wait_for_gone("This project only", Duration::from_secs(1))?;
+    assert_eq!(calls().join(","), "disable_in_workspace");
+    Ok(())
+}
+
+#[test]
+fn other_project_grant_does_not_authorize_current_project() -> Result<(), String> {
+    *SCOPE_SETUP.lock().unwrap() = Some(configure_other_project);
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(900.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<ScopeManager>())
+    })
+    .expect("scope");
+    ui.wait_for("Authorized in other projects: 1")?;
+    ui.wait_for("Disable in All Projects")?;
+    assert!(
+        !ui.screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("This project only")
+                || text.contains("Enabled in all projects"))
+    );
+    ui.wait_for("Enable in This Project")?;
+    ui.wait_for("Enable in All Projects")?;
+    assert!(calls().is_empty());
+    ui.press("id:plugin-enable-project")?;
+    ui.wait_for("This and other projects")?;
+    ui.wait_for("Authorized in 2 projects")?;
+    ui.wait_for_gone("Authorized in other projects: 1", Duration::from_secs(1))?;
+    assert_eq!(calls().join(","), "enable_in_workspace");
+    Ok(())
 }
 
 #[component]
@@ -1202,11 +1456,12 @@ fn bundled_plugins_show_exact_scopes_and_only_support_global_toggle() -> Result<
     for label in ["Built-in plugin", "src/", "build/", "example.test"] {
         ui.wait_for(label)?;
     }
-    for label in ["Enable in This Workspace", "Reload", "Uninstall"] {
+    for label in ["Enable in This Project", "Reload", "Uninstall"] {
         ui.wait_for_gone(label, Duration::from_secs(1))?;
     }
-    ui.press("Allow and Enable")?;
-    ui.wait_for("Disable")
+    ui.press("Allow and Enable in All Projects")?;
+    ui.wait_for("Enabled in all projects")?;
+    ui.wait_for("Disable in All Projects")
 }
 
 #[component]

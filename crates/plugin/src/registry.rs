@@ -20,7 +20,11 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<crate::source::Pin>,
     pub digest: String,
+    /// Global authorization for every project. Persisted as `enabled` for
+    /// compatibility with existing profiles.
     pub enabled: bool,
+    /// Explicit per-project grants keyed by absolute project root. Global
+    /// authorization supersedes and clears this set.
     #[serde(default)]
     pub workspaces: BTreeSet<OsString>,
     /// Store only explicit overrides so new defaults apply on reload.
@@ -35,6 +39,29 @@ impl Record {
     // Never derive a removal path from an arbitrary registry string.
     pub fn valid_digest(&self) -> bool {
         self.digest.len() == 64 && self.digest.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+
+    /// Global grants cover every project and never keep redundant project entries.
+    pub fn normalize_authorization(&mut self) {
+        if self.enabled {
+            self.workspaces.clear();
+        }
+    }
+
+    pub fn global_authorized(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn workspace_authorized(&self, workspace: Option<&OsString>) -> bool {
+        !self.enabled && workspace.is_some_and(|root| self.workspaces.contains(root))
+    }
+
+    pub fn workspace_grants(&self) -> usize {
+        if self.enabled {
+            0
+        } else {
+            self.workspaces.len()
+        }
     }
 }
 
@@ -253,8 +280,17 @@ impl Registry {
         }
     }
 
+    /// Migrate legacy profiles which stored project entries next to a global
+    /// grant. Global authorization wins and the redundant entries are dropped.
+    fn migrate_authorizations(&mut self) {
+        for record in self.index.records.values_mut() {
+            record.normalize_authorization();
+        }
+    }
+
     /// Detect conflicts before publishing anything. Refresh cannot leave partial registrations.
     pub fn rebuild(&mut self) -> Result<(), String> {
+        self.migrate_authorizations();
         self.migrate_settings();
         let mut catalog = Catalog {
             workspace_active: self.workspace.is_some(),
@@ -285,25 +321,34 @@ impl Registry {
                 builtin: true,
                 enabled,
                 authorized: enabled,
+                global_authorized: enabled,
                 ..Default::default()
             });
             if enabled {
                 catalog.languages.extend_from_slice(&manifest.languages);
             }
         }
+        let active_workspace = self.workspace.clone();
         for (id, entry) in &self.entries {
             // Old profiles may contain an ID which the embedding application
             // subsequently bundled. Never publish two identities for it.
             if self.builtins.contains_key(id) {
                 continue;
             }
+            let record = &self.index.records[id];
+            let global_authorized = record.global_authorized() && !record.withdrawn();
+            let workspace_authorized =
+                record.workspace_authorized(active_workspace.as_ref()) && !record.withdrawn();
+            let workspace_grants = record.workspace_grants();
+            let workspace_only =
+                workspace_authorized && !global_authorized && workspace_grants == 1;
             let loaded = match &entry.package {
                 Ok(p) => p,
                 Err(err) => {
                     catalog.plugins.push(PluginInfo {
                         id: id.clone(),
                         name: id.clone(),
-                        signed: self.index.records[id].pin.is_some(),
+                        signed: record.pin.is_some(),
                         error: Some(err.clone()),
                         ..Default::default()
                     });
@@ -311,13 +356,7 @@ impl Registry {
                 }
             };
             let m = &loaded.manifest;
-            let record = &self.index.records[id];
-            let authorized = !record.withdrawn()
-                && (record.enabled
-                    || self
-                        .workspace
-                        .as_ref()
-                        .is_some_and(|dir| record.workspaces.contains(dir)));
+            let authorized = !record.withdrawn() && (global_authorized || workspace_authorized);
             let global_values = m.effective_settings(&record.settings);
             let error = global_values.as_ref().err().cloned();
             let workspace_overrides = self.workspace_settings.get(id).cloned().unwrap_or_default();
@@ -337,8 +376,11 @@ impl Registry {
                 description: m.description.clone(),
                 enabled,
                 authorized,
+                global_authorized,
+                workspace_authorized,
+                workspace_grants,
                 dependencies: m.dependencies.clone(),
-                workspace_only: !record.enabled && !record.workspaces.is_empty(),
+                workspace_only,
                 permissions: m.permissions.clone(),
                 settings: m.settings.clone(),
                 values: values.unwrap_or_default(),

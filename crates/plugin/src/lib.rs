@@ -846,8 +846,32 @@ impl PluginService for PluginHost {
             if record.withdrawn() {
                 return Err("This marketplace release was withdrawn".into());
             }
-            record.enabled = false;
+            // A global grant already covers this project; never downgrade it
+            // to a per-project grant or clear it implicitly.
+            if record.enabled {
+                return Ok(());
+            }
             record.workspaces.insert(workspace);
+            Ok(())
+        })
+    }
+
+    fn disable_in_workspace(&self, id: &str, generation: u64) -> Result<(), String> {
+        self.update(|state| {
+            if generation != state.catalog.generation {
+                return Err("Plugin or workspace changed before revocation".into());
+            }
+            let workspace = state.workspace.clone().ok_or("No active workspace")?;
+            let record = state.index.records.get_mut(id).ok_or("Unknown plugin")?;
+            if record.enabled {
+                return Err("Plugin is authorized in all projects; disable it everywhere".into());
+            }
+            if !record.workspaces.remove(&workspace) {
+                return Ok(());
+            }
+            if let Some(entry) = state.entries.get_mut(id) {
+                entry.compiled = Arc::default();
+            }
             Ok(())
         })
     }
@@ -953,6 +977,8 @@ impl PluginService for PluginHost {
             if !enabled {
                 entry.compiled = Arc::default();
             }
+            // Global grants supersede per-project grants; disabling globally
+            // revokes every project's authorization.
             record.workspaces.clear();
             record.enabled = enabled;
             Ok(())

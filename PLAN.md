@@ -182,7 +182,7 @@
 - [x] [ArkUI-X 工程](docs/module-project.md)支持 SDK 检测、跨端工程创建与模块转换、Android 和 iOS 构建、Android 设备及 iOS 模拟器部署。
 
 - [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、本地及设备断点调试、失败重跑、行和分支覆盖率、测试生成及报告导出。
-- [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
+- [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持按项目授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持按关键字查找外观、键位、编辑器、插件、SDK 和工具链等设置。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
 - [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。搜索和切换插件时保留[配置草稿](docs/module-plugin.md#插件设置)。

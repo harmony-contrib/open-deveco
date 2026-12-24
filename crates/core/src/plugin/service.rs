@@ -26,7 +26,14 @@ pub trait PluginService: Send + Sync {
     }
     /// Publish only the model belonging to the selected workspace.
     fn set_project(&self, _root: &Path, _project: Option<super::host::Project>) {}
+    /// Authorize this plugin for the active project only. A global grant is
+    /// never downgraded and other projects' grants are left unchanged.
     fn enable_in_workspace(&self, _id: &str, _generation: u64) -> Result<(), String> {
+        unavailable()
+    }
+    /// Revoke only the active project's grant. Other projects keep their
+    /// grants and global authorization must be revoked with `set_enabled`.
+    fn disable_in_workspace(&self, _id: &str, _generation: u64) -> Result<(), String> {
         unavailable()
     }
     fn install(&self, _dir: &Path) -> Result<String, String> {
@@ -83,7 +90,10 @@ pub trait PluginService: Send + Sync {
     ) -> Result<Vec<u8>, String> {
         unavailable()
     }
-    /// Enabling explicitly authorizes the permissions displayed in PluginInfo.
+    /// Enabling explicitly authorizes the permissions displayed in PluginInfo
+    /// for every project and clears per-project grants. Disabling revokes the
+    /// global grant and every per-project grant; use `disable_in_workspace`
+    /// to revoke only the active project.
     fn set_enabled(&self, _id: &str, _enabled: bool) -> Result<(), String> {
         unavailable()
     }
