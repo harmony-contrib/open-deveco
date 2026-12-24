@@ -237,8 +237,11 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.pref_draft.line_height_percent != s.preferences.line_height_percent
                 || s.pref_draft.ligatures != s.preferences.ligatures
         }),
-        EditorGeneral => state()
-            .with(|s| s.pref_draft.editor_options.general != s.preferences.editor_options.general),
+        EditorGeneral => state().with(|s| {
+            s.pref_draft.editor_options.general != s.preferences.editor_options.general
+                || s.pref_draft.editor_options.sticky_lines
+                    != s.preferences.editor_options.sticky_lines
+        }),
         AutoImport => state().with(|s| {
             s.pref_draft.editor_options.auto_import != s.preferences.editor_options.auto_import
         }),

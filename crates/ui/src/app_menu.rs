@@ -249,13 +249,32 @@ fn edit(workspace: bool) -> Item {
             registered_action("editing.duplicate_up"),
             registered_action("editing.delete"),
             Item::separator(),
+            registered_action("editing.add_caret_above"),
+            registered_action("editing.add_caret_below"),
+            registered_action("editing.select_all_occurrences"),
+            registered_action("editing.select_previous_occurrence"),
+            registered_action("editing.split_selection"),
+            Item::separator(),
+            registered_action("editing.toggle_case"),
+            registered_action("editing.uppercase"),
+            registered_action("editing.lowercase"),
+            registered_action("editing.title_case"),
+            registered_action("editing.sort_ascending"),
+            registered_action("editing.sort_descending"),
+            registered_action("editing.trim_whitespace"),
+            Item::separator(),
+            registered_action("editing.match_bracket"),
+            registered_action("editing.code_block_start"),
+            registered_action("editing.code_block_end"),
+            registered_action("editing.subword_left"),
+            registered_action("editing.subword_right"),
+            Item::separator(),
             action("lookup.find", || crate::editor::find::open(false)),
             action("lookup.replace", || crate::editor::find::open(true)),
             action("menu.find_in_files", crate::workspace::find_in_files),
             action("lookup.files", crate::workspace::replace_in_files),
             Item::separator(),
-            action("menu.column_selection", store::toggle_column_selection_mode)
-                .checked(store::column_selection_mode()),
+            registered_action("menu.column_selection").checked(store::column_selection_mode()),
             menu(
                 "menu.bookmarks",
                 [
@@ -430,6 +449,27 @@ fn view_menu() -> Item {
             [
                 registered_action("editor.soft_wrap")
                     .checked(store::presentation_controls().wrapped),
+                Item::separator(),
+                registered_action("editor.toggle_whitespaces")
+                    .checked(store::editor_pref(|p| p.editor_options.general.whitespaces)),
+                registered_action("editor.toggle_indent_guides").checked(store::editor_pref(|p| {
+                    p.editor_options.general.indent_guides
+                })),
+                registered_action("editor.toggle_active_line")
+                    .checked(store::editor_pref(|p| p.editor_options.general.active_line)),
+                registered_action("editor.toggle_line_numbers").checked(store::editor_pref(|p| {
+                    p.editor_options.general.line_numbers
+                })),
+                registered_action("editor.toggle_rulers")
+                    .checked(store::editor_pref(|p| p.editor_options.general.rulers)),
+                registered_action("editor.toggle_sticky_lines")
+                    .checked(store::sticky_lines_enabled()),
+                registered_action("editor.toggle_scroll_beyond").checked(store::editor_pref(|p| {
+                    p.editor_options.general.scroll_beyond_last_line
+                })),
+                registered_action("editor.toggle_ligatures")
+                    .checked(store::editor_pref(|p| p.ligatures)),
+                Item::separator(),
                 registered_action("editor.increase_font_size"),
                 registered_action("editor.decrease_font_size"),
                 registered_action("editor.reset_font_size"),
@@ -764,6 +804,35 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 registered_action("editing.block_comment"),
                 registered_action("editing.move_down"),
                 registered_action("editing.move_up"),
+                menu(
+                    "menu.fold",
+                    [
+                        registered_action("editing.fold"),
+                        registered_action("editing.unfold"),
+                        registered_action("editing.fold_recursive"),
+                        registered_action("editing.unfold_recursive"),
+                        Item::separator(),
+                        registered_action("editing.fold_all"),
+                        registered_action("editing.unfold_all"),
+                        Item::separator(),
+                        registered_action("editing.fold_selection"),
+                        Item::separator(),
+                        registered_action("editing.fold_doc_comments"),
+                        registered_action("editing.unfold_doc_comments"),
+                        Item::separator(),
+                        registered_action("editing.fold_level_1"),
+                        registered_action("editing.fold_level_2"),
+                        registered_action("editing.fold_level_3"),
+                        registered_action("editing.fold_level_4"),
+                        registered_action("editing.fold_level_5"),
+                        Item::separator(),
+                        registered_action("editing.expand_level_1"),
+                        registered_action("editing.expand_level_2"),
+                        registered_action("editing.expand_level_3"),
+                        registered_action("editing.expand_level_4"),
+                        registered_action("editing.expand_level_5"),
+                    ],
+                ),
                 Item::separator(),
                 menu(
                     "codescanner.title",

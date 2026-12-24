@@ -5,8 +5,8 @@ mod overlay;
 mod plugin;
 
 use nsh_base::editor::{
-    EditorHighlighter, EditorLanguage, EditorRange, EditorText, EditorTextEdit, EditorToken,
-    EditorTokens, register_highlighter, register_language,
+    EditorHighlighter, EditorLanguage, EditorPosition, EditorRange, EditorText, EditorTextEdit,
+    EditorToken, EditorTokens, register_highlighter, register_language,
 };
 use nsh_core::prelude::{Hsla, Styled};
 use open_deveco_core::model::TodoEffect;
@@ -30,6 +30,27 @@ use overlay::Overlay;
 use plugin::Keywords;
 
 type Tokens = Vec<(Range<usize>, EditorToken)>;
+pub(crate) type TokenSpans = Arc<[(EditorRange, EditorToken)]>;
+pub(crate) fn positioned<T: Copy>(
+    source: &str,
+    spans: &[(Range<usize>, T)],
+) -> Vec<(EditorRange, T)> {
+    let mut cursor = 0;
+    let mut position = EditorPosition::default();
+    spans
+        .iter()
+        .filter_map(|(range, item)| {
+            if range.start < cursor || range.end > source.len() || range.start > range.end {
+                return None;
+            }
+            crate::editor::advance(&mut position, &source[cursor..range.start]);
+            let start = position;
+            crate::editor::advance(&mut position, &source[range.clone()]);
+            cursor = range.end;
+            Some((EditorRange::new(start, position), *item))
+        })
+        .collect()
+}
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub(crate) struct SyntaxStyle {
     pub color: Hsla,
@@ -279,6 +300,7 @@ struct Bindings {
     generation: u64,
     epoch: u64,
     applied: Applied,
+    overlay: Overlay,
     styles: Option<Styles>,
 }
 
@@ -295,6 +317,8 @@ impl Bindings {
             (self.plugins, self.generation),
             self.styles
                 .and_then(|s| s.for_language(name, &self.applied.colors)),
+            self.overlay,
+            self.epoch,
         ))
     }
 }
@@ -321,13 +345,16 @@ fn bind_languages(
     // race with the replacement under an unchanged plugin generation.
     let epoch =
         bindings.with_untracked(|old| old.as_ref().map_or(generation, |b| b.epoch.wrapping_add(1)));
+    let overlay = Overlay::bind(epoch);
+    let styles = Styles::current(catalog, &applied);
     bindings.set(Some(Bindings {
         syntax: syntax.clone(),
         plugins: plugins.clone(),
         generation,
         epoch,
-        styles: Styles::current(catalog, epoch, &applied),
         applied,
+        overlay,
+        styles,
     }));
     // A changed factory invalidates NSH's cached parser even for a native
     // language whose name stays the same across provider or theme changes.
@@ -371,14 +398,11 @@ fn bind_languages(
 
 #[derive(Clone)]
 struct Styles {
-    overlay: Overlay,
     colors: Arc<Colors>,
-    generation: u64,
 }
 
 impl Styles {
-    fn current(catalog: &Catalog, generation: u64, applied: &Applied) -> Option<Self> {
-        let overlay = Overlay::bind(generation);
+    fn current(catalog: &Catalog, applied: &Applied) -> Option<Self> {
         let colors = crate::theme::active_plugin_theme(catalog)
             .filter(|theme| applied.plugin && !theme.syntax.is_empty())
             .map(|theme| {
@@ -400,11 +424,7 @@ impl Styles {
                     .any(|v| !v.language.is_empty())
                     .then(Arc::default)
             })
-            .map(|colors| Styles {
-                overlay,
-                colors,
-                generation,
-            })
+            .map(|colors| Styles { colors })
     }
     fn for_language(mut self, language: &str, tints: &[EditorTint]) -> Option<Self> {
         apply_tints(&mut self.colors, language, tints);
@@ -461,6 +481,8 @@ struct SyntaxHighlighter {
     grammar: Cow<'static, str>,
     registry: (Arc<dyn PluginService>, u64),
     styles: Option<Styles>,
+    overlay: Overlay,
+    epoch: u64,
     frontier: usize,
     captures: Captures,
     warned: bool,
@@ -473,6 +495,8 @@ impl SyntaxHighlighter {
         grammar: Cow<'static, str>,
         registry: (Arc<dyn PluginService>, u64),
         styles: Option<Styles>,
+        overlay: Overlay,
+        epoch: u64,
     ) -> Self {
         Self {
             syntax,
@@ -480,6 +504,8 @@ impl SyntaxHighlighter {
             grammar,
             registry,
             styles,
+            overlay,
+            epoch,
             frontier: 0,
             captures: Captures::default(),
             warned: false,
@@ -518,14 +544,13 @@ impl SyntaxHighlighter {
             return Captures::default();
         }
         let styles = self.styles.as_ref().filter(|_| source.len() <= 64 * 1024);
-        let mut captures = Captures::new(&source, spans, styles.map(|s| s.colors.as_ref()));
-        if let Some(styles) = styles {
-            styles.overlay.publish(
-                styles.generation,
-                self.name,
-                source,
-                std::mem::take(&mut captures.colors),
-            );
+        let captures = Captures::new(&source, spans, styles.map(|s| s.colors.as_ref()));
+        // Publish token spans for sticky lines and colors for custom schemes.
+        if source.len() <= 256 * 1024 {
+            let colors: EditorColors = positioned(&source, &captures.colors).into();
+            let tokens: TokenSpans = positioned(&source, &captures.tokens).into();
+            self.overlay
+                .publish(self.epoch, self.name, source, colors, tokens);
         }
         captures
     }
@@ -652,6 +677,14 @@ pub(crate) fn apply_scheme(
             palette.set_color(&format!("syntax-{role}"), AdaptiveColor::new(tint, tint));
         }
     }
+}
+
+pub(crate) fn syntax_tokens(language: &str, text: &str) -> TokenSpans {
+    let epoch = crate::projects::local::<Option<Bindings>>()
+        .with(|binding| binding.as_ref().map(|b| b.epoch));
+    epoch
+        .map(|epoch| Overlay::tokens(epoch, language, text))
+        .unwrap_or_default()
 }
 
 pub(crate) fn syntax_colors(generation: u64, language: &str, text: &str) -> EditorColors {

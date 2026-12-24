@@ -9,6 +9,7 @@ pub struct EditorOptions {
     pub general: GeneralOptions,
     pub auto_import: AutoImportOptions,
     pub folding: FoldingOptions,
+    pub sticky_lines: StickyLinesOptions,
     pub smart_keys: SmartKeys,
     pub editor_tabs: EditorTabs,
     pub code_style: CodeStyles,
@@ -28,6 +29,7 @@ impl Default for EditorOptions {
             general: GeneralOptions::default(),
             auto_import: AutoImportOptions::default(),
             folding: FoldingOptions::default(),
+            sticky_lines: StickyLinesOptions::default(),
             smart_keys: SmartKeys::default(),
             editor_tabs: EditorTabs::default(),
             code_style: CodeStyles::default(),
@@ -83,6 +85,12 @@ pub struct GeneralOptions {
     pub active_line: bool,
     pub indent_guides: bool,
     pub whitespaces: bool,
+    /// Show the print margin ruler at `ruler_column`.
+    pub rulers: bool,
+    /// Column, in characters, of the print margin ruler.
+    pub ruler_column: u16,
+    /// Keep empty rows below the last line in view.
+    pub scroll_beyond_last_line: bool,
 }
 
 impl Default for GeneralOptions {
@@ -92,6 +100,25 @@ impl Default for GeneralOptions {
             active_line: true,
             indent_guides: true,
             whitespaces: false,
+            rulers: false,
+            ruler_column: 120,
+            scroll_beyond_last_line: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StickyLinesOptions {
+    pub enabled: bool,
+    pub max_lines: u8,
+}
+
+impl Default for StickyLinesOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_lines: 5,
         }
     }
 }
@@ -273,10 +300,37 @@ impl EditorOptions {
     pub fn valid(&self) -> bool {
         let s = self.code_style;
         (1..=1000).contains(&self.editor_tabs.limit)
+            && (1..=10).contains(&self.sticky_lines.max_lines)
+            && (20..=320).contains(&self.general.ruler_column)
             && [s.arkts, s.typescript, s.json5, s.cpp, s.xml, s.css]
                 .into_iter()
                 .flatten()
                 .all(LanguageStyle::valid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_editor_options_have_portable_defaults_and_validate_ranges() {
+        let mut options = EditorOptions::default();
+        assert!(!options.general.rulers);
+        assert_eq!(options.general.ruler_column, 120);
+        assert!(options.general.scroll_beyond_last_line);
+        assert!(options.sticky_lines.enabled);
+        assert_eq!(options.sticky_lines.max_lines, 5);
+        assert!(options.valid());
+        options.sticky_lines.max_lines = 0;
+        assert!(!options.valid());
+        options.sticky_lines.max_lines = 11;
+        assert!(!options.valid());
+        options.general.ruler_column = 10;
+        assert!(!options.valid());
+        let json = serde_json::to_string(&EditorOptions::default()).unwrap();
+        let decoded: EditorOptions = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, EditorOptions::default());
     }
 }
 

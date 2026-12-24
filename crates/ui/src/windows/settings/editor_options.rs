@@ -16,6 +16,11 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "editor_options.active",
             "editor_options.guides",
             "editor_options.whitespace",
+            "editor_options.rulers",
+            "editor_options.ruler_column",
+            "editor_options.scroll_beyond",
+            "editor_options.sticky_lines",
+            "editor_options.sticky_max",
         ],
         AutoImport => &[
             "editor_options.auto",
@@ -91,6 +96,12 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
 pub(super) fn validate(options: &open_deveco_core::EditorOptions) -> Result<(), String> {
     if !(1..=1000).contains(&options.editor_tabs.limit) {
         return Err(nsh_core::t!("editor_options.invalid_limit"));
+    }
+    if !(1..=10).contains(&options.sticky_lines.max_lines) {
+        return Err(nsh_core::t!("editor_options.invalid_sticky"));
+    }
+    if !(20..=320).contains(&options.general.ruler_column) {
+        return Err(nsh_core::t!("editor_options.invalid_ruler"));
     }
     Ok(())
 }
@@ -198,7 +209,36 @@ pub(super) fn page(page: SettingsPage) -> AnyElement {
             .child(check!("lines", general.line_numbers))
             .child(check!("active", general.active_line))
             .child(check!("guides", general.indent_guides))
-            .child(check!("whitespace", general.whitespaces)),
+            .child(check!("whitespace", general.whitespaces))
+            .child(check!("rulers", general.rulers))
+            .child(when(
+                || store::draft_pref(|p| p.editor_options.general.rulers),
+                || {
+                    number(
+                        "editor_options.ruler_column",
+                        &[60, 80, 100, 120, 140, 160],
+                        || store::draft_pref(|p| p.editor_options.general.ruler_column),
+                        |v| store::edit_pref(|p| p.editor_options.general.ruler_column = v),
+                    )
+                },
+            ))
+            .child(check!("scroll_beyond", general.scroll_beyond_last_line))
+            .child(check!("sticky_lines", sticky_lines.enabled))
+            .child(when(
+                || store::draft_pref(|p| p.editor_options.sticky_lines.enabled),
+                || {
+                    number(
+                        "editor_options.sticky_max",
+                        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                        || {
+                            store::draft_pref(|p| {
+                                u16::from(p.editor_options.sticky_lines.max_lines)
+                            })
+                        },
+                        |v| store::edit_pref(|p| p.editor_options.sticky_lines.max_lines = v as u8),
+                    )
+                },
+            )),
         AutoImport => body
             .child(heading("editor_options.auto"))
             .child(check!("arkts", auto_import.arkts))
@@ -606,6 +646,18 @@ mod tests {
                                 s.typescript.is_some() as u8
                             )
                         })
+                    }))
+                    .child(text(|| {
+                        store::draft_pref(|prefs| {
+                            let e = &prefs.editor_options;
+                            format!(
+                                "layout {}{}{}{}",
+                                e.general.rulers as u8,
+                                e.general.scroll_beyond_last_line as u8,
+                                e.sticky_lines.enabled as u8,
+                                e.sticky_lines.max_lines
+                            )
+                        })
                     })),
             )
             .child(when(store::show_settings_modal, move || {
@@ -625,6 +677,11 @@ mod tests {
         })
         .expect("editor options");
         ui.wait_for("Show line numbers")?;
+        ui.wait_for("layout 0115")?;
+        ui.press("Show print margin (ruler)")?;
+        ui.wait_for("layout 1115")?;
+        ui.press("Show sticky lines")?;
+        ui.wait_for("layout 1105")?;
         ui.press("Show line numbers")?;
         ui.wait_for("Unsaved")?;
         ui.press("Imports page")?;

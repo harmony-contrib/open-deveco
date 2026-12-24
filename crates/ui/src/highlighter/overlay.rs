@@ -9,14 +9,14 @@ use std::{
     task::{Poll, Waker},
 };
 
-use super::{ColoredRanges, EditorColors};
-use nsh_base::editor::{EditorPosition, EditorRange};
+use super::{EditorColors, TokenSpans};
 
 struct Preview {
     generation: u64,
     language: &'static str,
     source: String,
     spans: EditorColors,
+    tokens: TokenSpans,
 }
 
 #[derive(Default)]
@@ -76,25 +76,9 @@ impl Overlay {
         generation: u64,
         language: &'static str,
         source: String,
-        spans: ColoredRanges,
+        spans: EditorColors,
+        tokens: TokenSpans,
     ) {
-        if source.len() > 64 * 1024 {
-            return;
-        }
-        // Captures are sorted and disjoint. Convert to NSH positions once
-        // on the parser worker, before acquiring the shared mailbox lock.
-        let mut cursor = 0;
-        let mut position = EditorPosition::default();
-        let spans = spans
-            .into_iter()
-            .map(|(range, tint)| {
-                crate::editor::advance(&mut position, &source[cursor..range.start]);
-                let start = position;
-                crate::editor::advance(&mut position, &source[range.clone()]);
-                cursor = range.end;
-                (EditorRange::new(start, position), tint)
-            })
-            .collect();
         let wake = {
             let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if inbox.generation != generation {
@@ -105,6 +89,7 @@ impl Overlay {
                 language,
                 source,
                 spans,
+                tokens,
             });
             inbox.previews.truncate(4);
             inbox.dirty = true;
@@ -115,22 +100,39 @@ impl Overlay {
         }
     }
 
-    pub(super) fn ranges(generation: u64, language: &str, source: &str) -> EditorColors {
+    fn preview(
+        generation: u64,
+        language: &str,
+        source: &str,
+    ) -> Option<(EditorColors, TokenSpans)> {
         let bus = crate::projects::local::<Self>().get();
         let inbox = bus.0.lock().unwrap_or_else(|e| e.into_inner());
         inbox
             .previews
             .iter()
             .find(|p| p.generation == generation && p.language == language && p.source == source)
-            .map(|p| p.spans.clone())
+            .map(|p| (p.spans.clone(), p.tokens.clone()))
+    }
+
+    pub(super) fn ranges(generation: u64, language: &str, source: &str) -> EditorColors {
+        Self::preview(generation, language, source)
+            .map(|(spans, _)| spans)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn tokens(generation: u64, language: &str, source: &str) -> TokenSpans {
+        Self::preview(generation, language, source)
+            .map(|(_, tokens)| tokens)
             .unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EditorPosition, EditorRange, Overlay};
+    use super::Overlay;
+    use crate::highlighter::positioned;
     use nsh_base::button;
+    use nsh_base::editor::{EditorPosition, EditorRange};
     use nsh_core::prelude::*;
     use nsh_testing::Headless;
 
@@ -145,9 +147,22 @@ mod tests {
                     .on_press(move || {
                         let worker = bus.clone();
                         std::thread::spawn(move || {
-                            let tokens = vec![(0..3, Hsla::parse_hex("#334455").unwrap().into())];
-                            worker.publish(22, "demo", "old".into(), tokens.clone());
-                            worker.publish(23, "demo", "let".into(), tokens);
+                            let color = vec![(0..3, Hsla::parse_hex("#334455").unwrap().into())];
+                            let kind = vec![(0..3, nsh_base::editor::EditorToken::Keyword)];
+                            worker.publish(
+                                22,
+                                "demo",
+                                "old".into(),
+                                positioned::<crate::highlighter::SyntaxStyle>("old", &color).into(),
+                                positioned::<nsh_base::editor::EditorToken>("old", &kind).into(),
+                            );
+                            worker.publish(
+                                23,
+                                "demo",
+                                "let".into(),
+                                positioned::<crate::highlighter::SyntaxStyle>("let", &color).into(),
+                                positioned::<nsh_base::editor::EditorToken>("let", &kind).into(),
+                            );
                         });
                     })
                     .child(text("Highlight")),

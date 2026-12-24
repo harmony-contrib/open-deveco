@@ -255,6 +255,43 @@ fn indentation(n: u32, spaces: bool) -> SharedString {
         format!("{} {n}", nsh_core::t!("navigation.tabs")).into()
     }
 }
+
+pub(crate) fn column_selection_indicator() -> impl IntoElement {
+    let active = move || store::column_selection_mode();
+    crate::controls::button()
+        .test_id("status-column-selection")
+        .accessibility_label(tr("menu.column_selection"))
+        .tooltip(hint_tooltip(tr("menu.column_selection")))
+        .cursor_pointer()
+        .h(px(22.))
+        .px_1p5()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(px(3.))
+        .hover(|s| s.bg(|| theme().accent))
+        .bg(move || {
+            if active() {
+                theme().ring
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .on_press(store::toggle_column_selection_mode)
+        .child(lucide_icon(Lucide::Columns2, 12., move || {
+            if active() {
+                color(theme().primary_foreground)
+            } else {
+                color(theme().muted_foreground)
+            }
+        }))
+        .child(when(active, || {
+            text(tr("menu.column_selection"))
+                .text_size(px(11.5))
+                .text_color(|| theme().primary_foreground)
+        }))
+}
+
 pub(crate) fn controls() -> impl IntoElement {
     when(
         super::navigation::can_open,
@@ -441,6 +478,7 @@ pub(crate) fn controls() -> impl IntoElement {
                             )
                     },
                 ))
+                .child(column_selection_indicator())
                 .child(when(
                     || format::locked(false),
                     || {

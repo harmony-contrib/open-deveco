@@ -134,6 +134,12 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
                             | "editing.join"
                             | "editing.expand"
                             | "editing.shrink"
+                            | "editing.add_caret_above"
+                            | "editing.add_caret_below"
+                            | "editing.subword_left"
+                            | "editing.subword_right"
+                            | "editing.fold"
+                            | "editing.unfold"
                             | "navigation.next_match"
                     ),
                     ..options

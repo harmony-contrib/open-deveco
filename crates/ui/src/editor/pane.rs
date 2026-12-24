@@ -3,14 +3,14 @@
 mod completion;
 mod expression;
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use nsh_base::editor::{
     EditorApi, EditorCodeActionRequest, EditorCompletionItem, EditorCompletionKind,
     EditorCompletionRequest, EditorContextMenuEvent, EditorDecoration, EditorDefinitionRequest,
     EditorDefinitionTrigger, EditorDiagnostic, EditorDiagnosticSeverity, EditorFoldRange,
     EditorGutterMark, EditorGutterPlacement, EditorHoverEvent, EditorOverviewRulerLane,
-    EditorOverviewRulerMark, EditorPosition, EditorRange, EditorSelection,
+    EditorOverviewRulerMark, EditorPosition, EditorRange, EditorSelection, EditorTextPressEvent,
 };
 use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
@@ -949,6 +949,7 @@ fn code_editor_pane(
     let completions = stored(completion::Menu::default());
     let def_ref = editor_ref;
     let cond_popover = signal(None::<ConditionDraft>);
+    let column_drag: Rc<RefCell<Option<EditorPosition>>> = Rc::new(RefCell::new(None));
 
     view()
         // NSH sends text-area context menus to the editor and gutter
@@ -999,6 +1000,8 @@ fn code_editor_pane(
                         false,
                         move || store::toggle_breakpoint_at_line(line),
                     ));
+                    items.push(FloatingMenuItem::divider());
+                    items.extend(super::gutter::sticky_menu_items());
                     show_floating_context_menu(pos, items);
                     handled_gutter = true;
                     break;
@@ -1027,7 +1030,8 @@ fn code_editor_pane(
             || store::editor_pref(|p| p.ligatures),
             |s| s.font_feature_settings(font_features(true)),
         )
-        .child(
+        .child({
+            let column_move_drag = Rc::clone(&column_drag);
             view()
                 .relative()
                 .flex_1()
@@ -1039,6 +1043,33 @@ fn code_editor_pane(
                     if (event.modifiers.ctrl || event.modifiers.cmd) && delta != 0. {
                         store::zoom_pane(split, if delta < 0. { 1 } else { -1 });
                     }
+                })
+                .on_mouse_move(move |event: &MouseEvent| {
+                    if !store::column_selection_mode()
+                        || event.pressed_button != Some(nsh_core::MouseButton::Left)
+                    {
+                        column_move_drag.borrow_mut().take();
+                        return;
+                    }
+                    let Some(anchor) = *column_move_drag.borrow() else {
+                        return;
+                    };
+                    let text = display.get_untracked();
+                    let Some(head) = editor_ref.api::<EditorApi>().and_then(|api| {
+                        super::editing::column_position(&api, &text, event.page_position)
+                    }) else {
+                        return;
+                    };
+                    let selections = super::editing::block_selections(anchor, head, &text);
+                    let drag = Rc::clone(&column_move_drag);
+                    crate::projects::after_render(move || {
+                        if store::column_selection_mode()
+                            && *drag.borrow() == Some(anchor)
+                            && let Some(api) = editor_ref.api::<EditorApi>()
+                        {
+                            api.set_selections(selections);
+                        }
+                    });
                 })
                 .child(
                     editor()
@@ -1054,6 +1085,21 @@ fn code_editor_pane(
                         })
                         .show_whitespaces(|| {
                             store::editor_pref(|p| p.editor_options.general.whitespaces)
+                        })
+                        .rulers(move || {
+                            store::editor_pref(|p| {
+                                let general = p.editor_options.general;
+                                if general.rulers {
+                                    vec![u32::from(general.ruler_column)]
+                                } else {
+                                    Vec::new()
+                                }
+                            })
+                        })
+                        .scroll_beyond_last_line(move || {
+                            nsh_base::editor::EditorScrollBeyond::from(store::editor_pref(|p| {
+                                p.editor_options.general.scroll_beyond_last_line
+                            }))
                         })
                         .folding(|| store::editor_pref(|p| p.editor_options.folding.enabled))
                         .auto_indent(|| {
@@ -1224,6 +1270,16 @@ fn code_editor_pane(
                                 }
                             }
                         })
+                        .on_text_press({
+                            let drag = Rc::clone(&column_drag);
+                            move |event: &EditorTextPressEvent| {
+                                if store::column_selection_mode() && event.clicks <= 1 {
+                                    *drag.borrow_mut() = Some(event.position);
+                                } else {
+                                    drag.borrow_mut().take();
+                                }
+                            }
+                        })
                         .on_selection_change(move |selections: &Vec<EditorSelection>| {
                             target.changed(Some(selections));
                             key_revision.update(|n| *n += 1);
@@ -1329,8 +1385,8 @@ fn code_editor_pane(
                 .child(when(
                     move || !store::ai::edit::active(split) && !store::ai::question::active(split),
                     move || super::inspection::widget(split, diagnostics),
-                )),
-        )
+                ))
+        })
         .child(when(
             move || cond_popover.with(|c| c.is_some()),
             move || condition_popover(cond_popover, target),
