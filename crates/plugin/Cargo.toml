@@ -9,6 +9,7 @@ description = "Standalone local plugin registry and WebAssembly component host f
 open-deveco-core.workspace = true
 keyring.workspace = true
 log.workspace = true
+notify.workspace = true
 ureq.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
@@ -18,15 +19,14 @@ serde_json.workspace = true
 semver.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+base64.workspace = true
+wat.workspace = true
 toml.workspace = true
 wasmtime.workspace = true
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[dev-dependencies]
-wat.workspace = true
 
 [[test]]
 name = "tool_process"

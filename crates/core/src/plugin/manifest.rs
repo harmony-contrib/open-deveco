@@ -17,6 +17,15 @@ pub struct PluginManifest {
     pub api_version: String,
     #[serde(default)]
     pub description: String,
+    /// Optional marketplace metadata; release tooling reads these values.
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub repository: String,
     pub component: Option<String>,
     #[serde(default)]
     pub host: super::host::HostOptions,
@@ -58,6 +67,37 @@ impl PluginManifest {
             values.insert(key.clone(), value.clone());
         }
         Ok(values)
+    }
+
+    /// Merge per-workspace overrides over the global override map. Both maps
+    /// use the same schema; workspace values take precedence per key.
+    pub fn effective_scoped_settings(
+        &self,
+        global: &BTreeMap<String, serde_json::Value>,
+        workspace: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        let mut merged = global.clone();
+        merged.extend(workspace.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.effective_settings(&merged)
+    }
+
+    /// Gentle schema migration for a plugin upgrade: removed keys and invalid
+    /// values fall back to defaults, numeric values clamp to new bounds, and
+    /// values matching the new default are no longer stored as overrides.
+    pub fn migrate_settings(
+        &self,
+        saved: &BTreeMap<String, serde_json::Value>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        let mut result = BTreeMap::new();
+        for field in &self.settings {
+            if let Some(value) = saved.get(&field.key)
+                && let Some(value) = field.migrate(value)
+                && value != field.default
+            {
+                result.insert(field.key.clone(), value);
+            }
+        }
+        result
     }
 }
 

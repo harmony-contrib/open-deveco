@@ -35,6 +35,6 @@ pub use condition::{Condition, Context};
 pub use protocol::{
     API_VERSION, Action, Annotation, Command, Dependency, DependencyState, Extension,
     GrammarQueries, HOST_API_VERSION, Language, Menu, PluginInfo, Release, Request, Response,
-    SCHEMA_VERSION, Setting, Theme,
+    SCHEMA_VERSION, Setting, SettingFormat, SettingScope, SettingType, Theme,
 };
 pub use service::{NoPlugins, PluginDiagnostic, PluginService};

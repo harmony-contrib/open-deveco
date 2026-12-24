@@ -71,6 +71,7 @@ pub enum SettingsPage {
     Appearance,
     Keymap,
     Plugins,
+    PluginConfig,
     Toolchains,
     Sdk,
     Logging,
@@ -109,31 +110,89 @@ pub enum SettingsPage {
     MemorySettings,
 }
 
+/// One entry in the settings window back/forward history, including the
+/// dynamic plugin settings target (plugin ID and optional Configurable section).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SettingsLocation {
+    page: SettingsPage,
+    plugin: Option<String>,
+    section: Option<String>,
+}
+
+impl SettingsLocation {
+    pub(super) fn page(page: SettingsPage) -> Self {
+        Self {
+            page,
+            plugin: None,
+            section: None,
+        }
+    }
+}
+
 pub fn settings_page() -> SettingsPage {
     state().with(|s| s.settings_page)
 }
 
+pub fn plugin_settings_target() -> (Option<String>, Option<String>) {
+    state().with(|s| {
+        (
+            s.plugin_settings_plugin.clone(),
+            s.plugin_settings_section.clone(),
+        )
+    })
+}
+
+fn current_location(s: &IdeState) -> SettingsLocation {
+    SettingsLocation {
+        page: s.settings_page,
+        plugin: s.plugin_settings_plugin.clone(),
+        section: s.plugin_settings_section.clone(),
+    }
+}
+
+fn apply_location(s: &mut IdeState, location: SettingsLocation) {
+    s.settings_page = location.page;
+    s.plugin_settings_plugin = location.plugin;
+    s.plugin_settings_section = location.section;
+}
+
 pub fn select_settings_page(page: SettingsPage) {
+    select_location(SettingsLocation::page(page));
+}
+
+/// Select a plugin's dedicated Configurable page. `section` narrows the page
+/// to one registered section node in the Settings tree.
+pub fn select_plugin_settings(plugin: impl Into<String>, section: Option<String>) {
+    select_location(SettingsLocation {
+        page: SettingsPage::PluginConfig,
+        plugin: Some(plugin.into()),
+        section,
+    });
+}
+
+fn select_location(location: SettingsLocation) {
     let was_closed = !show_settings_modal();
     if was_closed {
         quality_settings::begin();
         pending().set(Pending::default());
     }
+    let page = location.page;
     state().update(|s| {
+        let next = location.clone();
         if was_closed {
             s.toolchain_draft = s.toolchain.clone();
             s.pref_draft = s.preferences.clone();
             s.preference_error = None;
-            s.settings_history = vec![page];
+            s.settings_history = vec![location];
             s.settings_history_pos = 0;
-        } else if s.settings_page != page {
+        } else if current_location(s) != location {
             if s.settings_history_pos + 1 < s.settings_history.len() {
                 s.settings_history.truncate(s.settings_history_pos + 1);
             }
-            s.settings_history.push(page);
+            s.settings_history.push(location);
             s.settings_history_pos = s.settings_history.len() - 1;
         }
-        s.settings_page = page;
+        apply_location(s, next);
         s.show_settings_modal = true;
     });
     if page == SettingsPage::Sdk {
@@ -159,12 +218,12 @@ pub fn settings_back() {
         }
     });
     if let Some(pos) = target {
-        let page = state().with_untracked(|s| s.settings_history[pos]);
+        let location = state().with_untracked(|s| s.settings_history[pos].clone());
         state().update(|s| {
             s.settings_history_pos = pos;
-            s.settings_page = page;
+            apply_location(s, location.clone());
         });
-        if page == SettingsPage::Sdk {
+        if location.page == SettingsPage::Sdk {
             super::sdk::load_sdk_config(false);
         }
     }
@@ -179,12 +238,12 @@ pub fn settings_forward() {
         }
     });
     if let Some(pos) = target {
-        let page = state().with_untracked(|s| s.settings_history[pos]);
+        let location = state().with_untracked(|s| s.settings_history[pos].clone());
         state().update(|s| {
             s.settings_history_pos = pos;
-            s.settings_page = page;
+            apply_location(s, location.clone());
         });
-        if page == SettingsPage::Sdk {
+        if location.page == SettingsPage::Sdk {
             super::sdk::load_sdk_config(false);
         }
     }
@@ -372,7 +431,7 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
             super::sdk::sdk_config_changed()
                 || state().with(|s| s.pref_draft.http_proxy != s.preferences.http_proxy)
         }
-        Tools | Plugins | Assistant | Inspections => false,
+        Tools | Plugins | PluginConfig | Assistant | Inspections => false,
     }
 }
 

@@ -220,7 +220,12 @@ fn settings_window_content() -> impl IntoElement {
                             .h_full()
                             .flex_col()
                             .child(when(
-                                || store::settings_page() != SettingsPage::Plugins,
+                                || {
+                                    !matches!(
+                                        store::settings_page(),
+                                        SettingsPage::Plugins | SettingsPage::PluginConfig
+                                    )
+                                },
                                 navigation::heading,
                             ))
                             .child(when(
@@ -238,6 +243,10 @@ fn settings_window_content() -> impl IntoElement {
                             .child(when(
                                 || store::settings_page() == SettingsPage::Plugins,
                                 crate::plugins::settings_plugins,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::PluginConfig,
+                                move || page(crate::plugins::settings_plugin_page()),
                             ))
                             .child(when(
                                 || store::settings_page() == SettingsPage::Tools,

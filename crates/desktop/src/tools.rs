@@ -16,7 +16,7 @@ use open_deveco_plugin::{
 };
 use std::{
     path::Path,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, RwLock, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -28,17 +28,21 @@ struct Session {
 }
 
 pub(super) struct Tools {
-    profiles: Profiles,
+    profiles: RwLock<Arc<Profiles>>,
     project: Arc<dyn ProjectService>,
     host: Arc<PluginHost>,
     dap: Arc<DapManager>,
     debug: Mutex<Option<Session>>,
 }
 
-fn load() -> Result<Profiles, String> {
-    let path = open_deveco_core::AppPaths::discover()
+pub(super) fn config_path() -> std::path::PathBuf {
+    open_deveco_core::AppPaths::discover()
         .config_dir
-        .join("plugin-tools.toml");
+        .join("plugin-tools.toml")
+}
+
+fn load() -> Result<Profiles, String> {
+    let path = config_path();
     match std::fs::read(&path) {
         Ok(bytes) => Profiles::parse(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Profiles::default()),
@@ -57,7 +61,7 @@ impl Tools {
             Profiles::default()
         });
         Arc::new(Self {
-            profiles,
+            profiles: RwLock::new(Arc::new(profiles)),
             project,
             host,
             dap,
@@ -65,14 +69,28 @@ impl Tools {
         })
     }
 
+    fn profiles(&self) -> Arc<Profiles> {
+        self.profiles
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Re-read `plugin-tools.toml` without restarting the IDE. Invalid edits
+    /// keep the last valid profile set.
+    pub(super) fn reload(&self) -> Result<(), String> {
+        let next = load()?;
+        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
+        Ok(())
+    }
+
     pub(super) fn retire(&self) {
+        let profiles = self.profiles();
         let mut active = self.debug.lock().unwrap_or_else(|e| e.into_inner());
         let generation = self.host.catalog().generation;
-        if let Some(session) = active.take_if(|s| {
-            !self
-                .host
-                .tool_available(&self.profiles, &s.profile, generation)
-        }) {
+        if let Some(session) =
+            active.take_if(|s| !self.host.tool_available(&profiles, &s.profile, generation))
+        {
             let dap = self.dap.clone();
             std::thread::spawn(move || {
                 if let Err(error) = dap.stop_session(&session.handle) {
@@ -137,7 +155,8 @@ impl ToolService for Tools {
     }
     fn actions(&self, workspace: &Path) -> Vec<ToolAction> {
         let catalog = self.host.catalog();
-        self.profiles
+        let profiles = self.profiles();
+        profiles
             .available(&catalog, workspace)
             .map(|tool| ToolAction {
                 id: tool.id.clone(),
@@ -217,8 +236,8 @@ impl ToolService for Tools {
             validate_result(supports_cases(action), &request.operation, &report)?;
             return Ok(ToolResult::Report(report));
         }
-        let profile = self
-            .profiles
+        let current_profiles = self.profiles();
+        let profile = current_profiles
             .available(&catalog, &request.workspace)
             .find(|p| p.id == request.id)
             .ok_or("Unknown or unapproved plugin tool")?;
@@ -227,7 +246,7 @@ impl ToolService for Tools {
             request.cancelled.load(Ordering::Acquire)
                 || !self
                     .host
-                    .tool_available(&self.profiles, &request.id, request.generation)
+                    .tool_available(&self.profiles(), &request.id, request.generation)
         };
         if cancelled() {
             return Err("Stale plugin tool request".into());

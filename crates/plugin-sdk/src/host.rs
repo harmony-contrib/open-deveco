@@ -31,8 +31,8 @@ fn invoke(json: &str) -> Result<String, String> {
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_env = "p2")))]
-fn invoke(_: &str) -> Result<String, String> {
-    Err("Host calls require an active wasm32-wasip2 invocation".into())
+fn invoke(json: &str) -> Result<String, String> {
+    crate::mock::dispatch_json(json)
 }
 
 /// Get this plugin's identity and the current invocation metadata.

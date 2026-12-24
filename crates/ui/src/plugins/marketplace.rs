@@ -89,13 +89,8 @@ pub(super) fn start() {
     };
     check();
     let _timer = set_interval(Duration::from_secs(6 * 3600), check);
-    // Another window may have received a withdrawal or replaced the package.
-    let _peers = set_interval(Duration::from_secs(1), || {
-        if catalog().generation != service().catalog().generation {
-            super::refresh_catalog();
-            store::refresh_plugin_languages();
-        }
-    });
+    // Cross-window and dev-extension reloads arrive as host change events
+    // drained by `poll_host_events`; no periodic catalog polling is needed.
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

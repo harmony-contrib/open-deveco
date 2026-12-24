@@ -77,15 +77,16 @@ register_extension!(MyTools);
 
 ## 编译和加载
 
-在 `my-tools/` 执行以下命令。
+在 `my-tools/` 执行以下命令，或先用 `ode-plugin init my-tools` 生成骨架。
 
 ```sh
 rustup target add wasm32-wasip2
-cargo build --target wasm32-wasip2 --target-dir target --release
-cp target/wasm32-wasip2/release/extension.wasm ./extension.wasm
+ode-plugin build my-tools --release
+ode-plugin check my-tools
+ode-plugin dev my-tools --watch
 ```
 
-在 Windows PowerShell 中，最后一步使用 `Copy-Item target/wasm32-wasip2/release/extension.wasm ./extension.wasm`。通过 IDE 的插件管理入口安装包含清单的目录，检查权限并启用。打开可编辑文件，选中 `abc` 后执行右键命令，结果应为 `ABC`。修改代码后重新编译、复制组件并刷新插件。
+`ode-plugin build` 编译 `wasm32-wasip2` 组件并复制到清单声明的 `component`；存在 `grammar.js` 时同时构建 Tree-sitter `.wasm`。`ode-plugin dev --watch` 监听源目录，保存并重建后自动写入插件配置目录，IDE 会热重载已安装的本地插件并保留打开中的插件面板。通过 IDE 的插件管理入口或 `dev` 安装包含清单的目录，检查权限并启用。打开可编辑文件，选中 `abc` 后执行右键命令，结果应为 `ABC`。Windows PowerShell 同样使用上述 CLI，无需手工复制组件。
 
 ## 可实现的回调
 
@@ -211,7 +212,7 @@ fn invoke_with_storage(
 
 ## 动态偏好设置
 
-每个 `[[settings]]` 声明一个插件内唯一的键。默认值决定类型，支持布尔值、有符号整数、字符串和带候选项的字符串。每个插件最多 64 个字段。键名最多 128 字节，字符串最多 4096 字节，候选值最多 32 项。以下内容可附加到示例清单，同时将根级 `api_version` 改为 `"^1.1"`。
+每个 `[[settings]]` 声明一个插件内唯一的键。默认值或可选 `kind` 决定类型，支持布尔值、有符号整数、浮点、字符串和数组。数组可用 `choices` 组成多选，或用 `items` 指定元素类型；`min_items`/`max_items` 限制数量。`format` 支持 `password`（掩码输入）、`file`、`folder` 和 `path`（原生路径选择器）。`section`、`subsection`、`order` 以及 `section_titles`/`subsection_titles` 生成设置树与子分段。每个插件最多 64 个字段；键名最多 128 字节，字符串最多 4096 字节，候选值最多 32 项。以下内容可附加到示例清单，同时将根级 `api_version` 改为 `"^1.1"`。
 
 ```toml
 [[settings]]
@@ -220,6 +221,8 @@ title = "Line endings"
 titles = { zh-CN = "换行符", zh-TW = "換行符", ru = "Окончания строк" }
 default = "Auto"
 choices = ["Auto", "LF", "CRLF"]
+section = "general"
+section_titles = { zh-CN = "常规", zh-TW = "一般", ru = "Общие" }
 
 [[settings]]
 key = "maxWarnings"
@@ -227,9 +230,38 @@ title = "Maximum warnings"
 default = 100
 min = 1
 max = 500
+section = "warnings"
+order = 10
+
+[[settings]]
+key = "ratio"
+title = "Confidence ratio"
+default = 0.5
+min = 0.0
+max = 1.0
+section = "warnings"
+
+[[settings]]
+key = "tags"
+title = "Enabled tags"
+default = ["lint"]
+choices = ["lint", "format", "docs"]
+section = "filters"
+
+[[settings]]
+key = "secretToken"
+title = "Access token"
+default = ""
+format = "password"
+
+[[settings]]
+key = "reportFolder"
+title = "Report folder"
+default = ""
+format = "folder"
 ```
 
-设置页自动生成表单，保存时同时校验字段类型、候选项、数值范围和配置版本。宿主按插件 ID 持久化用户覆盖项，重启时合并当前默认值。每次调用只注入目标插件自身的配置，例如 `request.settings.get("lineEnding").and_then(|v| v.as_str())`。配置为普通明文数据，不适合存储密钥。若新版插件删除用户曾修改的设置或缩小取值范围导致原值不合法，刷新会保留旧版本并提示对应字段。在原版本中调整或重置设置后再次刷新。
+设置页在「设置 → 插件」下为每个插件生成独立 Configurable 子页和分节节点，保存时校验字段类型、候选项、数值范围和项目数量。每次调用只注入目标插件当前工作区生效的配置，例如 `request.settings.get("lineEnding").and_then(|v| v.as_str())`。配置可保存在全局与当前工作区两层：工作区覆盖写入工程根目录 `.open-deveco/plugin-settings.json`，内容为团队共享的普通明文数据，密码框只做界面掩码，敏感凭据请使用 `storage.secrets`。插件升级删除或修改设置 schema 时，兼容旧值保留，数值钳位到新范围，无效值回退到新默认值。
 
 ## 交互面板
 
@@ -254,9 +286,42 @@ fn preview(request: Request) -> Response {
 
 选择框可用 `Panel::select` 构造。按钮只能调用同一插件的命令，用户输入通过 `request.data["panel"]["values"]` 传回。表单输入和插件偏好设置相互独立。
 
+## 原生 MockHost 测试
+
+在宿主机 `cargo test` 中无需 Wasmtime 即可驱动插件逻辑。`MockHost` 保存内存文件/目录、设置、私有存储、HTTPS 桩、语法树/PSI 查询记录、通知/进度/事件/密钥记录与命令响应。
+
+```rust
+use open_deveco_plugin_sdk::{Extension, MockHost, Request, Response, host, json};
+
+struct Demo;
+impl Extension for Demo {
+    fn command(_request: Request) -> Result<Response, String> {
+        let text = host::read_file("src/input.ets")?;
+        host::write_file("generated/out.txt", &text.to_uppercase())?;
+        host::notify("plugins", "info", "Done", "Generated", &[])?;
+        Ok(Response::default())
+    }
+}
+
+#[test]
+fn runs_without_wasmtime() -> Result<(), String> {
+    let mock = MockHost::new()
+        .with_dir("src")
+        .with_dir("generated")
+        .with_file("src/input.ets", "hello")
+        .with_settings(std::collections::BTreeMap::from([("mode".into(), json!("test"))]));
+    mock.run_command::<Demo>("demo.run", Request::default())?;
+    assert_eq!(mock.file("generated/out.txt").as_deref(), Some("HELLO"));
+    assert_eq!(mock.notifications().len(), 1);
+    Ok(())
+}
+```
+
+`MockHost::invoke`/`run_command` 自动激活宿主、注入配置并提交成功调用的私有存储，同时把结果记录到 `command_responses()`。直接调用 `host::*` 时用 `mock.run(|| ...)` 或 `mock.activate()`；嵌套激活在守卫释放后恢复上一层。
+
 ## 离线签名分发
 
-发布时在本机的 Rust 发布工具中调用宿主库 `open_deveco_plugin::package_digest(dir)`。该函数读取清单及其引用的资源，返回 64 个小写十六进制字符。使用 Ed25519 对返回字符串的 ASCII 字节签名，签名输入不附加换行。将 64 字节签名编码为 128 个十六进制字符写入清单同级的 `extension.sig`。签名私钥只留在发布端。
+发布时可用 `ode-plugin keygen --out release.key` 生成密钥、`ode-plugin sign DIR --key release.key` 写入 `extension.sig`，或调用宿主库 `open_deveco_plugin::package_digest(dir)`。该函数读取清单及其引用的资源，返回 64 个小写十六进制字符。使用 Ed25519 对返回字符串的 ASCII 字节签名，签名输入不附加换行。将 64 字节签名编码为 128 个十六进制字符写入清单同级的 `extension.sig`。签名私钥只留在发布端。
 
 用户通过可信渠道单独获取公钥，在用户配置目录的 `open-deveco/plugin-sources.toml` 中将插件 ID 绑定到一个绝对目录及公钥。例如，替换以下目录和公钥占位符。
 
@@ -293,6 +358,10 @@ hosts = ["api.example.org"]
 - `Secrets::get/set/delete`（或 `host::secret_get/set/delete`）需要 `storage.secrets` 和活动工作区，通过操作系统密钥库按插件 ID 与工作区隔离保存 1–4096 字节凭据；`storage.private` 仍为明文 JSON，不得保存令牌。
 - `host::request`/`post`/`put`/`delete` 需要 `network.https` 与 `[host] hosts` 精确白名单，支持 GET/POST/PUT/DELETE 和白名单请求头（`Authorization`、`Content-Type`、`Accept`、`X-Api-Key` 等）。请求体最多 256 KiB；响应为 UTF-8 文本、状态码与有限响应头，最多 1 MiB；3xx、压缩响应、代理、非公网地址和非 443 端口均被拒绝。
 - 后台通道每次调用最多 1024 个宿主请求和 16 MiB 传输；持久插件上的并发后台调用排队执行。详见[宿主 API 1.7](../../docs/module-plugin.md#api-17-后台任务通知密钥与-https)。
+
+## 发布准备与许可评估
+
+当前 `crates/plugin-sdk` 与 `crates/plugin/wit/extension.wit` 仍通过 `open_deveco_core::plugin` 复用宿主协议类型，且 Core 遵循 GPL-3.0。为了让第三方闭源或 MIT 插件只链接宽松许可接口层，计划把纯协议类型（请求/响应、宿主调用消息、存储封装、WIT）拆分为独立、仅依赖 `serde`/`serde_json` 的协议 crate，并将 SDK 与 WIT 改为 `MIT OR Apache-2.0`，主程序与协议 crate 之外的宿主代码继续 GPL-3.0（对齐 Zed `extension_api` 模式）。在完成该拆分前，SDK 尚不进行 crates.io 发布，避免在 GPL 依赖边界未隔离时声明宽松许可。当前发布元数据仍需保留 GPL-3.0；协议拆分完成后再调整 `license` 字段、补充版权文件并发布。
 
 ## 发布到静态插件仓库
 
@@ -332,4 +401,4 @@ openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in public/index.json |
   xxd -p -c 64 > public/index.json.sig
 ```
 
-仅发布 `public` 中的文件。先上传不可变的版本包和截图，再成对发布索引与签名。多版本仓库应从已验证的上一修订合并记录。索引签名覆盖原始 JSON 字节，签名后不能重排或重新格式化。包签名覆盖 `ode-plugin pack` 打印的 64 位小写十六进制摘要的 ASCII 字节，不含换行。两种签名均编码为 128 个十六进制字符。
+也可直接执行 `ode-plugin index PACKAGE_DIR... --key release.key --base-url "$BASE_URL" --out public --revision "$REVISION"` 生成 ZIP、合并已有索引并签署 `index.json` 与 `index.json.sig`。仅发布 `public` 中的文件。先上传不可变的版本包和截图，再成对发布索引与签名。多版本仓库应从已验证的上一修订合并记录。索引签名覆盖原始 JSON 字节，签名后不能重排或重新格式化。包签名覆盖 `ode-plugin pack` 打印的 64 位小写十六进制摘要的 ASCII 字节，不含换行。两种签名均编码为 128 个十六进制字符。

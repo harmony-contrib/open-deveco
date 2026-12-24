@@ -1,12 +1,14 @@
 //! Embedded Settings pages. The settings host owns navigation, padding and scrolling.
 use nsh_base::{theme, theme_overrides};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
-use open_deveco_core::plugin::{Catalog, DependencyState, PluginInfo, Theme};
+use open_deveco_core::plugin::{
+    Catalog, DependencyState, PluginInfo, Setting, SettingScope, Theme,
+};
 
 use crate::{
     controls::{
         badge_pill, button, empty_state_card, lucide_icon, primary_button, primary_icon_button,
-        secondary_button, secondary_icon_button, text_field, version_badge,
+        scope_chip, secondary_button, secondary_icon_button, text_field, version_badge,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -448,6 +450,311 @@ fn plugin_card(
         card = card.child(preferences(plugin, generation, expanded, drafts, locale));
     }
     card
+}
+
+/// One plugin node in the Settings tree. Sections come from the manifest's
+/// Configurable `section`/`subsection` metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsNode {
+    pub plugin_id: String,
+    pub title: String,
+    pub sections: Vec<(String, String)>,
+}
+
+pub(crate) fn settings_tree() -> Vec<SettingsNode> {
+    let locale = crate::store::ui_language().tag();
+    let snapshot = catalog();
+    snapshot
+        .plugins
+        .iter()
+        .filter(|plugin| !plugin.settings.is_empty())
+        .map(|plugin| {
+            let mut ordered: Vec<&Setting> = plugin.settings.iter().collect();
+            ordered.sort_by_key(|setting| setting.order);
+            let mut sections: Vec<(String, String)> = Vec::new();
+            for setting in ordered {
+                if setting.section.is_empty()
+                    || sections.iter().any(|(id, _)| id == &setting.section)
+                {
+                    continue;
+                }
+                sections.push((
+                    setting.section.clone(),
+                    setting.localized_section(locale).to_owned(),
+                ));
+            }
+            SettingsNode {
+                plugin_id: plugin.id.clone(),
+                title: plugin.localized_name(locale).to_owned(),
+                sections,
+            }
+        })
+        .collect()
+}
+
+fn global_layer(plugin: &PluginInfo) -> std::collections::BTreeMap<String, serde_json::Value> {
+    if plugin.global_values.is_empty() && !plugin.values.is_empty() {
+        plugin.values.clone()
+    } else {
+        plugin.global_values.clone()
+    }
+}
+
+fn plugin_index(catalog: &Catalog, locale: &str) -> Vec<AnyElement> {
+    let mut elements = vec![
+        heading(tr("plugins.settings_page")).into_element(),
+        note(tr("plugins.settings_page_hint")).into_element(),
+    ];
+    for plugin in catalog
+        .plugins
+        .iter()
+        .filter(|plugin| !plugin.settings.is_empty())
+    {
+        let id = plugin.id.clone();
+        let label = SharedString::from(format!(
+            "{} · {}",
+            plugin.localized_name(locale),
+            plugin.version
+        ));
+        elements.push(
+            button()
+                .test_id(&format!("plugin-settings-open-{}", plugin.id))
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(|| theme().radius)
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .hover(|s| s.bg(|| theme().accent))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .on_press(move || crate::store::select_plugin_settings(id.clone(), None))
+                .child(lucide_icon(Lucide::Settings, 15., || color(theme().ring)))
+                .child(heading(label))
+                .into_element(),
+        );
+    }
+    elements
+}
+
+fn plugin_form_page(
+    plugin: &PluginInfo,
+    snapshot: &Catalog,
+    drafts: Drafts,
+    scope: Signal<SettingScope>,
+    section: Option<String>,
+    locale: &str,
+) -> Vec<AnyElement> {
+    let effective_scope = if scope.get() == SettingScope::Workspace && !snapshot.workspace_active {
+        SettingScope::Global
+    } else {
+        scope.get()
+    };
+    let workspace_mode = effective_scope == SettingScope::Workspace;
+    let saved = if workspace_mode {
+        plugin.values.clone()
+    } else {
+        global_layer(plugin)
+    };
+    let key = match effective_scope {
+        SettingScope::Global => format!("{}::global", plugin.id),
+        SettingScope::Workspace => format!("{}::workspace", plugin.id),
+    };
+    let form = drafts.settings_with(plugin, &key, &saved, locale);
+    let rendered = form.render(&plugin.id, busy);
+    let mut fields: Vec<(&Setting, AnyElement)> = plugin.settings.iter().zip(rendered).collect();
+    fields.sort_by_key(|(setting, _)| setting.order);
+    if let Some(section) = &section {
+        fields.retain(|(setting, _)| &setting.section == section);
+    }
+    let mut body = view().w_full().min_w(px(0.0)).flex_col().gap_4();
+    body = body.child(
+        view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(lucide_icon(Lucide::Puzzle, 16., || color(theme().ring)))
+            .child(heading(SharedString::from(
+                plugin.localized_name(locale).to_owned(),
+            )))
+            .child(version_badge(SharedString::from(plugin.version.clone())))
+            .child(view().flex_1()),
+    );
+    if snapshot.workspace_active {
+        let current = effective_scope;
+        body = body.child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    scope_chip(
+                        tr("plugins.global_scope"),
+                        move || current == SettingScope::Global,
+                        move || scope.set(SettingScope::Global),
+                    )
+                    .test_id("plugin-scope-global")
+                    .disabled(busy),
+                )
+                .child(
+                    scope_chip(
+                        tr("plugins.workspace_scope"),
+                        move || current == SettingScope::Workspace,
+                        move || scope.set(SettingScope::Workspace),
+                    )
+                    .test_id("plugin-scope-workspace")
+                    .disabled(busy),
+                ),
+        );
+    }
+    if workspace_mode {
+        body = body.child(note(tr("plugins.workspace_hint")));
+    }
+    let mut current_section = String::new();
+    let mut current_subsection = String::new();
+    let mut section_view = view().w_full().min_w(px(0.0)).flex_col().gap_3();
+    for (setting, element) in fields {
+        let section_label = setting.localized_section(locale);
+        if setting.section != current_section {
+            current_section.clone_from(&setting.section);
+            current_subsection.clear();
+            if !section_label.is_empty() {
+                section_view =
+                    section_view.child(heading(SharedString::from(section_label.to_owned())));
+            }
+        }
+        let subsection_label = setting.localized_subsection(locale);
+        if setting.subsection != current_subsection {
+            current_subsection.clone_from(&setting.subsection);
+            if !subsection_label.is_empty() {
+                section_view = section_view.child(
+                    text(SharedString::from(subsection_label.to_owned()))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                );
+            }
+        }
+        section_view = section_view.child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_3()
+                .rounded(|| theme().radius)
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .child(element),
+        );
+    }
+    body = body.child(section_view);
+    let generation = snapshot.generation;
+    let save_plugin = plugin.id.clone();
+    let reset_plugin = plugin.id.clone();
+    let drafts_save = drafts.clone();
+    let drafts_reset = drafts.clone();
+    let save_key = key.clone();
+    let reset_key = key.clone();
+    let save_scope = effective_scope;
+    let save_form = form.clone();
+    let valid_form = form.clone();
+    let global_for_reset = global_layer(plugin);
+    body = body.child(
+        view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                primary_button(tr("plugins.save_settings"), move || {
+                    let Some(values) = save_form.values() else {
+                        return;
+                    };
+                    let id = save_plugin.clone();
+                    let committed = drafts_save.clone();
+                    let key = save_key.clone();
+                    super::controller::mutate_then(
+                        move |host| match save_scope {
+                            SettingScope::Global => host.set_settings(&id, generation, values),
+                            SettingScope::Workspace => {
+                                host.set_workspace_settings(&id, generation, values)
+                            }
+                        },
+                        move || committed.discard(&key),
+                    );
+                })
+                .disabled(move || busy() || valid_form.values().is_none()),
+            )
+            .child(
+                secondary_button(
+                    tr(if workspace_mode {
+                        "plugins.reset_workspace"
+                    } else {
+                        "plugins.reset_settings"
+                    }),
+                    move || {
+                        let id = reset_plugin.clone();
+                        let committed = drafts_reset.clone();
+                        let key = reset_key.clone();
+                        let values = if workspace_mode {
+                            global_for_reset.clone()
+                        } else {
+                            Default::default()
+                        };
+                        super::controller::mutate_then(
+                            move |host| match save_scope {
+                                SettingScope::Global => host.set_settings(&id, generation, values),
+                                SettingScope::Workspace => {
+                                    host.set_workspace_settings(&id, generation, values)
+                                }
+                            },
+                            move || committed.discard(&key),
+                        );
+                    },
+                )
+                .disabled(busy),
+            ),
+    );
+    vec![body.into_element()]
+}
+
+pub(crate) fn settings_page() -> impl IntoElement {
+    let drafts = Drafts::new();
+    let scope = signal(SettingScope::Global);
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_col()
+        .gap_3()
+        .child(operation_status())
+        .child(dynamic(move || {
+            let snapshot = catalog();
+            let locale = crate::store::ui_language().tag();
+            let (selected, section) = crate::store::plugin_settings_target();
+            let snapshot = snapshot.as_ref();
+            let Some(selected) = selected else {
+                return plugin_index(snapshot, locale);
+            };
+            let Some(plugin) = snapshot.plugins.iter().find(|p| p.id == selected) else {
+                return vec![note(tr("plugins.settings_page_missing")).into_element()];
+            };
+            if plugin.settings.is_empty() {
+                return vec![
+                    empty_state_card(
+                        Lucide::Settings,
+                        tr("plugins.settings_page_empty"),
+                        tr("plugins.settings_page_hint"),
+                    )
+                    .into_element(),
+                ];
+            }
+            plugin_form_page(plugin, snapshot, drafts.clone(), scope, section, locale)
+        }))
 }
 
 pub(super) fn operation_status() -> impl IntoElement {

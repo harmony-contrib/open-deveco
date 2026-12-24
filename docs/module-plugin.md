@@ -112,12 +112,18 @@ config = { clients = ["example.client"] }
 
 ## 插件设置
 
-在「设置 → 插件 → 已安装」中打开插件设置。搜索、筛选或切换插件时，每个插件保留自己的输入和校验提示，直到成功保存、恢复默认值或关闭该设置页面。插件被卸载、版本或设置定义变化、已保存配置由其他操作更新时，旧草稿会失效。
+每个 `[[settings]]` 按 `section`（Configurable 分组）、可选 `subsection`（子分段）、`order` 和本地化 `section_titles`/`subsection_titles` 显示层级。默认值或显式 `kind` 决定布尔、整数、浮点、字符串与数组类型；数组可用 `choices` 形成多选，或用 `items` 指定元素类型，并以 `min_items`/`max_items` 限制数量。`format` 支持 `password`（掩码输入）、`file`、`folder` 和 `path`（原生路径选择器）。校验 schema 本身即拒绝不合法范围、候选项与嵌套数组。
+
+设置树在「设置 → 插件」下为每个带配置的插件生成独立 Configurable 节点及分节子节点。插件卡片保留快速编辑入口；专用页面支持全局与当前工作区两层：全局覆盖项保存在插件注册表，工作区覆盖项保存在工程根目录 `.open-deveco/plugin-settings.json`（`schema_version = 1`，按插件 ID 分组）。工作区保存时只记录与全局层不同的键，清除或恢复为全局后继承全局值；每层均按完整 schema 校验。内部调用 `set_settings` 写全局层，`set_workspace_settings` 写当前工作区层，`PluginInfo` 同时发布 `values`（有效值）、`global_values` 和 `workspace_values`。
+
+插件升级或降级时执行温和迁移：保留类型仍兼容的旧值，整数/浮点值钳位到新范围，删除的键、类型改变或不再匹配候选项的错误值回退到新默认值，与默认值相同的项不再作为覆盖保存。迁移后的全局与工作区值会在后续提交时写回。搜索、筛选或切换插件时，每个插件保留自己的输入和校验提示，直到成功保存、恢复默认值或关闭该设置页面。插件被卸载、版本或设置定义变化、已保存配置由其他操作更新时，旧草稿会失效。
+
+嵌入宿主可通过 `PluginService::subscribe_changes` 注册目录变更监听，或调用 `take_catalog_change` 在事件循环中取得最新代号；`PluginHost` 的 `watch_profile` 使用 `notify` 监听其他窗口/进程提交的注册表，`watch_dev_sources` 监听已安装本地开发插件的源目录与构建产物，在重新构建后自动无损重载。重载时 UI 保留打开中的插件工具窗口及其当前分页，只有插件被停用或删除时才关闭对应页面。
 
 ## 生命周期与信任边界
 
 1. 桌面版默认使用 `dirs::data_local_dir()/open-deveco/plugins`。[便携配置](module-core.md)使用 `OPEN_DEVECO_HOME/data/plugins`。仅加载用户安装索引，不扫描工程。路径按操作系统直接保存，包内路径使用相对路径，拒绝越界引用和符号链接。单项文本 512 KiB，包总计 32 MiB，最多 256 个贡献项。摘要覆盖资源名称、长度与字节。摘要检测本地内容变动，无法证明作者身份。
-2. 安装时先验证组件与清单，复制清单显式引用的内容到摘要目录。刷新读取原始开发目录并校验完整候选版本。冲突或解析失败保留旧快照。写者持有独占文件锁，索引通过临时文件原子替换。其他进程写入后需重开 IDE 再管理。新版本新增权限会撤销既有授权。
+2. 安装时先验证组件与清单，复制清单显式引用的内容到摘要目录。刷新读取原始开发目录并校验完整候选版本。冲突或解析失败保留旧快照。写者持有独占文件锁，索引通过临时文件原子替换。多个窗口/进程同时管理时，写者在独占文件锁内重新读取磁盘索引并在最新快照上合并后提交，不再要求重启 IDE。新版本新增权限会撤销既有授权。
 3. 无权限的资源包安装后可直接使用。有权限的插件须在管理页明确启用，可以只授权当前工作区。禁用会撤销全部授权，移除菜单、主题和语言注册项并取消执行。卸载清理已管理副本和该安装实例的私有存储，保留原始开发目录。多工作区切换按绝对工程根路径匹配，冲突 ID 在所有已授权工程中保留。
 4. Wasm 按需实例化。默认每次调用使用新 Store。设置 `[host] persistent = true` 后，同一代的常规请求可复用实例。UI 快速调用占用时立即返回忙；后台任务通道按插件排队，不阻塞前序 UI 响应。陷阱、超时、撤销或切换工作区后释放实例。WASI 0.2 导入只提供触发 trap 的桩，不继承文件、环境、网络或进程权限。唯一可选的宿主导入是 `host-call-v1`。其余非 WASI 导入和签名错误在安装时拒绝。每次调用最多 64 MiB 线性内存；快速调用 1 亿 fuel 单位、2 秒，后台命令 50 亿 fuel 单位、30 秒，且可在运行中取消。请求和响应各 4 MiB。编译在执行预算之外。取消与越时通过 epoch 检查生效。
 5. 快照代号隔离旧请求。语言适配层核对文件与内容，编辑器核对目标、选区、修订和原始文档。失败不会提交部分选区更改。命令输出使用原生结构化面板，无法传递任意 UI 代码。
@@ -219,7 +225,7 @@ config = { events = ["document.opened", "document.saved"], extensions = ["demo"]
 | `extension.<point>` | 受限扩展点需要单独授权，原生程序还需用户配置 |
 | `process.language-server` | 请求使用用户独立配置的语言服务器，插件不能指定进程路径与参数 |
 
-原生 LSP 是独立的本机进程，享有当前用户的操作系统权限。只配置可信程序。用户在 `dirs::config_dir()/open-deveco/language-servers.toml` 中按插件 ID 和语言 ID 指定绝对路径，重启宿主生效。插件语言清单还必须声明 `server = true` 和对应权限。附加提供者通过 `targets = ["arkts", "typescript"]` 等语言 ID 注册，保持原文件类型。`providers` 选择 Wasm 回调，`methods` 限制外部语言服务器。按 `priority` 从大到小调度，`exclusive = true` 可在当前方法返回有效结果后终止合并。`adapter` 仅允许内置清单使用。见[语言分派](module-lsp.md)。
+原生 LSP 是独立的本机进程，享有当前用户的操作系统权限。只配置可信程序。用户在 `dirs::config_dir()/open-deveco/language-servers.toml` 中按插件 ID 和语言 ID 指定绝对路径；文件变更后桌面宿主原子替换映射并回收旧连接，无需重启。插件语言清单还必须声明 `server = true` 和对应权限。附加提供者通过 `targets = ["arkts", "typescript"]` 等语言 ID 注册，保持原文件类型。`providers` 选择 Wasm 回调，`methods` 限制外部语言服务器。按 `priority` 从大到小调度，`exclusive = true` 可在当前方法返回有效结果后终止合并。`adapter` 仅允许内置清单使用。见[语言分派](module-lsp.md)。
 
 ```toml
 [[servers]]
@@ -231,7 +237,7 @@ args = ["--stdio"]
 
 ## 本机工具与调试
 
-[Local developer tools 示例](../examples/plugins/local-tools/extension.toml) 声明扩展点和权限。安装并启用后，用户还要在 `dirs::config_dir()/open-deveco/plugin-tools.toml` 中配置具体动作，重启 IDE。以下示例只打印一行文本，请替换项目和程序的绝对路径。
+[Local developer tools 示例](../examples/plugins/local-tools/extension.toml) 声明扩展点和权限。安装并启用后，用户还要在 `dirs::config_dir()/open-deveco/plugin-tools.toml` 中配置具体动作；文件修改后自动重新载入，无效编辑保留上一份有效配置。以下示例只打印一行文本，请替换项目和程序的绝对路径。
 
 ```toml
 [[tools]]
@@ -271,7 +277,7 @@ timeout_secs = 30
 
 用例状态为 `discovered`、`passed`、`failed` 或 `skipped`。测试程序正常退出且报告包含失败用例时，非零退出码仍保留测试树。变更状态可用 `added`、`modified`、`deleted`、`renamed`、`copied`、`untracked`、`conflicted`，可用 `previous` 携带原路径。报告最多 4096 行，位置用相对路径和从 1 开始的行号，导航只匹配当前项目已有文件。`Profile::run` 现返回 `Result<Output, String>`，调用方按 `Output::Text` 或 `Output::Report` 处理结果。
 
-在 `plugin-tools.toml` 中按实际平台替换 Git 路径和工作区后重启。选择“工具”菜单的对应动作，按暂存状态查看文件，点击文件名跳转。
+在 `plugin-tools.toml` 中按实际平台替换 Git 路径和工作区，保存后自动生效。选择“工具”菜单的对应动作，按暂存状态查看文件，点击文件名跳转。
 
 ```toml
 [[tools]]
@@ -330,6 +336,18 @@ test_debug = { runner = "wasm:example.demo-tools.tests", suite = "Demo syntax", 
 用户配置 `open-deveco/plugin-sources.toml` 后，可在插件页主动检查离线目录并选择安装或升级。`PluginHost::open_with_sources` 接收可信配置，按插件 ID、绝对目录和 Ed25519 公钥校验 `extension.sig`。安装时再次核对版本与摘要。详见[离线签名分发](../crates/plugin-sdk/README.md#离线签名分发)和[发布测试](../crates/plugin/tests/releases.rs)。
 
 新增一类能力应先用有版本的扩展点定义配置、输入和输出，再实现宿主调用与结果校验，并测试授权、停用、失效响应与错误隔离。涉及其他后端必须通过 core 契约和 desktop 编排。不得仅凭清单中的名字认定一项平台能力已实现。
+
+## 开发者工具链
+
+`ode-plugin`（[cli.rs](../crates/plugin/src/cli.rs)）提供完整本地开发流程：
+
+- `init DIR [--template command|theme|zed]` 生成 Open-DevEco Rust 命令、主题或 Zed 扩展骨架；默认骨架附带可校验的占位组件，构建后覆盖。
+- `check DIR` 与 `pack DIR NEW_DIRECTORY` 继续验证清单、贡献项与资源并生成可签名目录。
+- `build DIR [--release] [--no-grammar]` 编译 `wasm32-wasip2` 组件并复制到清单声明的 `component`，存在 `grammar.js` 时调用 `tree-sitter` 生成并链接 `.wasm` 语法。
+- `dev DIR [--watch]` 构建并安装/重载到当前用户插件配置目录；`--watch` 监听源文件变化，保存后自动重建并写入注册表，IDE 中的 Dev Extension 自动热重载。
+- `keygen` 生成 PKCS#8 Ed25519 私钥并打印公钥；`sign DIR --key FILE` 写入 `extension.sig`；`index RELEASE_DIR... --key FILE --base-url URL --out DIR` 打包 ZIP、合并已有修订并签署 `index.json`/`index.json.sig`。
+- `import-zed DIR` 校验 Zed 扩展清单与 `languages/*/config.toml`，输出转换预览（可选 `--out`/`--json`），不修改源目录。
+- `test DIR` 在插件目录运行原生 `cargo test`，配合 SDK 的 `MockHost` 无需 Wasmtime 即可测试完整插件逻辑。
 
 ## 验证
 

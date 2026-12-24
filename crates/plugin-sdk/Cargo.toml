@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Rust SDK for authoring Open-DevEco WebAssembly extensions"
+readme = "README.md"
+repository = "https://github.com/harmony-contrib/open-deveco"
+keywords = ["ide", "plugin", "wasm", "extensions"]
+categories = ["development-tools", "web-programming::wasm"]
 
 [dependencies]
 open-deveco-core.workspace = true

@@ -100,7 +100,22 @@ pub struct PluginInfo {
     pub permissions: Vec<String>,
     pub error: Option<String>,
     pub settings: Vec<Setting>,
+    /// Effective values in the active workspace (global layer plus overrides).
     pub values: BTreeMap<String, Value>,
+    /// Effective values of the device-wide (global) layer.
+    pub global_values: BTreeMap<String, Value>,
+    /// Explicit overrides saved in the active workspace's `.open-deveco/plugin-settings.json`.
+    pub workspace_values: BTreeMap<String, Value>,
+}
+
+/// Settings layers supported by the host. Workspace values are team-owned
+/// overrides stored in the project directory and always win over global values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingScope {
+    #[default]
+    Global,
+    Workspace,
 }
 
 impl PluginInfo {
@@ -125,8 +140,10 @@ pub struct Release {
     pub installed_version: Option<String>,
 }
 
-/// One manifest preference. The default is the type discriminator.
-/// Supported types are bool, signed integer and UTF-8 string (optionally an enum).
+/// One manifest preference. The default value (or an explicit `kind`)
+/// determines the type. Boolean, signed integer, floating-point, UTF-8 string
+/// and homogeneous array values are supported. `format = "password"` masks
+/// input, while `file`/`folder`/`path` render a native path picker.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
@@ -139,8 +156,68 @@ pub struct Setting {
     pub default: Value,
     #[serde(default)]
     pub choices: Vec<String>,
-    pub min: Option<i64>,
-    pub max: Option<i64>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    /// Optional explicit kind. Inferred from `default` when omitted.
+    #[serde(default)]
+    pub kind: Option<SettingType>,
+    /// Element kind for array settings. Inferred from the first default value
+    /// or string when `choices` is present.
+    #[serde(default)]
+    pub items: Option<SettingType>,
+    #[serde(default)]
+    pub min_items: Option<u32>,
+    #[serde(default)]
+    pub max_items: Option<u32>,
+    #[serde(default)]
+    pub format: SettingFormat,
+    /// Optional section (Configurable group) identifier and localized label.
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub section_titles: BTreeMap<String, String>,
+    /// Optional sub-section inside a section.
+    #[serde(default)]
+    pub subsection: String,
+    #[serde(default)]
+    pub subsection_titles: BTreeMap<String, String>,
+    /// Ordering within a section and the settings tree.
+    #[serde(default)]
+    pub order: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingType {
+    Boolean,
+    Integer,
+    Float,
+    String,
+    Array,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingFormat {
+    #[default]
+    Text,
+    Password,
+    File,
+    Folder,
+    Path,
+}
+
+impl SettingFormat {
+    /// Some(true) for folder pickers, Some(false) for file pickers.
+    pub fn picker(self) -> Option<bool> {
+        match self {
+            Self::File => Some(false),
+            Self::Folder | Self::Path => Some(true),
+            Self::Text | Self::Password => None,
+        }
+    }
 }
 
 impl Setting {
@@ -151,35 +228,275 @@ impl Setting {
             .unwrap_or(&self.title)
     }
 
-    pub fn validate(&self, value: &Value) -> Result<(), String> {
-        let problem = if self.default.is_boolean() {
-            (!value.is_boolean()).then_some("expected a boolean")
-        } else if self.default.is_i64() {
-            match value.as_i64() {
+    pub fn localized_section(&self, locale: &str) -> &str {
+        self.section_titles
+            .get(locale)
+            .map(String::as_str)
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(&self.section)
+    }
+
+    pub fn localized_subsection(&self, locale: &str) -> &str {
+        self.subsection_titles
+            .get(locale)
+            .map(String::as_str)
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(&self.subsection)
+    }
+
+    /// Resolve the value kind, honoring an explicit declaration when present.
+    pub fn value_type(&self) -> Result<SettingType, String> {
+        if let Some(kind) = self.kind {
+            return Ok(kind);
+        }
+        infer_type(&self.default).ok_or_else(|| "unsupported default type".into())
+    }
+
+    fn element_type(&self, default: &Value) -> Result<SettingType, String> {
+        if let Some(kind) = self.items {
+            if kind == SettingType::Array {
+                return Err("array items cannot themselves be arrays".into());
+            }
+            return Ok(kind);
+        }
+        let Some(values) = default.as_array() else {
+            return Err("expected an array".into());
+        };
+        if let Some(first) = values.first() {
+            return infer_type(first).ok_or_else(|| "unsupported array item type".into());
+        }
+        if !self.choices.is_empty() {
+            return Ok(SettingType::String);
+        }
+        Err("empty array settings require choices or an items type".into())
+    }
+
+    fn validate_scalar(&self, kind: SettingType, value: &Value) -> Result<(), String> {
+        let problem = match kind {
+            SettingType::Boolean => (!value.is_boolean()).then_some("expected a boolean"),
+            SettingType::Integer => match value.as_i64() {
                 None => Some("expected a signed integer"),
                 Some(n)
-                    if self.min.is_some_and(|lo| n < lo) || self.max.is_some_and(|hi| n > hi) =>
+                    if self.min.is_some_and(|lo| (n as f64) < lo)
+                        || self.max.is_some_and(|hi| (n as f64) > hi) =>
                 {
                     Some("integer outside the declared range")
                 }
                 _ => None,
-            }
-        } else if self.default.is_string() {
-            match value.as_str() {
+            },
+            SettingType::Float => match value.as_f64() {
+                None => Some("expected a number"),
+                Some(n) if !n.is_finite() => Some("expected a finite number"),
+                Some(n)
+                    if self.min.is_some_and(|lo| n < lo) || self.max.is_some_and(|hi| n > hi) =>
+                {
+                    Some("number outside the declared range")
+                }
+                _ => None,
+            },
+            SettingType::String => match value.as_str() {
                 None => Some("expected a string"),
                 Some(s) if s.len() > 4096 => Some("string exceeds 4096 bytes"),
                 Some(s) if !self.choices.is_empty() && !self.choices.iter().any(|v| v == s) => {
                     Some("value is not one of the declared choices")
                 }
                 _ => None,
-            }
-        } else {
-            Some("unsupported default type")
+            },
+            SettingType::Array => return Err("nested arrays are not supported".into()),
         };
         match problem {
             None => Ok(()),
+            Some(message) => Err(message.to_owned()),
+        }
+    }
+
+    fn validate_value(&self, value: &Value) -> Result<(), String> {
+        let kind = self.value_type()?;
+        if kind != SettingType::Array {
+            return self.validate_scalar(kind, value);
+        }
+        let values = value.as_array().ok_or("expected an array")?;
+        let min = self.min_items.unwrap_or(0) as usize;
+        let max = self.max_items.unwrap_or(64) as usize;
+        if values.len() < min || values.len() > max {
+            return Err(format!("expected between {min} and {max} items"));
+        }
+        let item = self.element_type(&self.default)?;
+        for entry in values {
+            self.validate_scalar(item, entry)?;
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self, value: &Value) -> Result<(), String> {
+        match self.validate_value(value) {
+            Ok(()) => Ok(()),
+            Err(message) => Err(format!("Setting {}: {message}", self.key)),
+        }
+    }
+
+    /// Validate the schema itself (not a user value). The manifest loader also
+    /// validates keys, titles and localized metadata.
+    pub fn validate_schema(&self) -> Result<(), String> {
+        let type_problem: Option<String> = if self.min.zip(self.max).is_some_and(|(lo, hi)| lo > hi)
+        {
+            Some("minimum exceeds maximum".into())
+        } else if [self.min, self.max]
+            .into_iter()
+            .flatten()
+            .any(|n| !n.is_finite())
+        {
+            Some("numeric bounds must be finite".into())
+        } else if self
+            .min_items
+            .zip(self.max_items)
+            .is_some_and(|(lo, hi)| lo > hi)
+        {
+            Some("minimum item count exceeds maximum".into())
+        } else if self.max_items.is_some_and(|n| n > 64) {
+            Some("maximum item count exceeds 64".into())
+        } else if (self.min.is_some() || self.max.is_some())
+            && !(match self.value_type() {
+                Ok(SettingType::Integer | SettingType::Float) => true,
+                Ok(SettingType::Array) => matches!(
+                    self.element_type(&self.default),
+                    Ok(SettingType::Integer | SettingType::Float)
+                ),
+                _ => false,
+            })
+        {
+            Some("numeric bounds require an integer or float setting".into())
+        } else if !self.choices.is_empty()
+            && !matches!(
+                self.value_type(),
+                Ok(SettingType::String | SettingType::Array)
+            )
+        {
+            Some("choices require a string or array setting".into())
+        } else {
+            match self.value_type() {
+                Err(message) => Some(message),
+                Ok(SettingType::Integer) => {
+                    if [self.min, self.max]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| n.fract() != 0.0)
+                    {
+                        Some("integer bounds must be whole numbers".into())
+                    } else {
+                        self.validate_value(&self.default).err()
+                    }
+                }
+                Ok(SettingType::Array) => match self.element_type(&self.default) {
+                    Err(message) => Some(message),
+                    Ok(item) => {
+                        if matches!(
+                            item,
+                            SettingType::Boolean | SettingType::Integer | SettingType::Float
+                        ) && !self.choices.is_empty()
+                        {
+                            Some("choices require string array items".into())
+                        } else {
+                            self.validate_value(&self.default).err()
+                        }
+                    }
+                },
+                Ok(_) => self.validate_value(&self.default).err(),
+            }
+        };
+        match type_problem {
+            None => Ok(()),
             Some(message) => Err(format!("Setting {}: {message}", self.key)),
         }
+    }
+
+    /// Best-effort migration of a saved override against a newer schema.
+    /// Compatible values are preserved, numeric values are clamped into the
+    /// new range, and invalid/removed fields fall back to the new default.
+    pub fn migrate(&self, value: &Value) -> Option<Value> {
+        let kind = self.value_type().ok()?;
+        match kind {
+            SettingType::Array => {
+                let values = value.as_array()?;
+                let item = self.element_type(&self.default).ok()?;
+                let mut migrated = Vec::with_capacity(values.len());
+                for entry in values {
+                    if let Some(kept) = self.migrate_scalar(item, entry) {
+                        migrated.push(kept);
+                    }
+                }
+                if migrated.len() < self.min_items.unwrap_or(0) as usize {
+                    return None;
+                }
+                let max = self.max_items.unwrap_or(64) as usize;
+                if migrated.len() > max {
+                    migrated.truncate(max);
+                }
+                Some(Value::Array(migrated))
+            }
+            _ => self.migrate_scalar(kind, value),
+        }
+    }
+
+    fn migrate_scalar(&self, kind: SettingType, value: &Value) -> Option<Value> {
+        match kind {
+            SettingType::Boolean => value.is_boolean().then(|| value.clone()),
+            SettingType::Integer => {
+                let mut n = value.as_i64().or_else(|| {
+                    value
+                        .as_f64()
+                        .filter(|v| {
+                            v.is_finite()
+                                && v.fract() == 0.0
+                                && *v >= i64::MIN as f64
+                                && *v <= i64::MAX as f64
+                        })
+                        .map(|v| v as i64)
+                })?;
+                if let Some(lo) = self.min {
+                    n = n.max(lo.ceil() as i64);
+                }
+                if let Some(hi) = self.max {
+                    n = n.min(hi.floor() as i64);
+                }
+                Some(n.into())
+            }
+            SettingType::Float => {
+                let mut n = value.as_f64()?;
+                if !n.is_finite() {
+                    return None;
+                }
+                if let Some(lo) = self.min {
+                    n = n.max(lo);
+                }
+                if let Some(hi) = self.max {
+                    n = n.min(hi);
+                }
+                Some(n.into())
+            }
+            SettingType::String => {
+                let s = value.as_str()?;
+                if s.len() > 4096 {
+                    return None;
+                }
+                if !self.choices.is_empty() && !self.choices.iter().any(|v| v == s) {
+                    return None;
+                }
+                Some(value.clone())
+            }
+            SettingType::Array => None,
+        }
+    }
+}
+
+fn infer_type(value: &Value) -> Option<SettingType> {
+    match value {
+        Value::Bool(_) => Some(SettingType::Boolean),
+        Value::Number(number) if number.is_i64() || number.is_u64() => Some(SettingType::Integer),
+        Value::Number(_) => Some(SettingType::Float),
+        Value::String(_) => Some(SettingType::String),
+        Value::Array(_) => Some(SettingType::Array),
+        _ => None,
     }
 }
 

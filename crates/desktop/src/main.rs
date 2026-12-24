@@ -5,6 +5,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod config_watch;
 mod launch;
 mod maintenance;
 mod plugins;
@@ -83,6 +84,7 @@ fn assemble_workspace(
         lsp,
         syntax,
         plugin_tools,
+        _watchers: _,
     } = plugins::assemble(
         dap.clone(),
         project.clone(),

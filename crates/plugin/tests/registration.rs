@@ -173,15 +173,17 @@ fn concurrent_profile_writers_do_not_clobber_the_active_registry() {
     let src = fixture("a", LANGUAGE);
     first.install(src.path()).unwrap();
     let src = fixture("b", "");
-    assert!(other.install(src.path()).is_err());
-    assert_eq!(
-        PluginHost::open(root.path().to_owned())
-            .unwrap()
-            .catalog()
-            .plugins[0]
-            .id,
-        "a"
-    );
+    // A stale writer merges the profile committed by the first host instead
+    // of rejecting the edit. Both installations survive the merge.
+    other.install(src.path()).unwrap();
+    let merged = PluginHost::open(root.path().to_owned()).unwrap();
+    let ids = merged
+        .catalog()
+        .plugins
+        .iter()
+        .map(|plugin| plugin.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["a", "b"]);
 }
 
 #[cfg(unix)]
@@ -315,9 +317,9 @@ fn preferences_are_isolated_persistent_and_migrated_atomically() {
         "a",
         &PREFERENCES.replace("max = 5", "max = 4"),
     );
-    assert!(host.reload("a").unwrap_err().contains("limit"));
-    assert_eq!(host.catalog().generation, generation);
-    assert_eq!(host.catalog().plugins[0].values["limit"], 5);
+    // A newer schema migrates compatible overrides instead of failing reload.
+    host.reload("a").unwrap();
+    assert_eq!(host.catalog().plugins[0].values["limit"], 4);
     write_manifest(
         first.path(),
         "a",
@@ -325,7 +327,7 @@ fn preferences_are_isolated_persistent_and_migrated_atomically() {
     );
     host.reload("a").unwrap();
     assert_eq!(host.catalog().plugins[0].values["color"], "red");
-    assert_eq!(host.catalog().plugins[0].values["limit"], 5);
+    assert_eq!(host.catalog().plugins[0].values["limit"], 4);
     host.set_settings("a", host.catalog().generation, Default::default())
         .unwrap();
     assert_eq!(host.catalog().plugins[0].values["limit"], 2);
@@ -338,7 +340,6 @@ fn malformed_schema_and_unrelated_grants_fail_at_install() {
     for invalid in [
         format!("{PREFERENCES}\n{PREFERENCES}"),
         PREFERENCES.replace("max = 5", "max = 1"),
-        PREFERENCES.replace("default = 2", "default = 2.5"),
         PREFERENCES.replace("default = true", "default = []"),
         PREFERENCES.replace("default = \"green\"", "default = \"blue\""),
         PREFERENCES.replace("\"red\", \"green\"", "\"green\", \"green\""),
@@ -481,4 +482,174 @@ config={filename='custom.json5',schema={type='object',required=['id']}}
             .permissions
             .is_empty()
     );
+}
+
+const MODERN_SETTINGS: &str = r#"
+[[settings]]
+key = "enabled"
+title = "Enable"
+default = true
+[[settings]]
+key = "limit"
+title = "Limit"
+default = 2
+min = 1
+max = 5
+section = "general"
+order = 1
+[[settings]]
+key = "ratio"
+title = "Ratio"
+default = 0.5
+min = 0.0
+max = 1.0
+section = "general"
+subsection = "advanced"
+order = 2
+[[settings]]
+key = "tags"
+title = "Tags"
+default = ["a"]
+choices = ["a", "b", "c"]
+section = "filters"
+order = 3
+[[settings]]
+key = "extra"
+title = "Extra"
+default = []
+items = "string"
+[[settings]]
+key = "token"
+title = "Token"
+default = ""
+format = "password"
+[[settings]]
+key = "folder"
+title = "Folder"
+default = ""
+format = "folder"
+"#;
+
+#[test]
+fn workspace_settings_override_global_layer_and_migrate_gently() {
+    use open_deveco_plugin::workspace_settings_path;
+    use serde_json::json;
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let source = fixture("layered", MODERN_SETTINGS);
+    let host = PluginHost::open(profile.path().to_owned()).unwrap();
+    host.set_workspace(Some(workspace.path()));
+    host.install(source.path()).unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert_eq!(plugin.values["ratio"], json!(0.5));
+    assert_eq!(plugin.values["tags"], json!(["a"]));
+    let generation = host.catalog().generation;
+    host.set_settings(
+        "layered",
+        generation,
+        [
+            ("limit".into(), json!(3)),
+            ("ratio".into(), json!(0.75)),
+            ("tags".into(), json!(["a", "b"])),
+            ("token".into(), json!("global-token")),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let global = host.catalog().plugins[0].global_values.clone();
+    assert_eq!(global["limit"], json!(3));
+    assert_eq!(host.catalog().plugins[0].values["limit"], json!(3));
+    host.set_workspace_settings(
+        "layered",
+        host.catalog().generation,
+        [
+            ("limit".into(), json!(4)),
+            ("ratio".into(), json!(0.75)),
+            ("tags".into(), json!(["c"])),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let catalog = host.catalog();
+    let plugin = &catalog.plugins[0];
+    assert_eq!(plugin.global_values["limit"], json!(3));
+    assert_eq!(plugin.values["limit"], json!(4));
+    assert_eq!(plugin.values["tags"], json!(["c"]));
+    assert_eq!(plugin.global_values["tags"], json!(["a", "b"]));
+    let file = workspace_settings_path(workspace.path());
+    let raw: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(raw["schema_version"], json!(1));
+    assert_eq!(raw["plugins"]["layered"]["limit"], json!(4));
+    assert!(raw["plugins"]["layered"].get("ratio").is_none());
+    // A freshly opened host sees the workspace layer after selecting the project.
+    let reopened = PluginHost::open(profile.path().to_owned()).unwrap();
+    reopened.set_workspace(Some(workspace.path()));
+    assert_eq!(reopened.catalog().plugins[0].values["limit"], 4);
+    // Clearing workspace overrides inherits the global layer again.
+    reopened
+        .set_workspace_settings("layered", reopened.catalog().generation, Default::default())
+        .unwrap();
+    assert_eq!(reopened.catalog().plugins[0].values["limit"], 3);
+    // A schema upgrade removes keys and clamps out-of-range numbers.
+    reopened
+        .set_workspace_settings(
+            "layered",
+            reopened.catalog().generation,
+            [
+                ("limit".into(), json!(5)),
+                ("extra".into(), json!(["draft"])),
+            ]
+            .into(),
+        )
+        .unwrap();
+    let upgraded = MODERN_SETTINGS.replace("max = 5", "max = 4")
+        + "\n[[settings]]\nkey = \"newFlag\"\ntitle = \"New\"\ndefault = false\n";
+    let trimmed = upgraded.replace(
+        "[[settings]]\nkey = \"extra\"\ntitle = \"Extra\"\ndefault = []\nitems = \"string\"\n",
+        "",
+    );
+    assert_ne!(trimmed, upgraded);
+    write_manifest(source.path(), "layered", &trimmed);
+    reopened.reload("layered").unwrap();
+    let catalog = reopened.catalog();
+    let plugin = &catalog.plugins[0];
+    assert_eq!(plugin.values["limit"], 4);
+    assert!(!plugin.values.contains_key("extra"));
+    assert_eq!(plugin.values["newFlag"], false);
+}
+
+#[test]
+fn catalog_change_events_and_dev_source_watch_reload_without_restart() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let profile = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    write_manifest(source.path(), "sample", THEME);
+    theme(source.path(), "#112233");
+    let host = Arc::new(PluginHost::open(profile.path().to_owned()).unwrap());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = seen.clone();
+    host.subscribe_changes(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    host.install(source.path()).unwrap();
+    assert!(seen.load(Ordering::SeqCst) >= 1);
+    assert!(host.take_catalog_change().is_some());
+    assert!(host.take_catalog_change().is_none());
+    host.watch_dev_sources().unwrap();
+    host.watch_profile().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    theme(source.path(), "#abcdef");
+    while host.catalog().themes[0].colors["primary"] != "#abcdef" {
+        assert!(
+            Instant::now() < deadline,
+            "dev extension was not reloaded automatically"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(seen.load(Ordering::SeqCst) >= 2);
 }

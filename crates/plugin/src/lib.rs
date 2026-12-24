@@ -1,7 +1,10 @@
 //! Local package installer and isolated Wasm component host.
 //! UI-independent. Privileged host tools are separate from Wasm execution.
 mod annotations;
+#[doc(hidden)]
+pub mod cli;
 mod dependency;
+mod dev_watch;
 mod editor;
 mod events;
 mod host_api;
@@ -20,19 +23,24 @@ mod source;
 mod storage;
 mod tasks;
 pub mod tools;
+mod workspace_settings;
+pub use workspace_settings::path as workspace_settings_path;
 mod windows;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{
+    Arc, Mutex, OnceLock, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 use api::{Catalog, Context, PluginService, Release, Request, Response};
 pub use lifecycle::{Lifecycle, LifecycleKind};
 pub use open_deveco_core::plugin as api;
 pub use package::PluginManifest;
 use package::{Package, ValidateManifest};
-use registry::{Entry, Record, Registry, remove_copy, writer_lock};
+use registry::{Entry, Index, Record, Registry, remove_copy, writer_lock};
 use runtime::Runtime;
 pub use secrets::{MemorySecretVault, SecretVault};
 pub use source::package_digest;
@@ -56,8 +64,11 @@ pub struct PluginHost {
     engine: OnceLock<Result<Runtime, String>>,
     lifecycle: OnceLock<lifecycle::Observer>,
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    watchers: RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    changes: AtomicU64,
     tasks: Arc<tasks::TaskHub>,
     secrets: RwLock<Option<Arc<dyn SecretVault>>>,
+    dev_watch: Mutex<Option<dev_watch::Handle>>,
 }
 
 impl PluginHost {
@@ -145,8 +156,11 @@ impl PluginHost {
             engine: OnceLock::new(),
             lifecycle: OnceLock::new(),
             on_change: OnceLock::new(),
+            watchers: RwLock::default(),
+            changes: AtomicU64::new(0),
             tasks: Arc::default(),
             secrets: RwLock::new(None),
+            dev_watch: Mutex::new(None),
         })
     }
 
@@ -226,6 +240,33 @@ impl PluginHost {
             .map_err(|_| "Plugin callback already set".into())
     }
 
+    /// Register a listener invoked after a committed catalog change. Callbacks
+    /// run on the committing thread and must not re-enter the host.
+    pub fn subscribe_changes(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        self.watchers
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(listener);
+    }
+
+    /// Take the newest published catalog generation since the last call.
+    pub fn take_catalog_change(&self) -> Option<u64> {
+        let generation = self.changes.swap(0, Ordering::AcqRel);
+        (generation != 0).then_some(generation)
+    }
+
+    fn publish_change(&self, generation: u64) {
+        self.changes.fetch_max(generation, Ordering::AcqRel);
+        let listeners = self
+            .watchers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for listener in listeners {
+            listener();
+        }
+    }
+
     fn snapshot(&self) -> Arc<Registry> {
         self.current
             .read()
@@ -240,6 +281,29 @@ impl PluginHost {
             .map_err(Clone::clone)
     }
 
+    /// Merge a profile changed by another process before applying one edit.
+    /// Unchanged packages keep their lazily compiled module handles.
+    fn disk_snapshot(&self, previous: &Registry) -> Result<Registry, String> {
+        let mut next = Registry::load(&self.dir)?;
+        next.builtins = previous.builtins.clone();
+        next.exclude_shadowed();
+        next.workspace = previous.workspace.clone();
+        next.project = previous.project.clone();
+        next.workspace_settings = previous.workspace_settings.clone();
+        next.catalog = previous.catalog.clone();
+        for (id, entry) in &mut next.entries {
+            if let Some(old) = previous.entries.get(id)
+                && previous.index.records.get(id).map(|r| &r.digest)
+                    == next.index.records.get(id).map(|r| &r.digest)
+            {
+                entry.compiled = old.compiled.clone();
+                entry.diagnostics = old.diagnostics.clone();
+            }
+        }
+        next.rebuild()?;
+        Ok(next)
+    }
+
     fn update<T>(
         &self,
         change: impl FnOnce(&mut Registry) -> Result<T, String>,
@@ -249,10 +313,17 @@ impl PluginHost {
             .lock()
             .map_err(|_| "Plugin writer interrupted")?;
         let previous = self.snapshot();
-        let file = writer_lock(&self.dir, &previous.index)?;
-        let mut next = (*previous).clone();
+        let file = writer_lock(&self.dir)?;
+        let mut next = if Index::read(&self.dir)? == previous.index {
+            (*previous).clone()
+        } else {
+            // Another window or process committed first. Re-read and merge on
+            // top of the freshest disk snapshot instead of rejecting the edit.
+            self.disk_snapshot(&previous)?
+        };
+        let before = next.catalog.generation;
         let result = change(&mut next)?;
-        if next.catalog.generation == previous.catalog.generation {
+        if next.catalog.generation == before {
             next.rebuild()?;
         }
         next.index.commit(&self.dir)?;
@@ -261,6 +332,7 @@ impl PluginHost {
         if active.catalog.generation != previous.catalog.generation {
             // A workspace switch during compilation invalidates any in-flight calls.
             next.workspace = active.workspace.clone();
+            next.workspace_settings = active.workspace_settings.clone();
             next.catalog = active.catalog.clone();
             for entry in next.entries.values_mut() {
                 entry.compiled = Arc::default();
@@ -273,7 +345,8 @@ impl PluginHost {
         drop(active);
         self.tasks.retire_except(generation);
         let mut changed = previous.index.records != next.index.records
-            || previous.index.disabled_builtins != next.index.disabled_builtins;
+            || previous.index.disabled_builtins != next.index.disabled_builtins
+            || previous.workspace_settings != next.workspace_settings;
         let mut cleanup = Ok(());
         for (id, old) in &previous.entries {
             if next
@@ -298,15 +371,34 @@ impl PluginHost {
                 }
             }
         }
+        let workspace_write = next
+            .workspace
+            .as_ref()
+            .filter(|_| previous.workspace_settings != next.workspace_settings)
+            .map(|root| {
+                (
+                    PathBuf::from(root.as_os_str()),
+                    next.workspace_settings.clone(),
+                )
+            });
         drop(file);
         drop(writer);
+        if let Some((root, settings)) = workspace_write
+            && let Err(error) = workspace_settings::save(&root, &settings)
+        {
+            log::error!("Cannot persist workspace plugin settings: {error}");
+        }
         if previous.index != next.index {
             self.refresh_windows();
         }
         if changed && let Some(callback) = self.on_change.get() {
             callback();
         }
+        if previous.catalog.generation != generation || changed {
+            self.publish_change(generation);
+        }
         self.notify_lifecycle(&previous, &next);
+        self.sync_dev_watch();
         cleanup?;
         Ok(result)
     }
@@ -350,15 +442,14 @@ impl PluginHost {
             }
             manifest.permissions.is_empty()
         };
-        let settings = state
-            .index
-            .records
-            .get(&id)
-            .map(|record| record.settings.clone())
-            .unwrap_or_default();
-        manifest.effective_settings(&settings).map_err(|error| {
-            format!("Incompatible settings for {id}: {error}. Reset preferences before reloading.")
-        })?;
+        let settings = manifest.migrate_settings(
+            &state
+                .index
+                .records
+                .get(&id)
+                .map(|record| record.settings.clone())
+                .unwrap_or_default(),
+        );
         let compiled = package
             .component()
             .map(|b| self.runtime()?.compile(b))
@@ -687,10 +778,21 @@ impl PluginService for PluginHost {
             return;
         }
         let mut next = (**current).clone();
+        next.workspace_settings = workspace
+            .as_ref()
+            .map(|root| match workspace_settings::load(Path::new(root)) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    log::error!("Cannot load workspace plugin settings: {error}");
+                    BTreeMap::new()
+                }
+            })
+            .unwrap_or_default();
         next.workspace = workspace;
         next.project = None;
         for (id, entry) in &mut next.entries {
             if !next.index.records[id].workspaces.is_empty()
+                || next.workspace_settings.contains_key(id)
                 || entry
                     .package
                     .as_ref()
@@ -715,6 +817,7 @@ impl PluginService for PluginHost {
         if let Some(callback) = self.on_change.get() {
             callback();
         }
+        self.publish_change(generation);
         self.notify_closed(&previous);
         self.notify_lifecycle(&previous, &next);
     }
@@ -888,6 +991,58 @@ impl PluginService for PluginHost {
                 .settings = values;
             Ok(())
         })
+    }
+
+    fn set_workspace_settings(
+        &self,
+        id: &str,
+        generation: u64,
+        values: BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        self.update(|state| {
+            if generation != state.catalog.generation {
+                return Err("Plugin settings changed. Reopen preferences and try again.".into());
+            }
+            let workspace = state.workspace.clone().ok_or("No active workspace")?;
+            let loaded = state
+                .entries
+                .get(id)
+                .ok_or("Unknown plugin")?
+                .package
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let manifest = &loaded.manifest;
+            manifest.effective_settings(&values)?;
+            let global_values = manifest.effective_settings(
+                &state
+                    .index
+                    .records
+                    .get(id)
+                    .ok_or("Unknown plugin")?
+                    .settings,
+            )?;
+            let overrides = values
+                .into_iter()
+                .filter(|(key, value)| global_values.get(key) != Some(value))
+                .collect::<BTreeMap<_, _>>();
+            let mut settings = state.workspace_settings.clone();
+            if overrides.is_empty() {
+                settings.remove(id);
+            } else {
+                settings.insert(id.to_owned(), overrides);
+            }
+            workspace_settings::save(Path::new(&workspace), &settings)?;
+            state.workspace_settings = settings;
+            Ok(())
+        })
+    }
+
+    fn subscribe_changes(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        PluginHost::subscribe_changes(self, listener);
+    }
+
+    fn take_catalog_change(&self) -> Option<u64> {
+        PluginHost::take_catalog_change(self)
     }
 
     fn set_theme(&self, id: Option<&str>) -> Result<(), String> {

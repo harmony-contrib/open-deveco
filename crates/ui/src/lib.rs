@@ -132,6 +132,10 @@ fn root_content() -> impl IntoElement {
     store::discover_devices(services::app_services().device, false);
     store::emulator::refresh(false);
     let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
+    let _plugin_poll = set_interval(
+        std::time::Duration::from_millis(100),
+        crate::plugins::poll_host_events,
+    );
     app_menu::install();
     maintenance::start();
     shell()

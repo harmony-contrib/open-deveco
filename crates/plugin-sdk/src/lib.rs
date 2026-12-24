@@ -28,7 +28,9 @@
 //! Use [`host`] for scoped services and [`Storage`] for durable state.
 
 pub mod host;
+pub mod mock;
 pub mod psi;
+pub use mock::{MockGuard, MockHost, MockHttpRequest, MockInvocation};
 pub use open_deveco_core::plugin::{
     CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageLine, CoverageSummary,
     refactor, vcs,

@@ -186,6 +186,7 @@
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持按关键字查找外观、键位、编辑器、插件、SDK 和工具链等设置。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
 - [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。搜索和切换插件时保留[配置草稿](docs/module-plugin.md#插件设置)。
+- [x] [#469](https://github.com/harmony-contrib/open-deveco/issues/469) 插件层级设置树与工作区级覆盖（`.open-deveco/plugin-settings.json`）、温和 schema 迁移、免重启热重载与本地 Dev Extension 自动监听、完整 `ode-plugin` CLI（`init`/`build`/`dev`/`sign`/`index`/`import-zed`/`test`）及原生 `MockHost` 测试 SDK。
 - [x] [#462](https://github.com/harmony-contrib/open-deveco/issues/462) 插件异步后台任务进度与取消、IDE 通知 API、操作系统密钥库 `storage.secrets` 及多方法受限 HTTPS。
 - [x] 用户配置的运行、测试、VCS 动作、DAP 适配器和单次 stdio MCP 调用。
 - [x] API 1.5 将 ArkTS、Oxk 和 clangd 接入内置插件清单，支持按方法追加或替换提供者。新增受权限控制的工作区文件、HTTPS、工程模型、只读语法树、跨插件事件和常驻实例。编辑器接入行内命令、标记、结构选区和多标签工具窗。见 [能力与限制](docs/phase-7-platform.md)。
