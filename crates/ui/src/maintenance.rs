@@ -34,7 +34,10 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::{LineHeight, prelude::*};
-use open_deveco_core::{AppMaintenanceService, CoreError, MaintenanceSettings, UpdateChannel};
+use open_deveco_core::{
+    AppMaintenanceService, CoreError, MaintenanceSettings, MemorySamplingCapability,
+    MemorySamplingUnavailableReason, UpdateChannel,
+};
 use std::{
     sync::{
         Arc, OnceLock,
@@ -44,6 +47,16 @@ use std::{
 };
 
 static SERVICE: OnceLock<Arc<dyn AppMaintenanceService>> = OnceLock::new();
+#[cfg(test)]
+#[derive(Clone)]
+enum TestService {
+    NoService,
+    Service(Arc<dyn AppMaintenanceService>),
+}
+#[cfg(test)]
+static TEST_SERVICE: std::sync::RwLock<Option<TestService>> = std::sync::RwLock::new(None);
+#[cfg(test)]
+pub(crate) static SERVICE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Register the host once before starting a standalone desktop surface.
@@ -51,6 +64,34 @@ pub fn set_maintenance(service: Arc<dyn AppMaintenanceService>) {
     if SERVICE.set(service).is_err() {
         log::warn!("The maintenance service is already registered");
     }
+}
+
+fn service() -> Option<Arc<dyn AppMaintenanceService>> {
+    #[cfg(test)]
+    if let Some(override_service) = TEST_SERVICE
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+    {
+        return match override_service {
+            TestService::NoService => None,
+            TestService::Service(service) => Some(service),
+        };
+    }
+    SERVICE.get().cloned()
+}
+
+fn memory_sampling_capability() -> MemorySamplingCapability {
+    service().map_or(
+        MemorySamplingCapability::Unsupported(
+            MemorySamplingUnavailableReason::NoMaintenanceService,
+        ),
+        |service| service.memory_sampling(),
+    )
+}
+
+pub(crate) fn memory_monitoring_supported() -> bool {
+    memory_sampling_capability().is_supported()
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -84,7 +125,7 @@ fn state() -> Signal<State> {
 }
 
 pub(super) fn start() {
-    let Some(service) = SERVICE.get() else { return };
+    let Some(service) = service() else { return };
     if !STARTED.swap(true, Ordering::Relaxed) {
         if let Some(path) = service.take_crash_report() {
             show(Notice::Crash(path));
@@ -95,24 +136,33 @@ pub(super) fn start() {
         }
         check(settings.maintenance, settings.http_proxy, true);
     }
+}
+
+/// Start status-bar sampling for hosts which opted into memory monitoring.
+/// Embedded surfaces use the same entry as desktop windows.
+pub(super) fn start_monitor() {
+    if !memory_monitoring_supported() {
+        return;
+    }
     sample();
     let _timer = set_interval(Duration::from_secs(15), sample);
 }
 
 fn sample() {
+    if !memory_monitoring_supported() {
+        return;
+    }
     let settings = store::editor_pref(|p| p.maintenance.clone());
     if !projects::active() || (!settings.show_memory && settings.memory_warning_mb == 0) {
         return;
     }
-    let Some(service) = SERVICE.get() else { return };
+    let Some(service) = service() else { return };
     plugins::background_task(
         move |_| Ok(service.memory_bytes()),
         move |result| {
             let Ok(value) = result else { return };
             let mb = value.map(|v| v / (1024 * 1024));
-            let warn = mb.is_some_and(|n| {
-                settings.memory_warning_mb > 0 && n >= u64::from(settings.memory_warning_mb)
-            });
+            let warn = mb.is_some_and(|n| memory_alert(&settings, n));
             let alert = warn && !state().with_untracked(|s| s.warned);
             state().update(|s| {
                 s.memory = mb;
@@ -127,7 +177,7 @@ fn sample() {
 
 pub(super) fn status() -> impl IntoElement {
     when(
-        || store::editor_pref(|p| p.maintenance.show_memory),
+        || memory_monitoring_supported() && store::editor_pref(|p| p.maintenance.show_memory),
         || {
             sample();
             nsh_base::button()
@@ -171,40 +221,66 @@ pub(super) fn status() -> impl IntoElement {
     )
 }
 
+fn memory_alert(settings: &MaintenanceSettings, mb: u64) -> bool {
+    settings.memory_warning_mb > 0 && mb >= u64::from(settings.memory_warning_mb)
+}
+
 pub(super) fn open_system() {
     store::select_settings_page(store::SettingsPage::System)
 }
 
+fn memory_unavailable_key() -> &'static str {
+    match memory_sampling_capability() {
+        MemorySamplingCapability::Supported => "maintenance.memory",
+        MemorySamplingCapability::Unsupported(
+            MemorySamplingUnavailableReason::NoMaintenanceService,
+        ) => "maintenance.memory_unavailable",
+        MemorySamplingCapability::Unsupported(
+            MemorySamplingUnavailableReason::ServiceUnsupported,
+        ) => "maintenance.memory_unsupported",
+    }
+}
+
 pub(super) fn system_settings() -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_col()
-        .gap_3()
-        .child(option_checkbox(
-            "maintenance.memory",
-            || store::draft_pref(|p| p.maintenance.show_memory),
-            |on| store::edit_pref(|p| p.maintenance.show_memory = on),
-        ))
-        .child(
-            row()
-                .child(text(tr("maintenance.threshold")))
-                .child(config_menu(
-                    Lucide::Settings,
-                    || limit_label(store::draft_pref(|p| p.maintenance.memory_warning_mb)),
-                    || px(142.),
-                    [0, 256, 512, 1024, 2048, 4096, 8192, 16384]
-                        .into_iter()
-                        .map(|n| {
-                            menu_action(
-                                move || limit_label(n),
-                                move || store::edit_pref(|p| p.maintenance.memory_warning_mb = n),
-                            )
-                            .into_element()
-                        })
-                        .collect(),
-                )),
-        )
-        .child(note("maintenance.advice"))
+    let mut content = view().w_full().flex_col().gap_3();
+    if memory_monitoring_supported() {
+        content = content
+            .child(option_checkbox(
+                "maintenance.memory",
+                || store::draft_pref(|p| p.maintenance.show_memory),
+                |on| store::edit_pref(|p| p.maintenance.show_memory = on),
+            ))
+            .child(
+                row()
+                    .child(text(tr("maintenance.threshold")))
+                    .child(config_menu(
+                        Lucide::Settings,
+                        || limit_label(store::draft_pref(|p| p.maintenance.memory_warning_mb)),
+                        || px(142.),
+                        [0, 256, 512, 1024, 2048, 4096, 8192, 16384]
+                            .into_iter()
+                            .map(|n| {
+                                menu_action(
+                                    move || limit_label(n),
+                                    move || {
+                                        store::edit_pref(|p| p.maintenance.memory_warning_mb = n)
+                                    },
+                                )
+                                .into_element()
+                            })
+                            .collect(),
+                    )),
+            )
+            .child(note("maintenance.advice"));
+    } else {
+        content = content.child(
+            view()
+                .test_id("maintenance.memory-unavailable")
+                .w_full()
+                .child(note(memory_unavailable_key())),
+        );
+    }
+    content
 }
 
 fn limit_label(mb: u32) -> SharedString {
@@ -340,7 +416,7 @@ fn check(options: MaintenanceSettings, proxy: String, automatic: bool) {
     if !should_check(&options, automatic) {
         return;
     }
-    let Some(service) = SERVICE.get() else { return };
+    let Some(service) = service() else { return };
     if state().with_untracked(|s| s.checking) {
         return;
     }
@@ -390,7 +466,7 @@ pub(super) fn logs() {
 }
 
 pub(super) fn export() {
-    let Some(service) = SERVICE.get() else { return };
+    let Some(service) = service() else { return };
     if state().with_untracked(|s| s.exporting) {
         return;
     }
@@ -659,7 +735,10 @@ mod tests {
     use crate::services::{set_app_services, test_services};
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
-    use open_deveco_core::{AppServices, CoreError, CoreResult, LogRecordLevel, LogService};
+    use open_deveco_core::{
+        AppMaintenanceService, AppServices, AppUpdateInfo, CoreError, CoreResult, DiagnosticBundle,
+        LogRecordLevel, LogService,
+    };
     use std::{
         path::PathBuf,
         sync::{
@@ -922,5 +1001,210 @@ mod tests {
             "2.1.0-beta",
             true
         ));
+    }
+
+    struct MockMaintenance {
+        capability: MemorySamplingCapability,
+        bytes: Option<u64>,
+    }
+
+    impl AppMaintenanceService for MockMaintenance {
+        fn check_update(&self, _: UpdateChannel, _: &str) -> CoreResult<Option<AppUpdateInfo>> {
+            Ok(None)
+        }
+        fn export_bundle(&self, _: &[(String, String)]) -> CoreResult<DiagnosticBundle> {
+            Err(CoreError::NotImplemented("diagnostic bundle"))
+        }
+        fn take_crash_report(&self) -> Option<PathBuf> {
+            None
+        }
+        fn memory_sampling(&self) -> MemorySamplingCapability {
+            self.capability
+        }
+        fn memory_bytes(&self) -> Option<u64> {
+            self.bytes
+        }
+    }
+
+    struct ServiceGuard {
+        previous: Option<TestService>,
+    }
+
+    impl Drop for ServiceGuard {
+        fn drop(&mut self) {
+            *TEST_SERVICE
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = self.previous.take();
+        }
+    }
+
+    fn set_test_service(service: Option<Arc<dyn AppMaintenanceService>>) -> ServiceGuard {
+        let service = match service {
+            Some(service) => TestService::Service(service),
+            None => TestService::NoService,
+        };
+        let previous = TEST_SERVICE
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .replace(service);
+        ServiceGuard { previous }
+    }
+
+    #[test]
+    fn memory_capability_distinguishes_missing_service_and_unsupported_service() {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        {
+            let _service = set_test_service(None);
+            assert!(!memory_monitoring_supported());
+            assert_eq!(memory_unavailable_key(), "maintenance.memory_unavailable");
+        }
+        {
+            let _service = set_test_service(Some(Arc::new(MockMaintenance {
+                capability: MemorySamplingCapability::Unsupported(
+                    MemorySamplingUnavailableReason::ServiceUnsupported,
+                ),
+                bytes: None,
+            })));
+            assert!(!memory_monitoring_supported());
+            assert_eq!(memory_unavailable_key(), "maintenance.memory_unsupported");
+        }
+        {
+            let _service = set_test_service(Some(Arc::new(MockMaintenance {
+                capability: MemorySamplingCapability::Supported,
+                bytes: Some(0),
+            })));
+            assert!(memory_monitoring_supported());
+            assert_eq!(memory_unavailable_key(), "maintenance.memory");
+        }
+    }
+
+    #[test]
+    fn memory_alert_respects_threshold_and_disabled_setting() {
+        let settings = MaintenanceSettings {
+            memory_warning_mb: 256,
+            ..Default::default()
+        };
+        assert!(!memory_alert(&settings, 255));
+        assert!(memory_alert(&settings, 256));
+        let disabled = MaintenanceSettings {
+            memory_warning_mb: 0,
+            ..settings
+        };
+        assert!(!memory_alert(&disabled, 4096));
+    }
+
+    #[component]
+    fn UnsupportedMemoryHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::open_preferences();
+        store::select_settings_page(store::SettingsPage::System);
+        store::quick_preference(|p| {
+            p.maintenance.show_memory = true;
+            p.maintenance.memory_warning_mb = 512;
+        });
+        store::edit_pref(|p| {
+            p.maintenance.show_memory = false;
+            p.maintenance.memory_warning_mb = 0;
+        });
+        let modified = store::settings_page_modified(store::SettingsPage::System);
+        store::apply_toolchain_draft();
+        let saved = store::editor_pref(|p| p.maintenance.clone());
+        let draft = store::draft_pref(|p| p.maintenance.clone());
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(format!(
+                "preserved={}/{} draft={}/{} modified={}",
+                saved.show_memory,
+                saved.memory_warning_mb,
+                draft.show_memory,
+                draft.memory_warning_mb,
+                modified
+            )))
+            .child(crate::maintenance::status())
+            .child(crate::windows::settings_window())
+    }
+
+    #[test]
+    fn unsupported_host_explains_missing_memory_sampling_and_preserves_settings()
+    -> Result<(), String> {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = Restore(app_services());
+        set_app_services(test_services());
+        let _service = set_test_service(None);
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<UnsupportedMemoryHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("preserved=true/512 draft=true/512 modified=false")?;
+        app.wait_for("id:maintenance.memory-unavailable")?;
+        app.wait_for(
+            "This host does not provide memory sampling, so status-bar memory monitoring and warning thresholds are unavailable.",
+        )?;
+        for hidden in [
+            "Show memory usage in the status bar",
+            "Memory warning threshold",
+            "— MB",
+        ] {
+            assert!(
+                app.screen().layout(hidden)?.is_none(),
+                "unsupported host must not show `{hidden}`"
+            );
+        }
+        assert_eq!(app.screen().count("id:maintenance-memory")?, 0);
+        Ok(())
+    }
+
+    #[component]
+    fn SupportedMemoryHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::quick_preference(|p| {
+            p.maintenance.show_memory = true;
+            p.maintenance.memory_warning_mb = 256;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .gap_2()
+            .child(crate::maintenance::status())
+            .child(crate::maintenance::system_settings())
+            .child(crate::maintenance::notice_window())
+    }
+
+    #[test]
+    fn supported_host_samples_memory_and_warns_at_threshold() -> Result<(), String> {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = Restore(app_services());
+        set_app_services(test_services());
+        let _service = set_test_service(Some(Arc::new(MockMaintenance {
+            capability: MemorySamplingCapability::Supported,
+            bytes: Some(300 * 1024 * 1024),
+        })));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SupportedMemoryHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1000.), px(760.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("300 MB")?;
+        app.wait_for("High memory usage")?;
+        app.wait_for("Show memory usage in the status bar")?;
+        app.wait_for("Memory warning threshold")?;
+        assert_eq!(app.screen().count("id:maintenance-memory")?, 1);
+        Ok(())
     }
 }

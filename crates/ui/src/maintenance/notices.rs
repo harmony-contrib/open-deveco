@@ -374,6 +374,9 @@ mod tests {
 
     #[test]
     fn system_settings_reveal_updates_and_search_restores_the_full_path() -> Result<(), String> {
+        let _service_lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsHarness>());
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = Size::new(px(1060.), px(720.));
@@ -381,7 +384,10 @@ mod tests {
         ui.wait_for("id:settings.appearance")?;
         ui.press("id:settings.appearance")?;
         ui.press("id:maintenance.system")?;
-        ui.wait_for("Memory warning threshold")?;
+        ui.wait_for("id:maintenance.memory-unavailable")?;
+        ui.wait_for(
+            "This host does not provide memory sampling, so status-bar memory monitoring and warning thresholds are unavailable.",
+        )?;
         ui.press("id:maintenance.updates")?;
         ui.wait_for("Release Channel")?;
         ui.type_text("id:settings-search", "updates")?;

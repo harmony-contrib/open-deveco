@@ -54,6 +54,12 @@ pub(crate) fn test_scope() {
     }));
 }
 
+/// Mark the test scope as the focused window for active-project work.
+#[cfg(test)]
+pub(crate) fn test_focus_scope() {
+    global::<Focused>().set(Focused(WorkspaceId(8)));
+}
+
 pub(crate) fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }

@@ -4603,6 +4603,8 @@ maintenance:
   snapshot_show: "在 Finder 中顯示"
   memory_settings: "變更記憶體設定…"
   memory: "在狀態列顯示記憶體用量"
+  memory_unavailable: "目前宿主未提供記憶體取樣服務，因此狀態列記憶體佔用監視與提醒閾值無法使用。"
+  memory_unsupported: "目前維護服務無法取樣處理程序記憶體，因此狀態列記憶體佔用監視與提醒閾值無法使用。"
   pressure: "記憶體用量偏高"
   threshold: "記憶體提醒閾值"
   advice: "關閉大型面板或重新啟動 Open-DevEco 可減少記憶體用量。"

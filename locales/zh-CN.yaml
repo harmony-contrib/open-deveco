@@ -4603,6 +4603,8 @@ maintenance:
   snapshot_show: "在访达中显示"
   memory_settings: "更改内存设置…"
   memory: "在状态栏显示内存占用"
+  memory_unavailable: "当前宿主未提供内存采样服务，因此状态栏内存占用监视与提醒阈值不可用。"
+  memory_unsupported: "当前维护服务无法采样进程内存，因此状态栏内存占用监视与提醒阈值不可用。"
   pressure: "内存占用较高"
   threshold: "内存提醒阈值"
   advice: "关闭大型面板或重启 Open-DevEco 可减少内存占用。"

@@ -194,11 +194,13 @@ fn maintenance_modified(
     page: SettingsPage,
     draft: &open_deveco_core::MaintenanceSettings,
     saved: &open_deveco_core::MaintenanceSettings,
+    memory_supported: bool,
 ) -> bool {
     match page {
         SettingsPage::System => {
-            draft.show_memory != saved.show_memory
-                || draft.memory_warning_mb != saved.memory_warning_mb
+            memory_supported
+                && (draft.show_memory != saved.show_memory
+                    || draft.memory_warning_mb != saved.memory_warning_mb)
         }
         SettingsPage::Updates => {
             draft.channel != saved.channel
@@ -206,6 +208,19 @@ fn maintenance_modified(
                 || draft.ignored_version != saved.ignored_version
         }
         _ => false,
+    }
+}
+
+/// A host without memory sampling must not erase or rewrite memory-specific
+/// preferences owned by another host sharing the same profile.
+fn preserve_unavailable_memory_settings(
+    prefs: &mut IdePreferences,
+    saved: &IdePreferences,
+    memory_supported: bool,
+) {
+    if !memory_supported {
+        prefs.maintenance.show_memory = saved.maintenance.show_memory;
+        prefs.maintenance.memory_warning_mb = saved.maintenance.memory_warning_mb;
     }
 }
 
@@ -230,9 +245,17 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         Logging => pending().with(|p| p.log.is_some()),
         Keymap => pending().with(|p| p.keys.is_some()),
         Mcp | Exposed => mcp::changed(),
-        System | Updates => state().with(|s| {
-            maintenance_modified(page, &s.pref_draft.maintenance, &s.preferences.maintenance)
-        }),
+        System | Updates => {
+            let memory_supported = crate::maintenance::memory_monitoring_supported();
+            state().with(|s| {
+                maintenance_modified(
+                    page,
+                    &s.pref_draft.maintenance,
+                    &s.preferences.maintenance,
+                    memory_supported,
+                )
+            })
+        }
         Editor => state().with(|s| {
             s.pref_draft.spell_enabled != s.preferences.spell_enabled
                 || s.pref_draft.tab_width != s.preferences.tab_width
@@ -733,8 +756,10 @@ fn persist_toolchain(close: bool) {
     let draft = services
         .project
         .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
-    let prefs = draft_pref(Clone::clone);
+    let mut prefs = draft_pref(Clone::clone);
     let previous = preferences();
+    let memory_supported = crate::maintenance::memory_monitoring_supported();
+    preserve_unavailable_memory_settings(&mut prefs, &previous, memory_supported);
     let update_agc = agc_changed();
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
@@ -816,6 +841,11 @@ fn persist_toolchain(close: bool) {
                     s.ohpm_confirmation = None;
                 }
                 s.preferences = prefs;
+                if !memory_supported {
+                    s.pref_draft.maintenance.show_memory = s.preferences.maintenance.show_memory;
+                    s.pref_draft.maintenance.memory_warning_mb =
+                        s.preferences.maintenance.memory_warning_mb;
+                }
                 s.preference_error = None;
                 if let Some(lang) = changes.language {
                     s.ui_language = lang;
@@ -1212,32 +1242,127 @@ mod tests {
             ..Default::default()
         };
         let mut draft = saved.clone();
-        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(!maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
 
         draft.ignored_version = None;
-        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
 
         draft = saved.clone();
         draft.automatic = true;
-        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
 
         draft = saved.clone();
         draft.channel = UpdateChannel::Preview;
-        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
 
         draft = saved.clone();
         draft.show_memory = !saved.show_memory;
-        assert!(maintenance_modified(SettingsPage::System, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            false
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
 
         draft = saved.clone();
         draft.memory_warning_mb = saved.memory_warning_mb.saturating_add(1);
-        assert!(maintenance_modified(SettingsPage::System, &draft, &saved));
-        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            true
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::System,
+            &draft,
+            &saved,
+            false
+        ));
+        assert!(!maintenance_modified(
+            SettingsPage::Updates,
+            &draft,
+            &saved,
+            true
+        ));
+    }
+
+    #[test]
+    fn unavailable_memory_sampling_preserves_saved_memory_settings() {
+        let mut saved = IdePreferences::default();
+        saved.maintenance.show_memory = true;
+        saved.maintenance.memory_warning_mb = 512;
+        let mut prefs = saved.clone();
+        prefs.maintenance.show_memory = false;
+        prefs.maintenance.memory_warning_mb = 0;
+        prefs.maintenance.automatic = true;
+
+        preserve_unavailable_memory_settings(&mut prefs, &saved, false);
+        assert!(prefs.maintenance.show_memory);
+        assert_eq!(prefs.maintenance.memory_warning_mb, 512);
+        assert!(prefs.maintenance.automatic);
+
+        let mut supported = saved.clone();
+        supported.maintenance.show_memory = false;
+        supported.maintenance.memory_warning_mb = 0;
+        preserve_unavailable_memory_settings(&mut supported, &saved, true);
+        assert!(!supported.maintenance.show_memory);
+        assert_eq!(supported.maintenance.memory_warning_mb, 0);
     }
 
     #[test]

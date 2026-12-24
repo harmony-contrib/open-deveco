@@ -4603,6 +4603,8 @@ maintenance:
   snapshot_show: "Show in Finder"
   memory_settings: "Change Memory Settings…"
   memory: "Show memory usage in the status bar"
+  memory_unavailable: "This host does not provide memory sampling, so status-bar memory monitoring and warning thresholds are unavailable."
+  memory_unsupported: "The current maintenance service cannot sample process memory, so status-bar memory monitoring and warning thresholds are unavailable."
   pressure: "High memory usage"
   threshold: "Memory warning threshold"
   advice: "Close large panels or restart Open-DevEco to reduce memory usage."

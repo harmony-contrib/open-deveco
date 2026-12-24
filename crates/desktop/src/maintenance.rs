@@ -2,7 +2,8 @@
 #[cfg(target_os = "macos")]
 mod snapshot;
 use open_deveco_core::{
-    AppMaintenanceService, AppUpdateInfo, CoreError, CoreResult, DiagnosticBundle, UpdateChannel,
+    AppMaintenanceService, AppUpdateInfo, CoreError, CoreResult, DiagnosticBundle,
+    MemorySamplingCapability, UpdateChannel,
 };
 use open_deveco_log::diagnostics;
 use semver::Version;
@@ -153,6 +154,9 @@ impl AppMaintenanceService for Maintenance {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+    fn memory_sampling(&self) -> MemorySamplingCapability {
+        MemorySamplingCapability::Supported
     }
     fn memory_bytes(&self) -> Option<u64> {
         resident_bytes()
