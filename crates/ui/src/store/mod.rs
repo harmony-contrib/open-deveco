@@ -498,7 +498,6 @@ pub(super) struct IdeState {
     plugin_settings_plugin: Option<String>,
     plugin_settings_section: Option<String>,
     mcp: mcp::ServerState,
-    show_ohpm_window: bool,
     show_device_window: bool,
     creating_entry: bool,
     new_entry_parent_dir: String,
@@ -838,7 +837,6 @@ impl Default for IdeState {
             plugin_settings_plugin: None,
             plugin_settings_section: None,
             mcp: Default::default(),
-            show_ohpm_window: false,
             show_device_window: false,
             creating_entry: false,
             new_entry_parent_dir: String::new(),
@@ -1044,12 +1042,23 @@ pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64)))
     assert_eq!(slots.len(), 2);
     assert!(!std::rc::Rc::ptr_eq(&slots[0], &slots[1]));
     visit(&mut |id| {
+        state().update(|s| {
+            s.ohpm_search_query = format!("query-{id}");
+            s.ohpm_page = id as u32 + 1;
+        });
+    });
+    visit(&mut |id| {
         assert_eq!(
             current_project_root(),
             PathBuf::from(format!("project-{id}"))
         );
         assert_eq!(open_tabs(), vec![id as usize]);
         assert_eq!(build_busy(), id == 1);
+        assert_eq!(
+            state().with(|s| s.ohpm_search_query.clone()),
+            format!("query-{id}")
+        );
+        assert_eq!(state().with(|s| s.ohpm_page), id as u32 + 1);
         let outcome = state().with_untracked(|s| s.job.as_ref().and_then(execution::Job::result));
         if id == 1 {
             assert!(outcome.unwrap().unwrap().report.unwrap().success);
@@ -1059,6 +1068,8 @@ pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64)))
         state().update(|s| {
             s.open_tabs.clear();
             s.job = None;
+            s.ohpm_search_query.clear();
+            s.ohpm_page = 1;
         });
     });
 }

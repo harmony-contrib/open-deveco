@@ -74,7 +74,7 @@
 | **Phase 3** | 构建、签名与设备日志闭环 | 内置 `ohpm-core`、`arkdown`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
-| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、ArkUI Inspector 实时检查与离线快照、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、8 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、ArkUI Inspector 实时检查与离线快照、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域可停靠索引窗口、8 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 7** | 深度对标与多端生态演进 | [Rust / Wasm 插件与设置窗口](docs/phase-7-platform.md)、`rich_previewer` 真实帧流与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、QEMU 模拟器管理、多语言深水区、三端 CI 与 `nsh-platform-harmonyos` | `core`, `plugin-sdk`, `plugin`, `ui`, `desktop`, `lsp`, `preview`, `profiler`, `device`, `build`, `cj`/`rs`/`cpp`, `harmonyos` | **进行中** |
 
 ---
@@ -170,9 +170,9 @@
    - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。主编辑区和分屏支持图片与 SVG 媒体预览（自然尺寸、类型与文件大小、适应/100%/200% 缩放与棋盘格背景），资源对照表编辑器按限定符矩阵编辑/删除 string、color、float，媒体目录右键提供分层图标向导生成前景/背景 PNG 与 `layered_image.json`。
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
    - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
-4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：
+4. **模板脚手架、OHPM 索引窗口与设置校验（`crates/project` + `crates/ui`）**：
    - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`），双步向导支持 SDK、模块名、设备选择、语言选项以及本地和 HTTPS 模板清单。
-   - OHPM 独立桌面窗口支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
+   - OHPM 索引支持停靠、浮动与独立窗口切换，在模式切换间保留检索词、模块、作用域、分页与当前包，并支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
    - 工具链设置窗口支持原生路径浏览（`Browse…`）与实时路径状态校验徽章。
 
 ---

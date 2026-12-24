@@ -26,7 +26,7 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
    ├─► ProjectService::git_{branch,clone,vcs,line_changes}
    │      └──► 状态栏分支菜单 + 左侧提交树 + 底部 Git 图与分支树 + 编辑区 Diff + 独立合并窗口 + 欢迎页克隆
    ├─► ProjectService::create_project (5 套工程模板) ──► 欢迎页 / 菜单新建项目弹窗
-   ├─► ProjectService::update_ohpm_dependency_scoped + ohpm.custom_host ──► 独立 OHPM 工具窗口
+   ├─► ProjectService::update_ohpm_dependency_scoped + ohpm.custom_host ──► 可停靠的 OHPM 索引工具窗口
    └─► 工具链独立设置窗口 ──► 原生 OpenDialog 目录/文件选择 + 实时路径状态校验徽章
 ```
 

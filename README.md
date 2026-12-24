@@ -30,7 +30,7 @@
   - 从构建菜单或工具栏模块下拉菜单选择清单，独立构建[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C/C++](docs/module-cpp.md) 子工程。Rust 原生构建需要支持 `build` 的 `ohpm-rs` 0.7.0 或更新版本。
 - **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
   - [端云一体化](docs/module-project.md#端云一体化)支持本地创建、运行与调试 Node.js 云函数，以及生成云数据库模型。配置[外部 AGC 适配器](docs/module-build.md#agc-云服务适配器)后，可部署资源、查看运维报告及上传发布映射。
-  - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
+  - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与可停靠与独立切换的多作用域 OHPM 索引窗口。
   - 使用内置 `ohpm-core` 同步依赖，通过 [Arkdown](docs/module-build.md) 检查和构建 HAP、HSP、HAR 与 APP。本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
 - **[Hypium 测试](docs/module-test.md)（`crates/test`）**
   - 在测试窗口或编辑器中运行本地与设备测试，重跑失败用例并定位断言。支持设备端调试以及本地测试的行、分支覆盖率。

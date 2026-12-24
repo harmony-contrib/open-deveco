@@ -11,6 +11,7 @@ pub(crate) enum Tool {
     Left(LeftToolTab),
     Bottom(BottomTab),
     Right(RightPanelTab),
+    Ohpm,
 }
 
 macro_rules! dock_tool {
@@ -108,6 +109,7 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
             Tool::Bottom(B::ScreenMirroring),
             Tool::Bottom(B::SimulatorProfiler),
         ])
+        .chain(std::iter::once(Tool::Ohpm))
 }
 
 fn side(slot: Slot) -> Option<CompactPane> {
@@ -214,6 +216,7 @@ impl Tool {
             Self::Left(t) => t.i18n_key(),
             Self::Right(t) => t.i18n_key(),
             Self::Bottom(t) => t.i18n_key(),
+            Self::Ohpm => "tabs.ohpm",
         }
     }
     pub(crate) fn icon(self) -> Lucide {
@@ -221,6 +224,7 @@ impl Tool {
             Self::Left(t) => t.icon(),
             Self::Right(t) => t.icon(),
             Self::Bottom(t) => t.icon(),
+            Self::Ohpm => Lucide::Package,
         }
     }
     fn home(self) -> Slot {
@@ -232,6 +236,7 @@ impl Tool {
             Self::Right(RightPanelTab::DeviceFiles) => Slot::RightBottom,
             Self::Right(_) => Slot::RightTop,
             Self::Bottom(_) => Slot::BottomLeft,
+            Self::Ohpm => Slot::RightTop,
         }
     }
     pub(crate) fn slot(self) -> Slot {
@@ -286,7 +291,10 @@ impl Tool {
             if !s.dock.removed.contains(&self) {
                 s.dock.removed.push(self);
             }
-        })
+        });
+        if self == Self::Ohpm {
+            super::ohpm::closed();
+        }
     }
     pub(crate) fn move_to(self, slot: Slot) {
         state().update(|s| {
@@ -419,6 +427,7 @@ impl IdeState {
                 Tool::Left(t) => self.active_left_tab = t,
                 Tool::Right(t) => self.active_right_tab = t,
                 Tool::Bottom(t) => self.active_bottom_tab = t,
+                Tool::Ohpm => {}
             }
         }
         if let Some(pane) = self.compact_pane
@@ -451,6 +460,7 @@ impl IdeState {
             Tool::Left(t) => self.active_left_tab = t,
             Tool::Right(t) => self.active_right_tab = t,
             Tool::Bottom(t) => self.active_bottom_tab = t,
+            Tool::Ohpm => {}
         }
         self.maximized_bottom_tab = None;
         self.dock.removed.retain(|&x| x != t);
@@ -459,7 +469,7 @@ impl IdeState {
         }
         self.dock.show(t);
     }
-    fn hide_tool(&mut self, t: Tool) {
+    pub(super) fn hide_tool(&mut self, t: Tool) {
         self.dock.open.retain(|v| *v != t);
         if let Some(pane) = self.dock.docked(t).and_then(side)
             && self.compact_pane == Some(pane)
@@ -675,6 +685,7 @@ fn toggle(t: Tool) {
                 super::application_agent::reset_declined()
             }
             Tool::Left(LeftToolTab::ProgrammingAgent) => super::programming_agent::reset_declined(),
+            Tool::Ohpm => super::ohpm::prepare_open(),
             _ => {}
         }
     }
@@ -689,6 +700,9 @@ fn toggle(t: Tool) {
         set_active_tool(Some(t));
     } else {
         clear_active_tool(t);
+        if t == Tool::Ohpm {
+            super::ohpm::closed();
+        }
     }
 }
 fn toggle_edge(slot: Slot, last: Tool) {

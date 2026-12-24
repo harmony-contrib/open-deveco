@@ -144,7 +144,8 @@ fn root_content() -> impl IntoElement {
 fn shell() -> impl IntoElement {
     store::notices::start_clock();
     maintenance::start_monitor();
-    if !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal {
+    let inline = !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal;
+    if inline {
         provide_context(windows::InlineHost);
     }
     controls::viewport::surface().child(
@@ -193,7 +194,7 @@ fn shell() -> impl IntoElement {
             .child(windows::resources::table_window())
             .child(windows::resources::layered_icon_window())
             .child(windows::resources::convert_window())
-            .child(windows::ohpm_window())
+            .child(when(move || inline, windows::ohpm_window))
             .child(panels::kit::partners_window())
             .child(windows::device_window())
             .child(windows::wireless::dialog())

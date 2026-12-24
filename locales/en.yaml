@@ -88,6 +88,9 @@ ohgraph:
   cancel: "Cancel"
 
 ohpm_index:
+  dock: "Dock"
+  options: "Options"
+  hide: "Hide"
   graph: "Dependency Topology"
   zoom_in: "Zoom In"
   zoom_out: "Zoom Out"
