@@ -65,7 +65,7 @@ cargo run -p open-deveco-desktop
 | `host::download(url)`、`host::get(url)` | `network.https` 与 `host.hosts` | 受限 HTTPS GET，流式响应最多 1 MiB。分别返回字节或 UTF-8 字符串 |
 | `host::request(method, url, headers, body)`、`post`/`put`/`delete` | `network.https` 与 `host.hosts` | 支持 GET/POST/PUT/DELETE，白名单请求头，每次调用最多 8 个请求，响应最多 1 MiB |
 | `host::report_progress(task_id, fraction, message, cancellable)` | `host.progress` | 状态栏后台任务进度与取消；首次调用提升为 30 秒后台通道 |
-| `host::notify(group, severity, title, body, actions)` | `host.notifications` | 气泡与 Notifications 历史通知，动作引用本插件命令 |
+| `host::notify(group, severity, title, body, actions)` | `host.notifications` | 气泡与 Notifications 通知；带动作的进入建议区，动作引用本插件命令 |
 | `host::secret_get/set/delete(key)`、`Secrets::get/set/delete` | `storage.secrets` | 按插件 ID 与工作区隔离的操作系统密钥库凭据 |
 | `host::emit(topic, &data)` | `host.events` | 发送最多 16 KiB 的 JSON 通知。队列已满或未启用时返回错误 |
 

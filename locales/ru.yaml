@@ -3803,6 +3803,8 @@ interaction:
   open_tabs: "Показать все открытые вкладки"
   notices: "Уведомления"
   timeline: "Хронология"
+  suggestions: "Рекомендации"
+  dismiss_suggestion: "Скрыть рекомендацию"
   dismiss: "Закрыть уведомление"
   clear_all: "Очистить всё"
   empty: "Нет уведомлений"
