@@ -1172,6 +1172,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.ohpm_result_source = None;
         s.ohpm_resolved_source = None;
         s.ohpm_results.clear();
+        s.ohpm_selected_result = None;
         s.ohpm_search_query.clear();
         s.ohpm_result_query.clear();
         s.ohpm_auto_loaded_root = None;

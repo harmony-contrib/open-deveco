@@ -1603,6 +1603,7 @@ panels:
   ohpm_detail_keywords: "Keywords"
   ohpm_detail_registry: "Registry"
   ohpm_detail_registry_page: "Registry Page"
+  ohpm_detail_target: "Install target"
   ohpm_detail_tab_basic: "Basic information"
   ohpm_detail_tab_changelog: "Changelog"
   ohpm_detail_tab_other: "Other"

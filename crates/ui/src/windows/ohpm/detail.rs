@@ -58,12 +58,126 @@ fn version_row(fallback: String) -> View {
                     .unwrap_or_else(|| fallback.clone())
                     .into()
             })
+            .test_id("ohpm.detail.version")
             .flex_1()
             .min_w(px(0.))
             .whitespace_normal()
             .text_size(px(12.5))
             .text_color(move || theme().foreground),
         )
+}
+
+fn install_target_row() -> View {
+    view()
+        .test_id("ohpm.detail.target")
+        .w_full()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(
+            text(tr("panels.ohpm_detail_target"))
+                .w(px(112.))
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(move || -> SharedString {
+                match store::ohpm_active_module() {
+                    Some(module) => format!(
+                        "{} · {}",
+                        display_manifest_path(&module.oh_package_path),
+                        tr(scope_i18n_key(selected_scope()))()
+                    )
+                    .into(),
+                    None => tr("panels.ohpm_no_modules")(),
+                }
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .whitespace_normal()
+            .text_size(px(12.5))
+            .text_color(move || theme().foreground),
+        )
+}
+
+fn install_actions(package: OhpmRegistryPackage) -> View {
+    let name = package.name;
+    let version = package.latest_version;
+    let install_check = name.clone();
+    let install_name = name.clone();
+    let install_version = version.clone();
+    let update_check = name.clone();
+    let update_version = version.clone();
+    let update_name = name.clone();
+    let update_target = version.clone();
+    let installed_check = name.clone();
+    let installed_name = name;
+    let installed_version = version;
+    view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(when(
+            move || installed_version_in_scope(&install_check, selected_scope()).is_none(),
+            {
+                let n = install_name;
+                let v = install_version;
+                move || {
+                    let n2 = n.clone();
+                    let v2 = v.clone();
+                    primary_icon_button(Lucide::PackagePlus, tr("panels.ohpm_install"), move || {
+                        store::ohpm_install_result(selected_scope(), n2.clone(), v2.clone());
+                    })
+                    .test_id("ohpm.detail.install")
+                    .disabled(package_actions_disabled)
+                }
+            },
+        ))
+        .child(when(
+            move || {
+                installed_version_in_scope(&update_check, selected_scope())
+                    .is_some_and(|installed| is_version_updatable(&installed, &update_version))
+            },
+            {
+                let n = update_name;
+                let v = update_target;
+                move || {
+                    let n2 = n.clone();
+                    let v2 = v.clone();
+                    primary_icon_button(Lucide::ArrowUp, tr("panels.ohpm_update"), move || {
+                        store::ohpm_install_result(selected_scope(), n2.clone(), v2.clone());
+                    })
+                    .test_id("ohpm.detail.update")
+                    .disabled(package_actions_disabled)
+                }
+            },
+        ))
+        .child(when(
+            move || installed_version_in_scope(&installed_check, selected_scope()).is_some(),
+            {
+                let n = installed_name;
+                move || {
+                    let n2 = n.clone();
+                    let fallback = installed_version.clone();
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(badge_pill(
+                            tr("panels.ohpm_installed_badge"),
+                            crate::theme::success,
+                        ))
+                        .child(version_badge(move || -> SharedString {
+                            installed_version_in_scope(&n2, selected_scope())
+                                .unwrap_or(fallback.clone())
+                                .into()
+                        }))
+                }
+            },
+        ))
 }
 
 fn header(package: OhpmRegistryPackage) -> View {
@@ -78,6 +192,7 @@ fn header(package: OhpmRegistryPackage) -> View {
         }))
         .child(
             text(package.name)
+                .test_id("ohpm.detail.name")
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
@@ -154,6 +269,7 @@ fn tab_bar() -> View {
 }
 
 fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
+    let action_package = package.clone();
     let description = package.description.trim().to_owned();
     let author = package.author_name.trim().to_owned();
     let license = package.license.trim().to_owned();
@@ -172,6 +288,7 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
     let name = package.name;
     let id = package.id;
     let version = package.latest_version;
+    let registry = source.unwrap_or_else(|| "https://ohpm.openharmony.cn/ohpm/".to_owned());
     view()
         .w_full()
         .flex_col()
@@ -187,9 +304,9 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
             )
         })
         .child(version_row(version))
-        .when_some(source, |v, source| {
-            v.child(info_row("panels.ohpm_detail_registry", source))
-        })
+        .child(install_target_row())
+        .child(info_row("panels.ohpm_detail_registry", registry).test_id("ohpm.detail.source"))
+        .child(install_actions(action_package))
         .when(!author.is_empty(), |v| {
             v.child(info_row("panels.ohpm_detail_author", author))
         })
@@ -520,33 +637,39 @@ fn content(package: OhpmRegistryPackage, source: Option<String>) -> View {
         }))
 }
 
+fn modal_body(package: OhpmRegistryPackage, source: Option<String>) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(header(package.clone()))
+        .child(tab_bar())
+        .child(
+            scroll()
+                .w_full()
+                .max_h(px(340.))
+                .child(view().w_full().p(px(2.)).child(content(package, source))),
+        )
+        .child(
+            view().w_full().flex_row().justify_end().child(
+                secondary_button(tr("panels.ohpm_detail_close"), ohpm_detail::close)
+                    .test_id("ohpm.detail.close"),
+            ),
+        )
+}
+
 pub(super) fn modal() -> View {
     crate::modals::dismiss_on_escape(ohpm_detail::close);
-    let Some(detail_view) = ohpm_detail::view_untracked() else {
-        return modal_backdrop(
-            tr("panels.ohpm_detail_title"),
-            modal_shell(560.).test_id("ohpm.detail"),
-        );
-    };
+    let identity = computed(ohpm_detail::current_package);
     modal_backdrop(
         tr("panels.ohpm_detail_title"),
         modal_shell(560.)
             .test_id("ohpm.detail")
-            .child(header(detail_view.package.clone()))
-            .child(tab_bar())
-            .child(
-                scroll().w_full().max_h(px(340.)).child(
-                    view()
-                        .w_full()
-                        .p(px(2.))
-                        .child(content(detail_view.package, detail_view.source)),
-                ),
-            )
-            .child(
-                view().w_full().flex_row().justify_end().child(
-                    secondary_button(tr("panels.ohpm_detail_close"), ohpm_detail::close)
-                        .test_id("ohpm.detail.close"),
-                ),
-            ),
+            .child(dynamic(move || {
+                let Some((_, package, source)) = identity.get() else {
+                    return view().into_element();
+                };
+                modal_body(package, source).into_element()
+            })),
     )
 }

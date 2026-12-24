@@ -73,8 +73,15 @@ pub(crate) fn visible_untracked() -> bool {
     detail().with_untracked(|s| s.view.is_some())
 }
 
-pub(crate) fn view_untracked() -> Option<DetailView> {
-    detail().with_untracked(|s| s.view.clone())
+/// Identity of the open package, tracked so an already-visible modal follows a
+/// selection change to another package without rebuilding for tab or version
+/// updates.
+pub(crate) fn current_package() -> Option<(u64, OhpmRegistryPackage, Option<String>)> {
+    detail().with(|s| {
+        s.view
+            .as_ref()
+            .map(|view| (s.generation, view.package.clone(), view.source.clone()))
+    })
 }
 
 pub(crate) fn tab() -> DetailTab {
@@ -260,6 +267,7 @@ fn start_changelog_fetch(
 }
 
 pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
+    super::ohpm_link_detail_selection(&package.name);
     let dir = module_dir();
     let source = state().with(|s| s.ohpm_resolved_source.clone());
     let selected_version = normalized_version(&package.latest_version);
@@ -417,6 +425,19 @@ pub(crate) fn close() {
     });
     if let Some(anchor) = anchor {
         crate::projects::after_render(move || anchor.focus());
+    }
+}
+
+/// Close the detail only when it still shows `package_name`; another open
+/// package keeps its view and metadata request alive.
+pub(crate) fn close_package(package_name: &str) {
+    let matches = detail().with_untracked(|s| {
+        s.view
+            .as_ref()
+            .is_some_and(|view| view.package.name == package_name)
+    });
+    if matches {
+        close();
     }
 }
 
