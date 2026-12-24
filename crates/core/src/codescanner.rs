@@ -43,6 +43,35 @@ impl CodeScanRisk {
             Self::Low => "low",
         }
     }
+
+    /// DevEco CodeScanner severity bucket for this risk.
+    pub fn severity(self) -> CodeScannerSeverity {
+        match self {
+            Self::Critical => CodeScannerSeverity::Fatal,
+            Self::High => CodeScannerSeverity::Error,
+            Self::Medium | Self::Low => CodeScannerSeverity::Warn,
+        }
+    }
+}
+
+/// CodeScanner result severity, matching the DevEco Studio toolbar filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CodeScannerSeverity {
+    Fatal,
+    Error,
+    Warn,
+}
+
+impl CodeScannerSeverity {
+    pub const ALL: [Self; 3] = [Self::Fatal, Self::Error, Self::Warn];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fatal => "fatal",
+            Self::Error => "error",
+            Self::Warn => "warn",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,4 +193,24 @@ pub trait ExternalCodeScanner: Send + Sync {
         request: &CodeScanRequest,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> crate::CoreResult<CodeScannerReport>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CodeScanRisk, CodeScannerSeverity};
+
+    #[test]
+    fn risk_maps_to_deveco_severity_buckets() {
+        assert_eq!(
+            CodeScanRisk::Critical.severity(),
+            CodeScannerSeverity::Fatal
+        );
+        assert_eq!(CodeScanRisk::High.severity(), CodeScannerSeverity::Error);
+        assert_eq!(CodeScanRisk::Medium.severity(), CodeScannerSeverity::Warn);
+        assert_eq!(CodeScanRisk::Low.severity(), CodeScannerSeverity::Warn);
+        assert_eq!(
+            CodeScannerSeverity::ALL.map(CodeScannerSeverity::id),
+            ["fatal", "error", "warn"]
+        );
+    }
 }

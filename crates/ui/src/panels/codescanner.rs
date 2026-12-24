@@ -9,12 +9,12 @@ use crate::{
     services::app_services,
     store::{self, BottomTab},
 };
-use nsh_base::theme;
+use nsh_base::{ButtonElement, theme};
 use nsh_core::{file_dialog::SaveDialog, prelude::*};
 use open_deveco_core::{
     CodeScanRequest, CodeScanRisk, CodeScannerAvailability, CodeScannerCategory, CodeScannerConfig,
-    CodeScannerFinding, CodeScannerFormat, CodeScannerReport, FileEdit, TextEdit, TextPosition,
-    TextRange, WorkspaceEdit,
+    CodeScannerFinding, CodeScannerFormat, CodeScannerReport, CodeScannerSeverity, FileEdit,
+    TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 use std::{
     collections::BTreeSet,
@@ -38,6 +38,7 @@ struct State {
     availability: Option<CodeScannerAvailability>,
     selected: Option<usize>,
     filter: Option<CodeScannerCategory>,
+    severity: Option<CodeScannerSeverity>,
     collapsed: BTreeSet<CodeScanRisk>,
 }
 
@@ -57,6 +58,7 @@ impl Default for State {
             availability: None,
             selected: None,
             filter: None,
+            severity: None,
             collapsed: BTreeSet::new(),
         }
     }
@@ -97,6 +99,71 @@ fn category_label(category: CodeScannerCategory) -> SharedString {
 
 fn risk_label(risk: CodeScanRisk) -> SharedString {
     tr(risk_key(risk))()
+}
+
+fn severity_key(severity: CodeScannerSeverity) -> &'static str {
+    match severity {
+        CodeScannerSeverity::Fatal => "codescanner.severity_fatal",
+        CodeScannerSeverity::Error => "codescanner.severity_error",
+        CodeScannerSeverity::Warn => "codescanner.severity_warn",
+    }
+}
+
+fn matches_filters(
+    finding: &CodeScannerFinding,
+    category: Option<CodeScannerCategory>,
+    severity: Option<CodeScannerSeverity>,
+) -> bool {
+    category.is_none_or(|category| finding.category == category)
+        && severity.is_none_or(|severity| finding.risk.severity() == severity)
+}
+
+/// Filtering must not leave the detail pane pointing at a hidden finding.
+fn clear_hidden_selection(state: &mut State) {
+    let Some(index) = state.selected else {
+        return;
+    };
+    let visible = state
+        .report
+        .as_ref()
+        .and_then(|report| report.findings.get(index))
+        .is_some_and(|finding| matches_filters(finding, state.filter, state.severity));
+    if !visible {
+        state.selected = None;
+    }
+}
+
+fn set_category(category: Option<CodeScannerCategory>) {
+    state().update(|s| {
+        s.filter = category;
+        clear_hidden_selection(s);
+    });
+}
+
+fn toggle_category(category: CodeScannerCategory) {
+    state().update(|s| {
+        s.filter = if s.filter == Some(category) {
+            None
+        } else {
+            Some(category)
+        };
+        clear_hidden_selection(s);
+    });
+}
+
+fn set_severity(severity: Option<CodeScannerSeverity>) {
+    state().update(|s| {
+        s.severity = severity;
+        clear_hidden_selection(s);
+    });
+}
+
+fn reset_severity() -> bool {
+    if state().with_untracked(|s| s.severity.is_none()) {
+        return false;
+    }
+    set_severity(None);
+    true
 }
 
 fn parse_exclude(text: &str) -> Vec<String> {
@@ -640,41 +707,105 @@ fn banners() -> View {
     view
 }
 
+fn filter_label(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .mr_1()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(|| theme().muted_foreground)
+}
+
+fn severity_chip(
+    severity: Option<CodeScannerSeverity>,
+    anchor: ElementRef,
+    test_id: &str,
+    label: impl IntoReactive<SharedString>,
+) -> ButtonElement {
+    scope_chip(
+        label,
+        move || state().with(|s| s.severity == severity),
+        move || set_severity(severity),
+    )
+    .test_id(test_id)
+    .element_ref(&anchor)
+    .focusable(true)
+    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+}
+
 fn filters() -> View {
-    let mut bar = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py_1();
-    bar = bar.child(
+    let filters_ref = element_ref();
+    let all_severity = element_ref();
+    let focused = signal(false);
+    filters_ref.on_focus_in(move || focused.set(true));
+    filters_ref.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() {
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    if crate::modals::is_open() {
+                        return;
+                    }
+                    if reset_severity() {
+                        nsh_core::element::after_render(move || all_severity.focus());
+                    }
+                },
+            );
+        }
+    });
+
+    let mut severity_bar = row().w_full().flex_wrap().items_center().gap_1();
+    severity_bar = severity_bar.child(filter_label("codescanner.severity"));
+    severity_bar = severity_bar.child(severity_chip(
+        None,
+        all_severity,
+        "codescanner.severity.all",
+        tr("codescanner.filter_all"),
+    ));
+    for severity in CodeScannerSeverity::ALL {
+        severity_bar = severity_bar.child(severity_chip(
+            Some(severity),
+            element_ref(),
+            &format!("codescanner.severity.{}", severity.id()),
+            tr(severity_key(severity)),
+        ));
+    }
+
+    let mut category_bar = row().w_full().flex_wrap().items_center().gap_1();
+    category_bar = category_bar.child(filter_label("codescanner.category"));
+    category_bar = category_bar.child(
         scope_chip(
             tr("codescanner.filter_all"),
             || state().with(|s| s.filter.is_none()),
-            || state().update(|s| s.filter = None),
+            || set_category(None),
         )
         .test_id("codescanner.filter.all"),
     );
     for category in CodeScannerCategory::ALL {
-        bar = bar.child(
+        category_bar = category_bar.child(
             scope_chip(
                 category_label(category),
                 move || state().with(|s| s.filter == Some(category)),
-                move || {
-                    state().update(|s| {
-                        s.filter = if s.filter == Some(category) {
-                            None
-                        } else {
-                            Some(category)
-                        };
-                    });
-                },
+                move || toggle_category(category),
             )
             .test_id(&format!("codescanner.filter.{}", category.id())),
         );
     }
-    bar
+
+    view()
+        .element_ref(&filters_ref)
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .child(severity_bar)
+        .child(category_bar)
 }
 
 fn risk_header(risk: CodeScanRisk, count: usize, collapsed: bool) -> impl IntoElement {
@@ -788,7 +919,7 @@ fn results_list() -> View {
             let Some(report) = state().with(|s| s.report.clone()) else {
                 return view().p_3().child(hint("codescanner.idle")).into_element();
             };
-            let filter = state().with(|s| s.filter);
+            let (filter, severity) = state().with(|s| (s.filter, s.severity));
             let mut body = view().w_full().flex_col().gap_1();
             let mut any = false;
             for risk in CodeScanRisk::ALL {
@@ -797,8 +928,7 @@ fn results_list() -> View {
                     .iter()
                     .enumerate()
                     .filter(|(_, finding)| {
-                        finding.risk == risk
-                            && filter.is_none_or(|category| category == finding.category)
+                        finding.risk == risk && matches_filters(finding, filter, severity)
                     })
                     .map(|(index, _)| index)
                     .collect();
@@ -823,19 +953,12 @@ fn results_list() -> View {
 
 fn detail_pane() -> impl IntoElement {
     dynamic(|| {
-        let selected = state().with(|s| s.selected);
-        let Some(index) = selected else {
-            return view()
-                .p_3()
-                .w_full()
-                .child(hint("codescanner.select_finding"))
-                .into_element();
-        };
-        let Some(finding) = state().with(|s| {
-            s.report
-                .as_ref()
-                .and_then(|report| report.findings.get(index).cloned())
-        }) else {
+        let selected = state().with(|s| {
+            let index = s.selected?;
+            let finding = s.report.as_ref()?.findings.get(index)?.clone();
+            matches_filters(&finding, s.filter, s.severity).then_some((index, finding))
+        });
+        let Some((index, finding)) = selected else {
             return view()
                 .p_3()
                 .w_full()
@@ -992,6 +1115,59 @@ mod tests {
     };
     use std::path::PathBuf;
 
+    fn mock_report() -> CodeScannerReport {
+        CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: 2,
+            duration_ms: 12,
+            config: CodeScannerConfig::default(),
+            findings: vec![
+                CodeScannerFinding {
+                    rule: "security/plaintext-http".into(),
+                    category: CodeScannerCategory::Security,
+                    risk: CodeScanRisk::High,
+                    title: "Plaintext HTTP endpoint".into(),
+                    message: "Use HTTPS".into(),
+                    file: PathBuf::from("/tmp/Index.ets"),
+                    line: 1,
+                    column: 1,
+                    end_line: 1,
+                    end_column: 8,
+                    module: Some("entry".into()),
+                    snippet: "const url = 'http://example.com'".into(),
+                    fix: Some(CodeScannerFix {
+                        title: "Use HTTPS".into(),
+                        start_line: 1,
+                        start_column: 14,
+                        end_line: 1,
+                        end_column: 21,
+                        replacement: "https://".into(),
+                        automatic: true,
+                    }),
+                    reference: Some("CWE-319".into()),
+                },
+                CodeScannerFinding {
+                    rule: "privacy/clipboard-access".into(),
+                    category: CodeScannerCategory::PrivacyCompliance,
+                    risk: CodeScanRisk::Medium,
+                    title: "Clipboard access".into(),
+                    message: "Reads clipboard".into(),
+                    file: PathBuf::from("/tmp/Index.ets"),
+                    line: 2,
+                    column: 1,
+                    end_line: 2,
+                    end_column: 4,
+                    module: Some("entry".into()),
+                    snippet: "pb.getData()".into(),
+                    fix: None,
+                    reference: Some("CWE-200".into()),
+                },
+            ],
+            warnings: Vec::new(),
+        }
+    }
+
     struct MockLsp {
         available: bool,
     }
@@ -1026,56 +1202,7 @@ mod tests {
             _request: &CodeScanRequest,
             _cancel: &AtomicBool,
         ) -> CoreResult<CodeScannerReport> {
-            Ok(CodeScannerReport {
-                root: PathBuf::new(),
-                engine: "mock".into(),
-                scanned_files: 2,
-                duration_ms: 12,
-                config: CodeScannerConfig::default(),
-                findings: vec![
-                    CodeScannerFinding {
-                        rule: "security/plaintext-http".into(),
-                        category: CodeScannerCategory::Security,
-                        risk: CodeScanRisk::High,
-                        title: "Plaintext HTTP endpoint".into(),
-                        message: "Use HTTPS".into(),
-                        file: PathBuf::from("/tmp/Index.ets"),
-                        line: 1,
-                        column: 1,
-                        end_line: 1,
-                        end_column: 8,
-                        module: Some("entry".into()),
-                        snippet: "const url = 'http://example.com'".into(),
-                        fix: Some(CodeScannerFix {
-                            title: "Use HTTPS".into(),
-                            start_line: 1,
-                            start_column: 14,
-                            end_line: 1,
-                            end_column: 21,
-                            replacement: "https://".into(),
-                            automatic: true,
-                        }),
-                        reference: Some("CWE-319".into()),
-                    },
-                    CodeScannerFinding {
-                        rule: "privacy/clipboard-access".into(),
-                        category: CodeScannerCategory::PrivacyCompliance,
-                        risk: CodeScanRisk::Medium,
-                        title: "Clipboard access".into(),
-                        message: "Reads clipboard".into(),
-                        file: PathBuf::from("/tmp/Index.ets"),
-                        line: 2,
-                        column: 1,
-                        end_line: 2,
-                        end_column: 4,
-                        module: Some("entry".into()),
-                        snippet: "pb.getData()".into(),
-                        fix: None,
-                        reference: Some("CWE-200".into()),
-                    },
-                ],
-                warnings: Vec::new(),
-            })
+            Ok(mock_report())
         }
     }
 
@@ -1119,6 +1246,10 @@ mod tests {
             "HarmonyOS SDK is not configured. API compliance checks use built-in rules only.",
         )?;
         app.press("id:codescanner.config.cancel")?;
+        app.wait_for_gone("id:codescanner.dialog", std::time::Duration::from_secs(1))?;
+        app.press("id:codescanner.config")?;
+        app.wait_for("id:codescanner.dialog")?;
+        app.press_key("escape")?;
         app.wait_for_gone("id:codescanner.dialog", std::time::Duration::from_secs(1))
     }
 
@@ -1154,5 +1285,150 @@ mod tests {
             std::time::Duration::from_secs(1),
         )?;
         app.wait_for("id:codescanner.finding.0")
+    }
+
+    #[test]
+    fn severity_filter_preserves_category_clears_stale_detail_and_all_restores()
+    -> Result<(), String> {
+        let _restore = install(true);
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<ScannerHarness>());
+        cfg.viewport = Size::new(px(1000.), px(640.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.panel")?;
+        app.press("id:codescanner.scan")?;
+        app.wait_for("id:codescanner.risk.high")?;
+        app.wait_for("id:codescanner.risk.medium")?;
+        assert!(app.screen().selected("id:codescanner.severity.all")?);
+
+        app.press("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.details")?;
+
+        // Fatal has no findings: the empty result must clear the old selection and detail.
+        app.press("id:codescanner.severity.fatal")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.wait_for_gone("id:codescanner.details", std::time::Duration::from_secs(1))?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Select a finding to inspect its details.")?;
+        assert!(app.screen().selected("id:codescanner.severity.fatal")?);
+        assert!(!app.screen().selected("id:codescanner.severity.all")?);
+
+        app.press("id:codescanner.severity.error")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(app.screen().selected("id:codescanner.severity.error")?);
+
+        app.press("id:codescanner.severity.warn")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        app.press("id:codescanner.severity.all")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+
+        // Severity switching keeps the category filter; an empty intersection clears detail.
+        app.press("id:codescanner.filter.security")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.details")?;
+        app.press("id:codescanner.severity.warn")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.wait_for_gone("id:codescanner.details", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.severity.warn")?);
+
+        // All restores the full set under the preserved category filter.
+        app.press("id:codescanner.severity.all")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+
+        app.press("id:codescanner.filter.all")?;
+        app.wait_for("id:codescanner.finding.1")
+    }
+
+    #[component]
+    fn SeverityResultsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-codescanner"));
+        state().set(State {
+            report: Some(Arc::new(mock_report())),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("codescanner.before"))
+            .child(results_list())
+    }
+
+    #[test]
+    fn severity_filter_is_keyboard_accessible_and_escape_returns_to_all() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SeverityResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(900.), px(520.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.severity.all")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+
+        app.type_text("id:codescanner.before", "x")?;
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(app.screen().selected("id:codescanner.severity.fatal")?);
+
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(app.screen().selected("id:codescanner.severity.error")?);
+
+        // Escape cancels the severity filter, returns to All and restores every finding.
+        app.press_key("escape")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        assert!(app.screen().selected("id:codescanner.severity.all")?);
+        assert!(!app.screen().selected("id:codescanner.severity.error")?);
+
+        // Focus returns to All; Tab advances to Fatal, Error and Warn, which Return activates.
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(app.screen().selected("id:codescanner.severity.warn")?);
+        Ok(())
     }
 }
