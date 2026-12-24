@@ -142,6 +142,72 @@ pub(crate) fn tool_by_key(key: &str) -> Option<Tool> {
     tools().find(|tool| tool.key() == key)
 }
 
+/// Tool windows whose content tabs can collapse into one grouped selector.
+pub(crate) fn supports_grouped_tabs(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Bottom(
+            BottomTab::BuildOutput | BottomTab::Terminal | BottomTab::Run | BottomTab::Debug
+        )
+    )
+}
+
+fn terminal_tab_count() -> usize {
+    #[cfg(feature = "terminal")]
+    {
+        crate::store::terminal::tabs().len()
+    }
+    #[cfg(not(feature = "terminal"))]
+    {
+        0
+    }
+}
+
+fn tab_count(tool: Tool) -> usize {
+    match tool {
+        Tool::Bottom(BottomTab::BuildOutput) => crate::store::build_output::tab_count(),
+        Tool::Bottom(BottomTab::Terminal) => terminal_tab_count(),
+        Tool::Bottom(BottomTab::Run) => crate::store::run_output::tabs().len(),
+        Tool::Bottom(BottomTab::Debug) => crate::store::debug_sessions::tabs().len(),
+        _ => 0,
+    }
+}
+
+pub(crate) fn tabs_grouped(tool: Tool) -> bool {
+    supports_grouped_tabs(tool) && state().with(|s| s.dock.grouped_tabs.contains(tool.key()))
+}
+
+pub(crate) fn can_group_tabs(tool: Tool) -> bool {
+    supports_grouped_tabs(tool) && tab_count(tool) > 1
+}
+
+pub(crate) fn set_tabs_grouped(tool: Tool, grouped: bool) {
+    if !supports_grouped_tabs(tool) || (grouped && !can_group_tabs(tool)) {
+        return;
+    }
+    state().update(|s| {
+        if grouped {
+            s.dock.grouped_tabs.insert(tool.key().to_owned());
+        } else {
+            s.dock.grouped_tabs.remove(tool.key());
+        }
+    });
+}
+
+pub(crate) fn toggle_tabs_grouped(tool: Tool) {
+    set_tabs_grouped(tool, !tabs_grouped(tool));
+}
+
+pub(crate) fn can_group_active_tabs() -> bool {
+    active_tool().is_some_and(can_group_tabs)
+}
+
+pub(crate) fn toggle_active_tabs_grouped() {
+    if let Some(tool) = active_tool().filter(|&tool| can_group_tabs(tool)) {
+        set_tabs_grouped(tool, !tabs_grouped(tool));
+    }
+}
+
 impl Tool {
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -257,6 +323,7 @@ pub(super) struct Layout {
     open: Vec<Tool>,
     recent: Vec<Tool>,
     removed: Vec<Tool>,
+    grouped_tabs: std::collections::HashSet<String>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -265,6 +332,7 @@ impl Default for Layout {
             open: vec![Tool::Left(LeftToolTab::Project)],
             recent: vec![],
             removed: vec![],
+            grouped_tabs: Default::default(),
         }
     }
 }

@@ -3,7 +3,10 @@ mod console;
 mod tree;
 
 use crate::{
-    controls::{button, icon_button, icon_menu, icon_menu_action, lucide_icon, spinner_icon},
+    controls::{
+        GroupedTab, button, grouped_tabs, icon_button, icon_menu, icon_menu_action, lucide_icon,
+        spinner_icon,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     store::{
@@ -17,7 +20,7 @@ use open_deveco_core::{
     BuildSyncAction, BuildSyncFailure, BuildSyncLocation, BuildSyncPhase, BuildSyncPhaseKind,
     BuildSyncRepair, BuildSyncStatus,
 };
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Selection {
@@ -313,6 +316,81 @@ fn output_tab(page: Page, key: &'static str) -> impl IntoElement {
     )
 }
 
+fn grouped_header_tabs() -> Vec<GroupedTab> {
+    let analysis_visible = analysis::visible();
+    let mut tabs = Vec::new();
+    for (page, key, label) in [
+        (Page::Sync, "sync", "toolbar.sync"),
+        (Page::Build, "build", "analysis.output"),
+        (Page::Tools, "tools", "settings_categories.external_tools"),
+    ] {
+        if !output::opened(page) {
+            continue;
+        }
+        let closable = output::summary(page).status != Status::Running
+            && (page != Page::Build || output::opened(Page::Sync));
+        let close: Option<Rc<dyn Fn()>> =
+            closable.then(|| Rc::new(move || output::close(page)) as Rc<dyn Fn()>);
+        tabs.push(GroupedTab {
+            key: key.into(),
+            label: tr(label)(),
+            selected: !analysis_visible && output::selected() == page,
+            pinned: false,
+            closable,
+            select: Rc::new(move || output::select(page)),
+            close,
+        });
+    }
+    if analysis::opened() {
+        tabs.push(GroupedTab {
+            key: "analyzer".into(),
+            label: tr("analysis.build")(),
+            selected: analysis_visible,
+            pinned: false,
+            closable: true,
+            select: Rc::new(analysis::show),
+            close: Some(Rc::new(|| analysis::hide(true))),
+        });
+    }
+    tabs
+}
+
+fn grouped_header_selector() -> impl IntoElement {
+    grouped_tabs(
+        "build",
+        move || {
+            if analysis::visible() {
+                tr("analysis.build")()
+            } else {
+                match output::selected() {
+                    Page::Sync => tr("toolbar.sync")(),
+                    Page::Tools => tr("settings_categories.external_tools")(),
+                    Page::Build => tr("analysis.output")(),
+                }
+            }
+        },
+        grouped_header_tabs,
+    )
+}
+
+fn plain_header_tabs() -> Vec<AnyElement> {
+    vec![
+        output_tab(Page::Sync, "toolbar.sync").into_element(),
+        output_tab(Page::Build, "analysis.output").into_element(),
+        output_tab(Page::Tools, "settings_categories.external_tools").into_element(),
+        when(analysis::opened, || {
+            tab(
+                "analysis.build",
+                analysis::visible,
+                analysis::show,
+                || true,
+                || analysis::hide(true),
+            )
+        })
+        .into_element(),
+    ]
+}
+
 fn header() -> View {
     super::tool_header()
         .flex_wrap()
@@ -325,21 +403,17 @@ fn header() -> View {
                 .text_color(|| theme().foreground)
                 .mr_2(),
         )
-        .child(output_tab(Page::Sync, "toolbar.sync"))
-        .child(output_tab(Page::Build, "analysis.output"))
-        .child(output_tab(
-            Page::Tools,
-            "settings_categories.external_tools",
-        ))
-        .child(when(analysis::opened, || {
-            tab(
-                "analysis.build",
-                analysis::visible,
-                analysis::show,
-                || true,
-                || analysis::hide(true),
+        .child(
+            when(
+                || {
+                    store::dock::tabs_grouped(store::dock::Tool::Bottom(
+                        store::BottomTab::BuildOutput,
+                    ))
+                },
+                move || grouped_header_selector().into_element(),
             )
-        }))
+            .otherwise(plain_header_tabs),
+        )
         .child(view().flex_1())
         .child(when(store::build_busy, || {
             view()

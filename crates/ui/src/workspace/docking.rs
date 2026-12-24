@@ -595,6 +595,91 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn GroupedTerminalHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        store::split_tab(0, store::SplitDirection::Right);
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("window.group_tabs".into(), "ctrl+alt+g".into());
+        crate::workbench::apply_keymap(keys);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "grouped={} active={:?} tabs={} split={} editor={:?}",
+                        store::dock::tabs_grouped(dock::Tool::Bottom(BottomTab::Terminal)),
+                        store::terminal::active(),
+                        store::terminal::tabs().len(),
+                        store::split_mode().is_some(),
+                        store::active_file_index(),
+                    )
+                })
+                .test_id("terminal-group-state"),
+            )
+            .child(workspace_shell())
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn grouped_terminal_tabs_keep_selection_switch_close_and_escape_focus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<GroupedTerminalHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("grouped terminal workspace");
+        app.wait_for("id:terminal-group-state")?;
+        app.wait_for("grouped=false active=None tabs=0 split=true editor=Some(0)")?;
+        app.wait_for("id:stripe.more")?;
+
+        app.press("Terminal")?;
+        app.wait_for("id:terminal-tab-1")?;
+        app.press("id:terminal-new")?;
+        app.wait_for("id:terminal-tab-2")?;
+        app.wait_for("grouped=false active=Some(2) tabs=2 split=true editor=Some(0)")?;
+
+        app.press_key("ctrl+alt+g")?;
+        app.wait_for("id:terminal.tabs.group")?;
+        app.wait_for_gone("id:terminal-tab-2", Duration::from_secs(1))?;
+        app.wait_for("grouped=true active=Some(2) tabs=2 split=true editor=Some(0)")?;
+
+        app.press("id:terminal.tabs.group")?;
+        app.wait_for("id:terminal.tabs.group.item-1")?;
+        app.wait_for("id:terminal.tabs.group.item-2")?;
+        app.press_key("down")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:terminal.tabs.group.item-1", Duration::from_secs(1))?;
+        app.wait_for("grouped=true active=Some(2) tabs=2 split=true editor=Some(0)")?;
+
+        app.press_key("enter")?;
+        app.wait_for("id:terminal.tabs.group.item-1")?;
+        app.press_key("enter")?;
+        app.wait_for("grouped=true active=Some(1) tabs=2 split=true editor=Some(0)")?;
+        app.wait_for_gone("id:terminal.tabs.group.item-1", Duration::from_secs(1))?;
+
+        app.press_key("enter")?;
+        app.wait_for("id:terminal.tabs.group.item-2")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("grouped=true active=Some(2) tabs=2 split=true editor=Some(0)")?;
+
+        app.press("id:terminal.tabs.group")?;
+        app.wait_for("id:terminal.tabs.group.close-2")?;
+        app.press("id:terminal.tabs.group.close-2")?;
+        app.wait_for("grouped=true active=Some(1) tabs=1 split=true editor=Some(0)")?;
+        app.wait_for_gone("id:terminal.tabs.group.close-2", Duration::from_secs(1))?;
+        app.wait_for("id:terminal.tabs.group")?;
+        Ok(())
+    }
+
     #[test]
     fn debug_and_hilog_can_be_opened_and_closed_independently() -> Result<(), String> {
         let mut app = workspace();

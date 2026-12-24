@@ -210,6 +210,9 @@ actions! {
         "modals.code_actions_title", "alt+enter", "mod+.", document, store::request_code_actions_at_cursor;
         "modals.rename_symbol_title", "shift+f6", "f2", document, store::begin_rename_symbol_at_cursor;
     }
+    "menu.window" {
+        "window.group_tabs", "", "", store::dock::can_group_active_tabs, store::dock::toggle_active_tabs_grouped;
+    }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
         "appearance.zoom_out", "ctrl+alt+-", "ctrl+alt+-", || display::can_step(-1), || display::step(-1);

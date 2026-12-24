@@ -12,8 +12,8 @@ use open_deveco_core::TerminalService;
 
 use crate::{
     controls::{
-        field_frame, icon_button, inline_input, lucide_icon, menu_action, menu_divider,
-        with_context_menu,
+        GroupedTab, field_frame, grouped_tabs, icon_button, inline_input, lucide_icon, menu_action,
+        menu_divider, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -387,14 +387,43 @@ fn options(dock: Dock) -> impl IntoElement {
     )
 }
 
+fn grouped_toolbar_tabs() -> impl IntoElement {
+    grouped_tabs(
+        "terminal",
+        move || match terminal::active() {
+            Some(id) => SharedString::from(terminal::label(id)),
+            None => tr("tabs.terminal")(),
+        },
+        move || {
+            terminal::tabs()
+                .into_iter()
+                .map(|tab| {
+                    let id = tab.id;
+                    GroupedTab {
+                        key: id.to_string().into(),
+                        label: terminal::label(id).into(),
+                        selected: terminal::active() == Some(id),
+                        pinned: false,
+                        closable: true,
+                        select: Rc::new(move || terminal::select(id)),
+                        close: Some(Rc::new(move || terminal::close(id))),
+                    }
+                })
+                .collect()
+        },
+    )
+}
+
 fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
+    let grouped =
+        || store::dock::tabs_grouped(store::dock::Tool::Bottom(crate::store::BottomTab::Terminal));
     super::tool_header()
         // The double-click handler on the heading is pointer-only. Tab
         // should reach the first session, not an inert container.
         .focusable(false)
         .h(px(40.))
         .child(super::panel_title(crate::store::BottomTab::Terminal).pr_4())
-        .child(
+        .child(when(grouped, grouped_toolbar_tabs).otherwise(move || {
             scroll()
                 .horizontal()
                 .min_w(px(0.))
@@ -404,8 +433,8 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
                     terminal::tabs,
                     |tab| tab.id,
                     move |item, _| session_tab(item.get_untracked(), dock),
-                ))),
-        )
+                )))
+        }))
         .child(
             view()
                 .flex_row()

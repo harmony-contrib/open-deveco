@@ -970,6 +970,8 @@ layouts:
 
 window:
   active_tool: "Active Tool Window"
+  group_tabs: "Group Tabs"
+  group_tabs_unavailable: "Requires an active tool window with multiple tabs"
 
 view_debugging:
   title: "View Debugging"

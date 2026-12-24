@@ -970,6 +970,8 @@ layouts:
 
 window:
   active_tool: "使用中工具視窗"
+  group_tabs: "標籤頁分組"
+  group_tabs_unavailable: "需要含多個標籤的使用中工具視窗"
 
 view_debugging:
   title: "檢視偵錯"

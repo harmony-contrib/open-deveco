@@ -69,6 +69,10 @@ impl Item {
             ..Self::new(label)
         }
     }
+    pub(super) fn keyed(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
+    }
     pub(super) fn disabled(mut self, value: bool) -> Self {
         self.disabled |= value;
         self
@@ -1165,6 +1169,107 @@ mod tests {
         Headless::start(config)
             .expect("active tool menu")
             .wait_for("Active tool menu")
+    }
+
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn GroupTabsMenu() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let active_menu = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+        };
+        let group_item = || {
+            active_menu()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.group_tabs"))
+                .unwrap()
+        };
+
+        let idle = group_item();
+        assert_eq!(idle.label, "Group Tabs");
+        assert!(idle.disabled && idle.run.is_none());
+        assert_eq!(idle.checked, Some(false));
+        assert_eq!(
+            idle.detail.as_deref(),
+            Some("Requires an active tool window with multiple tabs")
+        );
+
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        store::terminal::reset();
+        store::terminal::new_session();
+        terminal.set_mode(Mode::Dock);
+        let single = group_item();
+        assert!(single.disabled && single.run.is_none());
+        assert!(single.detail.is_some());
+
+        store::terminal::new_session();
+        let available = group_item();
+        assert!(!available.disabled);
+        assert_eq!(available.checked, Some(false));
+        assert!(available.detail.is_none());
+        assert!(available.run.is_some());
+        assert!(!store::dock::tabs_grouped(Tool::Bottom(
+            store::BottomTab::BuildOutput
+        )));
+        (available.run.as_ref().unwrap())();
+        assert!(store::dock::tabs_grouped(terminal));
+        assert!(!store::dock::tabs_grouped(Tool::Bottom(
+            store::BottomTab::BuildOutput
+        )));
+        let grouped = group_item();
+        assert_eq!(grouped.checked, Some(true));
+        assert!(!grouped.disabled);
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Dock);
+        let unsupported = group_item();
+        assert!(unsupported.disabled && unsupported.run.is_none());
+        assert_eq!(unsupported.checked, Some(false));
+        assert!(unsupported.detail.is_some());
+        assert!(store::dock::tabs_grouped(terminal));
+        assert!(!store::dock::tabs_grouped(previewer));
+
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("window.group_tabs".into(), "ctrl+alt+g".into());
+        crate::workbench::apply_keymap(keys);
+        terminal.set_mode(Mode::Dock);
+        let shortcut = group_item();
+        assert_eq!(shortcut.shortcut.as_deref(), Some("ctrl+alt+g"));
+        assert!(!shortcut.disabled);
+
+        (shortcut.run.as_ref().unwrap())();
+        assert!(!store::dock::tabs_grouped(terminal));
+        let tabs = store::terminal::tabs();
+        store::terminal::close(tabs[1].id);
+        let last = group_item();
+        assert!(last.disabled && last.run.is_none());
+        crate::workbench::apply_keymap(Default::default());
+        text("Group tabs menu")
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn active_tool_window_menu_groups_only_supported_multi_tab_tools() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<GroupTabsMenu>());
+        Headless::start(config)
+            .expect("group tabs menu")
+            .wait_for("Group tabs menu")
     }
 
     #[component]

@@ -889,6 +889,183 @@ fn cancel_tab(
     }
 }
 
+/// One tab row in a [`grouped_tabs`] selector.
+pub(crate) struct GroupedTab {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub selected: bool,
+    pub pinned: bool,
+    pub closable: bool,
+    pub select: Rc<dyn Fn()>,
+    pub close: Option<Rc<dyn Fn()>>,
+}
+
+/// Compact presentation of a tool window whose tabs are collapsed into one
+/// combo selector. The tabs keep their selection, close buttons and keyboard
+/// entry: Enter, Space or Down on the trigger opens the list, arrow keys move
+/// through its items, and Escape closes it and returns focus to the trigger.
+pub(crate) fn grouped_tabs(
+    prefix: &'static str,
+    active: impl IntoReactive<SharedString>,
+    tabs: impl Fn() -> Vec<GroupedTab> + 'static,
+) -> impl IntoElement {
+    let active = active.into_reactive();
+    let open = signal(false);
+    let trigger = element_ref();
+    let menu = popup_menu()
+        .open(move || Some(open.get()))
+        .on_open_change(move |event: &nsh_base::MenuEvent| {
+            if let nsh_base::MenuEvent::OpenChange(value, reason) = event {
+                open.set(*value);
+                if !*value && *reason == nsh_base::OpenChangeReason::Cancel {
+                    crate::projects::after_render(move || trigger.focus());
+                }
+            }
+        })
+        .trigger(
+            view()
+                .element_ref(&trigger)
+                .test_id(&format!("{prefix}.tabs.group"))
+                .role(AccessibilityRole::Combobox)
+                .accessible(true)
+                .label(active.clone())
+                .accessibility_description(crate::i18n::tr("window.group_tabs"))
+                .focusable(true)
+                .cursor_pointer()
+                .h(px(28.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().background)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(
+                    text(active)
+                        .max_w(px(168.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 13., || {
+                    color(theme().muted_foreground)
+                })),
+        );
+    menu.child(dynamic(move || {
+        tabs()
+            .into_iter()
+            .map(|tab| grouped_tab_row(prefix, tab, open, trigger))
+            .collect::<Vec<_>>()
+    }))
+}
+
+fn grouped_tab_row(
+    prefix: &'static str,
+    tab: GroupedTab,
+    open: Signal<bool>,
+    trigger: ElementRef,
+) -> AnyElement {
+    let GroupedTab {
+        key,
+        label,
+        selected,
+        pinned,
+        closable,
+        select,
+        close,
+    } = tab;
+    let item_id = format!("{prefix}.tabs.group.item-{key}");
+    let close_id = format!("{prefix}.tabs.group.close-{key}");
+    let activate = move || {
+        select();
+        open.set(false);
+        crate::projects::after_render(move || trigger.focus());
+    };
+    let row = menu_item()
+        .test_id(&item_id)
+        .close_on_select(true)
+        .checked(selected)
+        .on_select(activate)
+        .px_2()
+        .py_1()
+        .min_h(px(26.))
+        .flex_row()
+        .items_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .style_when(selected, |s| s.bg(|| theme().accent))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    view()
+                        .w(px(13.))
+                        .h(px(13.))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |v| {
+                            v.child(lucide_icon(Lucide::Check, 13., || color(theme().ring)))
+                        }),
+                )
+                .child(
+                    text(label)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().popover_foreground),
+                )
+                .when(pinned, |v| {
+                    v.child(lucide_icon(Lucide::Pin, 12., || {
+                        color(theme().muted_foreground)
+                    }))
+                }),
+        );
+    if closable && let Some(close) = close {
+        let dismiss: Rc<dyn Fn()> = Rc::new(move || {
+            close();
+            open.set(false);
+            crate::projects::after_render(move || trigger.focus());
+        });
+        let key_down = dismiss.clone();
+        let row = row.child(
+            icon_button(
+                Lucide::X,
+                crate::i18n::tr("run_tabs.close"),
+                || false,
+                move || dismiss(),
+            )
+            .test_id(&close_id)
+            .w(px(18.))
+            .h(px(18.)),
+        );
+        // Key events bubble from the focused menu item to this wrapper, so
+        // Delete/Backspace closes the tab the keyboard focus is on.
+        view()
+            .on_key_down(move |event: &nsh_core::KeyEvent| {
+                if matches!(event.key.as_ref(), "Delete" | "Backspace") {
+                    key_down();
+                }
+            })
+            .child(row)
+            .into_element()
+    } else {
+        row.into_element()
+    }
+}
+
 /// 顶部运行配置下拉框。
 pub fn config_menu(
     icon: Lucide,

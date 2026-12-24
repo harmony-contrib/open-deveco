@@ -970,6 +970,8 @@ layouts:
 
 window:
   active_tool: "活动工具窗口"
+  group_tabs: "标签页分组"
+  group_tabs_unavailable: "需要含多个标签的活动工具窗口"
 
 view_debugging:
   title: "视图调试"
