@@ -158,7 +158,7 @@ fn time_badge(n: &Notice) -> View {
         )
 }
 
-fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
+fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) -> Signal<bool> {
     let focused = signal(false);
     let on_escape = std::rc::Rc::new(on_escape);
     field.on_focus_in(move || focused.set(true));
@@ -177,6 +177,7 @@ fn bind_escape(field: ElementRef, on_escape: impl Fn() + 'static) {
             );
         }
     });
+    focused
 }
 
 fn message_body(
@@ -404,7 +405,10 @@ fn grouped_rows(
                     .test_id(&format!("notice-row-{id}"))
                     .p_2()
                     .rounded(px(4.))
-                    .bg(|| theme().ring.opacity(0.08)),
+                    .style_when(
+                        move || notices::is_fresh(id),
+                        |s| s.bg(|| theme().ring.opacity(0.08)),
+                    ),
             );
         }
         content = content.child(section);
@@ -476,25 +480,51 @@ pub(crate) fn timeline() -> impl IntoElement {
     let groups = signal(NotificationGroup::ALL.into_iter().collect::<BTreeSet<_>>());
     let panel_ref = element_ref();
     let filter_ref = element_ref();
-    let panel_focused = signal(false);
-    panel_ref.on_focus_in(move || panel_focused.set(true));
-    panel_ref.on_focus_out(move || panel_focused.set(false));
+    // Viewing the Timeline clears the unread bell once and highlights the
+    // rows that were unread for this session; unmounting resets that view.
+    crate::projects::after_render(notices::mark_viewed);
+    cleanup(notices::end_view);
+    let focus_request = notices::focus_request();
     effect(move || {
-        if panel_focused.get() {
-            nsh_core::element::on_key_with(
-                "mod+f",
-                nsh_core::element::KeyOptions {
-                    when: nsh_core::keymap::When::Always,
-                    for_focus: true,
-                    ..Default::default()
-                },
-                move |_| filter_ref.focus(),
-            );
+        if focus_request.get().0 {
+            focus_request.set(notices::FocusRequest(false));
+            crate::projects::after_render(move || panel_ref.focus());
         }
     });
-    bind_escape(filter_ref, move || {
+    effect(move || {
+        nsh_core::element::on_key_with(
+            "mod+f",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                for_focus: true,
+                ..Default::default()
+            },
+            move |_| filter_ref.focus(),
+        );
+    });
+    let filter_focused = bind_escape(filter_ref, move || {
         query.set(String::new());
         panel_ref.focus();
+    });
+    effect(move || {
+        nsh_core::element::on_key_with(
+            "escape",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| {
+                if crate::modals::is_open() || filter_focused.get_untracked() {
+                    return;
+                }
+                if store::RightPanelTab::Notifications.visible() {
+                    store::select_right_stripe_tab(store::RightPanelTab::Notifications);
+                    if let Some((_, editor)) = crate::editor::editing::target().api() {
+                        editor.focus();
+                    }
+                }
+            },
+        );
     });
     let toggle_level = move |level: Level| {
         levels.update(|selected| {
@@ -916,7 +946,7 @@ mod tests {
     #[test]
     fn timeline_groups_filters_expands_and_mutes_sources() -> Result<(), String> {
         let mut app = start_control_harness()?;
-        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.wait_for("dnd false build-muted false unread 0 history 3")?;
         app.wait_for("build warning")?;
         app.wait_for("git sync done")?;
         assert_eq!(app.screen().count("id:notice-expand")?, 1);
@@ -946,15 +976,15 @@ mod tests {
         app.wait_for("build warning")?;
 
         app.press("id:notification-mute-build")?;
-        app.wait_for("dnd false build-muted true unread 3 history 3")?;
+        app.wait_for("dnd false build-muted true unread 0 history 3")?;
         app.press("id:test-post-build")?;
         std::thread::sleep(Duration::from_millis(120));
-        app.wait_for("dnd false build-muted true unread 3 history 3")?;
+        app.wait_for("dnd false build-muted true unread 0 history 3")?;
         assert!(app.screen().layout("id:notice-toast")?.is_none());
         app.press("id:notification-mute-build")?;
-        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.wait_for("dnd false build-muted false unread 0 history 3")?;
         app.press("id:test-post-build")?;
-        app.wait_for("dnd false build-muted false unread 4 history 4")?;
+        app.wait_for("dnd false build-muted false unread 1 history 4")?;
         app.wait_for("muted build event")
     }
 
@@ -1033,7 +1063,7 @@ mod tests {
         config.viewport = nsh_engine::Size::new(px(520.), px(760.));
         let mut app = Headless::start(config).map_err(|error| error.to_string())?;
 
-        app.wait_for("suggestions 2 timeline 1 history 3 unread 3")?;
+        app.wait_for("suggestions 2 timeline 1 history 3 unread 0")?;
         app.wait_for("id:notification-suggestions")?;
         app.wait_for("review guide")?;
         app.wait_for("configure toolchain")?;
@@ -1058,11 +1088,11 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for("sync alpha")?;
         app.wait_for("configure toolchain")?;
-        app.wait_for("suggestions 2 timeline 1 history 3 unread 3")?;
+        app.wait_for("suggestions 2 timeline 1 history 3 unread 0")?;
 
         // Running a suggestion action marks it handled and returns it to the timeline.
         app.press("id:learn.copy_guide")?;
-        app.wait_for("suggestions 1 timeline 2 history 3 unread 2")?;
+        app.wait_for("suggestions 1 timeline 2 history 3 unread 0")?;
         app.wait_for("review guide")?;
         app.wait_for("configure toolchain")?;
         app.wait_for("id:notification-suggestions")?;
@@ -1071,7 +1101,7 @@ mod tests {
 
         // Dismissing the last suggestion collapses the empty suggestions area.
         app.press("id:suggestion-dismiss")?;
-        app.wait_for("suggestions 0 timeline 3 history 3 unread 1")?;
+        app.wait_for("suggestions 0 timeline 3 history 3 unread 0")?;
         app.wait_for_gone("id:notification-suggestions", Duration::from_secs(1))?;
         app.wait_for("review guide")?;
         app.wait_for("configure toolchain")?;
@@ -1098,7 +1128,175 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for("sync alpha")?;
         app.wait_for("configure toolchain")?;
-        app.wait_for("suggestions 0 timeline 3 history 3 unread 1")?;
+        app.wait_for("suggestions 0 timeline 3 history 3 unread 0")?;
+        Ok(())
+    }
+
+    #[component]
+    fn WorkspaceUnreadHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        if !crate::store::LeftToolTab::Project.visible() {
+            crate::store::select_left_stripe_tab(crate::store::LeftToolTab::Project);
+        }
+        crate::store::update_active_content("unsaved".into());
+        crate::store::quick_preference(|prefs| prefs.notifications = Default::default());
+        notices::clear();
+        crate::store::notices::start_clock();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "{:?} {:?} {} {}",
+                        crate::store::open_tabs(),
+                        crate::store::active_file_index(),
+                        crate::store::is_tab_dirty(0),
+                        crate::store::active_content()
+                    )
+                })
+                .test_id("workspace-buffer"),
+            )
+            .child(
+                text(move || {
+                    format!(
+                        "unread {} history {}",
+                        notices::unread_count(),
+                        notices::history().len()
+                    )
+                })
+                .test_id("notice-workspace-state"),
+            )
+            .child(
+                button()
+                    .test_id("test-post-live")
+                    .focusable(false)
+                    .on_press(|| {
+                        notices::post_at(
+                            Level::Info,
+                            "live notification",
+                            None,
+                            chrono::Local::now(),
+                        )
+                    })
+                    .child(text("Post live")),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::workspace::workspace_shell()),
+            )
+            .child(crate::notices::stack())
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn unread_bell_highlights_timeline_and_escape_returns_editor_focus() -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkspaceUnreadHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("unread 0 history 0")?;
+        app.wait_for("[0, 1] Some(0) true unsaved")?;
+        app.wait_for("id:status-notifications")?;
+        app.wait_for("id:stripe.tool.interaction.notices")?;
+        assert!(
+            app.screen()
+                .layout("id:status.notifications.unread")?
+                .is_none()
+        );
+        assert!(
+            app.screen()
+                .layout("id:stripe.notifications.unread")?
+                .is_none()
+        );
+
+        // Hiding a transient toast must not mark its record as read.
+        app.press("id:test-post-live")?;
+        app.wait_for("unread 1 history 1")?;
+        app.wait_for("id:notice-toast")?;
+        app.wait_for("id:status.notifications.unread")?;
+        app.wait_for("id:stripe.notifications.unread")?;
+        app.press("id:notice-dismiss")?;
+        app.wait_for_gone("id:notice-toast", Duration::from_secs(1))?;
+        app.wait_for("unread 1 history 1")?;
+        app.wait_for("id:status.notifications.unread")?;
+
+        // Keyboard entry opens the Timeline, clears unread and highlights
+        // the newly arrived record.
+        app.press_key("mod+shift+p")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "notifications")?;
+        app.wait_for("id:workbench.result-0 >> text:Notifications")?;
+        app.press_key("enter")?;
+        app.wait_for("id:notifications")?;
+        app.wait_for("unread 0 history 1")?;
+        app.wait_for_gone("id:status.notifications.unread", Duration::from_secs(1))?;
+        app.wait_for_gone("id:stripe.notifications.unread", Duration::from_secs(1))?;
+        assert!(app.screen().layout("id:notification-unread")?.is_none());
+        assert!(app.screen().layout("id:notice-unread")?.is_none());
+        let highlighted = app
+            .screen()
+            .view_style("id:notice-row-1")?
+            .and_then(|style| style.background_color);
+        assert!(
+            highlighted.is_some(),
+            "the newly arrived row must be highlighted"
+        );
+
+        // Clearing the open list also clears the icon; later arrivals while
+        // open count as unread again, and another clear updates the icon.
+        app.press("id:interaction.clear_all")?;
+        app.wait_for("unread 0 history 0")?;
+        app.wait_for_gone("id:status.notifications.unread", Duration::from_secs(1))?;
+        app.wait_for_gone("id:stripe.notifications.unread", Duration::from_secs(1))?;
+        app.press("id:test-post-live")?;
+        app.wait_for("unread 1 history 1")?;
+        app.wait_for("id:status.notifications.unread")?;
+        app.wait_for("id:stripe.notifications.unread")?;
+        app.wait_for("id:notification-unread")?;
+        app.press("id:interaction.clear_all")?;
+        app.wait_for("unread 0 history 0")?;
+        app.wait_for_gone("id:status.notifications.unread", Duration::from_secs(1))?;
+        app.wait_for_gone("id:stripe.notifications.unread", Duration::from_secs(1))?;
+
+        app.press("id:test-post-live")?;
+        app.wait_for("unread 1 history 1")?;
+        app.wait_for("id:status.notifications.unread")?;
+
+        // Escape closes the panel, returns focus to the editor, and leaves
+        // the pending unread arrival for the next viewing.
+        app.press_key("escape")?;
+        app.wait_for_gone("id:notifications", Duration::from_secs(1))?;
+        app.wait_for("unread 1 history 1")?;
+        app.wait_for("id:status.notifications.unread")?;
+        app.press_key("x")?;
+        app.wait_for("[0, 1] Some(0) true xunsaved")?;
+
+        app.press_key("mod+shift+p")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "notifications")?;
+        app.wait_for("id:workbench.result-0 >> text:Notifications")?;
+        app.press_key("enter")?;
+        app.wait_for("id:notifications")?;
+        app.wait_for("unread 0 history 1")?;
+        app.wait_for_gone("id:status.notifications.unread", Duration::from_secs(1))?;
+        assert!(
+            app.screen()
+                .view_style("id:notice-row-3")?
+                .and_then(|style| style.background_color)
+                .is_some(),
+            "the pending row must be highlighted after reopening"
+        );
         Ok(())
     }
 
@@ -1146,19 +1344,19 @@ mod tests {
     #[test]
     fn dnd_records_without_toasts_and_mark_all_read_clears_unread() -> Result<(), String> {
         let mut app = start_control_harness()?;
-        app.wait_for("dnd false build-muted false unread 3 history 3")?;
+        app.wait_for("dnd false build-muted false unread 0 history 3")?;
         app.press("id:notification-dnd")?;
-        app.wait_for("dnd true build-muted false unread 3 history 3")?;
+        app.wait_for("dnd true build-muted false unread 0 history 3")?;
         app.press("id:test-post-git")?;
-        app.wait_for("dnd true build-muted false unread 4 history 4")?;
+        app.wait_for("dnd true build-muted false unread 1 history 4")?;
         app.wait_for("git event")?;
         assert!(app.screen().layout("id:notice-toast")?.is_none());
 
         app.press("id:notification-dnd")?;
-        app.wait_for("dnd false build-muted false unread 4 history 4")?;
+        app.wait_for("dnd false build-muted false unread 1 history 4")?;
         app.press("id:test-post-git")?;
         app.wait_for("id:notice-toast")?;
-        app.wait_for("dnd false build-muted false unread 5 history 5")?;
+        app.wait_for("dnd false build-muted false unread 2 history 5")?;
 
         app.press("id:interaction.mark_all_read")?;
         app.wait_for("dnd false build-muted false unread 0 history 5")?;

@@ -614,7 +614,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .w(px(7.))
                 .h(px(7.))
                 .rounded_full()
-                .bg(|| theme().destructive)
+                .bg(|| theme().ring)
         },
     ))
 }
