@@ -2339,6 +2339,190 @@ mod tests {
             }))
     }
 
+    #[component]
+    fn TypographyHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        store::seed_plugin_editor_arkts(
+            "const editorFontProbe = 1;\nconst secondProbe = 2;\nconst thirdProbe = 3;\n",
+        );
+        let action = |label: &'static str, id: &'static str, run: fn()| {
+            crate::controls::secondary_button(label, run).test_id(id)
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(crate::theme::display::attach())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(action("UI 28", "probe-ui-28", || {
+                        store::quick_preference(|p| p.interface.font_size = 28);
+                    }))
+                    .child(action("UI 14", "probe-ui-14", || {
+                        store::quick_preference(|p| p.interface.font_size = 14);
+                    }))
+                    .child(action("Zoom 125", "probe-zoom-125", || {
+                        store::quick_preference(|p| p.interface.zoom_percent = 125);
+                    }))
+                    .child(action("Zoom 100", "probe-zoom-100", || {
+                        store::quick_preference(|p| p.interface.zoom_percent = 100);
+                    }))
+                    .child(action("Editor 16", "probe-editor-16", || {
+                        store::quick_preference(|p| p.font_size = 16);
+                    }))
+                    .child(action("Editor 14", "probe-editor-14", || {
+                        store::quick_preference(|p| p.font_size = 14);
+                    }))
+                    .child(action("Split", "probe-split", || {
+                        if let Some(index) = store::active_file_index() {
+                            store::split_tab(index, store::SplitDirection::Right);
+                        }
+                    }))
+                    .child(text("chromeProbe").text_size(px(12.))),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
+    }
+
+    fn wait_span_font(app: &mut Headless, selector: &str, expected: f32) -> Result<(), String> {
+        app.wait_until(
+            &format!("`{selector}` at {expected}pt"),
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style(selector)
+                    .is_ok_and(|style| (style.font_size.0 - expected).abs() < 0.1)
+            },
+        )
+    }
+
+    fn code_style(app: &Headless, editor: &str, probe: &str) -> Result<(f32, f32), String> {
+        let style = app
+            .screen()
+            .span_style(&format!("id:{editor} >> text:/{probe}/"))?;
+        Ok((style.font_size.0, style.line_height.0))
+    }
+
+    fn assert_code_style(
+        app: &Headless,
+        editor: &str,
+        probe: &str,
+        size: f32,
+        line_height: f32,
+    ) -> Result<(), String> {
+        let (actual_size, actual_line_height) = code_style(app, editor, probe)?;
+        if (actual_size - size).abs() > 0.1 || (actual_line_height - line_height).abs() > 0.1 {
+            return Err(format!(
+                "`{editor}` typography: expected {size}pt/{line_height}pt, got {actual_size}pt/{actual_line_height}pt"
+            ));
+        }
+        Ok(())
+    }
+
+    fn wait_code_style(
+        app: &mut Headless,
+        editor: &str,
+        probe: &str,
+        size: f32,
+        line_height: f32,
+    ) -> Result<(), String> {
+        let selector = format!("id:{editor} >> text:/{probe}/");
+        app.wait_until(
+            &format!("`{selector}` at {size}pt/{line_height}pt"),
+            Duration::from_secs(2),
+            |screen| {
+                screen.span_style(&selector).is_ok_and(|style| {
+                    (style.font_size.0 - size).abs() < 0.1
+                        && (style.line_height.0 - line_height).abs() < 0.1
+                })
+            },
+        )
+    }
+
+    fn view_menu(app: &mut Headless, command: &str) -> Result<(), String> {
+        app.press("主菜单")?;
+        app.press("视图")?;
+        app.press("当前编辑器")?;
+        app.press(command)
+    }
+
+    #[test]
+    fn interface_font_size_keeps_source_typography_while_zoom_and_split_work() -> Result<(), String>
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TypographyHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).expect("editor typography");
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for("text:/editorFontProbe/")?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+        wait_span_font(&mut app, "text:/chromeProbe/", 12.)?;
+
+        // Interface text grows; the source editor keeps its own size and row
+        // height, including its decorations and split pane.
+        app.press("id:probe-ui-28")?;
+        wait_span_font(&mut app, "text:/chromeProbe/", 24.)?;
+        assert_code_style(&app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+
+        // Editor font preferences remain independent of the interface size.
+        app.press("id:probe-editor-16")?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 16., 24.)?;
+        app.press("id:probe-editor-14")?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+
+        // Per-file zoom commands still change the visible code size and reset
+        // restores the editor preference rather than the interface scale.
+        view_menu(&mut app, "增大字号")?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 15., 22.5)?;
+        view_menu(&mut app, "重置字号")?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+
+        // Splitting keeps both panes on editor typography; zooming and reset
+        // target the focused pane only.
+        app.press("id:probe-split")?;
+        app.wait_for("id:split-editor")?;
+        app.press("id:split-editor-tab-0")?;
+        wait_code_style(&mut app, "split-editor", "editorFontProbe", 14., 21.)?;
+        view_menu(&mut app, "增大字号")?;
+        wait_code_style(&mut app, "split-editor", "editorFontProbe", 15., 22.5)?;
+        view_menu(&mut app, "重置字号")?;
+        wait_code_style(&mut app, "split-editor", "editorFontProbe", 14., 21.)?;
+        assert_code_style(&app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+
+        // IDE zoom still enlarges every region: in the embedded host zoom
+        // stays in the global text scale after interface-size compensation.
+        app.press("id:probe-zoom-125")?;
+        wait_span_font(&mut app, "text:/chromeProbe/", 30.)?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 17.5, 26.25)?;
+        wait_code_style(&mut app, "split-editor", "editorFontProbe", 17.5, 26.25)?;
+        app.press("id:probe-zoom-100")?;
+        wait_span_font(&mut app, "text:/chromeProbe/", 24.)?;
+        wait_code_style(&mut app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+
+        // Returning the interface size to the default restores chrome text
+        // and leaves the editor typography untouched.
+        app.press("id:probe-ui-14")?;
+        wait_span_font(&mut app, "text:/chromeProbe/", 12.)?;
+        assert_code_style(&app, "workspace-editor", "editorFontProbe", 14., 21.)?;
+        assert_code_style(&app, "split-editor", "editorFontProbe", 14., 21.)?;
+        Ok(())
+    }
+
     #[test]
     fn view_menu_resets_font_size_without_losing_soft_wrap() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<PresentationHarness>());

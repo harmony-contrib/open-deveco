@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::{highlighter, plugins};
 
 const METRICS: &[(&str, &str)] = &[
@@ -163,6 +164,7 @@ fn preview(id: Signal<&'static str>) -> impl IntoElement {
                 .text_color(|| surface("editor-foreground"))
                 .value(move || Some(SharedString::from(source)))
                 .language(move || Some(SharedString::from(lang)))
+                .fixed_code_typography(13., 20.)
                 .decorations(move || {
                     draft(|p| {
                         highlighter::preview_styles(lang, source, spans.get(), &p.colors)

@@ -120,9 +120,7 @@ impl ScrollSync {
             positions.replace(Positions::default());
         });
         effect(move || {
-            let line_height = crate::store::pane_font_size(split)
-                * crate::store::editor_pref(|p| f32::from(p.line_height_percent))
-                / 100.;
+            let line_height = crate::store::pane_line_height(split);
             path.with(|_| ());
             positions.with(|p| p.line_height = line_height);
         });

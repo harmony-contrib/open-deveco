@@ -3,7 +3,9 @@
 //! restricts relative images and local links to the owning workspace folder.
 mod assets;
 mod scroll;
-use crate::{controls::scope_chip, i18n::tr, services::app_services, store};
+use crate::{
+    controls::scope_chip, editor::CodeViewTypography, i18n::tr, services::app_services, store,
+};
 use assets::{inline_image, open_link};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use nsh_base::theme;
@@ -241,8 +243,7 @@ fn render_code_block(lang: Option<&str>, code: &str) -> AnyElement {
                 .language(Some(language))
                 .value(Some(SharedString::from(code.to_owned())))
                 .font_family(Some(SharedString::from("monospace")))
-                .font_size(px(12.5))
-                .line_height(px(19.))
+                .fixed_code_typography(12.5, 19.)
                 .bg(|| crate::theme::role("editor-background"))
                 .text_color(|| crate::theme::role("editor-foreground")),
         )

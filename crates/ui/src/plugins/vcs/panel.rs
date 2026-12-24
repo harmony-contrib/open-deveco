@@ -1,5 +1,6 @@
 use super::super::manager::{heading, note};
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{icon_button, lucide_icon, primary_button, tab_list, text_field, with_context_menu},
     i18n::tr_string,
@@ -306,6 +307,7 @@ fn body(provider: &Provider, result: &Response, page: usize, path: &str) -> AnyE
                             .min_w(px(0.))
                             .h(px(280.))
                             .layout(DiffLayout::Split)
+                            .fixed_code_typography(13., 20.)
                             .old_value(move || Some(left.clone()))
                             .new_value(move || Some(right.clone())),
                     );
@@ -459,6 +461,7 @@ pub(super) fn diff(patch: &str) -> AnyElement {
                 DiffLayout::Split
             },
         )
+        .fixed_code_typography(13., 20.)
         .patch(move || Some(value.clone()))
         .into_element()
 }

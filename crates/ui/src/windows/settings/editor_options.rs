@@ -1,6 +1,7 @@
 //! Editor options share the settings draft. Mounted editors only read committed values.
 use super::*;
 use crate::controls::{config_menu, menu_action, option_checkbox};
+use crate::editor::CodeViewTypography;
 use crate::modals::dialogs::form_row;
 use open_deveco_core::LanguageId;
 use open_deveco_core::model::{
@@ -413,6 +414,7 @@ fn style_page() -> View {
                 .read_only(true)
                 .tab_size(move || Some(style().tab_width.into()))
                 .soft_wrap(|| store::draft_pref(|p| p.wrap))
+                .fixed_code_typography(13., 20.)
                 .language(move || {
                     Some(
                         match selected() {

@@ -10,6 +10,7 @@ use crate::{
     plugins, store,
 };
 use nsh_base::theme;
+use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::{ColorScheme, ThemeMode, ThemeSettings};
 
@@ -115,8 +116,8 @@ pub(crate) fn combo(
             .w(px(198.))
             .min_w(px(96.))
             .flex_shrink(1.)
-            .h(px(27.))
             .min_h(px(27.))
+            .py_1()
             .px_2()
             .flex_row()
             .items_center()
@@ -131,6 +132,7 @@ pub(crate) fn combo(
                     .min_w(px(0.))
                     .flex_1()
                     .text_size(px(13.5))
+                    .line_height(LineHeight::Normal)
                     .truncate(),
             )
             .child(lucide_icon(Lucide::ChevronDown, 13., || {
@@ -258,9 +260,10 @@ fn row(label: &'static str, settings: bool, indent: bool) -> View {
         .pl(px(offset))
         .child(
             text(tr(label))
-                .w(px(140. - offset))
+                .w(move || px((140. - offset) * crate::store::interface_font_scale()))
                 .max_w(relative(1.))
-                .text_size(px(13.5)),
+                .text_size(px(13.5))
+                .line_height(LineHeight::Normal),
         )
 }
 pub(crate) fn preference(label: &'static str, control: impl IntoElement) -> View {

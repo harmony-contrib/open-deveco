@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     controls::button as action,
+    editor::CodeViewTypography,
     i18n::tr,
     icons::Lucide,
     store::testing::history::{History, PAGE, Pair, Review, Run, Side, assertion},
@@ -143,6 +144,7 @@ fn assertion_view(r: &TestResult, id: &str) -> Option<View> {
                         .layout(DiffLayout::Unified)
                         .soft_wrap(true)
                         .inline(nsh_base::DiffInline::Word)
+                        .fixed_code_typography(13., 20.)
                         .line_numbers(false)
                         .w_full()
                         .min_w(px(0.))

@@ -26,6 +26,7 @@ use open_deveco_core::diff::{
     apply_hunk_right_to_left, changed_columns, diff_text,
 };
 
+use super::CodeViewTypography;
 use crate::{
     controls::{button, hint_tooltip, icon_button, scope_chip},
     i18n::tr,
@@ -2139,8 +2140,7 @@ fn side_editor(
                             .then(|| SharedString::from(prefs.editor_font.clone()))
                     })
                 })
-                .font_size(px(FONT_SIZE))
-                .line_height(px(LINE_HEIGHT))
+                .fixed_code_typography(FONT_SIZE, LINE_HEIGHT)
                 .tab_size(move || Some(4))
                 .hard_tabs(move || Some(false))
                 .line_numbers(true)
@@ -2456,6 +2456,7 @@ fn unified_view(data: Signal<CompareTab>, diff_ref: ComponentRef<DiffView>) -> V
                 .min_w(px(0.))
                 .min_h(px(0.))
                 .layout(|| DiffLayout::Unified)
+                .fixed_code_typography(FONT_SIZE, LINE_HEIGHT)
                 .old_value(move || {
                     Some(SharedString::from(data.with(|tab| {
                         pair_for(tab)

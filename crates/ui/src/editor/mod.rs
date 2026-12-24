@@ -20,8 +20,10 @@ mod smart;
 pub(crate) mod status;
 pub mod tab_menu;
 pub(crate) mod templates;
+mod typography;
 
 pub use pane::editor_pane;
+pub(crate) use typography::{CodeViewTypography, PaneEditorTypography, code_label_style};
 
 /// Non-source tabs cover the editor without discarding its selection or undo stack.
 pub(crate) fn covered(split: bool) -> bool {

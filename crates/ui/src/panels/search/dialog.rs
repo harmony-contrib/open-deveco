@@ -2,6 +2,7 @@
 //! goes through the same dirty buffer and undo path as editing a regular tab.
 use super::*;
 use crate::controls::{button, config_menu, icon_menu, menu_action, option_checkbox};
+use crate::editor::CodeViewTypography;
 use nsh_base::editor::{Editor, EditorApi, EditorPosition, EditorSelection};
 use nsh_core::file_dialog::OpenDialog;
 use std::{sync::Arc, time::Duration};
@@ -493,8 +494,7 @@ fn preview_editor(dock: bool) -> View {
                     .w_full()
                     .flex_1()
                     .min_h(px(0.))
-                    .font_size(px(12.5))
-                    .line_height(px(20.))
+                    .fixed_code_typography(12.5, 20.)
                     .bg(|| crate::theme::role("editor-background"))
                     .text_color(|| crate::theme::role("editor-foreground"))
                     .component_ref(&handle)

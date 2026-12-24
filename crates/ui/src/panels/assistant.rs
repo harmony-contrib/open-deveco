@@ -9,6 +9,7 @@ mod settings;
 mod skills;
 use super::console::{at_end, copy, selection::Selection};
 use crate::controls::button;
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{
         icon_button, icon_menu_check_action, inline_input, lucide_icon, popup_menu, primary_button,
@@ -396,7 +397,7 @@ fn code(value: String, hint: &str) -> impl IntoElement {
         .language(language(hint))
         .read_only(true)
         .value(Some(value.into()))
-        .font_size(px(12.5))
+        .fixed_code_typography(12.5, 20.)
 }
 fn reply(index: usize) -> String {
     chat().with(|s| {

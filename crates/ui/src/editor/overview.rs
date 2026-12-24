@@ -705,11 +705,9 @@ pub(super) fn layer(
         let text = display.get();
         let _ = structural.get();
         let _ = store::pane_wrap(split);
-        let font = store::pane_font_size(split);
-        let percent = store::editor_pref(|p| f32::from(p.line_height_percent));
+        let line_height = store::pane_line_height(split).max(1.0);
         let (_, height) = extent.get();
         let api = handle.api::<EditorApi>()?;
-        let line_height = (font * percent / 100.).max(1.0);
         measure_layout(&api, &text, height, line_height)
     });
     let placed = computed(move || {

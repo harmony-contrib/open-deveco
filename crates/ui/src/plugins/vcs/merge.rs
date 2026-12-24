@@ -5,6 +5,7 @@ mod inline;
 mod list;
 
 use super::*;
+use crate::editor::CodeViewTypography;
 use crate::{
     controls::{icon_button, primary_button},
     icons::Lucide,
@@ -504,8 +505,7 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
             .line_numbers(true)
             .folding(true)
             .fold_ranges(move || Some(folds.get()))
-            .font_size(px(12.5))
-            .line_height(px(20.))
+            .fixed_code_typography(12.5, 20.)
             .value(move || {
                 Some(if id == 1 {
                     session.with(|s| SharedString::from(s.text.clone()))

@@ -6,6 +6,7 @@ use crate::controls::{secondary_button, with_context_menu};
 use crate::i18n::tr;
 use crate::plugins::vcs::annotate;
 use crate::services::app_services;
+use crate::store;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::plugin::vcs::{AnnotateOptions, BlameLine};
@@ -247,7 +248,7 @@ fn line_row(
                 .child(
                     text(SharedString::from(contribution))
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(move || px(store::code_view_points(11.)))
                         .text_color(|| color(theme().foreground)),
                 ),
         )
@@ -256,7 +257,7 @@ fn line_row(
                 .w(px(48.))
                 .flex_shrink_0()
                 .font_family("monospace")
-                .text_size(px(11.5))
+                .text_size(move || px(store::code_view_points(11.5)))
                 .text_color(|| color(theme().muted_foreground)),
         )
         .child(
@@ -264,7 +265,7 @@ fn line_row(
                 .flex_1()
                 .min_w(px(0.))
                 .font_family("monospace")
-                .text_size(px(12.5))
+                .text_size(move || px(store::code_view_points(12.5)))
                 .text_color(|| color(crate::theme::role("editor-foreground"))),
         );
     with_context_menu(row.tooltip(annotate::tooltip(root_tip, tip_line)), items).into_element()

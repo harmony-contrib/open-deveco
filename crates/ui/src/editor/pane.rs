@@ -18,6 +18,7 @@ use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
+use super::{PaneEditorTypography, code_label_style};
 use crate::controls::lucide_icon;
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -487,7 +488,8 @@ fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
         let mut d = EditorDecoration::default();
         d.range = EditorRange::new(pos, pos);
         d.label = Some(h.label.into());
-        d.label_class = Some("bg-muted text-muted-foreground rounded-sm px-1 text-xs".into());
+        d.label_class = Some("bg-muted text-muted-foreground rounded-sm px-1".into());
+        d.label_style = Some(code_label_style(12.));
         d
     })
 }
@@ -500,9 +502,9 @@ fn inline_debug_labels(split: bool) -> Vec<EditorDecoration> {
             let mut d = EditorDecoration::default();
             d.range = EditorRange::new(pos, pos);
             d.label = Some(format!("  // {}", entry.label).into());
-            d.label_class = Some(
-                "text-amber-600 dark:text-amber-400/90 italic text-xs pl-2 select-none".into(),
-            );
+            d.label_class =
+                Some("text-amber-600 dark:text-amber-400/90 italic pl-2 select-none".into());
+            d.label_style = Some(code_label_style(12.));
             d
         })
         .collect()
@@ -1078,12 +1080,7 @@ fn code_editor_pane(
                                     .then(|| SharedString::from(p.editor_font.clone()))
                             })
                         })
-                        .font_size(move || px(store::pane_font_size(split)))
-                        .line_height(move || {
-                            px(store::pane_font_size(split)
-                                * store::editor_pref(|p| f32::from(p.line_height_percent))
-                                / 100.)
-                        })
+                        .pane_typography(split)
                         .tab_size(move || Some(store::format::indent(companion()).0))
                         .hard_tabs(move || Some(!store::format::indent(companion()).1))
                         .read_only(move || store::format::locked(companion()))

@@ -1250,6 +1250,155 @@ mod tests {
         Ok(())
     }
 
+    fn wait_span_font(app: &mut Headless, selector: &str, expected: f32) -> Result<(), String> {
+        app.wait_until(
+            &format!("`{selector}` at {expected}pt"),
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style(selector)
+                    .is_ok_and(|style| (style.font_size.0 - expected).abs() < 0.1)
+            },
+        )
+    }
+
+    #[test]
+    fn interface_font_size_reflows_settings_and_keeps_editor_preview_independent()
+    -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "Zoom IDE")?;
+        app.wait_for("id:appearance.font_size")?;
+
+        app.press("id:appearance.font_size")?;
+        app.wait_for("72")?;
+        app.press("28")?;
+        app.wait_for_gone("72", std::time::Duration::from_secs(1))?;
+        app.wait_for("28")?;
+        app.press("id:settings-apply")?;
+
+        // Chrome text follows the interface size command...
+        wait_span_font(&mut app, "text:/UI font size|界面字号/", 27.)?;
+        // ...and the appearance rows reflow without clipping or overlap.
+        let bounds = |id: &str| -> Result<nsh_core::geometry::Bounds<Points>, String> {
+            let layout = app
+                .screen()
+                .layout(&format!("id:{id}"))?
+                .ok_or_else(|| format!("missing layout for {id}"))?;
+            assert!(!layout.clipped, "{id} clipped: {:?}", layout.bounds);
+            Ok(layout.bounds)
+        };
+        let zoom = bounds("appearance.zoom")?;
+        let family = bounds("appearance.font_family")?;
+        let size = bounds("appearance.font_size")?;
+        assert!(zoom.size.height >= px(27.), "{zoom:?}");
+        assert!(family.size.height >= px(27.), "{family:?}");
+        assert!(size.size.height >= px(27.), "{size:?}");
+        assert!(
+            zoom.bottom() <= family.top() + px(0.5),
+            "{zoom:?} {family:?}"
+        );
+        assert!(
+            family.bottom() <= size.top() + px(0.5),
+            "{family:?} {size:?}"
+        );
+        let footer = app
+            .screen()
+            .layout("id:settings-footer")?
+            .ok_or_else(|| "missing settings footer".to_owned())?;
+        assert!(!footer.clipped, "footer clipped: {:?}", footer.bounds);
+        for id in ["settings-cancel", "settings-apply", "settings-ok"] {
+            let button = bounds(id)?;
+            assert!(
+                button.left() >= footer.bounds.left() - px(0.5)
+                    && button.right() <= footer.bounds.right() + px(0.5)
+                    && button.bottom() <= footer.bounds.bottom() + px(0.5),
+                "{id} leaves the footer: {button:?} in {:?}",
+                footer.bounds
+            );
+        }
+
+        // The Editor > Font preview keeps the editor typography and updates
+        // live from the draft even while UI text is twice its size.
+        app.clear("id:settings-search")?;
+        app.type_text("id:settings-search", "editor font size")?;
+        app.wait_for("id:font-preview")?;
+        app.wait_for("text:/const message/")?;
+        wait_span_font(&mut app, "text:/const message/", 14.)?;
+        let preview = app.screen().span_style("text:/const message/")?;
+        assert!(
+            (preview.line_height.0 - 21.).abs() < 0.1,
+            "preview line height: {:?}",
+            preview.line_height
+        );
+        wait_span_font(&mut app, "text:/Font family|字体系列/", 27.)?;
+        app.press("id:prefs.size")?;
+        app.wait_for("48")?;
+        app.press("16")?;
+        app.wait_for_gone("48", std::time::Duration::from_secs(1))?;
+        wait_span_font(&mut app, "text:/const message/", 16.)?;
+        app.wait_until(
+            "live preview line height",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style("text:/const message/")
+                    .is_ok_and(|style| (style.line_height.0 - 24.).abs() < 0.1)
+            },
+        )?;
+        // Changing the editor draft did not change the UI font size.
+        assert!(
+            (app.screen()
+                .span_style("text:/Font family|字体系列/")?
+                .font_size
+                .0
+                - 27.)
+                .abs()
+                < 0.1
+        );
+
+        // Cancel discards the editor draft but keeps the applied UI size.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "Zoom IDE")?;
+        app.wait_for("id:appearance.font_size")?;
+        let combo = app
+            .screen()
+            .accessibility(Some("id:appearance.font_size"))?
+            .ok_or_else(|| "missing interface font size control".to_owned())?;
+        assert!(
+            combo.name.contains("28"),
+            "persisted size: {:?}",
+            combo.name
+        );
+
+        app.clear("id:settings-search")?;
+        app.type_text("id:settings-search", "editor font size")?;
+        app.wait_for("id:font-preview")?;
+        app.wait_for("text:/const message/")?;
+        wait_span_font(&mut app, "text:/const message/", 14.)?;
+
+        // Restore the default interface font size for the shared test app.
+        app.clear("id:settings-search")?;
+        app.type_text("id:settings-search", "Zoom IDE")?;
+        app.wait_for("id:appearance.font_size")?;
+        app.press("id:appearance.font_size")?;
+        app.wait_for("72")?;
+        app.press("14")?;
+        app.wait_for_gone("72", std::time::Duration::from_secs(1))?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
     #[test]
     fn appearance_cancels_and_applies_zoom_independently() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
