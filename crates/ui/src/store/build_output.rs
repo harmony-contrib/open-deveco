@@ -121,6 +121,31 @@ impl Outputs {
         Arc::make_mut(&mut self.build.summary).diagnostics = diagnostics.to_vec();
     }
 
+    pub(super) fn hvigor_reruns(&self) -> Vec<HvigorTask> {
+        [Page::Build, Page::Sync, Page::Tools]
+            .into_iter()
+            .filter_map(|page| match &self.get(page).rerun {
+                Some(Rerun::Hvigor(task)) => Some(task.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn clear_hvigor_reruns(&mut self, stale: &[HvigorTask]) -> bool {
+        let mut cleared = false;
+        for page in [Page::Build, Page::Sync, Page::Tools] {
+            let stale_page = matches!(
+                &self.get(page).rerun,
+                Some(Rerun::Hvigor(task)) if stale.contains(task)
+            );
+            if stale_page {
+                self.get_mut(page).rerun = None;
+                cleared = true;
+            }
+        }
+        cleared
+    }
+
     pub(super) fn finish(&mut self, success: bool, cancelled: bool, report: Option<&BuildReport>) {
         let out = self.receiving();
         let mut result = Summary {
@@ -308,7 +333,20 @@ pub(crate) fn clear(page: Page) {
 }
 
 pub(crate) fn can_rerun() -> bool {
-    state().with(|s| s.activity().is_none() && s.output.get(s.output.selected).rerun.is_some())
+    state().with(|s| {
+        s.activity().is_none()
+            && s.output
+                .get(s.output.selected)
+                .rerun
+                .as_ref()
+                .is_some_and(|rerun| match rerun {
+                    Rerun::Hvigor(task) => {
+                        let active = configurations::active(s);
+                        super::hvigor::task_applies_to(&s.project, &active.product_name, task)
+                    }
+                    _ => true,
+                })
+    })
 }
 
 pub(crate) fn rerun() {

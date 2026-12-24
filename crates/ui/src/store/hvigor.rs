@@ -1,13 +1,21 @@
 //! Task discovery is explicit. Simply restoring a tool window must never run
 //! a project's TypeScript plugins, especially when using the Arkdown backend.
 use super::*;
-use open_deveco_core::{BuildMode, BuildRequest, BuildTask, HvigorTask, ModuleKind};
+use open_deveco_core::{BuildMode, BuildRequest, BuildTask, HvigorTask, ModuleKind, ProjectInfo};
 
 #[derive(Clone)]
 pub(super) struct Listing {
     product: String,
     mode: BuildMode,
     tasks: Vec<HvigorTask>,
+}
+
+#[derive(Clone)]
+pub(super) struct Pending {
+    product: String,
+    mode: BuildMode,
+    cancel: execution::Cancellation,
+    invalidated: bool,
 }
 
 fn modules(s: &IdeState) -> Vec<(String, String)> {
@@ -23,6 +31,100 @@ fn modules(s: &IdeState) -> Vec<(String, String)> {
                 .map(|target| (module.name.clone(), target.name.clone()))
         })
         .collect()
+}
+
+/// A module task is only legal while its target is still available for the
+/// active product. Project tasks do not name a module target.
+pub(super) fn task_applies_to(project: &ProjectInfo, product: &str, task: &HvigorTask) -> bool {
+    match &task.module {
+        None => true,
+        Some((module_name, target_name)) => project
+            .modules
+            .iter()
+            .find(|module| module.name == *module_name)
+            .is_some_and(|module| {
+                module
+                    .targets
+                    .iter()
+                    .any(|target| target.name == *target_name && target.applies_to(product))
+            }),
+    }
+}
+
+fn task_request(s: &IdeState, task: &HvigorTask) -> Option<BuildRequest> {
+    let active = configurations::active(s);
+    if !task_applies_to(&s.project, &active.product_name, task) {
+        return None;
+    }
+    let mut request = configurations::request(s, BuildTask::Build);
+    if let Some((module_name, target_name)) = &task.module {
+        let module = s
+            .project
+            .modules
+            .iter()
+            .find(|module| module.name == *module_name)?;
+        request.module_name.clone_from(module_name);
+        request.target_name.clone_from(target_name);
+        request.module_root = Some(module.root.clone());
+        request.target = Some(match module.kind {
+            ModuleKind::Har => open_deveco_core::BuildTarget::Har,
+            ModuleKind::Hsp => open_deveco_core::BuildTarget::Hsp,
+            _ => open_deveco_core::BuildTarget::Hap,
+        });
+    }
+    Some(request)
+}
+
+/// Cached task discovery, a pending discovery and stored Hvigor reruns belong
+/// to the product and build mode that produced them.
+pub(super) fn context_changed() {
+    let (listing_stale, pending_cancel, stale_tasks) = state().with_untracked(|s| {
+        let active = configurations::active(s);
+        let listing_stale = s.hvigor.as_ref().is_some_and(|listing| {
+            listing.product != active.product_name || listing.mode != active.build_mode
+        });
+        let pending_cancel = s
+            .hvigor_pending
+            .as_ref()
+            .filter(|pending| {
+                !pending.invalidated
+                    && (pending.product != active.product_name || pending.mode != active.build_mode)
+            })
+            .map(|pending| pending.cancel.clone());
+        let stale_tasks = s
+            .output
+            .hvigor_reruns()
+            .into_iter()
+            .filter(|task| !task_applies_to(&s.project, &active.product_name, task))
+            .collect::<Vec<_>>();
+        (listing_stale, pending_cancel, stale_tasks)
+    });
+    if !listing_stale && pending_cancel.is_none() && stale_tasks.is_empty() {
+        return;
+    }
+    if let Some(cancel) = &pending_cancel {
+        cancel.cancel();
+    }
+    state().update(|s| {
+        if listing_stale {
+            s.hvigor = None;
+        }
+        if !stale_tasks.is_empty() {
+            s.output.clear_hvigor_reruns(&stale_tasks);
+        }
+        if let Some(cancel) = &pending_cancel
+            && let Some(pending) = s.hvigor_pending.as_mut()
+            && pending.cancel.same(cancel)
+        {
+            pending.invalidated = true;
+        }
+        if pending_cancel.is_some() || !stale_tasks.is_empty() {
+            s.status_message = StatusText::Key("hvigor.tasks_stale");
+        }
+    });
+    if pending_cancel.is_some() {
+        let _ = app_services().build.cancel_active();
+    }
 }
 
 pub(crate) fn tasks() -> (String, Vec<HvigorTask>) {
@@ -93,10 +195,10 @@ pub(crate) fn change_product(product: &str) {
 }
 
 fn start(
+    request: BuildRequest,
     rerun: build_output::Rerun,
     job: execution::Job,
 ) -> (BuildRequest, execution::Cancellation) {
-    let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
     let token = job.token();
     state().update(|s| {
         s.job = Some(job);
@@ -113,7 +215,8 @@ pub(crate) fn refresh() {
     }
     let job = execution::Job::new(Activity::Build(BuildTask::Build));
     let owner = job.token();
-    let (mut request, _) = start(build_output::Rerun::Refresh, job);
+    let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
+    let (mut request, _) = start(request, build_output::Rerun::Refresh, job);
     let scopes = state().with_untracked(modules);
     // These flags belong to the instrumentation settings of Arkdown,
     // not the wrapper's introspection command.
@@ -125,6 +228,14 @@ pub(crate) fn refresh() {
     let root = request.workspace_root.clone();
     let product = request.product_name.clone();
     let mode = request.build_mode.clone();
+    state().update(|s| {
+        s.hvigor_pending = Some(Pending {
+            product: product.clone(),
+            mode: mode.clone(),
+            cancel: owner.clone(),
+            invalidated: false,
+        })
+    });
     crate::plugins::app_owner().run(move || {
         spawn(async move {
             let result = blocking(move || service.hvigor_tasks(&request, &scopes))
@@ -135,11 +246,46 @@ pub(crate) fn refresh() {
                 return;
             }
             let cancelled = owner.requested();
-            crate::plugins::build_finished(result.is_ok() && !cancelled, false);
+            let (stale, pending_matches) = state().with_untracked(|s| {
+                let active = configurations::active(s);
+                let pending_matches = s
+                    .hvigor_pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.cancel.same(&owner));
+                let stale = !pending_matches
+                    || s.hvigor_pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.invalidated)
+                    || s.project.root != root
+                    || active.product_name != product
+                    || active.build_mode != mode;
+                (stale, pending_matches)
+            });
+            crate::plugins::build_finished(result.is_ok() && !cancelled && !stale, false);
             state().update(|s| {
+                if pending_matches
+                    && s.hvigor_pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.cancel.same(&owner))
+                {
+                    s.hvigor_pending = None;
+                }
                 s.job = None;
-                s.output.finish(result.is_ok(), cancelled, None);
-                if cancelled || s.project.root != root {
+                s.output.finish(
+                    result.is_ok() && !cancelled && !stale,
+                    cancelled || stale,
+                    None,
+                );
+                if s.project.root != root {
+                    s.status_message = StatusText::Key("status.build_cancelled");
+                    return;
+                }
+                if stale {
+                    s.hvigor = None;
+                    s.status_message = StatusText::Key("hvigor.tasks_stale");
+                    return;
+                }
+                if cancelled {
                     s.status_message = StatusText::Key("status.build_cancelled");
                     return;
                 }
@@ -167,7 +313,8 @@ pub(crate) fn daemon(command: open_deveco_core::HvigorDaemon) {
         return;
     }
     let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
-    let (request, cancel) = start(build_output::Rerun::Daemon(command), job);
+    let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
+    let (request, cancel) = start(request, build_output::Rerun::Daemon(command), job);
     let services = app_services();
     std::thread::spawn(move || {
         let report = cancel
@@ -188,19 +335,16 @@ pub(crate) fn run(task: HvigorTask) {
     if build_busy() || crate::companion::needs_node() {
         return;
     }
-    let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
-    let (mut request, cancel) = start(build_output::Rerun::Hvigor(task.clone()), job);
-    if let Some((name, target)) = &task.module {
-        request.module_name = name.clone();
-        request.target_name = target.clone();
-        request.module_root = state().with_untracked(|s| {
-            s.project
-                .modules
-                .iter()
-                .find(|m| m.name == *name)
-                .map(|m| m.root.clone())
+    let request = state().with_untracked(|s| task_request(s, &task));
+    let Some(request) = request else {
+        state().update(|s| {
+            s.output.clear_hvigor_reruns(std::slice::from_ref(&task));
+            s.status_message = StatusText::Key("hvigor.tasks_stale");
         });
-    }
+        return;
+    };
+    let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
+    let (mut request, cancel) = start(request, build_output::Rerun::Hvigor(task.clone()), job);
     state().update(|s| s.reload = None);
     let services = app_services();
     std::thread::spawn(move || {
@@ -457,5 +601,107 @@ mod tests {
         ui.wait_for("Packages active")?;
         ui.press_key("escape")?;
         ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn hvigor_task_requests_follow_active_product_target_and_mode() {
+        let module = |name: &str, kind, targets: &[(&str, &[&str])]| open_deveco_core::ModuleInfo {
+            name: name.into(),
+            kind,
+            root: format!("demo/{name}").into(),
+            targets: targets
+                .iter()
+                .map(|(name, products)| open_deveco_core::ModuleTargetInfo {
+                    name: (*name).into(),
+                    apply_to_products: products.iter().map(|p| (*p).into()).collect(),
+                })
+                .collect(),
+            abilities: vec![],
+            device_types: vec![],
+        };
+        let mut s = IdeState::default();
+        s.project.root = "demo".into();
+        s.project.products = ["free", "paid"]
+            .into_iter()
+            .map(|name| open_deveco_core::ProductInfo {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+        s.project.modules = vec![
+            module(
+                "entry",
+                open_deveco_core::ModuleKind::Entry,
+                &[("lite", &["free"]), ("pro", &["paid"])],
+            ),
+            module(
+                "shared",
+                open_deveco_core::ModuleKind::Hsp,
+                &[("default", &[])],
+            ),
+        ];
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration {
+                name: "entry".into(),
+                module_name: "entry".into(),
+                product_name: "free".into(),
+                target_name: "lite".into(),
+                build_mode: BuildMode::Debug,
+                target: open_deveco_core::BuildTarget::Hap,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+        let lite = HvigorTask {
+            module: Some(("entry".into(), "lite".into())),
+            name: "assembleHap".into(),
+            ..Default::default()
+        };
+        let request = task_request(&s, &lite).unwrap();
+        assert_eq!(request.product_name, "free");
+        assert_eq!(request.module_name, "entry");
+        assert_eq!(request.target_name, "lite");
+        assert_eq!(
+            request.module_root.as_deref(),
+            Some(std::path::Path::new("demo/entry"))
+        );
+        assert_eq!(request.build_mode, BuildMode::Debug);
+        assert_eq!(request.target, Some(open_deveco_core::BuildTarget::Hap));
+        assert!(task_applies_to(&s.project, "free", &lite));
+        assert!(!task_applies_to(&s.project, "paid", &lite));
+
+        // Selecting the other product updates the config target; the old task
+        // is rejected instead of being combined with the new product.
+        configurations::choose_product(&s.project, &mut s.profiles.items[0], "paid");
+        assert_eq!(configurations::active(&s).target_name, "pro");
+        assert!(task_request(&s, &lite).is_none());
+
+        s.profiles.items[0].build_mode = BuildMode::Release;
+        let pro = HvigorTask {
+            module: Some(("entry".into(), "pro".into())),
+            name: "assembleHap".into(),
+            ..Default::default()
+        };
+        let request = task_request(&s, &pro).unwrap();
+        assert_eq!(request.product_name, "paid");
+        assert_eq!(request.target_name, "pro");
+        assert_eq!(request.build_mode, BuildMode::Release);
+
+        let project_task = HvigorTask {
+            name: "assembleApp".into(),
+            ..Default::default()
+        };
+        let request = task_request(&s, &project_task).unwrap();
+        assert_eq!(request.product_name, "paid");
+        assert_eq!(request.build_mode, BuildMode::Release);
+
+        let hsp = HvigorTask {
+            module: Some(("shared".into(), "default".into())),
+            name: "assembleHsp".into(),
+            ..Default::default()
+        };
+        let request = task_request(&s, &hsp).unwrap();
+        assert_eq!(request.target, Some(open_deveco_core::BuildTarget::Hsp));
+        assert_eq!(request.module_name, "shared");
     }
 }

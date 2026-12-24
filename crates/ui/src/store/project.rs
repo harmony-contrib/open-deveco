@@ -522,6 +522,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.output = Default::default();
             s.reload = None;
             s.hvigor = None;
+            s.hvigor_pending = None;
             s.watches = watches;
             s.exceptions = Default::default();
             s.breakpoints.clear();
