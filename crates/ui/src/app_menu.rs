@@ -1172,10 +1172,21 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
     menu("layouts.title", items)
 }
 
+fn active_tool_close_item(key: &'static str, enabled: bool, detail: &'static str) -> Item {
+    let action = crate::workbench::action(key);
+    let item = with_shortcut(command(tr_string(key)(), enabled, action.run), key).keyed(key);
+    if enabled {
+        item
+    } else {
+        item.detail(tr_string(detail)())
+    }
+}
+
 fn active_tool_menu() -> Item {
-    use store::dock::{Mode, Tool};
-    let active = store::dock::active_tool();
-    let mode = active.map(Tool::mode);
+    use store::dock::Mode;
+    let state = store::dock::menu_state();
+    let active = state.active;
+    let mode = state.mode;
     let radio = move |key: &'static str, target: Mode| {
         let tool = active;
         action_if(active.is_some(), key, move || {
@@ -1185,14 +1196,13 @@ fn active_tool_menu() -> Item {
         })
         .checked(mode == Some(target))
     };
-    let can_group = active.is_some_and(store::dock::can_group_tabs);
-    let grouped = active.is_some_and(store::dock::tabs_grouped);
+    let can_group = state.can_group;
     let mut group_tabs = action_if(can_group, "window.group_tabs", move || {
         if let Some(tool) = active {
             store::dock::toggle_tabs_grouped(tool);
         }
     })
-    .checked(grouped)
+    .checked(state.grouped)
     .keyed("window.group_tabs");
     if !can_group {
         group_tabs = group_tabs.detail(tr_string("window.group_tabs_unavailable")());
@@ -1209,6 +1219,22 @@ fn active_tool_menu() -> Item {
                 ],
             ),
             group_tabs,
+            Item::separator(),
+            active_tool_close_item(
+                "window.close_active_tab",
+                active.is_some() && state.can_close_active,
+                "window.close_active_tab_unavailable",
+            ),
+            active_tool_close_item(
+                "window.close_other_tabs",
+                active.is_some() && state.can_close_other,
+                "window.close_other_tabs_unavailable",
+            ),
+            active_tool_close_item(
+                "window.close_all_tabs",
+                active.is_some() && state.can_close_all,
+                "window.close_all_tabs_unavailable",
+            ),
         ],
     )
     .disabled(active.is_none())
@@ -1342,6 +1368,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             (
                 crate::modals::is_open(),
                 crate::maintenance::survey_available(),
+                store::dock::menu_state(),
             ),
         )
     });
@@ -1357,7 +1384,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
             refactor,
             git,
             _,
-            (blocked, _),
+            (blocked, _, _),
         ) = context.get();
         let layouts = (workspace && !blocked).then(store::layouts::entries);
         untracked(|| {

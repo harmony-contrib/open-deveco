@@ -5,6 +5,7 @@
 mod docking;
 pub(crate) mod quick_start;
 mod stripes;
+pub(crate) mod tool_close;
 use std::time::Duration;
 
 use crate::store::configurations as profiles;
@@ -175,6 +176,10 @@ pub fn workspace_shell() -> impl IntoElement {
         ))
         .child(crate::modals::scratch::dialog())
         .child(crate::modals::module_load::dialog())
+        .child(when(
+            store::dock::close_confirm_in_workspace,
+            tool_close::dialog,
+        ))
         .child(floating_context_menu_layer())
 }
 

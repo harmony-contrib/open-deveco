@@ -335,6 +335,34 @@ pub(crate) fn stop_and_close(id: u64) {
     }
 }
 
+/// Close one tab after the user confirmed stopping a live session.
+pub(crate) fn close_now(id: u64) {
+    if locked() {
+        return;
+    }
+    let mut stop_live = false;
+    state().update(|s| {
+        let (pinned, stopping, live) = {
+            let Some(tab) = s.debug_tabs.tab(id) else {
+                return;
+            };
+            (tab.pinned, tab.stopping, sid(s, tab).is_some())
+        };
+        if pinned || stopping {
+            return;
+        }
+        if live {
+            switch(s, id);
+            stop_live = true;
+        } else {
+            remove(s, id);
+        }
+    });
+    if stop_live {
+        stop(id, true, false);
+    }
+}
+
 pub(crate) fn stopping() -> bool {
     state().with(|s| s.debug_tabs.current().is_some_and(|t| t.stopping))
 }

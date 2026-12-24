@@ -156,12 +156,20 @@ impl InputFocus {
 /// Reveal after layout so all ancestor scroll views have the new bounds.
 pub(crate) fn reveal_field(field: ElementRef) {
     let active = signal(false);
-    let changed = move |value| {
-        active.set(value);
-        InputFocus::Field(field).changed(value);
-    };
-    field.on_focus_in(move || changed(true));
-    field.on_focus_out(move || changed(false));
+    let focus = crate::projects::local::<InputFocus>();
+    let recent = crate::projects::local::<RecentInputFocus>();
+    field.on_focus_in(move || {
+        active.set(true);
+        let this = InputFocus::Field(field);
+        focus.set(this);
+        recent.set(RecentInputFocus(this));
+    });
+    field.on_focus_out(move || {
+        active.set(false);
+        if focus.get_untracked() == InputFocus::Field(field) {
+            focus.set(InputFocus::None);
+        }
+    });
     effect(move || {
         if active.get() && keyboard_height().0 > 0. {
             nsh_core::element::after_render(move || {

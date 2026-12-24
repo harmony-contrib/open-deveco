@@ -300,15 +300,24 @@ pub(crate) fn close(page: Page) {
         if s.output.get(page).summary.status == Status::Running {
             return;
         }
-        *s.output.get_mut(page) = Output::default();
-        if s.output.selected == page {
-            s.output.selected = if s.output.sync.open {
-                Page::Sync
-            } else {
-                Page::Build
-            };
-        }
+        reset_page(s, page);
     })
+}
+
+/// Close a tab after the user explicitly confirmed the running job warning.
+pub(crate) fn force_close(page: Page) {
+    state().update(|s| reset_page(s, page))
+}
+
+fn reset_page(s: &mut IdeState, page: Page) {
+    *s.output.get_mut(page) = Output::default();
+    if s.output.selected == page {
+        s.output.selected = if s.output.sync.open {
+            Page::Sync
+        } else {
+            Page::Build
+        };
+    }
 }
 
 pub(crate) fn summary(page: Page) -> Arc<Summary> {
@@ -361,6 +370,11 @@ pub(crate) fn rerun() {
         Some(Rerun::Native(project, action)) => native::start(&project, action),
         None => {}
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_start_running_sync() {
+    state().update(|s| begin(s, Some(Rerun::Sync), true));
 }
 
 #[cfg(test)]

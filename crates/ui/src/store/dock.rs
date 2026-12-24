@@ -208,6 +208,370 @@ pub(crate) fn toggle_active_tabs_grouped() {
     }
 }
 
+/// Why closing a tool window tab needs an explicit confirmation first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabRisk {
+    Build,
+    Terminal,
+    Session,
+    /// Reserved for plugin tool window form drafts once panels are dockable.
+    #[allow(dead_code)]
+    Draft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ToolTab {
+    pub key: String,
+    pub label: String,
+    pub selected: bool,
+    pub closable: bool,
+    pub risk: Option<TabRisk>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    Active,
+    Others,
+    All,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuState {
+    pub active: Option<Tool>,
+    pub mode: Option<Mode>,
+    pub can_group: bool,
+    pub grouped: bool,
+    pub can_close_active: bool,
+    pub can_close_other: bool,
+    pub can_close_all: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingCloseView {
+    pub tool: Tool,
+    pub action: CloseAction,
+    pub tabs: Vec<ToolTab>,
+}
+
+#[derive(Clone)]
+struct PendingTabClose {
+    tool: Tool,
+    action: CloseAction,
+    tabs: Vec<ToolTab>,
+    origin: crate::controls::viewport::InputFocus,
+}
+
+#[derive(Clone, Default)]
+struct PendingClose(Option<PendingTabClose>);
+
+fn pending() -> Signal<PendingClose> {
+    crate::projects::local()
+}
+
+pub(crate) fn close_confirm_open() -> bool {
+    pending().with(|pending| pending.0.is_some())
+}
+
+pub(crate) fn close_confirm_in_workspace() -> bool {
+    pending().with(|pending| {
+        pending
+            .0
+            .as_ref()
+            .is_some_and(|pending| pending.tool.mode() == Mode::Dock)
+    })
+}
+
+pub(crate) fn close_confirm_for_detached(tool: Tool) -> bool {
+    pending().with(|pending| {
+        pending
+            .0
+            .as_ref()
+            .is_some_and(|pending| pending.tool == tool && pending.tool.mode() != Mode::Dock)
+    })
+}
+
+pub(crate) fn pending_close() -> Option<PendingCloseView> {
+    pending().with(|pending| {
+        pending.0.as_ref().map(|pending| PendingCloseView {
+            tool: pending.tool,
+            action: pending.action,
+            tabs: pending.tabs.clone(),
+        })
+    })
+}
+
+fn hilog_label(id: u64, device: Option<String>) -> String {
+    let name = nsh_core::t!("tabs.hilog").to_string();
+    match device {
+        Some(value) if id != 1 => format!("{name} {id} · {value}"),
+        Some(value) => format!("{name} · {value}"),
+        None if id != 1 => format!("{name} {id}"),
+        None => name,
+    }
+}
+
+fn tabs_for(tool: Tool) -> Vec<ToolTab> {
+    match tool {
+        Tool::Bottom(BottomTab::BuildOutput) => {
+            let analysis_visible = analysis::visible();
+            let sync_open = build_output::opened(build_output::Page::Sync);
+            let mut tabs = Vec::new();
+            for (page, key, label_key) in [
+                (build_output::Page::Sync, "sync", "toolbar.sync"),
+                (build_output::Page::Build, "build", "analysis.output"),
+                (
+                    build_output::Page::Tools,
+                    "tools",
+                    "settings_categories.external_tools",
+                ),
+            ] {
+                if !build_output::opened(page) {
+                    continue;
+                }
+                let running = build_output::summary(page).status == build_output::Status::Running;
+                let base_closable = page != build_output::Page::Build || sync_open;
+                tabs.push(ToolTab {
+                    key: key.into(),
+                    label: nsh_core::t!(label_key).to_string(),
+                    selected: !analysis_visible && build_output::selected() == page,
+                    closable: base_closable,
+                    risk: (base_closable && running).then_some(TabRisk::Build),
+                });
+            }
+            if analysis::opened() {
+                tabs.push(ToolTab {
+                    key: "analysis".into(),
+                    label: nsh_core::t!("analysis.build").to_string(),
+                    selected: analysis_visible,
+                    closable: true,
+                    risk: None,
+                });
+            }
+            tabs
+        }
+        Tool::Bottom(BottomTab::Terminal) => {
+            #[cfg(feature = "terminal")]
+            {
+                let active = terminal::active();
+                terminal::tabs()
+                    .into_iter()
+                    .map(|tab| ToolTab {
+                        key: tab.id.to_string(),
+                        label: terminal::label(tab.id),
+                        selected: active == Some(tab.id),
+                        closable: true,
+                        risk: Some(TabRisk::Terminal),
+                    })
+                    .collect()
+            }
+            #[cfg(not(feature = "terminal"))]
+            {
+                Vec::new()
+            }
+        }
+        Tool::Bottom(BottomTab::Run) => {
+            let active = run_output::selected();
+            run_output::tabs()
+                .into_iter()
+                .map(|id| {
+                    let closeable = !run_output::pinned(id);
+                    ToolTab {
+                        key: id.to_string(),
+                        label: run_output::label(id).to_string(),
+                        selected: active == Some(id),
+                        closable: closeable,
+                        risk: (closeable && run_output::needs_confirmation(id))
+                            .then_some(TabRisk::Session),
+                    }
+                })
+                .collect()
+        }
+        Tool::Bottom(BottomTab::Debug) => {
+            let active = debug_sessions::selected();
+            debug_sessions::tabs()
+                .into_iter()
+                .map(|id| {
+                    let closeable = !debug_sessions::pinned(id);
+                    ToolTab {
+                        key: id.to_string(),
+                        label: debug_sessions::label(id).to_string(),
+                        selected: active == Some(id),
+                        closable: closeable,
+                        risk: (closeable && debug_sessions::live(id)).then_some(TabRisk::Session),
+                    }
+                })
+                .collect()
+        }
+        Tool::Bottom(BottomTab::HiLog) => {
+            let active = hilog::selected();
+            let entries = hilog::tabs();
+            let count = entries.len();
+            entries
+                .into_iter()
+                .map(|(id, device, _)| {
+                    let closable = count > 1 || device.is_some();
+                    ToolTab {
+                        key: id.to_string(),
+                        label: hilog_label(id, device),
+                        selected: active == id,
+                        closable,
+                        risk: None,
+                    }
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn can_close_active_tab() -> bool {
+    active_tool().is_some_and(|tool| {
+        tabs_for(tool)
+            .into_iter()
+            .any(|tab| tab.selected && tab.closable)
+    })
+}
+
+pub(crate) fn can_close_other_tabs() -> bool {
+    active_tool().is_some_and(|tool| {
+        tabs_for(tool)
+            .into_iter()
+            .any(|tab| !tab.selected && tab.closable)
+    })
+}
+
+pub(crate) fn can_close_all_tabs() -> bool {
+    active_tool().is_some_and(|tool| tabs_for(tool).into_iter().any(|tab| tab.closable))
+}
+
+pub(crate) fn menu_state() -> MenuState {
+    let active = active_tool();
+    let tabs = active.map(tabs_for).unwrap_or_default();
+    MenuState {
+        active,
+        mode: active.map(Tool::mode),
+        can_group: active.is_some_and(can_group_tabs),
+        grouped: active.is_some_and(tabs_grouped),
+        can_close_active: tabs.iter().any(|tab| tab.selected && tab.closable),
+        can_close_other: tabs.iter().any(|tab| !tab.selected && tab.closable),
+        can_close_all: tabs.iter().any(|tab| tab.closable),
+    }
+}
+
+fn close_tab_now(tool: Tool, key: &str) {
+    match tool {
+        Tool::Bottom(BottomTab::BuildOutput) => match key {
+            "analysis" => analysis::hide(true),
+            "sync" => build_output::force_close(build_output::Page::Sync),
+            "build" => build_output::force_close(build_output::Page::Build),
+            "tools" => build_output::force_close(build_output::Page::Tools),
+            _ => {}
+        },
+        Tool::Bottom(BottomTab::Terminal) =>
+        {
+            #[cfg(feature = "terminal")]
+            if let Ok(id) = key.parse::<u64>() {
+                terminal::close(id);
+            }
+        }
+        Tool::Bottom(BottomTab::Run) => {
+            if let Ok(id) = key.parse::<u64>() {
+                run_output::close_now(id);
+            }
+        }
+        Tool::Bottom(BottomTab::Debug) => {
+            if let Ok(id) = key.parse::<u64>() {
+                debug_sessions::close_now(id);
+            }
+        }
+        Tool::Bottom(BottomTab::HiLog) => {
+            if let Ok(id) = key.parse::<u64>() {
+                hilog::close(id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close_tabs(tool: Tool, action: CloseAction, tabs: Vec<ToolTab>) {
+    if tabs.is_empty() {
+        return;
+    }
+    if tabs.iter().any(|tab| tab.risk.is_some()) {
+        let origin = crate::controls::viewport::InputFocus::capture();
+        pending().set(PendingClose(Some(PendingTabClose {
+            tool,
+            action,
+            tabs,
+            origin,
+        })));
+        return;
+    }
+    for tab in tabs {
+        close_tab_now(tool, &tab.key);
+    }
+}
+
+pub(crate) fn close_active_tab() {
+    let Some(tool) = active_tool() else { return };
+    let tabs: Vec<_> = tabs_for(tool)
+        .into_iter()
+        .filter(|tab| tab.selected && tab.closable)
+        .collect();
+    close_tabs(tool, CloseAction::Active, tabs);
+}
+
+pub(crate) fn close_other_tabs() {
+    let Some(tool) = active_tool() else { return };
+    let tabs: Vec<_> = tabs_for(tool)
+        .into_iter()
+        .filter(|tab| !tab.selected && tab.closable)
+        .collect();
+    close_tabs(tool, CloseAction::Others, tabs);
+}
+
+pub(crate) fn close_all_tabs() {
+    let Some(tool) = active_tool() else { return };
+    let tabs: Vec<_> = tabs_for(tool)
+        .into_iter()
+        .filter(|tab| tab.closable)
+        .collect();
+    close_tabs(tool, CloseAction::All, tabs);
+}
+
+fn restore_pending_origin(origin: crate::controls::viewport::InputFocus) {
+    crate::projects::after_render(move || {
+        if !crate::modals::is_open() {
+            origin.restore();
+        }
+    });
+}
+
+fn take_pending() -> Option<PendingTabClose> {
+    let pending_close = pending().with_untracked(|pending| pending.0.clone());
+    if pending_close.is_some() {
+        pending().set(PendingClose(None));
+    }
+    pending_close
+}
+
+pub(crate) fn cancel_pending_close() {
+    let Some(pending_close) = take_pending() else {
+        return;
+    };
+    restore_pending_origin(pending_close.origin);
+}
+
+pub(crate) fn accept_pending_close() {
+    let Some(pending_close) = take_pending() else {
+        return;
+    };
+    for tab in pending_close.tabs {
+        close_tab_now(pending_close.tool, &tab.key);
+    }
+    restore_pending_origin(pending_close.origin);
+}
+
 impl Tool {
     pub(crate) fn key(self) -> &'static str {
         match self {

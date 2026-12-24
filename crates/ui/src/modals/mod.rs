@@ -30,6 +30,7 @@ pub(crate) fn is_open() -> bool {
         || crate::store::transfer::is_open()
         || crate::windows::signing::is_open()
         || crate::plugins::dialog_open()
+        || crate::store::dock::close_confirm_open()
         || crate::windows::launch::is_open()
         || crate::windows::layouts::is_open()
         || crate::windows::device::dialog_open()

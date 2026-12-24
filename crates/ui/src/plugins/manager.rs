@@ -3,7 +3,7 @@ use nsh_core::{LineHeight, desktop::WindowKind, prelude::*};
 use serde_json::Value;
 
 use crate::{
-    controls::{button, lucide_icon, secondary_button, text_field},
+    controls::{button, lucide_icon, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
     store,
@@ -39,6 +39,50 @@ struct Choice {
     id: String,
     label: String,
     enabled: bool,
+}
+
+fn mark_panel_dirty() {
+    ui_state().update(|state| state.panel_dirty = true);
+}
+
+#[derive(Clone, Default)]
+struct PanelCloseOrigin(Option<crate::controls::viewport::InputFocus>);
+
+fn panel_close_origin() -> Signal<PanelCloseOrigin> {
+    crate::projects::local()
+}
+
+pub(super) fn request_close_panel() {
+    let panel = ui_state().with_untracked(|s| {
+        s.page
+            .as_ref()
+            .is_some_and(|page| matches!(page, Page::Panel { .. }))
+    });
+    if panel && ui_state().with_untracked(|s| s.panel_dirty) {
+        let origin = crate::controls::viewport::InputFocus::capture();
+        panel_close_origin().set(PanelCloseOrigin(Some(origin)));
+        ui_state().update(|state| state.panel_close_confirm = true);
+    } else {
+        show(None);
+    }
+}
+
+fn cancel_panel_close() {
+    let origin = panel_close_origin().with_untracked(|origin| origin.0);
+    panel_close_origin().set(Default::default());
+    ui_state().update(|state| state.panel_close_confirm = false);
+    if let Some(origin) = origin {
+        crate::projects::after_render(move || origin.restore());
+    }
+}
+
+fn confirm_close_panel() {
+    panel_close_origin().set(Default::default());
+    ui_state().update(|state| {
+        state.panel_close_confirm = false;
+        state.panel_dirty = false;
+    });
+    show(None);
 }
 
 fn choices(query: &str) -> Vec<Choice> {
@@ -260,7 +304,8 @@ pub(super) fn panel(
             );
         }
     }
-    let Some(form) = Form::panel(content) else {
+    let dirty = (!matches!(host, PanelHost::Editor)).then_some(mark_panel_dirty as fn());
+    let Some(form) = Form::panel(content, dirty) else {
         return body.child(note(tr("plugins.invalid_form")));
     };
     let running: fn() -> bool = match host {
@@ -421,7 +466,17 @@ fn content() -> impl IntoElement {
     let page = computed(|| ui_state().with(|w| w.page.clone()));
     let origin = crate::controls::viewport::InputFocus::current();
     crate::modals::dismiss_on_escape(move || {
+        if ui_state().with_untracked(|s| s.panel_close_confirm) {
+            cancel_panel_close();
+            return;
+        }
         let restore = matches!(page.get_untracked(), Some(Page::Palette));
+        if matches!(page.get_untracked(), Some(Page::Panel { .. }))
+            && ui_state().with_untracked(|s| s.panel_dirty)
+        {
+            request_close_panel();
+            return;
+        }
         show(None);
         if restore {
             crate::projects::after_render(move || {
@@ -473,6 +528,45 @@ fn content() -> impl IntoElement {
             })
         }))
         .child(when(
+            move || ui_state().with(|s| s.panel_close_confirm),
+            || {
+                let cancel = element_ref();
+                let confirm = element_ref();
+                crate::controls::popup_tabs(vec![cancel, confirm]);
+                nsh_core::element::after_render(move || cancel.focus());
+                view()
+                    .w_full()
+                    .test_id("plugin-draft-confirm")
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .bg(|| theme().muted)
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        text(tr("plugins.unsaved_draft"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.5))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        secondary_button(tr("modals.cancel"), cancel_panel_close)
+                            .element_ref(&cancel)
+                            .test_id("plugin-draft-cancel")
+                            .min_w(px(72.)),
+                    )
+                    .child(
+                        primary_button(tr("window.close_discard"), confirm_close_panel)
+                            .element_ref(&confirm)
+                            .test_id("plugin-draft-close")
+                            .min_w(px(120.)),
+                    )
+            },
+        ))
+        .child(when(
             move || !matches!(page.get(), Some(Page::Everywhere | Page::Palette)),
             || {
                 view()
@@ -485,7 +579,7 @@ fn content() -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .justify_end()
-                    .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.)))
+                    .child(secondary_button(tr("plugins.done"), request_close_panel).min_w(px(72.)))
             },
         ))
 }
@@ -512,7 +606,7 @@ pub(crate) fn plugin_window() -> impl IntoElement {
             true,
             |open| {
                 if !open {
-                    show(None);
+                    request_close_panel();
                 }
             },
             content,
