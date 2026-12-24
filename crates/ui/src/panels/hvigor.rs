@@ -41,7 +41,10 @@ fn keys(anchor: ElementRef, bindings: &'static [&'static str], action: impl Fn(&
     });
 }
 
-#[derive(Clone, PartialEq)]
+/// Stable id of the project root node.
+const PROJECT_ROOT: &str = "/";
+
+#[derive(Clone, PartialEq, Debug)]
 struct Expansion {
     collapsed: bool,
     exceptions: BTreeSet<String>,
@@ -50,10 +53,7 @@ impl Default for Expansion {
     /// The project root opens on first use; deeper folders stay folded so
     /// module entries and tool headings remain visible.
     fn default() -> Self {
-        Self {
-            collapsed: true,
-            exceptions: BTreeSet::from(["/".to_owned()]),
-        }
+        Self::all_collapsed()
     }
 }
 impl Expansion {
@@ -63,10 +63,13 @@ impl Expansion {
             exceptions: BTreeSet::new(),
         }
     }
+    /// Collapse every folder below the project root. The root stays open so
+    /// first-level entries remain visible and directly selectable; folding
+    /// the root itself is a separate manual action on that node.
     fn all_collapsed() -> Self {
         Self {
             collapsed: true,
-            exceptions: BTreeSet::new(),
+            exceptions: BTreeSet::from([PROJECT_ROOT.to_owned()]),
         }
     }
     fn open(&self, id: &str) -> bool {
@@ -449,7 +452,7 @@ fn tree(
     tasks: Vec<HvigorTask>,
     mut configs: Vec<configurations::HvigorConfig>,
 ) -> View {
-    let mut entries = vec![(0, Entry::Folder("/".into(), project))];
+    let mut entries = vec![(0, Entry::Folder(PROJECT_ROOT.into(), project))];
     let mut scopes = BTreeMap::<_, BTreeMap<String, Vec<_>>>::new();
     for task in tasks {
         scopes
@@ -906,7 +909,7 @@ fn build_variants_matrix() -> impl IntoElement {
 #[test]
 fn initial_expansion_opens_only_the_project_root() {
     let expansion = Expansion::default();
-    assert!(expansion.open("/"));
+    assert!(expansion.open(PROJECT_ROOT));
     for id in [
         "/tasks",
         "/configs",
@@ -917,6 +920,7 @@ fn initial_expansion_opens_only_the_project_root() {
     ] {
         assert!(!expansion.open(id), "{id} should start folded");
     }
+    assert_eq!(expansion, Expansion::all_collapsed());
 }
 
 #[test]
@@ -937,17 +941,36 @@ fn collapsing_then_opening_a_folder_preserves_nested_disclosures() {
 }
 
 #[test]
-fn expand_all_and_collapse_all_cover_every_folder() {
+fn expand_all_opens_every_folder_and_collapse_all_keeps_root_open() {
     let mut expansion = Expansion::all_open();
-    for id in ["/", "/tasks", "entry@default", "entry@default/group/build"] {
+    for id in [
+        PROJECT_ROOT,
+        "/tasks",
+        "entry@default",
+        "entry@default/group/build",
+    ] {
         assert!(expansion.open(id), "{id} should be open");
     }
     expansion = Expansion::all_collapsed();
-    for id in ["/", "/tasks", "entry@default", "entry@default/group/build"] {
-        assert!(!expansion.open(id), "{id} should be closed");
+    assert!(expansion.open(PROJECT_ROOT));
+    for id in [
+        "/tasks",
+        "/configs",
+        "entry@default",
+        "entry@default/group/build",
+    ] {
+        assert!(!expansion.open(id), "{id} should be closed below the root");
     }
-    expansion.expand("/");
-    assert!(expansion.open("/"));
+    // Repeating Collapse All is idempotent.
+    assert_eq!(Expansion::all_collapsed(), expansion);
+
+    // A manual root collapse hides every child; Collapse All restores the
+    // root and leaves the children folded.
+    expansion.collapse(PROJECT_ROOT);
+    assert!(!expansion.open(PROJECT_ROOT));
+    assert!(!expansion.open("/tasks"));
+    expansion = Expansion::all_collapsed();
+    assert!(expansion.open(PROJECT_ROOT));
     assert!(!expansion.open("/tasks"));
     assert!(!expansion.open("entry@default"));
 }

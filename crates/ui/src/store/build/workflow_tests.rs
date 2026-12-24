@@ -418,8 +418,12 @@ fn ExpansionHarness() -> impl IntoElement {
 }
 
 fn start_expansion_harness() -> Headless {
+    start_expansion_harness_on(nsh_core::platform::Os::MacOs)
+}
+
+fn start_expansion_harness_on(os: nsh_core::platform::Os) -> Headless {
     let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ExpansionHarness>());
-    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.os = os;
     cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
     cfg.viewport = nsh_engine::Size::new(px(720.), px(760.));
     Headless::start(cfg).unwrap()
@@ -515,8 +519,56 @@ fn hvigor_tree_opens_with_project_root_and_keyboard_controls_expansion() -> Resu
     ui.press_key("space")?;
     ui.wait_for("id:hvigor.folder:/group/build")?;
 
-    // Toolbar collapse closes the whole tree; Expand All opens every level.
+    // Toolbar Collapse All folds descendants but keeps the project root open
+    // so first-level entries stay visible; repeating it leaves the same tree.
     ui.press("id:hvigor.collapse")?;
+    ui.wait_for_gone("id:hvigor.folder:/group/build", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    for id in [
+        "id:hvigor.folder:/tasks",
+        "id:hvigor.folder:/configs",
+        "id:hvigor.folder:entry@default",
+        "id:hvigor.folder:shared@default",
+    ] {
+        assert!(
+            ui.screen().matches(id)?,
+            "{id} should stay visible after Collapse All"
+        );
+        assert_eq!(
+            ui.screen().accessibility_state(id)?.expanded,
+            Some(false),
+            "{id} should fold beneath the project root"
+        );
+    }
+    ui.press("id:hvigor.collapse")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    assert!(ui.screen().matches("id:hvigor.folder:entry@default")?);
+
+    // Expand All opens every level.
+    ui.press("id:hvigor.expand")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+    ui.wait_for("assembleHap")?;
+
+    // Collapse All again keeps the root open; manually folding the root hides
+    // its direct children and stays distinct from Collapse All.
+    ui.press("id:hvigor.collapse")?;
+    ui.wait_for_gone(
+        "id:hvigor.folder:entry@default/tasks",
+        Duration::from_secs(1),
+    )?;
+    assert!(ui.screen().matches("id:hvigor.folder:entry@default")?);
+    ui.press("id:hvigor.folder:/")?;
+    ui.press_key("left")?;
     ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
     assert_eq!(
         ui.screen()
@@ -524,16 +576,14 @@ fn hvigor_tree_opens_with_project_root_and_keyboard_controls_expansion() -> Resu
             .expanded,
         Some(false)
     );
-    ui.press("id:hvigor.expand")?;
-    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
-    ui.wait_for("assembleHap")?;
     ui.press("id:hvigor.collapse")?;
-    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
-
-    // Reopening only the root keeps task groups folded.
-    ui.press("id:hvigor.folder:/")?;
-    ui.press_key("right")?;
     ui.wait_for("id:hvigor.folder:entry@default")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
     assert_eq!(
         ui.screen()
             .accessibility_state("id:hvigor.folder:/tasks")?
@@ -637,6 +687,153 @@ fn hvigor_tree_keeps_manual_expansion_across_menu_refresh_and_remount() -> Resul
     ui.wait_for("id:hvigor.input")?;
     ui.press_key("escape")?;
     ui.wait_for_gone("id:hvigor.input", Duration::from_secs(1))?;
+    Ok(())
+}
+
+#[test]
+fn hvigor_context_collapse_all_keeps_root_until_manual_collapse() -> Result<(), String> {
+    let (_restore, _fixture) = expansion_services();
+    let mut ui = start_expansion_harness();
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+
+    // Expand a module, its Tasks folder and the build group.
+    ui.press("id:hvigor.folder:entry@default")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+    ui.press_key("down")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default/group/build")?;
+    ui.press_key("down")?;
+    ui.press_key("right")?;
+    ui.wait_for("assembleHap")?;
+
+    // Context Collapse All folds every node below the project root, keeps
+    // first-level entries visible and is idempotent.
+    for _ in 0..2 {
+        ui.right_click("id:hvigor.folder:entry@default")?;
+        ui.wait_for("role:menuitem[Collapse All]")?;
+        ui.press("role:menuitem[Collapse All]")?;
+        ui.wait_for_gone("role:menuitem[Collapse All]", Duration::from_secs(1))?;
+        ui.wait_for_gone(
+            "id:hvigor.folder:entry@default/tasks",
+            Duration::from_secs(1),
+        )?;
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:hvigor.folder:/")?
+                .expanded,
+            Some(true)
+        );
+        assert!(ui.screen().matches("id:hvigor.folder:/tasks")?);
+        assert!(ui.screen().matches("id:hvigor.folder:entry@default")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:hvigor.folder:entry@default")?
+                .expanded,
+            Some(false)
+        );
+        assert!(!ui.screen().matches("assembleHap")?);
+    }
+
+    // Manually collapsing the root remains distinct from Collapse All.
+    ui.right_click("id:hvigor.folder:/")?;
+    ui.wait_for("role:menuitem[Collapse]")?;
+    ui.press("role:menuitem[Collapse]")?;
+    ui.wait_for_gone("role:menuitem[Collapse]", Duration::from_secs(1))?;
+    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(false)
+    );
+
+    // Collapse All from the manually folded root restores the root while
+    // keeping its direct children folded.
+    ui.right_click("id:hvigor.folder:/")?;
+    ui.wait_for("role:menuitem[Collapse All]")?;
+    ui.press("role:menuitem[Collapse All]")?;
+    ui.wait_for_gone("role:menuitem[Collapse All]", Duration::from_secs(1))?;
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(false)
+    );
+    assert!(
+        !ui.screen()
+            .matches("id:hvigor.folder:entry@default/tasks")?
+    );
+    assert!(!ui.screen().matches("id:hvigor.folder:/group/build")?);
+    Ok(())
+}
+
+#[test]
+fn hvigor_keyboard_context_menu_cancels_back_and_collapses_below_root() -> Result<(), String> {
+    let (_restore, _fixture) = expansion_services();
+    let mut ui = start_expansion_harness_on(nsh_core::platform::Os::Linux);
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+
+    // Expand a module so Collapse All has descendants to fold.
+    ui.press("id:hvigor.folder:entry@default")?;
+    ui.press_key("right")?;
+    ui.wait_for("id:hvigor.folder:entry@default/tasks")?;
+
+    // Shift+F10 opens the focused root's context menu; Escape cancels it and
+    // returns focus to the node, so Left folds the root as usual.
+    ui.press("id:hvigor.folder:/")?;
+    ui.press_key("shift+f10")?;
+    ui.wait_for("role:menuitem[Collapse]")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("role:menuitem[Collapse]", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    ui.press_key("left")?;
+    ui.wait_for_gone("id:hvigor.folder:entry@default", Duration::from_secs(1))?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(false)
+    );
+
+    // Open the menu by keyboard again, pass Expand and Expand All, and choose
+    // Collapse All: the root reopens while descendants stay folded.
+    ui.press_key("shift+f10")?;
+    ui.wait_for("role:menuitem[Expand]")?;
+    ui.press_key("down")?;
+    ui.press_key("down")?;
+    ui.press_key("space")?;
+    ui.wait_for_gone("role:menuitem[Collapse All]", Duration::from_secs(1))?;
+    ui.wait_for("id:hvigor.folder:entry@default")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:/")?
+            .expanded,
+        Some(true)
+    );
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:hvigor.folder:entry@default")?
+            .expanded,
+        Some(false)
+    );
+    assert!(
+        !ui.screen()
+            .matches("id:hvigor.folder:entry@default/tasks")?
+    );
+    assert!(!ui.screen().matches("id:hvigor.folder:/group/build")?);
     Ok(())
 }
 
