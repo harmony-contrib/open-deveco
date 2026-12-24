@@ -47,6 +47,22 @@ pub(crate) fn open_search(replace: bool, directory: Option<std::path::PathBuf>) 
 }
 
 /// 构建 DevEco Studio 工作区布局。
+fn transient_escape_ui() -> bool {
+    store::quick_popups_open()
+        || store::showing_actions()
+        || store::editing_symbol()
+        || store::hover_tooltip().is_some()
+        || store::signature_help().is_some()
+        || store::quick_eval().is_some()
+        || store::ai::edit::active(false)
+        || store::ai::edit::active(true)
+        || store::ai::question::active(false)
+        || store::ai::question::active(true)
+        || crate::editor::find::is_open()
+        || store::source::visible()
+        || store::source::reference::form().with(|f| f.visible)
+}
+
 pub fn workspace_shell() -> impl IntoElement {
     store::git::watch();
     store::vision::watch(false);
@@ -61,6 +77,24 @@ pub fn workspace_shell() -> impl IntoElement {
         store::view_debugging::sync();
     });
     crate::plugins::bind_shortcuts();
+    let presentation = computed(store::presentation_mode_active);
+    effect(move || {
+        if !presentation.get() {
+            return;
+        }
+        nsh_core::element::on_key_with(
+            "escape",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                ..Default::default()
+            },
+            move |_| {
+                if !crate::modals::is_open() && !transient_escape_ui() {
+                    store::exit_presentation_mode();
+                }
+            },
+        );
+    });
     let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
@@ -71,12 +105,16 @@ pub fn workspace_shell() -> impl IntoElement {
         .on_drop(crate::editor::group_tabs::detach_drop)
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             if e.key.as_ref() == "Escape" && !e.is_composing && !crate::modals::is_open() {
+                let transient = transient_escape_ui();
                 store::ai::dismiss_inline();
                 store::ai::edit::cancel();
                 store::ai::question::cancel();
                 store::clear_hover_tooltip();
                 store::hide_signature();
                 store::close_quick_eval();
+                if !transient && store::presentation_mode_active() {
+                    store::exit_presentation_mode();
+                }
             }
             crate::workbench::key(shift, e)
         })
@@ -96,7 +134,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(menu_bar_row())
         .child(docking::work_area())
         .child(
-            when(|| !crate::app_menu::distraction_free(), status_bar)
+            when(|| !store::distraction_free_layout(), status_bar)
                 .otherwise(tasks::without_status_bar),
         )
         .child(when(store::editing_symbol, symbol_field))
@@ -2330,7 +2368,7 @@ mod tests {
             .flex_col()
             .child(menu_bar_row())
             .child(view().flex_1())
-            .child(when(|| !crate::app_menu::distraction_free(), status_bar))
+            .child(when(|| !store::distraction_free_layout(), status_bar))
     }
 
     #[component]
@@ -2348,6 +2386,132 @@ mod tests {
                 let wrap = store::pane_wrap(false);
                 SharedString::from(format!("size={size}, wrap={wrap}"))
             }))
+    }
+
+    #[component]
+    fn PresentationModeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        store::seed_plugin_editor_arkts("const presentationProbe = 1;\nconst secondProbe = 2;\n");
+        store::quick_preference(|p| {
+            p.font_size = 18;
+            p.interface.zoom_percent = 125;
+        });
+        store::toggle_bottom_panel();
+        let probe =
+            |key: &'static str, value: fn() -> String| text(move || format!("{key}={}", value()));
+        view()
+            .relative()
+            .size_full()
+            .flex_col()
+            .child(crate::theme::display::attach())
+            .child(workspace_shell())
+            .child(
+                view()
+                    .absolute()
+                    .left(px(2.))
+                    .bottom(px(2.))
+                    .flex_col()
+                    .child(probe("mode", || {
+                        store::presentation_mode_active().to_string()
+                    }))
+                    .child(probe("font", || store::pane_font_size(false).to_string()))
+                    .child(probe("zoom", || crate::theme::display::zoom().to_string()))
+                    .child(probe("pref-font", || {
+                        store::preferences().font_size.to_string()
+                    }))
+                    .child(probe("pref-zoom", || {
+                        store::preferences().interface.zoom_percent.to_string()
+                    }))
+                    .child(probe("content", || {
+                        store::active_content().replace('\n', "|")
+                    })),
+            )
+    }
+
+    fn presentation_menu(app: &mut Headless, command: &str) -> Result<(), String> {
+        app.press("Main Menu")?;
+        app.press("View")?;
+        app.press("Appearance")?;
+        app.press(command)
+    }
+
+    #[test]
+    fn presentation_mode_menu_hides_panels_and_restores_custom_typography() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PresentationModeHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).expect("presentation mode menu");
+        app.wait_for("mode=false")?;
+        app.wait_for("font=18")?;
+        app.wait_for("zoom=125")?;
+        let left = app.screen().layout("id:workspace-left")?.unwrap().bounds;
+        let dock = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+
+        presentation_menu(&mut app, "Enter Presentation Mode")?;
+        app.wait_for("mode=true")?;
+        app.wait_for("font=31")?;
+        app.wait_for("zoom=175")?;
+        app.wait_for("pref-font=18")?;
+        app.wait_for("pref-zoom=125")?;
+        app.wait_for_gone("id:workspace-left", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-dock", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-footer", Duration::from_secs(1))?;
+
+        // Escape leaves presentation mode, restores the exact panel geometry
+        // and returns keyboard focus to the editor.
+        app.press_key("escape")?;
+        app.wait_for("mode=false")?;
+        app.wait_for("font=18")?;
+        app.wait_for("zoom=125")?;
+        app.wait_for("pref-font=18")?;
+        app.wait_for("pref-zoom=125")?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-footer")?;
+        assert_eq!(
+            app.screen().layout("id:workspace-left")?.unwrap().bounds,
+            left
+        );
+        assert_eq!(
+            app.screen().layout("id:workspace-dock")?.unwrap().bounds,
+            dock
+        );
+        app.press_key("y")?;
+        app.wait_for("text:/content=.*y/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn presentation_mode_keyboard_shortcut_and_escape_return_editor_focus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PresentationModeHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).expect("presentation mode keyboard");
+        app.wait_for("mode=false")?;
+        app.wait_for("font=18")?;
+        app.press_key("ctrl+alt+shift+p")?;
+        app.wait_for("mode=true")?;
+        app.wait_for("font=31")?;
+        app.wait_for("zoom=175")?;
+        app.wait_for_gone("id:workspace-left", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-footer", Duration::from_secs(1))?;
+        app.press_key("x")?;
+        app.wait_for("text:/content=.*x/")?;
+        app.press_key("escape")?;
+        app.wait_for("mode=false")?;
+        app.wait_for("font=18")?;
+        app.wait_for("zoom=125")?;
+        app.wait_for("id:workspace-footer")?;
+        app.press_key("y")?;
+        app.wait_for("text:/content=.*y/")?;
+        Ok(())
     }
 
     #[component]
@@ -2591,7 +2755,7 @@ mod tests {
                     .child(show("End", None, Some(DebugSessionStatus::Stopped))),
             )
             .child(crate::panels::logs_panel())
-            .child(when(|| !crate::app_menu::distraction_free(), status_bar))
+            .child(when(|| !store::distraction_free_layout(), status_bar))
     }
 
     #[test]

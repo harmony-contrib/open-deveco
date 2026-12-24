@@ -42,6 +42,12 @@ pub(crate) mod dock;
 mod editor;
 mod groups;
 mod presentation;
+mod presentation_mode;
+pub(crate) use presentation_mode::{
+    distraction_free, distraction_free_layout, effective_interface, effective_zoom_percent,
+    exit_presentation_mode, presentation_mode_active, set_presentation_zoom,
+    toggle_distraction_free, toggle_presentation_mode,
+};
 pub(crate) mod preview;
 pub(crate) mod structure;
 pub(crate) mod tasks;
@@ -511,6 +517,8 @@ pub(super) struct IdeState {
     compact_pane: Option<editor::CompactPane>,
     dock: dock::Layout,
     maximized_bottom_tab: Option<BottomTab>,
+    distraction_free: bool,
+    presentation_mode: Option<presentation_mode::PresentationMode>,
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
     profile_editor: Option<configurations::Editor>,
@@ -855,6 +863,8 @@ impl Default for IdeState {
             compact_pane: None,
             dock: Default::default(),
             maximized_bottom_tab: None,
+            distraction_free: false,
+            presentation_mode: None,
             signing_products: Vec::new(),
             profiles,
             profile_editor: None,

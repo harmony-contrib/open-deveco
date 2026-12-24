@@ -271,6 +271,7 @@ actions! {
         "appearance.zoom_out", "ctrl+alt+-", "ctrl+alt+-", || display::can_step(-1), || display::step(-1);
         "appearance.zoom_reset", "ctrl+alt+0", "ctrl+alt+0", || display::can_step(0), || display::step(0);
         "appearance.ui_font", "", "", always, store::open_preferences;
+        "appearance.presentation_mode", "mod+alt+shift+p", "mod+alt+shift+p", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_mode;
         "editor.soft_wrap", "", "alt+z", editing::available, store::toggle_soft_wrap;
         "editor.toggle_whitespaces", "", "", editing::available, store::toggle_whitespaces;
         "editor.toggle_indent_guides", "", "", editing::available, store::toggle_indent_guides;

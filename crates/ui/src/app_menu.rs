@@ -19,15 +19,23 @@ mod model;
 pub(crate) use model::Item;
 pub(crate) use model::{expanded_menu, main_menu};
 
-#[derive(Clone, Default)]
-struct Appearance {
-    distraction_free: bool,
-}
 pub(crate) fn distraction_free() -> bool {
-    crate::projects::local::<Appearance>().with(|s| s.distraction_free)
+    store::distraction_free()
 }
 fn toggle_distraction_free() {
-    crate::projects::local::<Appearance>().update(|s| s.distraction_free = !s.distraction_free);
+    store::toggle_distraction_free();
+}
+
+fn presentation_mode_item() -> Item {
+    let key = if store::presentation_mode_active() {
+        "menu.exit_presentation_mode"
+    } else {
+        "menu.presentation_mode"
+    };
+    with_shortcut(
+        command(tr_string(key)(), true, store::toggle_presentation_mode),
+        "appearance.presentation_mode",
+    )
 }
 
 // AppKit may still dispatch a disabled menu item through accessibility.
@@ -427,7 +435,9 @@ fn view_menu() -> Item {
         menu(
             "menu.appearance",
             [
-                action(
+                presentation_mode_item(),
+                action_if(
+                    !store::presentation_mode_active(),
                     if distraction_free() {
                         "menu.exit_distraction_free"
                     } else {
@@ -1373,6 +1383,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::breadcrumbs::members(),
                 crate::theme::display::zoom(),
                 distraction_free(),
+                store::presentation_mode_active(),
                 store::can_undo_plugin_workspace_edit(),
                 store::can_redo_plugin_workspace_edit(),
                 (plugins::menu_revision(), store::tool_running()),

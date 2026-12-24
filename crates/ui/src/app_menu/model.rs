@@ -1715,4 +1715,59 @@ mod tests {
         assert!(app.screen().opened_urls().is_empty());
         Ok(())
     }
+    #[component]
+    fn PresentationModeMenu() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        let bar = menus(false);
+        let item = || {
+            let items = bar();
+            let view = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.view"))
+                .expect("View menu");
+            let appearance = view
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("menu.appearance"))
+                .expect("Appearance submenu");
+            appearance
+                .children
+                .into_iter()
+                .find(|item| {
+                    matches!(
+                        item.label.as_str(),
+                        "Enter Presentation Mode" | "Exit Presentation Mode"
+                    )
+                })
+                .expect("Presentation Mode menu item")
+        };
+        let enter = item();
+        assert_eq!(enter.label, "Enter Presentation Mode");
+        assert_eq!(enter.shortcut.as_deref(), Some("mod+alt+shift+p"));
+        assert!(enter.run.is_some());
+        (enter.run.as_ref().expect("presentation action"))();
+        assert!(store::presentation_mode_active());
+        let exit = item();
+        assert_eq!(exit.label, "Exit Presentation Mode");
+        assert_eq!(exit.shortcut.as_deref(), Some("mod+alt+shift+p"));
+        (exit.run.as_ref().expect("presentation action"))();
+        assert!(!store::presentation_mode_active());
+        assert_eq!(item().label, "Enter Presentation Mode");
+        text("Presentation mode menu")
+    }
+
+    #[test]
+    fn presentation_mode_menu_switches_enter_and_exit_labels() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PresentationModeMenu>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("presentation menu");
+        app.wait_for("Presentation mode menu")
+    }
 }

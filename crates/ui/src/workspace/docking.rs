@@ -308,7 +308,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         resizable_panel()
             .fixed(true)
             .visible(move || {
-                if crate::app_menu::distraction_free() {
+                if store::distraction_free_layout() {
                     return false;
                 }
                 if left {
@@ -353,7 +353,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                 .child(
                     resizable_panel()
                         .visible(move || {
-                            crate::app_menu::distraction_free()
+                            store::distraction_free_layout()
                                 || !single()
                                 || !(store::show_left_sidebar() || store::show_right_panel())
                         })
@@ -450,7 +450,7 @@ pub(super) fn work_area() -> impl IntoElement {
         .flex_row()
         .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
         .child(when(
-            || !crate::app_menu::distraction_free(),
+            || !store::distraction_free_layout(),
             move || stripe(true),
         ))
         .child(
@@ -460,8 +460,7 @@ pub(super) fn work_area() -> impl IntoElement {
                     .child(
                         resizable_panel()
                             .visible(|| {
-                                crate::app_menu::distraction_free()
-                                    || !store::bottom_panel_maximized()
+                                store::distraction_free_layout() || !store::bottom_panel_maximized()
                             })
                             .min_size(move || px((height.get().0 * 0.46).min(165.)))
                             .child(main_row(refs)),
@@ -470,7 +469,7 @@ pub(super) fn work_area() -> impl IntoElement {
                         resizable_panel()
                             .fixed(|| !store::bottom_panel_maximized())
                             .visible(|| {
-                                !crate::app_menu::distraction_free() && store::show_bottom_panel()
+                                !store::distraction_free_layout() && store::show_bottom_panel()
                             })
                             .size(move || {
                                 px(dock::size(bottom)
@@ -487,7 +486,7 @@ pub(super) fn work_area() -> impl IntoElement {
             ),
         )
         .child(when(
-            || !crate::app_menu::distraction_free(),
+            || !store::distraction_free_layout(),
             move || stripe(false),
         ))
         .children(dock::tools().map(|t| {
