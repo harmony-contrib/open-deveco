@@ -3823,6 +3823,8 @@ interaction:
   open_tabs: "顯示所有開啟的分頁"
   notices: "通知"
   timeline: "時間軸"
+  suggestions: "建議"
+  dismiss_suggestion: "忽略建議"
   dismiss: "關閉通知"
   clear_all: "全部清除"
   empty: "暫無通知"

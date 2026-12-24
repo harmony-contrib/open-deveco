@@ -14,7 +14,27 @@ use nsh_base::{Anchor, ButtonElement, button, theme, toast, toast_stack};
 use nsh_core::prelude::*;
 use std::collections::BTreeSet;
 
-fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
+fn finish_action(id: u64, transient: bool, suggestion: bool, focus_return: Option<ElementRef>) {
+    if suggestion {
+        notices::handle(id);
+        if let Some(panel) = focus_return {
+            panel.focus();
+        }
+    } else {
+        notices::mark_read(id);
+        if transient {
+            notices::dismiss(id);
+        }
+    }
+}
+
+fn action_link(
+    action: Action,
+    id: u64,
+    transient: bool,
+    suggestion: bool,
+    focus_return: Option<ElementRef>,
+) -> AnyElement {
     let action = match action {
         Action::Plugin {
             plugin_id,
@@ -22,10 +42,7 @@ fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
             title,
         } => {
             let run = move || {
-                notices::mark_read(id);
-                if transient {
-                    notices::dismiss(id);
-                }
+                finish_action(id, transient, suggestion, focus_return);
                 crate::plugins::run_command(&plugin_id, &command);
             };
             return button()
@@ -69,10 +86,7 @@ fn action_link(action: Action, id: u64, transient: bool) -> AnyElement {
         Action::Plugin { .. } => unreachable!("plugin action handled above"),
     };
     link(key, move || {
-        notices::mark_read(id);
-        if transient {
-            notices::dismiss(id);
-        }
+        finish_action(id, transient, suggestion, focus_return);
         run();
     })
     .into_element()
@@ -183,7 +197,8 @@ fn message_body(
     })
 }
 
-fn item(n: Notice, transient: bool) -> View {
+fn item(n: Notice, transient: bool, focus_return: Option<ElementRef>) -> View {
+    let suggestion = n.is_active_suggestion();
     let (icon, key) = match n.level {
         Level::Success => (Lucide::CircleCheck, "interaction.success"),
         Level::Warning => (Lucide::TriangleExclamationPoint, "interaction.warning"),
@@ -260,7 +275,13 @@ fn item(n: Notice, transient: bool) -> View {
                         .items_center()
                         .gap_2();
                     for action in n.actions.clone() {
-                        actions_row = actions_row.child(action_link(action, id, transient));
+                        actions_row = actions_row.child(action_link(
+                            action,
+                            id,
+                            transient,
+                            suggestion,
+                            focus_return,
+                        ));
                     }
                     if is_long {
                         actions_row = actions_row.child(action_button(
@@ -295,6 +316,18 @@ fn item(n: Notice, transient: bool) -> View {
                             move || notices::mark_read(id),
                         ));
                     }
+                    if suggestion && !transient {
+                        actions_row = actions_row.child(action_button(
+                            "suggestion-dismiss",
+                            tr("interaction.dismiss_suggestion"),
+                            move || {
+                                notices::handle(id);
+                                if let Some(panel) = focus_return {
+                                    panel.focus();
+                                }
+                            },
+                        ));
+                    }
                     actions_row
                 }),
         );
@@ -315,7 +348,7 @@ fn item(n: Notice, transient: bool) -> View {
     }
 }
 
-fn group_heading(group: NotificationGroup) -> View {
+fn group_heading(group: NotificationGroup, test_prefix: &'static str) -> View {
     view()
         .w_full()
         .flex_row()
@@ -340,8 +373,43 @@ fn group_heading(group: NotificationGroup) -> View {
                 move || notices::muted(group),
                 move || notices::toggle_muted(group),
             )
-            .test_id(&format!("notification-mute-{}", group.key())),
+            .test_id(&format!("{test_prefix}-mute-{}", group.key())),
         )
+}
+
+fn grouped_rows(
+    rows: &[Notice],
+    test_prefix: &'static str,
+    focus_return: Option<ElementRef>,
+) -> View {
+    let mut content = view().w_full().p_3().flex_col().gap_3();
+    for group in NotificationGroup::ALL {
+        let items = rows
+            .iter()
+            .filter(|n| n.group == group)
+            .cloned()
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            continue;
+        }
+        let mut section = view()
+            .w_full()
+            .flex_col()
+            .gap_2()
+            .child(group_heading(group, test_prefix));
+        for n in items {
+            let id = n.id;
+            section = section.child(
+                item(n, false, focus_return)
+                    .test_id(&format!("notice-row-{id}"))
+                    .p_2()
+                    .rounded(px(4.))
+                    .bg(|| theme().ring.opacity(0.08)),
+            );
+        }
+        content = content.child(section);
+    }
+    content
 }
 
 pub(crate) fn stack() -> impl IntoElement {
@@ -394,7 +462,7 @@ pub(crate) fn stack() -> impl IntoElement {
                                     .duration(160.)
                                     .starting_class("opacity-0 translate-y-2")
                                     .ending_class("opacity-0")
-                                    .child(item(n, true))
+                                    .child(item(n, true, None))
                             },
                         )),
                 )
@@ -408,6 +476,22 @@ pub(crate) fn timeline() -> impl IntoElement {
     let groups = signal(NotificationGroup::ALL.into_iter().collect::<BTreeSet<_>>());
     let panel_ref = element_ref();
     let filter_ref = element_ref();
+    let panel_focused = signal(false);
+    panel_ref.on_focus_in(move || panel_focused.set(true));
+    panel_ref.on_focus_out(move || panel_focused.set(false));
+    effect(move || {
+        if panel_focused.get() {
+            nsh_core::element::on_key_with(
+                "mod+f",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| filter_ref.focus(),
+            );
+        }
+    });
     bind_escape(filter_ref, move || {
         query.set(String::new());
         panel_ref.focus();
@@ -426,7 +510,7 @@ pub(crate) fn timeline() -> impl IntoElement {
             }
         });
     };
-    let rows = computed(move || {
+    let visible = computed(move || {
         let needle = query.get().trim().to_lowercase();
         let selected_levels = levels.get();
         let selected_groups = groups.get();
@@ -435,6 +519,22 @@ pub(crate) fn timeline() -> impl IntoElement {
             .filter(|n| n.message.to_lowercase().contains(&needle))
             .filter(|n| selected_levels.contains(&n.level) && selected_groups.contains(&n.group))
             .collect::<Vec<_>>()
+    });
+    let suggestions = computed(move || {
+        visible.with(|rows| {
+            rows.iter()
+                .filter(|notice| notice.is_active_suggestion())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let timeline_rows = computed(move || {
+        visible.with(|rows| {
+            rows.iter()
+                .filter(|notice| !notice.is_active_suggestion())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
     });
     view()
         .test_id("notifications")
@@ -569,64 +669,78 @@ pub(crate) fn timeline() -> impl IntoElement {
         .child(
             view()
                 .w_full()
-                .px_3()
-                .py_1()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text(tr("interaction.timeline"))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
-        )
-        .child(
-            scroll()
                 .flex_1()
-                .w_full()
                 .min_h(px(0.))
-                .child(dynamic(move || {
-                    let rows = rows.get();
-                    if rows.is_empty() {
-                        return view()
-                            .w_full()
-                            .p_3()
-                            .child(
-                                text(tr("interaction.empty"))
-                                    .text_size(px(12.))
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                            .into_element();
-                    }
-                    let mut content = view().w_full().p_3().flex_col().gap_3();
-                    for group in NotificationGroup::ALL {
-                        let items = rows
-                            .iter()
-                            .filter(|n| n.group == group)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        if items.is_empty() {
-                            continue;
-                        }
-                        let mut section = view()
+                .flex_col()
+                .child(when(
+                    move || !suggestions.with(Vec::is_empty),
+                    move || {
+                        view()
+                            .test_id("notification-suggestions")
                             .w_full()
                             .flex_col()
-                            .gap_2()
-                            .child(group_heading(group));
-                        for n in items {
-                            let id = n.id;
-                            section = section.child(
-                                item(n, false)
-                                    .test_id(&format!("notice-row-{id}"))
-                                    .p_2()
-                                    .rounded(px(4.))
-                                    .bg(|| theme().ring.opacity(0.08)),
-                            );
-                        }
-                        content = content.child(section);
-                    }
-                    content.into_element()
-                })),
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(|| theme().border)
+                            .child(
+                                view().w_full().px_3().pt_2().pb_1().child(
+                                    text(tr("interaction.suggestions"))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                            )
+                            .child(
+                                scroll()
+                                    .test_id("notification-suggestions-scroll")
+                                    .w_full()
+                                    .max_h(relative(0.45))
+                                    .min_h(px(0.))
+                                    .child(dynamic(move || {
+                                        let rows = suggestions.get();
+                                        grouped_rows(&rows, "suggestion", Some(panel_ref))
+                                    })),
+                            )
+                    },
+                ))
+                .child(
+                    view()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(tr("interaction.timeline"))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        ),
+                )
+                .child(
+                    scroll()
+                        .test_id("notification-timeline-scroll")
+                        .flex_1()
+                        .w_full()
+                        .min_h(px(0.))
+                        .child(dynamic(move || {
+                            let rows = timeline_rows.get();
+                            if rows.is_empty() {
+                                if suggestions.with(Vec::is_empty) {
+                                    return view()
+                                        .w_full()
+                                        .p_3()
+                                        .child(
+                                            text(tr("interaction.empty"))
+                                                .text_size(px(12.))
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .into_element();
+                                }
+                                return view().w_full().into_element();
+                            }
+                            grouped_rows(&rows, "notification", None).into_element()
+                        })),
+                ),
         )
 }
 
@@ -675,6 +789,17 @@ mod tests {
         app.wait_for_gone("sync alpha", Duration::from_secs(1))?;
         app.wait_for("sync beta")?;
 
+        app.press_key("escape")?;
+        app.wait_for("sync alpha")?;
+        assert_eq!(app.screen().input_text("id:notification-filter")?, Some(""));
+
+        app.press_key("mod+f")?;
+        app.press_key("b")?;
+        app.wait_for_gone("sync alpha", Duration::from_secs(1))?;
+        assert_eq!(
+            app.screen().input_text("id:notification-filter")?,
+            Some("b")
+        );
         app.press_key("escape")?;
         app.wait_for("sync alpha")?;
         assert_eq!(app.screen().input_text("id:notification-filter")?, Some(""));
@@ -815,6 +940,11 @@ mod tests {
         app.press("id:notification-group-git")?;
         app.wait_for("git sync done")?;
 
+        app.press("id:notification-level-warning")?;
+        app.wait_for_gone("build warning", Duration::from_secs(1))?;
+        app.press("id:notification-level-warning")?;
+        app.wait_for("build warning")?;
+
         app.press("id:notification-mute-build")?;
         app.wait_for("dnd false build-muted true unread 3 history 3")?;
         app.press("id:test-post-build")?;
@@ -826,6 +956,150 @@ mod tests {
         app.press("id:test-post-build")?;
         app.wait_for("dnd false build-muted false unread 4 history 4")?;
         app.wait_for("muted build event")
+    }
+
+    #[component]
+    fn SuggestionHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::store::quick_preference(|prefs| {
+            prefs.notifications = Default::default();
+            prefs.notifications.do_not_disturb = true;
+        });
+        notices::clear();
+        let day1 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 20, 9, 15, 10)
+            .single()
+            .expect("valid local timestamp");
+        let day2 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 21, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        let day3 = chrono::Local
+            .with_ymd_and_hms(2026, 12, 22, 9, 15, 42)
+            .single()
+            .expect("valid local timestamp");
+        notices::post_actions_at_in(
+            NotificationGroup::Learn,
+            Level::Info,
+            "review guide",
+            vec![Action::CopyGuideLink],
+            day1,
+        );
+        notices::post_actions_at_in(
+            NotificationGroup::Toolchain,
+            Level::Warning,
+            "configure toolchain",
+            vec![Action::Toolchain],
+            day2,
+        );
+        notices::post_at_in(
+            NotificationGroup::Git,
+            Level::Info,
+            "sync alpha",
+            None,
+            day3,
+        );
+        crate::store::quick_preference(|prefs| {
+            prefs.notifications.do_not_disturb = false;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    let history = notices::history();
+                    let suggestions = history
+                        .iter()
+                        .filter(|notice| notice.is_active_suggestion())
+                        .count();
+                    format!(
+                        "suggestions {suggestions} timeline {} history {} unread {}",
+                        history.len() - suggestions,
+                        history.len(),
+                        notices::unread_count()
+                    )
+                })
+                .test_id("suggestion-test-state"),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(timeline()))
+    }
+
+    #[test]
+    fn suggestions_handle_sync_empty_collapse_search_and_keep_records() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SuggestionHarness>());
+        config.viewport = nsh_engine::Size::new(px(520.), px(760.));
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+
+        app.wait_for("suggestions 2 timeline 1 history 3 unread 3")?;
+        app.wait_for("id:notification-suggestions")?;
+        app.wait_for("review guide")?;
+        app.wait_for("configure toolchain")?;
+        app.wait_for("sync alpha")?;
+        app.wait_for("label:Recorded at: 2026-12-20 09:15:10")?;
+        app.wait_for("label:Recorded at: 2026-12-21 09:15:42")?;
+        app.wait_for("label:Recorded at: 2026-12-22 09:15:42")?;
+        assert_eq!(app.screen().count("id:notice-time")?, 3);
+        let before = app
+            .screen()
+            .layout("id:notification-timeline-scroll")?
+            .expect("timeline scroll")
+            .bounds
+            .size
+            .height;
+
+        // Searching filters both sections without dropping the underlying records.
+        app.type_text("id:notification-filter", "review")?;
+        app.wait_for_gone("sync alpha", Duration::from_secs(1))?;
+        app.wait_for_gone("configure toolchain", Duration::from_secs(1))?;
+        app.wait_for("review guide")?;
+        app.press_key("escape")?;
+        app.wait_for("sync alpha")?;
+        app.wait_for("configure toolchain")?;
+        app.wait_for("suggestions 2 timeline 1 history 3 unread 3")?;
+
+        // Running a suggestion action marks it handled and returns it to the timeline.
+        app.press("id:learn.copy_guide")?;
+        app.wait_for("suggestions 1 timeline 2 history 3 unread 2")?;
+        app.wait_for("review guide")?;
+        app.wait_for("configure toolchain")?;
+        app.wait_for("id:notification-suggestions")?;
+        let guide = app.screen().clipboard().unwrap_or_default();
+        assert!(guide.contains("ide-tools-overview"), "{guide}");
+
+        // Dismissing the last suggestion collapses the empty suggestions area.
+        app.press("id:suggestion-dismiss")?;
+        app.wait_for("suggestions 0 timeline 3 history 3 unread 1")?;
+        app.wait_for_gone("id:notification-suggestions", Duration::from_secs(1))?;
+        app.wait_for("review guide")?;
+        app.wait_for("configure toolchain")?;
+        app.wait_for("sync alpha")?;
+        let after = app
+            .screen()
+            .layout("id:notification-timeline-scroll")?
+            .expect("timeline scroll")
+            .bounds
+            .size
+            .height;
+        assert!(
+            after > before,
+            "empty suggestions must not reserve timeline space: {before:?} -> {after:?}"
+        );
+        app.wait_for("label:Recorded at: 2026-12-20 09:15:10")?;
+        assert_eq!(app.screen().count("id:notice-time")?, 3);
+
+        // Handled suggestions remain searchable records and clearing restores everything.
+        app.type_text("id:notification-filter", "review")?;
+        app.wait_for_gone("sync alpha", Duration::from_secs(1))?;
+        app.wait_for_gone("configure toolchain", Duration::from_secs(1))?;
+        app.wait_for("review guide")?;
+        app.press_key("escape")?;
+        app.wait_for("sync alpha")?;
+        app.wait_for("configure toolchain")?;
+        app.wait_for("suggestions 0 timeline 3 history 3 unread 1")?;
+        Ok(())
     }
 
     #[component]

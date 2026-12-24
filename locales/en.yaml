@@ -3823,6 +3823,8 @@ interaction:
   open_tabs: "Show All Open Tabs"
   notices: "Notifications"
   timeline: "Timeline"
+  suggestions: "Suggestions"
+  dismiss_suggestion: "Dismiss suggestion"
   dismiss: "Dismiss notification"
   clear_all: "Clear all"
   empty: "No notifications"

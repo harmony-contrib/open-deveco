@@ -3823,6 +3823,8 @@ interaction:
   open_tabs: "显示所有打开的标签页"
   notices: "通知"
   timeline: "时间线"
+  suggestions: "建议"
+  dismiss_suggestion: "忽略建议"
   dismiss: "关闭通知"
   clear_all: "全部清除"
   empty: "暂无通知"

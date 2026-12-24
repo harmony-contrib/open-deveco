@@ -1,5 +1,6 @@
-//! Transient notifications share a bounded timeline. Do Not Disturb keeps
-//! recording events without presenting toast bubbles.
+//! Transient notifications share a bounded history split into actionable
+//! suggestions and ordinary timeline records. Do Not Disturb keeps recording
+//! events without presenting toast bubbles.
 use nsh_base::{ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus};
 use nsh_core::{
     prelude::*,
@@ -119,6 +120,22 @@ impl NotificationGroup {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    Timeline,
+    Suggestion,
+}
+
+impl NoticeKind {
+    fn from_actions(actions: &[Action]) -> Self {
+        if actions.is_empty() {
+            Self::Timeline
+        } else {
+            Self::Suggestion
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Action {
     Output,
@@ -139,6 +156,7 @@ pub(crate) struct Notice {
     pub id: u64,
     pub level: Level,
     pub group: NotificationGroup,
+    pub kind: NoticeKind,
     pub message: SharedString,
     pub count: u32,
     pub timestamp: chrono::DateTime<chrono::Local>,
@@ -146,6 +164,13 @@ pub(crate) struct Notice {
     pub full_time: SharedString,
     pub actions: Vec<Action>,
     pub read: bool,
+    pub handled: bool,
+}
+
+impl Notice {
+    pub(crate) fn is_active_suggestion(&self) -> bool {
+        self.kind == NoticeKind::Suggestion && !self.handled
+    }
 }
 
 #[derive(Clone)]
@@ -281,6 +306,7 @@ impl Center {
         );
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn add_at(
         &mut self,
@@ -292,7 +318,34 @@ impl Center {
         recorded_at: chrono::DateTime<chrono::Local>,
         silent: bool,
     ) {
-        let matches = |n: &Notice| n.level == level && n.message == message && n.actions == actions;
+        let kind = NoticeKind::from_actions(&actions);
+        self.add_kind_at(
+            group,
+            level,
+            message,
+            actions,
+            at,
+            recorded_at,
+            silent,
+            kind,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_kind_at(
+        &mut self,
+        group: NotificationGroup,
+        level: Level,
+        message: SharedString,
+        actions: Vec<Action>,
+        at: Instant,
+        recorded_at: chrono::DateTime<chrono::Local>,
+        silent: bool,
+        kind: NoticeKind,
+    ) {
+        let matches = |n: &Notice| {
+            n.kind == kind && n.level == level && n.message == message && n.actions == actions
+        };
         // Only a live duplicate coalesces. In Do Not Disturb history entries
         // coalesce while unread; a retry after reading is a new event.
         let duplicate = if !silent {
@@ -311,6 +364,7 @@ impl Center {
             n.time = time;
             n.full_time = full_time;
             n.read = false;
+            n.handled = false;
             n
         } else {
             self.serial += 1;
@@ -318,6 +372,7 @@ impl Center {
                 id: self.serial,
                 level,
                 group,
+                kind,
                 message,
                 count: 1,
                 timestamp: recorded_at,
@@ -325,6 +380,7 @@ impl Center {
                 full_time,
                 actions,
                 read: false,
+                handled: false,
             }
         };
         self.history.push_front(notice.clone());
@@ -339,6 +395,41 @@ impl Center {
             );
         }
     }
+
+    fn handle(&mut self, id: u64, at: Instant) {
+        self.manager.dismiss(&id, at);
+        self.paused = false;
+        if let Some(notice) = self.history.iter_mut().find(|notice| notice.id == id) {
+            notice.handled = true;
+            notice.read = true;
+        }
+    }
+}
+
+fn post_actions_kind(
+    group: NotificationGroup,
+    level: Level,
+    message: impl Into<SharedString>,
+    actions: Vec<Action>,
+    kind: NoticeKind,
+) {
+    let message = message.into();
+    if message.trim().is_empty() || muted(group) {
+        return;
+    }
+    let silent = dnd();
+    crate::projects::local::<Center>().update(|c| {
+        c.add_kind_at(
+            group,
+            level,
+            message,
+            actions,
+            now(),
+            chrono::Local::now(),
+            silent,
+            kind,
+        )
+    });
 }
 
 fn post_actions_group(
@@ -347,22 +438,8 @@ fn post_actions_group(
     message: impl Into<SharedString>,
     actions: Vec<Action>,
 ) {
-    let message = message.into();
-    if message.trim().is_empty() || muted(group) {
-        return;
-    }
-    let silent = dnd();
-    crate::projects::local::<Center>().update(|c| {
-        c.add_at(
-            group,
-            level,
-            message,
-            actions,
-            now(),
-            chrono::Local::now(),
-            silent,
-        )
-    });
+    let kind = NoticeKind::from_actions(&actions);
+    post_actions_kind(group, level, message, actions, kind);
 }
 
 fn plugin_notice(
@@ -463,8 +540,19 @@ pub(crate) fn post_actions_at_in(
         return;
     }
     let silent = dnd();
-    crate::projects::local::<Center>()
-        .update(|c| c.add_at(group, level, message, actions, now(), recorded_at, silent));
+    let kind = NoticeKind::from_actions(&actions);
+    crate::projects::local::<Center>().update(|c| {
+        c.add_kind_at(
+            group,
+            level,
+            message,
+            actions,
+            now(),
+            recorded_at,
+            silent,
+            kind,
+        )
+    });
 }
 
 pub(crate) fn job(success: bool, cancelled: bool, message: SharedString) {
@@ -475,11 +563,12 @@ pub(crate) fn job(success: bool, cancelled: bool, message: SharedString) {
     } else {
         Level::Error
     };
-    post_in(
+    post_actions_kind(
         NotificationGroup::Build,
         level,
         message,
-        Some(Action::Output),
+        vec![Action::Output],
+        NoticeKind::Timeline,
     );
 }
 
@@ -540,6 +629,9 @@ pub(crate) fn mark_read(id: u64) {
             notice.read = true;
         }
     });
+}
+pub(crate) fn handle(id: u64) {
+    crate::projects::local::<Center>().update(|c| c.handle(id, now()));
 }
 pub(crate) fn mark_all_read() {
     crate::projects::local::<Center>().update(|c| {
@@ -741,5 +833,40 @@ mod tests {
         assert_eq!(center.history.len(), 1);
         assert_eq!(center.history[0].count, 2);
         assert!(center.manager.is_empty());
+    }
+
+    #[test]
+    fn actionable_notices_are_suggestions_until_handled_and_jobs_stay_timeline() {
+        let mut center = Center::default();
+        let start = now();
+        center.add(
+            NotificationGroup::Toolchain,
+            Level::Warning,
+            "configure toolchain".into(),
+            vec![Action::Toolchain],
+            start,
+        );
+        assert_eq!(center.history[0].kind, NoticeKind::Suggestion);
+        assert!(center.history[0].is_active_suggestion());
+        assert!(!center.history[0].read);
+
+        center.handle(1, start + Duration::from_secs(1));
+        assert!(center.history[0].read);
+        assert!(center.history[0].handled);
+        assert!(!center.history[0].is_active_suggestion());
+
+        center.add_kind_at(
+            NotificationGroup::Build,
+            Level::Success,
+            "build done".into(),
+            vec![Action::Output],
+            start,
+            chrono::Local::now(),
+            false,
+            NoticeKind::Timeline,
+        );
+        let job = center.history.iter().find(|notice| notice.id == 2).unwrap();
+        assert_eq!(job.kind, NoticeKind::Timeline);
+        assert!(!job.is_active_suggestion());
     }
 }
