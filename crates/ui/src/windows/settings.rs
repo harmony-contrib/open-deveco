@@ -2086,4 +2086,94 @@ mod tests {
         assert_eq!(app.screen().count("text:Not installed")?, 2);
         Ok(())
     }
+
+    #[component]
+    fn UpdateReminderSettingsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::quick_preference(|p| p.maintenance.ignored_version = Some("2.0.0".into()));
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Updates);
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("Reopen updates", || {
+                store::select_settings_page(SettingsPage::Updates)
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    #[test]
+    fn restoring_ignored_update_marks_updates_modified_until_cancelled_or_applied()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<UpdateReminderSettingsFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut app = Headless::start(config).expect("settings fixture");
+
+        app.wait_for("id:maintenance.updates")?;
+        app.wait_for("Stop ignoring version 2.0.0")?;
+        assert!(
+            app.screen()
+                .layout("id:modified-maintenance.updates")?
+                .is_none()
+        );
+
+        // The modified-only filter hides the clean Updates page and its ancestors.
+        app.press("id:settings-modified-filter")?;
+        app.wait_for_gone("id:maintenance.updates", std::time::Duration::from_secs(1))?;
+
+        // Restoring the reminder marks Updates dirty and keeps it visible when filtering.
+        app.press("Stop ignoring version 2.0.0")?;
+        app.wait_for("id:maintenance.updates")?;
+        app.wait_for("id:modified-maintenance.updates")?;
+        app.wait_for("Unsaved settings changes")?;
+
+        // Cancelling restores the saved ignored version and clears the dirty state.
+        app.press("id:settings-cancel")?;
+        app.wait_for("Stop ignoring version 2.0.0")?;
+        app.wait_for_gone(
+            "id:modified-maintenance.updates",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "Unsaved settings changes",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("Reopen updates")?;
+
+        // Restoring again and applying removes the ignore and clears all indicators.
+        app.press("Stop ignoring version 2.0.0")?;
+        app.wait_for("id:modified-maintenance.updates")?;
+        app.wait_for("Unsaved settings changes")?;
+        app.press("id:settings-apply")?;
+        app.wait_for_gone(
+            "Stop ignoring version 2.0.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "id:modified-maintenance.updates",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "Unsaved settings changes",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        app.press("id:settings-modified-filter")?;
+        app.wait_for("id:maintenance.updates")?;
+        assert!(
+            app.screen()
+                .layout("id:modified-maintenance.updates")?
+                .is_none()
+        );
+        Ok(())
+    }
 }

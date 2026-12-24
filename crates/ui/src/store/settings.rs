@@ -190,6 +190,25 @@ pub fn settings_forward() {
     }
 }
 
+fn maintenance_modified(
+    page: SettingsPage,
+    draft: &open_deveco_core::MaintenanceSettings,
+    saved: &open_deveco_core::MaintenanceSettings,
+) -> bool {
+    match page {
+        SettingsPage::System => {
+            draft.show_memory != saved.show_memory
+                || draft.memory_warning_mb != saved.memory_warning_mb
+        }
+        SettingsPage::Updates => {
+            draft.channel != saved.channel
+                || draft.automatic != saved.automatic
+                || draft.ignored_version != saved.ignored_version
+        }
+        _ => false,
+    }
+}
+
 pub fn settings_page_modified(page: SettingsPage) -> bool {
     use SettingsPage::*;
     if matches!(page, Editor | Inspections | Terminal) && quality_settings::changed(page) {
@@ -211,14 +230,8 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
         Logging => pending().with(|p| p.log.is_some()),
         Keymap => pending().with(|p| p.keys.is_some()),
         Mcp | Exposed => mcp::changed(),
-        System => state().with(|s| {
-            s.pref_draft.maintenance.show_memory != s.preferences.maintenance.show_memory
-                || s.pref_draft.maintenance.memory_warning_mb
-                    != s.preferences.maintenance.memory_warning_mb
-        }),
-        Updates => state().with(|s| {
-            s.pref_draft.maintenance.channel != s.preferences.maintenance.channel
-                || s.pref_draft.maintenance.automatic != s.preferences.maintenance.automatic
+        System | Updates => state().with(|s| {
+            maintenance_modified(page, &s.pref_draft.maintenance, &s.preferences.maintenance)
         }),
         Editor => state().with(|s| {
             s.pref_draft.spell_enabled != s.preferences.spell_enabled
@@ -885,6 +898,50 @@ fn sync_interface(
     }
 }
 
+fn sync_maintenance(
+    draft: &mut open_deveco_core::MaintenanceSettings,
+    saved: &open_deveco_core::MaintenanceSettings,
+    incoming: &open_deveco_core::MaintenanceSettings,
+) {
+    fn sync<T: PartialEq + Clone>(draft: &mut T, saved: &T, incoming: &T) {
+        if draft == saved {
+            draft.clone_from(incoming);
+        }
+    }
+    sync(&mut draft.automatic, &saved.automatic, &incoming.automatic);
+    sync(&mut draft.channel, &saved.channel, &incoming.channel);
+    sync(
+        &mut draft.ignored_version,
+        &saved.ignored_version,
+        &incoming.ignored_version,
+    );
+    sync(
+        &mut draft.show_memory,
+        &saved.show_memory,
+        &incoming.show_memory,
+    );
+    sync(
+        &mut draft.memory_warning_mb,
+        &saved.memory_warning_mb,
+        &incoming.memory_warning_mb,
+    );
+    sync(
+        &mut draft.show_tips_on_startup,
+        &saved.show_tips_on_startup,
+        &incoming.show_tips_on_startup,
+    );
+    sync(
+        &mut draft.tip_feedback,
+        &saved.tip_feedback,
+        &incoming.tip_feedback,
+    );
+    sync(
+        &mut draft.satisfaction_survey_url,
+        &saved.satisfaction_survey_url,
+        &incoming.satisfaction_survey_url,
+    );
+}
+
 // Merge each settings page independently. A grant edited in another project
 // must not be erased by applying a still-open settings window.
 fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &IdePreferences) {
@@ -913,6 +970,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
     );
     page!(customization, colors, live_templates, file_templates, todo);
     page!(developer_tools, debugger, ohpm, hvigor, graphics_profiler);
+    sync_maintenance(
+        &mut draft.maintenance,
+        &saved.maintenance,
+        &incoming.maintenance,
+    );
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;
@@ -1141,6 +1203,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn maintenance_modified_tracks_each_page_fields() {
+        use open_deveco_core::{MaintenanceSettings, UpdateChannel};
+        let saved = MaintenanceSettings {
+            automatic: false,
+            channel: UpdateChannel::Stable,
+            ignored_version: Some("2.0.0".into()),
+            ..Default::default()
+        };
+        let mut draft = saved.clone();
+        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+
+        draft.ignored_version = None;
+        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+
+        draft = saved.clone();
+        draft.automatic = true;
+        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+
+        draft = saved.clone();
+        draft.channel = UpdateChannel::Preview;
+        assert!(maintenance_modified(SettingsPage::Updates, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::System, &draft, &saved));
+
+        draft = saved.clone();
+        draft.show_memory = !saved.show_memory;
+        assert!(maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
+
+        draft = saved.clone();
+        draft.memory_warning_mb = saved.memory_warning_mb.saturating_add(1);
+        assert!(maintenance_modified(SettingsPage::System, &draft, &saved));
+        assert!(!maintenance_modified(SettingsPage::Updates, &draft, &saved));
+    }
+
+    #[test]
+    fn syncing_pages_preserves_dirty_update_reminder_and_adopts_remote_fields() {
+        let mut saved = IdePreferences::default();
+        saved.maintenance.ignored_version = Some("2.0.0".into());
+        let mut draft = saved.clone();
+        draft.maintenance.ignored_version = None;
+        let mut incoming = saved.clone();
+        incoming.maintenance.ignored_version = Some("3.0.0".into());
+        incoming.maintenance.automatic = true;
+        incoming.maintenance.show_memory = true;
+        incoming.maintenance.show_tips_on_startup = true;
+        incoming.maintenance.tip_feedback.insert("tip".into(), true);
+
+        sync_pages(&mut draft, &saved, &incoming);
+        assert_eq!(draft.maintenance.ignored_version, None);
+        assert!(draft.maintenance.automatic);
+        assert!(draft.maintenance.show_memory);
+        assert!(draft.maintenance.show_tips_on_startup);
+        assert_eq!(draft.maintenance.tip_feedback.get("tip"), Some(&true));
+    }
+
+    #[test]
     fn simultaneous_project_tool_edits_preserve_local_drafts_and_remote_revocations() {
         use open_deveco_core::model::developer_tools::ExternalTool;
         let tool = |dir: &str| ExternalTool {
@@ -1162,6 +1283,48 @@ mod tests {
         assert_eq!(draft.developer_tools.external_tools[1], tool("three"));
         assert_eq!(draft.developer_tools.debugger.lldb_port, Some(2222));
         assert!(draft.developer_tools.hvigor.offline);
+    }
+
+    #[component]
+    fn UpdateReminderDraftChecks() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        quick_preference(|p| p.maintenance.ignored_version = Some("2.0.0".into()));
+        open_preferences();
+        assert!(!settings_page_modified(SettingsPage::Updates));
+        assert!(!settings_page_modified(SettingsPage::System));
+        assert!(!settings_changed());
+
+        edit_pref(|p| p.maintenance.ignored_version = None);
+        assert!(settings_page_modified(SettingsPage::Updates));
+        assert!(!settings_page_modified(SettingsPage::System));
+        assert!(settings_changed());
+
+        close_settings_modal();
+        assert_eq!(
+            preferences().maintenance.ignored_version.as_deref(),
+            Some("2.0.0")
+        );
+        assert!(!settings_page_modified(SettingsPage::Updates));
+        assert!(!settings_changed());
+
+        select_settings_page(SettingsPage::Updates);
+        edit_pref(|p| p.maintenance.ignored_version = None);
+        apply_toolchain_draft();
+        assert!(preferences().maintenance.ignored_version.is_none());
+        assert!(!settings_page_modified(SettingsPage::Updates));
+        assert!(!settings_changed());
+        text("Update reminder draft state")
+    }
+
+    #[test]
+    fn update_reminder_restore_cancel_and_apply_keep_dirty_state_consistent() -> Result<(), String>
+    {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<UpdateReminderDraftChecks>(),
+        ))
+        .unwrap();
+        app.wait_for("Update reminder draft state")
     }
 
     #[component]

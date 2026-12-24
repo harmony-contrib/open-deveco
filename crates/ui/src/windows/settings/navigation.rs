@@ -338,8 +338,9 @@ fn item(
             )
             .child(when(
                 move || store::settings_page_modified(page),
-                || {
+                move || {
                     view()
+                        .test_id(&format!("modified-{}", label(page)))
                         .w(px(6.))
                         .h(px(6.))
                         .mr_2()
