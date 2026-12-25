@@ -208,6 +208,7 @@ pub(crate) fn attach(c: &mut Chat, item: Item) {
     if !c.attachments.iter().any(|m| m.title == item.title) {
         c.attachments.push(item);
     }
+    c.error.clear();
 }
 
 pub(crate) fn choices(prompt: &str) -> Vec<Choice> {
@@ -254,10 +255,7 @@ pub(crate) fn pick(choice: &Choice) {
             Choice::Category(kind) => prefix.push_str(&format!("@{kind} ")),
             Choice::Command(task) => {
                 c.task = task;
-                if task != Task::Component && c.context == Context::None && c.attachments.is_empty()
-                {
-                    c.context = Context::File
-                }
+                c.error.clear();
             }
             Choice::Attach(item) => attach(c, item),
         }

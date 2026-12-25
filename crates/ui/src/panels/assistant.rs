@@ -124,8 +124,11 @@ const TASKS: [Task; 6] = [
 fn mode_menu() -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         row()
+            .test_id("assistant-mode")
             .accessible(true)
+            .label(move || chat().with(|s| tr(ai::task_key(s.task))()))
             .focusable(true)
+            .cursor_pointer()
             .h(px(24.))
             .px_1p5()
             .gap_1()
@@ -144,7 +147,12 @@ fn mode_menu() -> impl IntoElement {
         menu = menu.child(icon_menu_radio_action(
             move || chat().with(|s| s.task == task),
             tr(ai::task_key(task)),
-            move || chat().update(|s| s.task = task),
+            move || {
+                chat().update(|s| {
+                    s.task = task;
+                    s.error.clear();
+                })
+            },
         ))
     }
     menu
@@ -168,6 +176,8 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
             || {
                 text(|| chat().with(|s| s.error.clone()))
                     .test_id("assistant-error")
+                    .min_w(px(0.))
+                    .whitespace_normal()
                     .text_size(px(12.))
                     .text_color(|| theme().destructive)
             },
@@ -195,11 +205,14 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                             .disabled(ai::busy),
                         )
                         .child(view().flex_1())
-                        .child(scope_chip(
-                            tr("ai.thinking"),
-                            || chat().with(|s| s.thinking),
-                            || chat().update(|s| s.thinking = !s.thinking),
-                        )),
+                        .child(
+                            scope_chip(
+                                tr("ai.thinking"),
+                                || chat().with(|s| s.thinking),
+                                || chat().update(|s| s.thinking = !s.thinking),
+                            )
+                            .test_id("assistant-thinking"),
+                        ),
                 )
                 .child(when(
                     || chat().with(|s| s.diagnostic.is_some() || !s.tool_result.is_empty()),
@@ -227,10 +240,41 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                                     chat().update(|c| {
                                         c.diagnostic = None;
                                         c.tool_result.clear();
-                                        c.context = Context::None
+                                        c.context = Context::None;
+                                        c.error.clear();
                                     })
                                 },
                             ))
+                    },
+                ))
+                .child(when(
+                    || {
+                        chat().with(|s| {
+                            ai::requires_source(ai::effective_task(s))
+                                && !ai::has_explicit_context(s)
+                        })
+                    },
+                    || {
+                        row()
+                            .test_id("assistant-context-hint")
+                            .w_full()
+                            .items_start()
+                            .gap_1p5()
+                            .px_1p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .bg(|| theme().muted.opacity(0.65))
+                            .child(lucide_icon(Lucide::Info, 12., || {
+                                color(theme().muted_foreground)
+                            }))
+                            .child(
+                                text(tr("ai.context_required"))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().muted_foreground),
+                            )
                     },
                 ))
                 .child(when(
@@ -249,7 +293,12 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                         .test_id("assistant-prompt")
                         .placeholder(tr_string("ai.placeholder"))
                         .value(|| chat().with(|s| s.prompt.clone()))
-                        .on_change(|s: &str| chat().update(|c| c.prompt = s.to_owned()))
+                        .on_change(|s: &str| {
+                            chat().update(|c| {
+                                c.prompt = s.to_owned();
+                                c.error.clear();
+                            })
+                        })
                         .on_submit(|_: &str| ai::send()),
                 )
                 .child(
@@ -360,7 +409,8 @@ fn agents() -> View {
         list = list.child(secondary_button(tr(ai::task_key(task)), move || {
             chat().update(|s| {
                 s.task = task;
-                s.page = Page::Chat
+                s.page = Page::Chat;
+                s.error.clear();
             })
         }));
     }
@@ -671,6 +721,8 @@ pub(crate) fn panel() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::EditorTarget;
+    use std::time::Duration;
     #[component]
     fn AssistantHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -862,6 +914,288 @@ mod tests {
         ui.press_key("enter")?;
         ui.wait_for("@problems")?;
         ui.wait_for_gone("id:assistant-error", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct CapturingProvider {
+        requests: std::sync::Mutex<Vec<open_deveco_core::ai::AiRequest>>,
+    }
+
+    impl open_deveco_core::ai::AiProvider for CapturingProvider {
+        fn stream(
+            &self,
+            request: &open_deveco_core::ai::AiRequest,
+            _: &std::sync::atomic::AtomicBool,
+            emit: &mut dyn FnMut(&str),
+        ) -> open_deveco_core::CoreResult<()> {
+            self.requests.lock().unwrap().push(request.clone());
+            emit("OK");
+            Ok(())
+        }
+        fn tools(
+            &self,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ai::McpTool>> {
+            Ok(Vec::new())
+        }
+        fn call_tool(
+            &self,
+            _: &str,
+            _: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            Err(open_deveco_core::CoreError::NotImplemented("mock"))
+        }
+    }
+
+    struct MockAiService {
+        provider: std::sync::Arc<CapturingProvider>,
+        settings: open_deveco_core::ai::AiSettings,
+    }
+
+    impl open_deveco_core::ai::AiService for MockAiService {
+        fn provider(
+            &self,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::ai::AiProvider>>
+        {
+            Ok(self.provider.clone())
+        }
+        fn settings(&self) -> open_deveco_core::ai::AiSettings {
+            self.settings.clone()
+        }
+        fn configure(
+            &self,
+            _: open_deveco_core::ai::AiSettings,
+            _: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn ScopedChatHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor_arkts(
+            "SECRET_FILE_HEADER\nSELECTED_SNIPPET_ONLY\nSECRET_FILE_FOOTER",
+        );
+        ai::seed_scoped_chat_context("5.0.0(12)", "PROBLEM_ONLY_MARKER");
+        crate::workbench::bind(false);
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        view()
+            .size_full()
+            .flex_row()
+            .child(
+                view()
+                    .w(px(420.))
+                    .h_full()
+                    .flex_col()
+                    .child(secondary_button("Select Middle Line", || {
+                        if let Some((_, api)) = EditorTarget::active().api() {
+                            api.set_selections(vec![nsh_base::editor::EditorSelection::new(
+                                nsh_base::editor::EditorPosition::new(1, 0),
+                                nsh_base::editor::EditorPosition::new(1, 21),
+                            )]);
+                        }
+                    }))
+                    .child(crate::editor::editor_pane()),
+            )
+            .child(view().flex_1().h_full().child(panel()))
+    }
+
+    fn setup_mock_provider() -> (RestoreServices, std::sync::Arc<CapturingProvider>) {
+        let old = crate::services::default_services();
+        let restore = RestoreServices(old.clone());
+        let provider = std::sync::Arc::new(CapturingProvider::default());
+        let service = std::sync::Arc::new(MockAiService {
+            provider: provider.clone(),
+            settings: open_deveco_core::ai::AiSettings {
+                enabled: true,
+                model: "mock".into(),
+                ..Default::default()
+            },
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(service),
+            ..old
+        });
+        (restore, provider)
+    }
+
+    #[test]
+    fn explicit_context_removal_blocks_all_source_modes_and_slash_commands() -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider();
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ScopedChatHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(980.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(1);
+        let field = "id:assistant-prompt";
+        let context = "id:assistant-context";
+        ui.wait_for(field)?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+
+        // All three source modes fail fast without attaching unseen file after explicit removal.
+        for mode_label in [
+            "Explain selected code",
+            "Suggest a fix",
+            "Generate Hypium tests",
+        ] {
+            ui.press("id:assistant-mode")?;
+            ui.press(mode_label)?;
+            ui.press(context)?;
+            ui.press("id:ai.file")?;
+            ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+            ui.wait_for("Current file")?;
+            ui.wait_for_gone("id:assistant-context-hint", timeout)?;
+
+            ui.press(context)?;
+            ui.press("id:ai.remove")?;
+            ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+            ui.wait_for("Add Context")?;
+            ui.wait_for("id:assistant-context-hint")?;
+
+            ui.clear(field)?;
+            ui.type_text(field, "check cleanly")?;
+            ui.press("id:assistant-send")?;
+            ui.wait_for("id:assistant-error")?;
+            ui.wait_for("Choose a file, code selection, or @ attachment before sending.")?;
+            assert!(provider.requests.lock().unwrap().is_empty());
+        }
+
+        // Slash commands via both autocomplete picker and direct typing keep Context::None.
+        ui.press("id:assistant-mode")?;
+        ui.press("HarmonyOS Ask")?;
+        for (prefix, cmd) in [("/ex", "/explain"), ("/fi", "/fix"), ("/te", "/test")] {
+            ui.press(context)?;
+            ui.press("id:ai.file")?;
+            ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+            ui.wait_for("Current file")?;
+            ui.press(context)?;
+            ui.press("id:ai.remove")?;
+            ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+            ui.wait_for("Add Context")?;
+
+            ui.clear(field)?;
+            ui.type_text(field, prefix)?;
+            ui.wait_for("id:assistant-choices")?;
+            ui.press(cmd)?;
+            ui.wait_for("Add Context")?;
+            ui.wait_for("id:assistant-context-hint")?;
+            ui.type_text(field, "inspect")?;
+            ui.press_key("enter")?;
+            ui.wait_for("id:assistant-error")?;
+            assert!(provider.requests.lock().unwrap().is_empty());
+
+            ui.press("id:assistant-mode")?;
+            ui.press("HarmonyOS Ask")?;
+            ui.clear(field)?;
+            ui.type_text(field, &format!("{cmd} direct check"))?;
+            ui.wait_for("id:assistant-context-hint")?;
+            ui.press("id:assistant-send")?;
+            ui.wait_for("id:assistant-error")?;
+            assert!(provider.requests.lock().unwrap().is_empty());
+        }
+
+        // Attaching @problems explicitly lets /explain succeed without leaking the open file or SDK.
+        ui.clear(field)?;
+        ui.type_text(field, "/explain @prob")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("tab")?;
+        ui.wait_for("@problems")?;
+        ui.wait_for_gone("id:assistant-context-hint", timeout)?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("problems request sent", Duration::from_secs(3), |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("OK")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[0].task, Task::Explain);
+            assert!(reqs[0].context.file_name.is_empty());
+            assert!(reqs[0].context.code.is_empty());
+            assert!(reqs[0].context.sdk.is_empty());
+            assert!(reqs[0].context.tool_result.contains("PROBLEM_ONLY_MARKER"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selection_and_file_scopes_send_only_matching_source_content() -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider();
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ScopedChatHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(980.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(1);
+        let field = "id:assistant-prompt";
+        let context = "id:assistant-context";
+        ui.wait_for(field)?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+        ui.press("Select Middle Line")?;
+
+        // Selection scope sends only the selected snippet, never surrounding lines.
+        ui.press("id:assistant-mode")?;
+        ui.press("Explain selected code")?;
+        ui.wait_for("id:assistant-context-hint")?;
+        ui.press(context)?;
+        ui.press("id:ai.selection")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.wait_for("Selected code")?;
+        ui.wait_for_gone("id:assistant-context-hint", timeout)?;
+        ui.type_text(field, "explain selection")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("selection request sent", Duration::from_secs(3), |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[0].task, Task::Explain);
+            assert_eq!(reqs[0].context.file_name, "active.ets");
+            assert_eq!(reqs[0].context.sdk, "5.0.0(12)");
+            assert_eq!(reqs[0].context.code, "SELECTED_SNIPPET_ONLY");
+            assert!(!reqs[0].context.code.contains("SECRET_FILE_HEADER"));
+            assert!(!reqs[0].context.code.contains("SECRET_FILE_FOOTER"));
+        }
+
+        // After send resets context to Add Context, follow-up Explain requires re-selecting scope.
+        ui.wait_for("Add Context")?;
+        ui.wait_for("id:assistant-context-hint")?;
+
+        // Explicit Current file scope with /fix sends the entire active file.
+        ui.press(context)?;
+        ui.press("id:ai.file")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.wait_for("Current file")?;
+        ui.wait_for_gone("id:assistant-context-hint", timeout)?;
+        ui.type_text(field, "/fix bug")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("file request sent", Duration::from_secs(3), |_| {
+            provider.requests.lock().unwrap().len() == 2
+        })?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[1].task, Task::Fix);
+            assert_eq!(reqs[1].context.file_name, "active.ets");
+            assert_eq!(reqs[1].context.sdk, "5.0.0(12)");
+            assert_eq!(
+                reqs[1].context.code,
+                "SECRET_FILE_HEADER\nSELECTED_SNIPPET_ONLY\nSECRET_FILE_FOOTER"
+            );
+        }
         Ok(())
     }
 }

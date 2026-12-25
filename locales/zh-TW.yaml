@@ -3732,6 +3732,7 @@ ai:
   tests: "產生 Hypium 測試"
   inline: "行內補全"
   no_source: "請先開啟原始檔並選取要附加的程式碼。"
+  context_required: "傳送前請先選擇檔案、程式碼選取範圍或 @ 附件作為上下文。"
   stale: "目標檔案或選取範圍已變更，請重新選取並傳送。"
   stopped: "助理工作已中斷。"
   enable: "啟用 AI 助理"

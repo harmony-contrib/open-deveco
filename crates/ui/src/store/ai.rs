@@ -286,6 +286,53 @@ pub(crate) fn task_key(task: Task) -> &'static str {
         Task::Complete => "ai.inline",
     }
 }
+pub(crate) fn effective_task(c: &Chat) -> Task {
+    mentions::command(&c.prompt).map_or(c.task, |(task, _)| task)
+}
+
+pub(crate) fn requires_source(task: Task) -> bool {
+    matches!(task, Task::Explain | Task::Tests | Task::Fix)
+}
+
+pub(crate) fn has_explicit_context(c: &Chat) -> bool {
+    c.context != Context::None || !c.attachments.is_empty() || !c.tool_result.is_empty()
+}
+
+pub(crate) fn active_file_name() -> Option<SharedString> {
+    state().with(|st| {
+        st.active_file_index
+            .and_then(|idx| st.files.get(idx))
+            .map(|f| f.display_name.clone())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn seed_scoped_chat_context(sdk: &str, diagnostic_message: &str) {
+    let sdk = sdk.to_owned();
+    let diagnostic_message = diagnostic_message.to_owned();
+    state().update(|s| {
+        s.project.root = std::path::PathBuf::from("/workspace/demo");
+        for file in &mut s.files {
+            file.full_path = s.project.root.join(&file.full_path);
+        }
+        let product_name = s.profiles.items[s.profiles.active].product_name.clone();
+        s.project.products.push(open_deveco_core::ProductInfo {
+            name: product_name,
+            compile_sdk_version: Some(sdk),
+            ..Default::default()
+        });
+        s.diagnostics.push(open_deveco_core::Diagnostic {
+            file: s.project.root.join("other.ets"),
+            line: 3,
+            column: 1,
+            severity: open_deveco_core::DiagnosticSeverity::Error,
+            code: None,
+            message: diagnostic_message,
+            range: None,
+        });
+    });
+}
+
 pub(crate) fn error(msg: impl ToString) {
     chat().update(|c| c.error = msg.to_string())
 }
@@ -294,19 +341,6 @@ pub(crate) fn send() {
     if !can_send() {
         return;
     }
-    let Some(service) = app_services().ai else {
-        error(nsh_core::t!("ai.unavailable"));
-        return;
-    };
-    let settings = service.settings();
-    let Ok(service) = service.provider() else {
-        error(nsh_core::t!(if settings.enabled {
-            "ai.unavailable"
-        } else {
-            "ai.off"
-        }));
-        return;
-    };
     let (active, attachments) = chat().with_untracked(|c| (c.agent, c.attachments.clone()));
     let (mut req, context, diagnostic) = chat().with_untracked(|s| {
         let (task, raw) = mentions::command(&s.prompt).unwrap_or((s.task, s.prompt.trim()));
@@ -334,20 +368,34 @@ pub(crate) fn send() {
                     .map(|t| (t.prompt.clone(), t.reply.clone()))
                     .collect(),
             },
-            if s.context == Context::None
-                && attachments.is_empty()
-                && matches!(task, Task::Explain | Task::Tests | Task::Fix)
-            {
-                Context::File
-            } else {
-                s.context
-            },
+            s.context,
             s.diagnostic.clone(),
         )
     });
     if req.prompt.is_empty() {
         return;
     }
+    if requires_source(req.task)
+        && context == Context::None
+        && attachments.is_empty()
+        && req.context.tool_result.is_empty()
+    {
+        error(nsh_core::t!("ai.context_required"));
+        return;
+    }
+    let Some(service) = app_services().ai else {
+        error(nsh_core::t!("ai.unavailable"));
+        return;
+    };
+    let settings = service.settings();
+    let Ok(service) = service.provider() else {
+        error(nsh_core::t!(if settings.enabled {
+            "ai.unavailable"
+        } else {
+            "ai.off"
+        }));
+        return;
+    };
     req.context.knowledge = knowledge::retrieve(&req.prompt);
     let snapshot = Snapshot::capture();
     if context != Context::None {
