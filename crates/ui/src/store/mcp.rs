@@ -127,6 +127,7 @@ pub(crate) fn port_invalid() -> bool {
 pub(crate) fn error() -> Option<SharedString> {
     state().with(|s| s.mcp.error.clone())
 }
+#[cfg(test)]
 pub(crate) fn session_id() -> Option<u64> {
     state().with(|s| s.mcp.live.as_ref().map(|_| s.mcp.generation))
 }
