@@ -5342,6 +5342,10 @@ heap_view:
   no_data: "No Data"
   fields: "Fields"
   references: "References"
+  select_baseline: "Select baseline"
+  compare_pair: "%{current} vs %{baseline}"
+  active_snapshot: "Active: %{label}"
+  baseline_snapshot: "Baseline: %{label}"
 
 merge_provider:
   review: "A fast-forward updates the branch immediately. A divergent merge stops before committing."

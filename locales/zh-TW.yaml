@@ -5342,6 +5342,10 @@ heap_view:
   no_data: "暫無資料"
   fields: "欄位"
   references: "參照"
+  select_baseline: "選取比較基準"
+  compare_pair: "%{current} ← %{baseline}"
+  active_snapshot: "目前快照：%{label}"
+  baseline_snapshot: "比較基準：%{label}"
 
 merge_provider:
   review: "快轉合併會直接更新目前分支。分支分歧時，合併會在提交前停止。"

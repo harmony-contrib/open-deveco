@@ -6,11 +6,14 @@ mod table;
 #[path = "heap/tests.rs"]
 mod tests;
 
-use super::super::{compare_with, heap_baseline, heap_baselines};
+use super::super::{
+    compare_with, heap_active_snapshot, heap_baseline, heap_baselines, heap_locked,
+};
 use crate::{
     controls::{
-        button, context_menu_action, icon_button, icon_menu_radio_action, item_background,
-        lucide_icon, popup_menu, secondary_button, select_trigger, text_field, with_context_menu,
+        button, context_menu_action, hint_tooltip, icon_button, icon_menu_radio_action_detail,
+        item_background, lucide_icon, popup_menu, secondary_button, select_trigger, text_field,
+        with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -223,54 +226,126 @@ fn tabs() -> impl IntoElement {
 
 fn compare_to() -> impl IntoElement {
     let choices = heap_baselines();
-    let current = heap_baseline();
-    let label = choices
-        .iter()
-        .find(|(i, _)| Some(*i) == current)
-        .map(|(_, name)| name.clone())
-        .unwrap_or_default();
-    let row = view()
+    let mut row = view()
+        .w_full()
+        .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_1()
-        .px_1()
-        .py_1()
         .child(text(tr("heap_view.compare_to")).text_size(px(12.)));
+    let mut container = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1()
+        .px_1()
+        .py_1();
     if choices.is_empty() {
-        return row.child(
-            text(tr("panels.profiler_heap_help"))
-                .flex_1()
-                .text_size(px(11.))
-                .text_color(|| theme().muted_foreground),
+        return container.child(
+            row.child(
+                text(tr("panels.profiler_heap_help"))
+                    .flex_1()
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground),
+            ),
         );
     }
-    let mut menu = popup_menu().trigger(
-        select_trigger()
-            .test_id("heap-baseline")
-            .label(tr("heap_view.compare_to"))
-            .w(px(150.))
-            .h(px(25.))
-            .child(text(label).truncate().flex_1().text_size(px(12.)))
-            .child(lucide_icon(Lucide::ChevronDown, 12., || {
-                color(theme().muted_foreground)
-            })),
-    );
-    for (i, name) in choices {
-        menu = menu.child(icon_menu_radio_action(
-            move || current == Some(i),
-            name,
-            move || {
-                if Some(i) != current {
-                    options().update(|s| {
-                        s.expanded.clear();
-                        s.pages = 0;
-                    });
-                    compare_with(i);
-                }
-            },
-        ));
+    let current = heap_baseline();
+    let active = heap_active_snapshot();
+    let selected = choices.iter().find(|c| Some(c.id) == current).cloned();
+    let label = selected
+        .as_ref()
+        .map(|c| c.label.clone())
+        .unwrap_or_else(|| tr_string("heap_view.select_baseline")());
+    let mut trigger = select_trigger()
+        .test_id("heap-baseline")
+        .label(tr("heap_view.compare_to"))
+        .flex_1()
+        .min_w(px(140.))
+        .max_w(px(300.))
+        .h(px(25.))
+        .disabled(heap_locked)
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            text(label)
+                .truncate()
+                .flex_1()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }));
+    if let Some(selected) = &selected {
+        let tip = selected.tooltip.clone();
+        trigger = trigger.tooltip(hint_tooltip(tip));
     }
-    row.child(menu)
+    let mut menu = popup_menu().trigger(trigger);
+    for choice in choices {
+        let id = choice.id;
+        menu = menu.child(
+            icon_menu_radio_action_detail(
+                move || current == Some(id),
+                choice.label,
+                choice.detail,
+                move || {
+                    if Some(id) != current {
+                        options().update(|s| {
+                            s.expanded.clear();
+                            s.pages = 0;
+                        });
+                        compare_with(id);
+                    }
+                },
+            )
+            .disabled(heap_locked),
+        );
+    }
+    row = row.child(menu);
+    container = container.child(row);
+    if let (Some(active), Some(baseline)) = (active, selected) {
+        let shallow_delta = active.shallow_bytes as i128 - baseline.shallow_bytes as i128;
+        let objects_delta = active.objects as i128 - baseline.objects as i128;
+        let pair = nsh_core::t!(
+            "heap_view.compare_pair",
+            current = active.label.as_str(),
+            baseline = baseline.label.as_str()
+        );
+        let summary = format!(
+            "{} · {} · {} {:+} B · {} {:+}",
+            tr("profile_view.compare_summary")(),
+            pair,
+            tr("heap_view.shallow")(),
+            shallow_delta,
+            tr("heap_view.count")(),
+            objects_delta,
+        );
+        let summary_tip = format!(
+            "{}\n{}\n\n{}\n{}",
+            nsh_core::t!("heap_view.active_snapshot", label = active.label.as_str()),
+            active.detail,
+            nsh_core::t!(
+                "heap_view.baseline_snapshot",
+                label = baseline.label.as_str()
+            ),
+            baseline.detail,
+        );
+        container = container.child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .tooltip(hint_tooltip(summary_tip))
+                .child(
+                    text(summary)
+                        .test_id("heap-compare-summary")
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().ring),
+                ),
+        );
+    }
+    container
 }
 
 fn search() -> impl IntoElement {
@@ -896,7 +971,10 @@ pub(super) fn panel(r: Arc<ProfileReport>) -> impl IntoElement {
     let grid = view()
         .size_full()
         .flex_col()
-        .child(when(|| options().with(|s| s.mode.compares()), compare_to))
+        .child(when(
+            || options().with(|s| s.mode.compares()),
+            || dynamic(compare_to),
+        ))
         .child(when(
             || options().with(|s| s.mode == Mode::Leaks),
             || {
