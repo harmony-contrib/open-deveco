@@ -517,4 +517,14 @@ fn apply_preview() {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_catalog(catalog: KitCatalog) {
+    let source = catalog_source();
+    state().update(|s| {
+        s.kit.reset();
+        s.kit.source = Some(source);
+        s.kit.catalog = std::sync::Arc::new(catalog);
+    });
+}
+
+#[cfg(test)]
 mod tests;
