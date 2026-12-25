@@ -23,11 +23,14 @@ pub(crate) fn number_combo(
 ) -> impl IntoElement {
     let mut menu = combo(id, move || format!("{}{suffix}", current()).into());
     for value in values {
-        menu = menu.child(icon_menu_radio_action(
-            move || current() == value,
-            format!("{value}{suffix}"),
-            move || choose(value),
-        ));
+        menu = menu.child(
+            icon_menu_radio_action(
+                move || current() == value,
+                format!("{value}{suffix}"),
+                move || choose(value),
+            )
+            .test_id(&format!("{id}.option.{value}")),
+        );
     }
     menu
 }
@@ -108,6 +111,10 @@ impl Form {
             .search_placeholder(tr("customize.font_search"))
             .search_accessibility_label(tr("customize.font_search"))
             .w(px(198.))
+            .style_when(
+                move || crate::controls::text_scale() > 1.0,
+                |s| s.w(relative(1.0)),
+            )
             .cover(false)
             .items(move || {
                 let mut items = vec![SelectItem::new("", tr("projects.system")())];

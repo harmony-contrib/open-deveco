@@ -14,7 +14,7 @@ pub(crate) fn language_choices() -> impl IntoElement {
             scope_chip(lang.native_name(), selected, move || {
                 store::choose_language(lang)
             })
-            .h(px(30.0))
+            .min_h(px(30.0))
             .px_3(),
         );
     }
@@ -32,7 +32,7 @@ pub(crate) fn log_choices() -> impl IntoElement {
         let selected = move || store::draft_log() == lvl;
         log_buttons = log_buttons.child(
             scope_chip(tr(label_key), selected, move || store::choose_log(lvl))
-                .h(px(30.0))
+                .min_h(px(30.0))
                 .px_3(),
         );
     }

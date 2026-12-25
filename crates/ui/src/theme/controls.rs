@@ -116,6 +116,10 @@ pub(crate) fn combo(
             .w(px(198.))
             .min_w(px(96.))
             .flex_shrink(1.)
+            .style_when(
+                move || crate::controls::text_scale() > 1.0,
+                |s| s.w(relative(1.0)).min_w(px(0.0)),
+            )
             .min_h(px(27.))
             .py_1()
             .px_2()
@@ -261,7 +265,16 @@ fn row(label: &'static str, settings: bool, indent: bool) -> View {
         )
 }
 pub(crate) fn preference(label: &'static str, control: impl IntoElement) -> View {
-    row(label, false, false).child(view().flex_none().min_h(px(27.)).child(control))
+    row(label, false, false).child(
+        view()
+            .flex_none()
+            .min_h(px(27.))
+            .style_when(
+                move || crate::controls::text_scale() > 1.0,
+                |s| s.w(relative(1.0)).max_w(relative(1.0)),
+            )
+            .child(control),
+    )
 }
 pub(crate) fn selector(settings: bool) -> impl IntoElement {
     let sync = move || current(settings).mode == ThemeMode::System;
@@ -315,6 +328,7 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
+                    .style_when(move || crate::controls::text_scale() > 1.0, |s| s.w_full())
                     .child(editor_scheme(settings))
                     .child(
                         icon_menu(Lucide::Settings, "appearance.actions", 26.)
