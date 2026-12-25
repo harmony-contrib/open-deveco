@@ -46,6 +46,10 @@ impl Launches {
         gate
     }
 
+    pub(super) fn should_forward_webview(config: &LaunchConfig) -> bool {
+        config.auto_webview && !config.device_id.trim().is_empty()
+    }
+
     pub(super) fn identity(&self, device: &str, bundle: &str, pid: u32) -> Option<u64> {
         self.sessions
             .lock()
@@ -117,7 +121,7 @@ impl Launches {
         };
         let identity = self.next.fetch_add(1, Ordering::Relaxed);
         let watch = Arc::new(());
-        if c.auto_webview {
+        if Self::should_forward_webview(c) {
             let owner = Arc::downgrade(&watch);
             let messages = Arc::clone(&self.messages);
             let tools = tools.clone();
@@ -244,6 +248,16 @@ fn webview_port_is_scoped_to_the_exact_process() {
     let sample = "0000 02 00 @webview_devtools_remote_1234";
     assert!(has_socket(sample, "webview_devtools_remote_1234"));
     assert!(!has_socket(sample, "webview_devtools_remote_123"));
+    let mut cfg = LaunchConfig {
+        device_id: "phone".into(),
+        auto_webview: false,
+        ..Default::default()
+    };
+    assert!(!Launches::should_forward_webview(&cfg));
+    cfg.auto_webview = true;
+    assert!(Launches::should_forward_webview(&cfg));
+    cfg.device_id = "   ".into();
+    assert!(!Launches::should_forward_webview(&cfg));
 }
 
 #[test]

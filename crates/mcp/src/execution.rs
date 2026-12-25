@@ -429,7 +429,7 @@ fn plan_launch(
         ability_name: ability.clone(),
         launch_args,
         allow_multiple: config.allow_multiple,
-        auto_webview: config.auto_webview,
+        auto_webview: config.effective_auto_webview(),
         ..Default::default()
     }))
 }
@@ -573,15 +573,15 @@ mod tests {
     fn deployment_is_validated_before_install() {
         let mut config = RunConfiguration {
             target: BuildTarget::App,
+            auto_webview: true,
             ..Default::default()
         };
         assert!(plan_launch(&config, &entry(), "sim", Some("org.demo")).is_err());
         config.deployment = Deployment::LaunchOnly;
-        assert!(
-            plan_launch(&config, &entry(), "sim", Some("org.demo"))
-                .unwrap()
-                .is_some()
-        );
+        let planned = plan_launch(&config, &entry(), "sim", Some("org.demo"))
+            .unwrap()
+            .unwrap();
+        assert!(!planned.auto_webview);
         assert!(plan_launch(&config, &entry(), "sim", None).is_err());
         config.deployment = Deployment::InstallOnly;
         assert!(plan_launch(&config, &entry(), "sim", None).is_err());
@@ -591,5 +591,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        config.deployment = Deployment::LaunchOnly;
+        let hap_launch = plan_launch(&config, &entry(), "sim", Some("org.demo"))
+            .unwrap()
+            .unwrap();
+        assert!(hap_launch.auto_webview);
     }
 }

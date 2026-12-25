@@ -481,7 +481,6 @@ fn deploy_options() -> impl IntoElement {
                     .child(section("run_config.installation"))
                     .child(indented(check!("replace", replace)))
                     .child(indented(check!("dependencies", auto_dependencies)))
-                    .child(indented(check!("webview", auto_webview)))
                     .child(when(
                         || {
                             profiles::draft()
@@ -560,15 +559,22 @@ fn deploy_options() -> impl IntoElement {
         .child(when(
             || profiles::launch_flags_active(&profiles::draft().config),
             || {
-                row(
-                    "run_config.launch_flags",
-                    validated_text_field(ValidationField::LaunchFlags)
-                        .test_id("run-config-launch-flags")
-                        .w_full()
-                        .placeholder(tr_string("run_config.launch_hint"))
-                        .value(|| profiles::draft().launch_flags)
-                        .on_change(|v: &str| profiles::update(|d| d.launch_flags = v.into())),
-                )
+                form()
+                    .child(indented(
+                        check!("webview", auto_webview)
+                            .test_id("run-config-auto-webview")
+                            .tooltip(crate::controls::hint_tooltip(tr("run_config.webview_tip")))
+                            .accessibility_description(tr("run_config.webview_tip")),
+                    ))
+                    .child(row(
+                        "run_config.launch_flags",
+                        validated_text_field(ValidationField::LaunchFlags)
+                            .test_id("run-config-launch-flags")
+                            .w_full()
+                            .placeholder(tr_string("run_config.launch_hint"))
+                            .value(|| profiles::draft().launch_flags)
+                            .on_change(|v: &str| profiles::update(|d| d.launch_flags = v.into())),
+                    ))
             },
         ))
 }

@@ -469,7 +469,7 @@ pub(super) fn deploy(debug: bool) {
                                 ability_name: ability_name.clone(),
                                 module_name: Some(selected_module.clone()),
                                 debug_mode: debug && !native,
-                                auto_webview: config.auto_webview,
+                                auto_webview: config.effective_auto_webview(),
                                 allow_multiple: config.allow_multiple,
                                 launch_args,
                             })
