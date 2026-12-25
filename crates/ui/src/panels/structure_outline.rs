@@ -352,6 +352,59 @@ mod tests {
     }
 
     #[component]
+    fn StructureCopyHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_outline_symbols(vec![open_deveco_core::OutlineSymbol {
+            name: "fn_UNIQUE_SYMBOL_MARKER_323".into(),
+            kind: "method".into(),
+            line: 12,
+            depth: 0,
+        }]);
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(structure_outline_body())
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(text(|| {
+                let lines: Vec<_> = store::build_output::lines(store::build_output::Page::Build)
+                    .into_iter()
+                    .map(|l| l.to_string())
+                    .collect();
+                format!("build={}|{}", lines.len(), lines.join("\n"))
+            }))
+    }
+
+    #[test]
+    fn copy_symbol_keeps_symbol_name_out_of_status_and_build_output() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<StructureCopyHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(360.0), px(420.0));
+        let mut app = Headless::start(config).expect("start structure copy harness");
+
+        app.wait_for("id:structure.node:0")?;
+        app.right_click("id:structure.node:0")?;
+        app.wait_for("Copy Symbol Name")?;
+        app.press("Copy Symbol Name")?;
+        app.wait_for("status=Copied Copy Symbol Name")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("fn_UNIQUE_SYMBOL_MARKER_323")
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|t| t.starts_with("status=") && t.contains("UNIQUE_SYMBOL_MARKER_323"))
+        );
+        assert!(app.screen().shows("build=0|"));
+        Ok(())
+    }
+
+    #[component]
     fn TreeHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::LanguageOption::ZhCn);

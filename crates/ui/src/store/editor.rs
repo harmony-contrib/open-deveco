@@ -1027,7 +1027,7 @@ pub(crate) fn copy_path_line(index: usize, split: impl Into<GroupId>) {
         ))
     });
     if let Some(value) = value {
-        copy_text_to_clipboard("path:line", value);
+        copy_text_to_clipboard(&nsh_core::t!("tab_menu.copy_path_line"), value);
     }
 }
 
@@ -1477,6 +1477,14 @@ pub(crate) fn merge_detached_window() {
     crate::projects::merge_detached_back();
 }
 
+fn set_clipboard_status(root: &std::path::Path, message: String) {
+    state().update(|s| {
+        if s.project.root == root {
+            s.status_message = StatusText::Custom(message.into());
+        }
+    });
+}
+
 fn report_os_result(root: &std::path::Path, message: String) {
     state().update(|s| {
         if s.project.root == root {
@@ -1500,7 +1508,8 @@ pub(super) fn write_clipboard(value: String, label: Option<String>) {
                     format!("{}{label}", nsh_core::t!("status.copied_prefix"))
                 }
             };
-            report_os_result(&root, message);
+            // Keep copied source snippets and clipboard summaries out of build logs.
+            set_clipboard_status(&root, message);
         });
     });
 }

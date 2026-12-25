@@ -915,4 +915,63 @@ mod tests {
         assert!(tabs.right() <= editor.left());
         Ok(())
     }
+
+    #[component]
+    fn TabCopyHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_workspace_symbol_fixture(
+            PathBuf::from("/workspace/demo"),
+            Vec::new(),
+            vec![PathBuf::from(
+                "/workspace/demo/UNIQUE_TAB_PATH_MARKER_323.ets",
+            )],
+        );
+        store::select_file(0);
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(text(|| {
+                let lines: Vec<_> = store::build_output::lines(store::build_output::Page::Build)
+                    .into_iter()
+                    .map(|l| l.to_string())
+                    .collect();
+                format!("build={}|{}", lines.len(), lines.join("\n"))
+            }))
+    }
+
+    #[test]
+    fn copy_path_line_keeps_path_out_of_status_and_build_output() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TabCopyHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:editor-tab-0")?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Copy Path")?;
+        app.hover("Copy Path")?;
+        app.wait_for("Path with Line Number")?;
+        app.press("Path with Line Number")?;
+        app.wait_for("status=Copied Path with Line Number")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("/workspace/demo/UNIQUE_TAB_PATH_MARKER_323.ets:1")
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|t| t.starts_with("status=") && t.contains("UNIQUE_TAB_PATH_MARKER_323"))
+        );
+        assert!(app.screen().shows("build=0|"));
+        Ok(())
+    }
 }
