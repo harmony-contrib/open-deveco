@@ -4712,6 +4712,11 @@ cloud:
   generate_models: "Generate Client & Server Models"
   deploy_arkdata: "Deploy ArkData"
   context: "CloudDev"
+  select_function: "Select Cloud Function"
+  function_reset: "Cloud function '%{name}' no longer exists. Requestor switched to '%{target}'."
+  function_missing: "Cloud function '%{name}' no longer exists. Requestor target was cleared."
+  no_functions: "No Cloud Functions found in this workspace."
+  response_empty: "Run a Cloud Function to view the response."
 
 cpp:
   close_hierarchy: "Close Import Hierarchy"

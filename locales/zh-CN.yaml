@@ -4712,6 +4712,11 @@ cloud:
   generate_models: "生成客户端和服务端模型"
   deploy_arkdata: "部署 ArkData"
   context: "CloudDev"
+  select_function: "选择云函数"
+  function_reset: "云函数「%{name}」已不存在，请求目标已重置为「%{target}」。"
+  function_missing: "云函数「%{name}」已不存在，已清空请求目标。"
+  no_functions: "当前工作区未找到云函数。"
+  response_empty: "运行云函数以查看响应结果。"
 
 cpp:
   close_hierarchy: "关闭包含层次结构"
