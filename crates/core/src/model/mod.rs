@@ -68,8 +68,8 @@ pub use device::{
     hit_test_ui_nodes,
 };
 pub use event::{
-    IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,
-    ProfileReport, ProfileSampleKind,
+    IdeEvent, LogRecordLevel, PreviewComponentSummary, PreviewNode, PreviewSnapshot, PreviewState,
+    ProfileHotspot, ProfileReport, ProfileSampleKind,
 };
 pub use lsp::{
     ApiMigrationReport, ApiMigrationRequest, BindingEdit, BreadcrumbSymbol, CodeAction, CodeLens,

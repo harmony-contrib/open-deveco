@@ -2055,7 +2055,10 @@ fn outline(panel: Panel) -> impl IntoElement {
             // Re-render the structural tree when the application theme changes.
             let _theme = theme();
             let snapshot = panel.snapshot.get().unwrap_or_default();
-            let tree = build_preview_tree(&snapshot.nodes);
+            let target = panel.target.get();
+            let (_, state_vars, nodes) = snapshot.component_for(&target);
+            let tree = build_preview_tree(nodes);
+            let state_vars = state_vars.to_vec();
             view()
                 .w_full()
                 .flex_col()
@@ -2075,14 +2078,14 @@ fn outline(panel: Panel) -> impl IntoElement {
                                 .map(|node| render_preview_tree_node(node, false, 0)),
                         ),
                 )
-                .when(!snapshot.state_vars.is_empty(), |v| {
+                .when(!state_vars.is_empty(), |v| {
                     v.child(
                         view()
                             .flex_row()
                             .flex_wrap()
                             .gap_1()
                             .child(text(tr("panels.preview_state_vars")).text_size(px(11.)))
-                            .children(snapshot.state_vars.into_iter().map(|(key, value)| {
+                            .children(state_vars.into_iter().map(|(key, value)| {
                                 version_badge(SharedString::from(format!("@{key} = {value}")))
                             })),
                     )

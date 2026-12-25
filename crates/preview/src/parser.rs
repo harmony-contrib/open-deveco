@@ -31,6 +31,18 @@ pub(super) fn parse_targets(
     source: &str,
     fallback_name: &str,
 ) -> (ParsedArkUiComponent, Vec<PreviewTarget>) {
+    let (parsed, targets, _) = parse_components(source, fallback_name);
+    (parsed, targets)
+}
+
+pub(super) fn parse_components(
+    source: &str,
+    fallback_name: &str,
+) -> (
+    ParsedArkUiComponent,
+    Vec<PreviewTarget>,
+    std::collections::BTreeMap<String, open_deveco_core::PreviewComponentSummary>,
+) {
     let structs = find_structs(source);
     let mut targets = Vec::new();
     for st in &structs {
@@ -55,6 +67,37 @@ pub(super) fn parse_targets(
             ..Default::default()
         });
     }
+    let parse_struct = |st: &StructCandidate| -> ParsedArkUiComponent {
+        let body = &source[st.body_start..st.body_end];
+        let state_vars = extract_state_vars(body);
+        let var_map: HashMap<&str, &str> = state_vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let nodes = match find_build_body(body) {
+            Some((b_start, b_end)) => parse_build_block(&body[b_start..b_end], 0, &var_map),
+            None => Vec::new(),
+        };
+        ParsedArkUiComponent {
+            component_name: st.name.clone(),
+            state_vars,
+            nodes,
+        }
+    };
+    let mut components = std::collections::BTreeMap::new();
+    for st in &structs {
+        if st.is_entry || st.is_component || !st.previews.is_empty() {
+            let summary = parse_struct(st);
+            components.insert(
+                st.name.clone(),
+                open_deveco_core::PreviewComponentSummary {
+                    component_name: summary.component_name,
+                    state_vars: summary.state_vars,
+                    nodes: summary.nodes,
+                },
+            );
+        }
+    }
     let chosen = structs
         .iter()
         .find(|s| s.is_entry)
@@ -63,20 +106,14 @@ pub(super) fn parse_targets(
 
     let parsed = match chosen {
         Some(st) => {
-            let body = &source[st.body_start..st.body_end];
-            let state_vars = extract_state_vars(body);
-            let var_map: HashMap<&str, &str> = state_vars
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let nodes = match find_build_body(body) {
-                Some((b_start, b_end)) => parse_build_block(&body[b_start..b_end], 0, &var_map),
-                None => Vec::new(),
-            };
-            ParsedArkUiComponent {
-                component_name: st.name.clone(),
-                state_vars,
-                nodes,
+            if let Some(comp) = components.get(&st.name) {
+                ParsedArkUiComponent {
+                    component_name: comp.component_name.clone(),
+                    state_vars: comp.state_vars.clone(),
+                    nodes: comp.nodes.clone(),
+                }
+            } else {
+                parse_struct(st)
             }
         }
         None => {
@@ -99,7 +136,7 @@ pub(super) fn parse_targets(
             }
         }
     };
-    (parsed, targets)
+    (parsed, targets, components)
 }
 
 struct Scanner<'a> {

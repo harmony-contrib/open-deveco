@@ -17,6 +17,14 @@ pub struct PreviewNode {
     pub props: Vec<(String, String)>,
 }
 
+/// Parsed component tree and state variables for a single `@Entry` / `@Preview` struct.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreviewComponentSummary {
+    pub component_name: String,
+    pub state_vars: Vec<(String, String)>,
+    pub nodes: Vec<PreviewNode>,
+}
+
 /// ArkUI Previewer 实时解析快照。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PreviewSnapshot {
@@ -25,8 +33,29 @@ pub struct PreviewSnapshot {
     pub component_name: String,
     pub state_vars: Vec<(String, String)>,
     pub nodes: Vec<PreviewNode>,
+    /// Per-struct parsed summaries keyed by component name for `@Preview` target switching.
+    pub components: std::collections::BTreeMap<String, PreviewComponentSummary>,
     pub rich_previewer_path: Option<PathBuf>,
     pub notes: String,
+}
+
+impl PreviewSnapshot {
+    /// Resolve component name, state variables, and AST nodes for the active preview target.
+    pub fn component_for(
+        &self,
+        target: &super::PreviewTarget,
+    ) -> (&str, &[(String, String)], &[PreviewNode]) {
+        let name = target
+            .component
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(target.title.as_str());
+        if let Some(comp) = self.components.get(name) {
+            (&comp.component_name, &comp.state_vars, &comp.nodes)
+        } else {
+            (&self.component_name, &self.state_vars, &self.nodes)
+        }
+    }
 }
 
 /// 性能采样类型。
