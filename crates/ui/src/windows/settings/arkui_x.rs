@@ -293,6 +293,7 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
                     cross::failure()
                 }
             })
+            .test_id("arkui-probe-status")
             .text_size(px(13.))
             .text_color(move || {
                 if !cross::probing() && status.with(Option::is_none) && !cross::failure().is_empty()

@@ -938,7 +938,7 @@ mod tests {
     #[test]
     fn canceling_invalid_arkui_x_draft_probe_preserves_applied_wizard_readiness()
     -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Root, Size};
+        use nsh_engine::{EngineConfig, Size};
         use nsh_testing::Headless;
 
         #[component]
@@ -972,7 +972,8 @@ mod tests {
         });
         let _guard = RestoreServices(old);
 
-        let mut config = EngineConfig::new(Root::of::<CrossWizardSettingsHarness>());
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<CrossWizardSettingsHarness>());
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = Size::new(Points(1150.), Points(800.));
         let mut app = Headless::start(config).unwrap();
@@ -1006,8 +1007,15 @@ mod tests {
                 .is_some_and(|n| !n.disabled)
         })?;
         app.press("id:arkui-probe")?;
-        app.wait_for("ArkUI-X · Ready")?;
-        app.wait_for("ACE CLI · Ready")?;
+        app.wait_until("ArkUI-X and ACE CLI ready", timeout, |screen| {
+            screen
+                .accessibility(Some("id:arkui-probe-status"))
+                .ok()
+                .flatten()
+                .is_some_and(|n| {
+                    n.name.contains("ArkUI-X · Ready") && n.name.contains("ACE CLI · Ready")
+                })
+        })?;
 
         app.press("id:settings-apply")?;
         app.wait_until("apply persists valid settings", timeout, |screen| {
@@ -1020,7 +1028,25 @@ mod tests {
 
         app.clear("id:cross.location")?;
         app.type_text("id:cross.location", "/sdk/invalid-b")?;
+        app.wait_until(
+            "detect button enabled for invalid path",
+            timeout,
+            |screen| {
+                screen
+                    .accessibility(Some("id:arkui-probe"))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|n| !n.disabled)
+            },
+        )?;
         app.press("id:arkui-probe")?;
+        app.wait_until("invalid draft probe finishes", timeout, |screen| {
+            screen
+                .accessibility(Some("id:arkui-probe-status"))
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.name.contains("ArkUI-X · Not found"))
+        })?;
         app.wait_for("Specify the SDK location.")?;
 
         app.press("id:settings-cancel")?;
@@ -1050,7 +1076,7 @@ mod tests {
     #[test]
     fn late_invalid_async_probe_after_cancel_never_breaks_committed_readiness() -> Result<(), String>
     {
-        use nsh_engine::{EngineConfig, Root, Size};
+        use nsh_engine::{EngineConfig, Size};
         use nsh_testing::Headless;
 
         let (start_tx, start_rx) = mpsc::channel();
@@ -1122,7 +1148,7 @@ mod tests {
                 }))
         }
 
-        let mut config = EngineConfig::new(Root::of::<AsyncProbeHarness>());
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<AsyncProbeHarness>());
         config.viewport = Size::new(Points(800.), Points(600.));
         let mut app = Headless::start(config).unwrap();
 
