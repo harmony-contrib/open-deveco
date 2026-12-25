@@ -355,13 +355,12 @@ mod tests {
     #[test]
     fn parse_isolates_invalid_entries_and_reserves_their_ids() {
         let key = key();
+        let missing_dir = toml::Value::String(abs("two"));
+        let missing_key = format!("[[sources]]\nid = \"missing.key\"\ndirectory = {missing_dir}\n");
         let config = format!(
             "{}{}{}{}{}{}",
             source("valid.one", &abs("one"), &key),
-            format!(
-                "[[sources]]\nid = \"missing.key\"\ndirectory = \"{}\"\n",
-                abs("two").replace('\\', "\\\\")
-            ),
+            missing_key,
             source("relative.dir", "plugins/three", &key),
             source("bad.key", &abs("four"), "zz"),
             source("valid.one", &abs("five"), &key),
