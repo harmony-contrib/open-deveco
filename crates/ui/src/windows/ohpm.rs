@@ -272,14 +272,146 @@ fn package_actions_disabled() -> bool {
         || store::pending_registry().is_some()
 }
 
-fn package_action_hint(default_key: &'static str) -> SharedString {
+fn package_source_action_hint(hint_key: &'static str, source: &str) -> SharedString {
     if store::ohpm_active_module().is_none() {
         tr("panels.ohpm_no_modules")()
     } else if store::ohpm_busy() || store::build_busy() {
         tr("panels.ohpm_task_busy")()
     } else {
-        tr(default_key)()
+        nsh_core::t!(hint_key, source = source).into()
     }
+}
+
+fn manual_add_hint() -> SharedString {
+    let source = store::ohpm_active_registry_source();
+    package_source_action_hint("panels.ohpm_manual_add_source_hint", &source)
+}
+
+fn registry_confirmation_modal(pending: store::PendingRegistry) -> impl IntoElement {
+    crate::modals::dismiss_on_escape(|| store::confirm_registry(false));
+    let custom = !store::is_default_registry(&pending.source);
+    let has_pkg = !pending.package.trim().is_empty();
+    crate::controls::modal_backdrop(
+        tr("errors.registry"),
+        crate::controls::modal_shell(460.)
+            .test_id("ohpm.registry-confirm")
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(lucide_icon(
+                        if custom {
+                            Lucide::Server
+                        } else {
+                            Lucide::Globe
+                        },
+                        15.,
+                        move || color(theme().ring),
+                    ))
+                    .child(
+                        text(tr("errors.registry"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .text_color(move || theme().foreground),
+                    ),
+            )
+            .child(
+                text(tr("kit.registry"))
+                    .w_full()
+                    .whitespace_normal()
+                    .text_size(px(13.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .p_2p5()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .flex_col()
+                    .gap_1p5()
+                    .when(has_pkg, |v| {
+                        let pkg = pending.package.clone();
+                        let scope = pending.scope;
+                        v.child(
+                            view()
+                                .test_id("ohpm.registry-confirm-package")
+                                .w_full()
+                                .min_w(px(0.))
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(lucide_icon(Lucide::Package, 12.5, move || {
+                                    color(theme().muted_foreground)
+                                }))
+                                .child(
+                                    text(pkg)
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .when_some(scope, |row, sc| {
+                                    row.child(version_badge(sc.short_label()))
+                                }),
+                        )
+                    })
+                    .child(
+                        view()
+                            .w_full()
+                            .min_w(px(0.))
+                            .flex_row()
+                            .items_start()
+                            .gap_1p5()
+                            .child(lucide_icon(
+                                if custom {
+                                    Lucide::Server
+                                } else {
+                                    Lucide::Globe
+                                },
+                                12.5,
+                                move || color(theme().ring),
+                            ))
+                            .child(
+                                text(SharedString::from(pending.source))
+                                    .test_id("ohpm.registry-confirm-source")
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .text_size(px(12.))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().foreground),
+                            ),
+                    ),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        crate::controls::secondary_button(tr("kit.cancel"), || {
+                            store::confirm_registry(false)
+                        })
+                        .test_id("ohpm.registry-confirm-cancel"),
+                    )
+                    .child(
+                        primary_button(tr("kit.add_registry"), || store::confirm_registry(true))
+                            .test_id("ohpm.registry-confirm-approve")
+                            .disabled(|| store::ohpm_busy() || store::build_busy()),
+                    ),
+            ),
+    )
 }
 
 fn submit_manual_add() {
@@ -593,6 +725,7 @@ fn ohpm_window_content() -> impl IntoElement {
         // The embedded host itself counts as an inline tool in modals::is_open;
         // it still owns Escape while the OHPM layer is on top.
         let covered = store::ohpm_detail::visible()
+            || store::pending_registry().is_some()
             || local_state().with(|s| s.categories_open)
             || (!inline && crate::modals::is_open());
         let active = inline
@@ -616,35 +749,6 @@ fn ohpm_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(dynamic(|| {
-            let Some(url) = store::pending_registry() else {
-                return Vec::new();
-            };
-            vec![
-                view()
-                    .w_full()
-                    .p_3()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_1()
-                            .flex_col()
-                            .gap_1()
-                            .child(text(tr("kit.registry")).text_size(px(13.)))
-                            .child(text(SharedString::from(url)).text_size(px(12.))),
-                    )
-                    .child(crate::controls::secondary_button(tr("kit.cancel"), || {
-                        store::confirm_registry(false)
-                    }))
-                    .child(primary_button(tr("kit.add_registry"), || {
-                        store::confirm_registry(true)
-                    }))
-                    .into_element(),
-            ]
-        }))
         .child(
             view()
                 .w_full()
@@ -685,6 +789,10 @@ fn ohpm_window_content() -> impl IntoElement {
         ))
         .child(dynamic(move || pending.get().map(confirmation)))
         .child(when(store::ohpm_detail::visible, detail::modal))
+        .child(dynamic(|| {
+            store::pending_registry_details()
+                .map(|pending| registry_confirmation_modal(pending).into_element())
+        }))
 }
 
 fn package_columns() -> impl IntoElement {
@@ -1940,10 +2048,14 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
     let ver_for_install = pkg_ver.clone();
     let req_for_install = requested_source.clone();
     let res_for_install = resolved_source.clone();
+    let tip_for_install = resolved_source.clone();
+    let install_test_id = format!("ohpm.result.install.{}", pkg_name);
     let name_for_update = pkg_name.clone();
     let ver_for_update = pkg_ver.clone();
     let req_for_update = requested_source;
     let res_for_update = resolved_source.clone();
+    let tip_for_update = resolved_source.clone();
+    let update_test_id = format!("ohpm.result.update.{}", pkg_name);
     let name_for_remove = pkg_name.clone();
     let source_for_stale = resolved_source.clone();
     let source_for_badge_tip = resolved_source.clone();
@@ -2324,11 +2436,14 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
                         let v = ver_for_install.clone();
                         let req = req_for_install.clone();
                         let res = res_for_install.clone();
+                        let tip_src = tip_for_install.clone();
+                        let id = install_test_id.clone();
                         move || {
                             let n2 = n.clone();
                             let v2 = v.clone();
                             let req2 = req.clone();
                             let res2 = res.clone();
+                            let tip_src2 = tip_src.clone();
                             primary_icon_button(
                                 Lucide::PackagePlus,
                                 tr("panels.ohpm_install"),
@@ -2342,8 +2457,12 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
                                     );
                                 },
                             )
+                            .test_id(&id)
                             .tooltip(hint_tooltip(move || {
-                                package_action_hint("panels.ohpm_install")
+                                package_source_action_hint(
+                                    "panels.ohpm_install_source_hint",
+                                    &tip_src2,
+                                )
                             }))
                             .disabled(package_actions_disabled)
                         }
@@ -2359,11 +2478,14 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
                         let v = ver_for_update.clone();
                         let req = req_for_update.clone();
                         let res = res_for_update.clone();
+                        let tip_src = tip_for_update.clone();
+                        let id = update_test_id.clone();
                         move || {
                             let n2 = n.clone();
                             let v2 = v.clone();
                             let req2 = req.clone();
                             let res2 = res.clone();
+                            let tip_src2 = tip_src.clone();
                             primary_icon_button(
                                 Lucide::ArrowUp,
                                 tr("panels.ohpm_update"),
@@ -2377,8 +2499,12 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
                                     );
                                 },
                             )
+                            .test_id(&id)
                             .tooltip(hint_tooltip(move || {
-                                package_action_hint("panels.ohpm_update")
+                                package_source_action_hint(
+                                    "panels.ohpm_update_source_hint",
+                                    &tip_src2,
+                                )
                             }))
                             .disabled(package_actions_disabled)
                         }
@@ -2648,6 +2774,8 @@ fn manual_add_form() -> impl IntoElement {
                         .h(px(28.0))
                         .test_id("ohpm.manual-name")
                         .disabled(store::ohpm_busy)
+                        .disabled_style(|s| s.opacity(0.55))
+                        .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
                         .value(move || local_state().with(|st| st.manual_pkg.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_pkg != val) {
@@ -2669,6 +2797,8 @@ fn manual_add_form() -> impl IntoElement {
                         .h(px(28.0))
                         .test_id("ohpm.manual-version")
                         .disabled(store::ohpm_busy)
+                        .disabled_style(|s| s.opacity(0.55))
+                        .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
                         .value(move || local_state().with(|st| st.manual_ver.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_ver != val) {
@@ -2686,10 +2816,48 @@ fn manual_add_form() -> impl IntoElement {
                 .child(
                     primary_icon_button(Lucide::Plus, tr("panels.ohpm_add_btn"), submit_manual_add)
                         .test_id("ohpm.manual-add")
+                        .tooltip(hint_tooltip(manual_add_hint))
                         .disabled(|| {
                             package_actions_disabled()
                                 || local_state().with(|s| s.manual_pkg.trim().is_empty())
                         }),
+                ),
+        )
+        .child(
+            view()
+                .test_id("ohpm.manual-source")
+                .w_full()
+                .min_w(px(0.0))
+                .tooltip(hint_tooltip(move || -> SharedString {
+                    let source = store::ohpm_active_registry_source();
+                    nsh_core::t!("panels.ohpm_manual_source", source = source).into()
+                }))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(lucide_icon(
+                    move || {
+                        if store::is_default_registry(&store::ohpm_active_registry_source()) {
+                            Lucide::Globe
+                        } else {
+                            Lucide::Server
+                        }
+                    },
+                    10.5,
+                    move || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(move || -> SharedString {
+                        let source = store::ohpm_active_registry_source();
+                        let label = store::compact_registry_label(&source);
+                        nsh_core::t!("panels.ohpm_manual_source", source = label).into()
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(10.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
                 ),
         )
 }
@@ -3549,6 +3717,9 @@ mod tests {
         changelog_sources: std::sync::Mutex<SourceCalls>,
         readme_sources: std::sync::Mutex<SourceCalls>,
         updates: std::sync::atomic::AtomicUsize,
+        modules: std::sync::Mutex<Vec<OhpmModuleDeps>>,
+        enrolled_registries: std::sync::Mutex<Vec<String>>,
+        repository_calls: std::sync::Mutex<Vec<(String, bool)>>,
     }
 
     #[derive(Clone, Default)]
@@ -3802,6 +3973,33 @@ mod tests {
                 .updates
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(PathBuf::new())
+        }
+        fn ohpm_repository(
+            &self,
+            _: &Path,
+            registry: &str,
+            confirm: bool,
+        ) -> open_deveco_core::CoreResult<bool> {
+            self.0
+                .repository_calls
+                .lock()
+                .unwrap()
+                .push((registry.to_owned(), confirm));
+            let mut enrolled = self.0.enrolled_registries.lock().unwrap();
+            if enrolled
+                .iter()
+                .any(|existing| store::same_registry(existing, registry))
+            {
+                return Ok(true);
+            }
+            if confirm {
+                enrolled.push(registry.to_owned());
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        fn list_ohpm_modules(&self, _: &Path) -> open_deveco_core::CoreResult<Vec<OhpmModuleDeps>> {
+            Ok(self.0.modules.lock().unwrap().clone())
         }
     }
 
@@ -4664,6 +4862,326 @@ mod tests {
             std::time::Duration::from_secs(1),
         )?;
         app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    type OhpmRunCalls = Vec<(open_deveco_core::OhpmOperation, Option<String>)>;
+
+    #[derive(Clone, Default)]
+    struct InstallBuildStub(
+        std::sync::Arc<std::sync::Mutex<OhpmRunCalls>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
+
+    impl open_deveco_core::BuildService for InstallBuildStub {
+        fn name(&self) -> &'static str {
+            "ohpm-install-build-stub"
+        }
+        fn sync_project(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn run_ohpm_with_proxy(
+            &self,
+            _: &Path,
+            operation: &open_deveco_core::OhpmOperation,
+            registry: Option<&str>,
+            _: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((operation.clone(), registry.map(ToOwned::to_owned)));
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(open_deveco_core::BuildReport::default())
+        }
+    }
+
+    static MANUAL_VS_RESULT_RUNS: std::sync::OnceLock<
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    > = std::sync::OnceLock::new();
+
+    #[component]
+    fn ManualVsResultInstallHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::clear_ohpm_results();
+            if store::ohpm_use_custom_host() {
+                store::toggle_ohpm_custom_host();
+            }
+            store::set_ohpm_custom_host(String::new());
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        let run_count = MANUAL_VS_RESULT_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let busy = store::ohpm_busy();
+                let notice = store::ohpm_notice().is_some();
+                format!(
+                    "ohpm-runs={} busy={busy} notice={notice}",
+                    run_count.load(std::sync::atomic::Ordering::SeqCst)
+                )
+            }))
+            .child(ohpm_window_content())
+    }
+
+    #[test]
+    fn manual_add_uses_active_repository_while_search_card_uses_origin_and_confirmation_matches()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        let stub = DetailStub::default();
+        *stub.0.modules.lock().unwrap() = vec![OhpmModuleDeps {
+            module_name: "entry".into(),
+            oh_package_path: PathBuf::from("entry/oh-package.json5"),
+            package_dir: PathBuf::from("entry"),
+            dependencies: vec![("demo".into(), "1.0.0".into())],
+            ..Default::default()
+        }];
+        let runs = MANUAL_VS_RESULT_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        let builds = InstallBuildStub(Default::default(), runs);
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(stub.clone()),
+            build: std::sync::Arc::new(builds.clone()),
+            ..original
+        });
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ManualVsResultInstallHarness>());
+        config.viewport = Size::new(Points(1160.), Points(900.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.search")?;
+        app.wait_for("id:ohpm.manual-source")?;
+        app.wait_for("Active registry: ohpm.openharmony.cn/ohpm")?;
+
+        // 1. Search Source A (Custom A) so shared-pkg card is bound to repo-a.
+        app.press("id:ohpm.custom-host-toggle")?;
+        app.wait_for("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-a.example.test/ohpm/",
+        )?;
+        app.press("id:ohpm.search")?;
+        app.wait_for("id:ohpm.result.install.shared-pkg")?;
+        app.wait_for("repo-a.example.test/ohpm")?;
+        app.wait_for("Active registry: repo-a.example.test/ohpm")?;
+
+        // 2. Switch active repository to Source B while keeping stale Source A card.
+        app.clear("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-b.example.test/ohpm/",
+        )?;
+        app.wait_for("id:ohpm.stale-source")?;
+        app.wait_for("Active registry: repo-b.example.test/ohpm")?;
+        app.wait_for("id:ohpm.result.source.shared-pkg")?;
+        assert!(app.screen().matches("repo-a.example.test/ohpm")?);
+
+        // 3. Manual add of same-named shared-pkg must confirm & install from Source B, never Source A.
+        app.type_text("id:ohpm.manual-name", "shared-pkg")?;
+        app.type_text("id:ohpm.manual-version", "1.0.0")?;
+        app.press("id:ohpm.manual-add")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        app.wait_for("id:ohpm.registry-confirm-package")?;
+        app.wait_for("id:ohpm.registry-confirm-source")?;
+        assert!(
+            app.screen()
+                .texts()
+                .contains(&"https://repo-b.example.test/ohpm/")
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .contains(&"https://repo-a.example.test/ohpm/")
+        );
+
+        // Escape cancels pending registry confirmation without installing or losing manual inputs.
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert!(builds.0.lock().unwrap().is_empty());
+
+        app.press("id:ohpm.manual-add")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        app.press("id:ohpm.registry-confirm-approve")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("ohpm-runs=1 busy=false notice=true")?;
+
+        // Manual add of a package absent from search results also targets Source B (already enrolled).
+        app.clear("id:ohpm.manual-name")?;
+        app.clear("id:ohpm.manual-version")?;
+        app.type_text("id:ohpm.manual-name", "manual-only")?;
+        app.type_text("id:ohpm.manual-version", "2.0.0")?;
+        app.press("id:ohpm.manual-add")?;
+        app.wait_for("ohpm-runs=2 busy=false notice=true")?;
+
+        // 4. Stale search card install still confirms & installs from Source A while active is Source B.
+        app.press("id:ohpm.result.install.shared-pkg")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        assert!(
+            app.screen()
+                .texts()
+                .contains(&"https://repo-a.example.test/ohpm/")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // Installing from the package detail modal raises registry confirmation on top of detail.
+        app.press("id:ohpm.result.view.shared-pkg")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.press("id:ohpm.detail.install")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        assert!(
+            app.screen()
+                .texts()
+                .contains(&"https://repo-a.example.test/ohpm/")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:ohpm.detail")?;
+
+        app.press("id:ohpm.detail.install")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        app.press("id:ohpm.registry-confirm-approve")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("ohpm-runs=3 busy=false notice=true")?;
+        app.press("id:ohpm.detail.close")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+
+        // 5. Default-origin card install stays on Default even after switching to Custom B,
+        // and manual add after switching back to Default ignores Custom A stale results.
+        app.press("id:ohpm.custom-host-toggle")?;
+        app.press("id:ohpm.search")?;
+        app.wait_for("ohpm.openharmony.cn/ohpm")?;
+        app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
+
+        app.press("id:ohpm.custom-host-toggle")?;
+        app.wait_for("id:ohpm.stale-source")?;
+        app.wait_for("Active registry: repo-b.example.test/ohpm")?;
+        app.press("id:ohpm.result.install.shared-pkg")?;
+        app.wait_for("id:ohpm.registry-confirm")?;
+        assert!(app.screen().texts().contains(&store::DEFAULT_OHPM_REGISTRY));
+        app.press("id:ohpm.registry-confirm-approve")?;
+        app.wait_for_gone(
+            "id:ohpm.registry-confirm",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("ohpm-runs=4 busy=false notice=true")?;
+
+        // Search Custom A, then toggle back to Default without re-searching -> manual add uses Default.
+        app.clear("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-a.example.test/ohpm/",
+        )?;
+        app.press("id:ohpm.search")?;
+        app.wait_for("repo-a.example.test/ohpm")?;
+        app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
+        app.press("id:ohpm.custom-host-toggle")?;
+        app.wait_for("id:ohpm.stale-source")?;
+        app.wait_for("Active registry: ohpm.openharmony.cn/ohpm")?;
+        app.type_text("id:ohpm.manual-name", "shared-pkg")?;
+        app.type_text("id:ohpm.manual-version", "3.0.0")?;
+        app.press("id:ohpm.manual-add")?;
+        app.wait_for("ohpm-runs=5 busy=false notice=true")?;
+
+        assert_eq!(
+            builds.0.lock().unwrap().clone(),
+            vec![
+                (
+                    open_deveco_core::OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "shared-pkg".into(),
+                        version: "^1.0.0".into(),
+                    },
+                    Some("https://repo-b.example.test/ohpm/".into()),
+                ),
+                (
+                    open_deveco_core::OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "manual-only".into(),
+                        version: "^2.0.0".into(),
+                    },
+                    Some("https://repo-b.example.test/ohpm/".into()),
+                ),
+                (
+                    open_deveco_core::OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "shared-pkg".into(),
+                        version: "^1.0.0".into(),
+                    },
+                    Some("https://repo-a.example.test/ohpm/".into()),
+                ),
+                (
+                    open_deveco_core::OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "shared-pkg".into(),
+                        version: "^1.0.0".into(),
+                    },
+                    Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                ),
+                (
+                    open_deveco_core::OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "shared-pkg".into(),
+                        version: "^3.0.0".into(),
+                    },
+                    Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                ),
+            ]
+        );
+        assert_eq!(
+            stub.0.repository_calls.lock().unwrap().clone(),
+            vec![
+                ("https://repo-b.example.test/ohpm/".into(), false),
+                ("https://repo-b.example.test/ohpm/".into(), false),
+                ("https://repo-b.example.test/ohpm/".into(), true),
+                ("https://repo-b.example.test/ohpm/".into(), false),
+                ("https://repo-a.example.test/ohpm/".into(), false),
+                ("https://repo-a.example.test/ohpm/".into(), false),
+                ("https://repo-a.example.test/ohpm/".into(), false),
+                ("https://repo-a.example.test/ohpm/".into(), true),
+                (store::DEFAULT_OHPM_REGISTRY.into(), false),
+                (store::DEFAULT_OHPM_REGISTRY.into(), true),
+                (store::DEFAULT_OHPM_REGISTRY.into(), false),
+            ]
+        );
         Ok(())
     }
 }

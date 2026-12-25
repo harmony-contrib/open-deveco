@@ -108,6 +108,9 @@ fn install_actions(
 ) -> View {
     let name = package.name;
     let version = package.latest_version;
+    let install_tip =
+        store::effective_result_source(requested_source.as_deref(), resolved_source.as_deref());
+    let update_tip = install_tip.clone();
     let install_check = name.clone();
     let install_name = name.clone();
     let install_version = version.clone();
@@ -135,11 +138,13 @@ fn install_actions(
                 let v = install_version;
                 let req = install_req;
                 let res = install_res;
+                let tip = install_tip;
                 move || {
                     let n2 = n.clone();
                     let v2 = v.clone();
                     let req2 = req.clone();
                     let res2 = res.clone();
+                    let tip2 = tip.clone();
                     primary_icon_button(Lucide::PackagePlus, tr("panels.ohpm_install"), move || {
                         store::ohpm_install_result(
                             selected_scope(),
@@ -151,7 +156,7 @@ fn install_actions(
                     })
                     .test_id("ohpm.detail.install")
                     .tooltip(hint_tooltip(move || {
-                        package_action_hint("panels.ohpm_install")
+                        package_source_action_hint("panels.ohpm_install_source_hint", &tip2)
                     }))
                     .disabled(package_actions_disabled)
                 }
@@ -167,11 +172,13 @@ fn install_actions(
                 let v = update_target;
                 let req = update_req;
                 let res = update_res;
+                let tip = update_tip;
                 move || {
                     let n2 = n.clone();
                     let v2 = v.clone();
                     let req2 = req.clone();
                     let res2 = res.clone();
+                    let tip2 = tip.clone();
                     primary_icon_button(Lucide::ArrowUp, tr("panels.ohpm_update"), move || {
                         store::ohpm_install_result(
                             selected_scope(),
@@ -183,7 +190,7 @@ fn install_actions(
                     })
                     .test_id("ohpm.detail.update")
                     .tooltip(hint_tooltip(move || {
-                        package_action_hint("panels.ohpm_update")
+                        package_source_action_hint("panels.ohpm_update_source_hint", &tip2)
                     }))
                     .disabled(package_actions_disabled)
                 }
@@ -753,7 +760,11 @@ fn modal_body(
 }
 
 pub(super) fn modal() -> View {
-    crate::modals::dismiss_on_escape(ohpm_detail::close);
+    crate::modals::dismiss_on_escape(|| {
+        if store::pending_registry().is_none() {
+            ohpm_detail::close();
+        }
+    });
     let identity = computed(ohpm_detail::current_package);
     modal_backdrop(
         tr("panels.ohpm_detail_title"),
