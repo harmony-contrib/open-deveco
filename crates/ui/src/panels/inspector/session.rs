@@ -73,11 +73,22 @@ fn reset_target(s: &mut InspectorPanelState) {
     depth::reset(s);
 }
 
+fn should_reset_on_device_change(
+    has_offline: bool,
+    bound_device: Option<&str>,
+    current_device: &str,
+) -> bool {
+    !has_offline && bound_device.is_some_and(|id| id != current_device)
+}
+
 pub(super) fn start(live: bool) {
     stop();
     let id = device();
     if id.is_empty() {
         inspector_state().update(|s| {
+            if s.offline.is_none() {
+                reset_target(s);
+            }
             s.device = None;
             s.process = None;
         });
@@ -144,8 +155,9 @@ pub(super) fn update_options(s: &InspectorPanelState) {
 }
 
 pub(super) fn poll() {
-    let stale =
-        inspector_state().with_untracked(|s| s.device.as_ref().is_some_and(|id| id != &device()));
+    let stale = inspector_state().with_untracked(|s| {
+        should_reset_on_device_change(s.offline.is_some(), s.device.as_deref(), &device())
+    });
     if stale {
         stop();
         inspector_state().update(|s| {
@@ -372,4 +384,26 @@ pub(super) fn save() {
             Err(e) => fail(e.to_string()),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_reset_on_device_change;
+
+    #[test]
+    fn device_change_resets_live_target_but_preserves_offline_snapshot() {
+        // Switching live device A -> B or disconnecting resets stale live data.
+        assert!(should_reset_on_device_change(false, Some("dev-a"), "dev-b"));
+        assert!(should_reset_on_device_change(false, Some("dev-a"), ""));
+        // Same device or unbound state does not reset.
+        assert!(!should_reset_on_device_change(
+            false,
+            Some("dev-a"),
+            "dev-a"
+        ));
+        assert!(!should_reset_on_device_change(false, None, "dev-b"));
+        // Offline snapshots are never wiped when the toolbar device changes.
+        assert!(!should_reset_on_device_change(true, Some("dev-a"), "dev-b"));
+        assert!(!should_reset_on_device_change(true, Some("dev-a"), ""));
+    }
 }
