@@ -1115,23 +1115,23 @@ mod tests {
 
     #[test]
     fn heading_slugs_disambiguate_duplicates_and_unicode() {
-        let doc = "\
-# Install
-Body
-## Using `ohpm` CLI
-Body
-## Install
-Body
-## Install 1
-Body
-## Install
-Body
-## 安装指南
-Body
-## 安装指南
-Body
-> ## Quoted Section
-";
+        let doc = concat!(
+            "# Install\n",
+            "Body\n",
+            "## Using `ohpm` CLI\n",
+            "Body\n",
+            "## Install\n",
+            "Body\n",
+            "## Install 1\n",
+            "Body\n",
+            "## Install\n",
+            "Body\n",
+            "## 安装指南\n",
+            "Body\n",
+            "## 安装指南\n",
+            "Body\n",
+            "> ## Quoted Section\n",
+        );
         let parsed = parse_markdown_document(doc).expect("markdown parses");
         let got: Vec<(String, usize)> = parsed
             .headings
@@ -1168,13 +1168,13 @@ Body
             None
         );
         assert_eq!(find_heading_target(doc, "").unwrap(), None);
-        assert_ne!(crate::theme::link().light, theme().card.light);
-        assert_ne!(crate::theme::link().dark, theme().card.dark);
     }
 
     #[component]
     fn AnchorViewer() -> impl IntoElement {
         crate::theme::apply_ide_theme();
+        assert_ne!(crate::theme::link().light, theme().card.light);
+        assert_ne!(crate::theme::link().dark, theme().card.dark);
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_dirty_project_file("GUIDE.md");
@@ -1240,19 +1240,18 @@ Body
             "second repeat should start off-screen: {second_before:?} vs {viewport:?}"
         );
 
-        let missing_label = nsh_core::t!("markdown.anchor_missing");
         app.press("TOC Missing")?;
         app.wait_until(
             "show missing anchor notice",
             std::time::Duration::from_secs(1),
-            |screen| screen.shows(&missing_label),
+            |screen| screen.shows("#does-not-exist: Heading anchor not found."),
         )?;
 
         app.press("TOC Empty")?;
         app.wait_until(
             "show missing notice for empty fragment",
             std::time::Duration::from_secs(1),
-            |screen| screen.shows("#:") && screen.shows(&missing_label),
+            |screen| screen.shows("#: Heading anchor not found."),
         )?;
 
         app.press("TOC Repeat 2")?;
@@ -1592,12 +1591,12 @@ Body
         let mut app = nsh_testing::Headless::start(config).unwrap();
         app.wait_for("Cross Guide")?;
 
-        let blocked_label = nsh_core::t!("markdown.blocked_path");
+        let blocked_label = "Only local files within this project folder are allowed.";
         app.press("Open Escaped")?;
         app.wait_until(
             "reject traversal link outside project root",
             std::time::Duration::from_secs(1),
-            |screen| screen.shows(&blocked_label) && screen.shows("README.md"),
+            |screen| screen.shows(blocked_label) && screen.shows("README.md"),
         )?;
 
         #[cfg(unix)]
@@ -1606,16 +1605,22 @@ Body
             app.wait_until(
                 "reject symlink escaping project root",
                 std::time::Duration::from_secs(1),
-                |screen| screen.shows(&blocked_label) && screen.shows("README.md"),
+                |screen| {
+                    screen.shows(
+                        "escape.md#secret: Only local files within this project folder are allowed.",
+                    ) && screen.shows("README.md")
+                },
             )?;
         }
 
-        let missing_label = nsh_core::t!("markdown.anchor_missing");
         app.press("Cross Missing")?;
         app.wait_until(
             "report missing cross-file heading anchor without leaving file",
             std::time::Duration::from_secs(2),
-            |screen| screen.shows(&missing_label) && screen.shows("README.md"),
+            |screen| {
+                screen.shows("docs/guide.md#nonexistent: Heading anchor not found.")
+                    && screen.shows("README.md")
+            },
         )?;
 
         app.press("Cross Guide")?;
