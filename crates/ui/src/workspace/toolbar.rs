@@ -320,6 +320,7 @@ fn compact_items() -> impl IntoElement {
             )
             .disabled(|| !store::can_reload()),
         )
+        .child(attach_menu_action())
         .child(command_menu_action(
             Some(Lucide::Gauge),
             "toolbar.profile",
@@ -374,6 +375,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             store::trigger_profiler,
         ))
         .child(apply_menu())
+        .child(attach_action())
         .child(variant_menu())
         .child(toolbar_action(
             Lucide::ShieldCheck,
@@ -455,6 +457,76 @@ fn apply_menu() -> impl IntoElement {
             .test_id("toolbar.apply-restart")
             .disabled(|| !store::can_reload()),
         )
+}
+
+fn attach_disabled() -> bool {
+    store::build_busy() || store::debug_active()
+}
+
+fn attach_reason() -> SharedString {
+    if store::debug_active() {
+        nsh_core::t!("attach.session_active").into()
+    } else if store::build_busy() {
+        let label = store::progress_label();
+        if label.is_empty() {
+            nsh_core::t!("attach.busy_task").into()
+        } else {
+            label
+        }
+    } else if store::selected_online_device().is_none() {
+        nsh_core::t!("status.no_hdc_device").into()
+    } else {
+        SharedString::default()
+    }
+}
+
+fn attach_hint() -> SharedString {
+    let base = crate::controls::action_hint("attach.menu")();
+    let reason = attach_reason();
+    if reason.is_empty() {
+        base
+    } else {
+        format!("{base} — {reason}").into()
+    }
+}
+
+fn attach_action() -> impl IntoElement {
+    toolbar_action_with_hint(
+        Lucide::Link,
+        "attach.menu",
+        tr("attach.menu"),
+        hint_tooltip(attach_hint),
+        crate::windows::attach::open,
+    )
+    .disabled(attach_disabled)
+}
+
+fn attach_menu_action() -> impl IntoElement {
+    when(
+        || {
+            store::build_busy()
+                || store::debug_active()
+                || store::selected_online_device().is_none()
+        },
+        || {
+            crate::controls::icon_menu_action_detail(
+                Some(Lucide::Link),
+                tr("attach.menu"),
+                attach_reason,
+                crate::windows::attach::open,
+            )
+            .test_id("attach.menu")
+            .disabled(attach_disabled)
+        },
+    )
+    .otherwise(|| {
+        command_menu_action(
+            Some(Lucide::Link),
+            "attach.menu",
+            crate::windows::attach::open,
+        )
+        .test_id("attach.menu")
+    })
 }
 
 fn run_stop_visible() -> bool {
@@ -952,6 +1024,286 @@ mod tests {
         app.wait_for("id:toolbar.profile")?;
         app.press("id:toolbar.profile")?;
         app.wait_for("profiler opened")?;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct MockAttachEnv {
+        devices: std::sync::Mutex<Vec<open_deveco_core::DeviceInfo>>,
+        started: std::sync::Mutex<Vec<open_deveco_core::DebugSessionConfig>>,
+    }
+
+    impl open_deveco_core::DeviceService for MockAttachEnv {
+        fn name(&self) -> &'static str {
+            "mock-attach-toolbar-device"
+        }
+        fn list_devices(&self) -> open_deveco_core::CoreResult<Vec<open_deveco_core::DeviceInfo>> {
+            Ok(self.devices.lock().unwrap().clone())
+        }
+        fn list_processes(
+            &self,
+            id: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::DeviceProcessInfo>> {
+            assert_eq!(id, "target-1");
+            Ok(vec![
+                open_deveco_core::DeviceProcessInfo {
+                    pid: 101,
+                    bundle_name: "com.opendeveco.sample".into(),
+                    user: "app".into(),
+                },
+                open_deveco_core::DeviceProcessInfo {
+                    pid: 202,
+                    bundle_name: "org.unrelated.other".into(),
+                    user: "other".into(),
+                },
+            ])
+        }
+        fn install_package(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            panic!("Attach must not install")
+        }
+    }
+
+    impl open_deveco_core::DapService for MockAttachEnv {
+        fn name(&self) -> &'static str {
+            "mock-attach-toolbar-dap"
+        }
+        fn start_session(
+            &self,
+            cfg: open_deveco_core::DebugSessionConfig,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugSessionHandle> {
+            self.started.lock().unwrap().push(cfg);
+            Ok(open_deveco_core::DebugSessionHandle {
+                session_id: "attach-s1".into(),
+            })
+        }
+        fn stop_session(
+            &self,
+            _: &open_deveco_core::DebugSessionHandle,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    struct RestoreAttachServices(open_deveco_core::AppServices);
+    impl Drop for RestoreAttachServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn AttachToolbarHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::simulate(None, None);
+        store::open_here(vec![std::path::PathBuf::from("/samples/attach-toolbar")]);
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("attach.menu".to_string(), "ctrl+alt+f5".to_string());
+        let mut preset_map = std::collections::BTreeMap::new();
+        preset_map.insert(open_deveco_core::KeymapPreset::DevEco, overrides);
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings {
+            overrides: preset_map,
+            ..Default::default()
+        });
+        crate::workbench::bind(false);
+        view()
+            .child(menu_bar_row())
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(crate::controls::secondary_button(
+                        "Refresh Targets",
+                        store::refresh_devices,
+                    ))
+                    .child(crate::controls::secondary_button("Simulate Build", || {
+                        store::simulate(
+                            Some(Activity::Build(open_deveco_core::BuildTask::Build)),
+                            None,
+                        );
+                    }))
+                    .child(crate::controls::secondary_button("Simulate Debug", || {
+                        store::simulate(None, Some(open_deveco_core::DebugSessionStatus::Running));
+                    }))
+                    .child(crate::controls::secondary_button("Clear Sim", || {
+                        store::simulate(None, None);
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Invoke Command",
+                        crate::windows::attach::open,
+                    )),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(|| format!("status={}", store::status_message())))
+                    .child(text(|| format!("debug_active={}", store::debug_active())))
+                    .child(text(attach_reason))
+                    .child(text(|| {
+                        let base = crate::controls::action_hint("attach.menu")();
+                        format!("ready={}", attach_hint() == base)
+                    })),
+            )
+            .child(crate::windows::attach::window())
+    }
+
+    fn install_attach_env(online: bool) -> (std::sync::Arc<MockAttachEnv>, RestoreAttachServices) {
+        let env = std::sync::Arc::new(MockAttachEnv::default());
+        if online {
+            env.devices
+                .lock()
+                .unwrap()
+                .push(open_deveco_core::DeviceInfo {
+                    id: "target-1".into(),
+                    name: "Phone".into(),
+                    state: open_deveco_core::DeviceState::Online,
+                    is_emulator: false,
+                });
+        }
+        let mut services = crate::services::app_services();
+        let restore = RestoreAttachServices(services.clone());
+        services.device = env.clone();
+        services.dap = env.clone();
+        crate::services::set_app_services(services);
+        (env, restore)
+    }
+
+    #[test]
+    fn standalone_attach_button_sits_after_apply_opens_project_processes_and_cancels()
+    -> Result<(), String> {
+        use nsh_core::platform::ColorScheme;
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let (env, _restore) = install_attach_env(true);
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<AttachToolbarHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(760.));
+            let mut app = Headless::start(config).expect("attach toolbar harness");
+            let gone = std::time::Duration::from_secs(1);
+
+            app.wait_for("id:toolbar.apply-menu")?;
+            app.wait_for("id:attach.menu")?;
+            app.press("Refresh Targets")?;
+            app.wait_for("ready=true")?;
+
+            let apply = app.screen().layout("id:toolbar.apply-menu")?.unwrap();
+            let attach = app.screen().layout("id:attach.menu")?.unwrap();
+            let variant = app.screen().layout("id:select-product")?.unwrap();
+            assert!(!attach.clipped);
+            assert!(apply.bounds.right() <= attach.bounds.origin.x);
+            assert!(attach.bounds.right() <= variant.bounds.origin.x);
+            assert!(app.screen().enabled("id:attach.menu")?);
+
+            let idle_bg = app
+                .screen()
+                .view_style("id:attach.menu")?
+                .unwrap()
+                .background_color;
+            app.hover("id:attach.menu")?;
+            let hover_bg = app
+                .screen()
+                .view_style("id:attach.menu")?
+                .unwrap()
+                .background_color;
+            assert_ne!(idle_bg, hover_bg);
+            app.hover("Refresh Targets")?;
+
+            // Clicking standalone button opens current project's filtered processes; Cancel starts no session.
+            app.press("id:attach.menu")?;
+            app.wait_for("id:attach.table")?;
+            app.wait_for("id:attach.pid-101")?;
+            app.wait_for_gone("id:attach.pid-202", gone)?;
+            app.press("id:attach.cancel")?;
+            app.wait_for_gone("id:attach.table", gone)?;
+            assert!(env.started.lock().unwrap().is_empty());
+            app.wait_for("debug_active=false")?;
+
+            // Keyboard command opens Attach dialog and Escape cancels without starting a session.
+            app.press_key("ctrl+alt+f5")?;
+            app.wait_for("id:attach.pid-101")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:attach.table", gone)?;
+            assert!(env.started.lock().unwrap().is_empty());
+            app.wait_for("debug_active=false")?;
+
+            app.press("Clear Sim")?;
+            app.wait_for("debug_active=false")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn attach_toolbar_states_report_missing_target_active_session_and_compact_access()
+    -> Result<(), String> {
+        let (env, _restore) = install_attach_env(false);
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<AttachToolbarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(760.));
+        let mut app = Headless::start(config).expect("attach state harness");
+        let gone = std::time::Duration::from_secs(1);
+
+        // No connected target -> explicit status on toolbar & inside Attach dialog.
+        app.wait_for("id:attach.menu")?;
+        app.press("Refresh Targets")?;
+        app.wait_for("No HDC device connected")?;
+        assert!(app.screen().enabled("id:attach.menu")?);
+        app.press("id:attach.menu")?;
+        app.wait_for("id:attach.status")?;
+        assert!(!app.screen().enabled("id:attach.go")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:attach.table", gone)?;
+
+        // Compact layout still keeps Attach Debugger reachable inside overflow menu with clear status.
+        app.set_viewport(Size::new(px(490.), px(760.)))?;
+        app.wait_for("id:toolbar.overflow")?;
+        app.press("id:toolbar.overflow")?;
+        app.wait_for("id:attach.menu")?;
+        app.wait_for("No HDC device connected")?;
+        assert!(app.screen().enabled("id:attach.menu")?);
+        app.press("id:attach.menu")?;
+        app.wait_for("id:attach.status")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:attach.table", gone)?;
+
+        // Active build and active debug session disable Attach Debugger and expose explicit reasons.
+        app.set_viewport(Size::new(px(1160.), px(760.)))?;
+        app.wait_for("id:attach.menu")?;
+        app.press("Simulate Debug")?;
+        app.wait_for("Stop the active debug session first")?;
+        assert!(!app.screen().enabled("id:attach.menu")?);
+        app.press("Invoke Command")?;
+        app.wait_for("status=Stop the active debug session first")?;
+        assert!(app.screen().layout("id:attach.table")?.is_none());
+
+        app.set_viewport(Size::new(px(490.), px(760.)))?;
+        app.wait_for("id:toolbar.overflow")?;
+        app.press("id:toolbar.overflow")?;
+        app.wait_for("id:attach.menu")?;
+        assert!(!app.screen().enabled("id:attach.menu")?);
+        app.press_key("escape")?;
+
+        app.press("Simulate Build")?;
+        app.wait_for("Building…")?;
+        app.set_viewport(Size::new(px(1160.), px(760.)))?;
+        app.wait_for("id:attach.menu")?;
+        assert!(!app.screen().enabled("id:attach.menu")?);
+        app.press("Clear Sim")?;
+        app.wait_for("No HDC device connected")?;
+        assert!(app.screen().enabled("id:attach.menu")?);
+        assert!(env.started.lock().unwrap().is_empty());
+        app.wait_for("debug_active=false")?;
         Ok(())
     }
 }
