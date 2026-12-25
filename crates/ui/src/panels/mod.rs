@@ -112,11 +112,15 @@ pub(crate) fn panel_title(tab: crate::store::BottomTab) -> View {
 
 pub(crate) fn on_header_double_click(header: View) -> View {
     let contextual = crate::store::dock::current_context_tool();
-    header.on_press(move |event: &PressEvent| {
-        if event.clicks == 2 {
-            crate::store::dock::toggle_tool_maximize_in(contextual);
-        }
-    })
+    // Double-click maximize on tool headers is pointer-only; Tab should reach
+    // header controls and panel contents rather than an inert container.
+    header
+        .on_press(move |event: &PressEvent| {
+            if event.clicks == 2 {
+                crate::store::dock::toggle_tool_maximize_in(contextual);
+            }
+        })
+        .focusable(false)
 }
 
 pub(crate) fn maximize_button() -> impl IntoElement {

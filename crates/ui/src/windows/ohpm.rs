@@ -513,6 +513,7 @@ fn window_header(dockable: bool) -> impl IntoElement {
                         crate::store::dock::toggle_maximize_tool(Tool::Ohpm);
                     }
                 })
+                .focusable(false)
                 .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
                 .children(dockable.then(dock_button))
                 .children(dockable.then(options_menu))

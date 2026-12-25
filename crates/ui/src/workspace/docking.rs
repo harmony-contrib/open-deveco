@@ -422,6 +422,7 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
                                         dock::toggle_maximize_tool(t);
                                     }
                                 })
+                                .focusable(false)
                                 .child(tool_title(t.icon(), tr(t.key())).flex_1())
                                 .child(icon_button(
                                     Lucide::PanelBottom,
