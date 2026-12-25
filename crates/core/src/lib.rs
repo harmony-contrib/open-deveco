@@ -211,9 +211,10 @@ pub use model::{
 pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
 #[cfg(feature = "ide")]
 pub use model::{
-    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
-    ProjectTemplateMeta, RESERVED_SCAFFOLD_IDENTIFIERS, ScaffoldIdentifierError,
-    ScaffoldIdentifierKind, validate_scaffold_identifier, validate_scaffold_identifier_for,
+    ModuleTargetError, ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions,
+    ProjectSdkVersion, ProjectTemplateMeta, RESERVED_MODULE_TARGET, RESERVED_SCAFFOLD_IDENTIFIERS,
+    ScaffoldIdentifierError, ScaffoldIdentifierKind, validate_module_target,
+    validate_scaffold_identifier, validate_scaffold_identifier_for,
 };
 #[cfg(feature = "ide")]
 pub use services::{

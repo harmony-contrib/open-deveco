@@ -1305,3 +1305,23 @@ fn reserved_scaffold_identifiers_are_rejected_and_valid_names_succeed() {
     let created_component = manager.add_page(root, &valid_component).unwrap();
     assert!(created_component.file.is_file());
 }
+
+#[test]
+fn module_creation_rejects_ohos_test_target_and_accepts_custom_target() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+
+    for bad_target in ["ohosTest", " ohosTest "] {
+        let mut cfg = config("library", ModuleTemplate::StaticLibrary);
+        cfg.target = bad_target.into();
+        let err = manager.add_module(root, &cfg).unwrap_err();
+        assert!(err.to_string().contains("Invalid module target"));
+        assert!(!root.join("modules").exists());
+    }
+
+    let valid = config("library", ModuleTemplate::StaticLibrary);
+    let created = manager.add_module(root, &valid).unwrap();
+    assert!(created.file.is_file());
+    assert_eq!(created.project.modules[0].targets[0].name, "lite");
+}

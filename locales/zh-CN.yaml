@@ -919,6 +919,7 @@ scaffold:
   duplicate: "同名模块已存在。"
   invalid_dir: "请填写相对目录，不可使用上级路径。"
   required: "请至少选择一种设备和一个 Product，并填写 Target 名称。"
+  reserved_target: "ohosTest 为测试目标保留名称，请改用其他目标名称。"
   save_first: "请先保存未提交到磁盘的编辑。"
   finish: "完成"
   configure: "配置新模块"

@@ -648,14 +648,10 @@ impl Draft {
                 "scaffold.outputs" => params(&self.outputs).is_none(),
                 _ => false,
             },
+            "scaffold.reserved_target" => key == "run_config.target",
             "scaffold.required" => {
                 key == "run_config.target"
-                    && (self.target.trim().is_empty()
-                        || !self
-                            .target
-                            .trim()
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+                    && open_deveco_core::validate_module_target(self.target.trim()).is_err()
             }
             _ => false,
         }
@@ -756,21 +752,28 @@ impl Draft {
         {
             return Some("scaffold.invalid_dir");
         }
-        if self.kind == Kind::Module
-            && (self.devices.is_empty()
+        if self.kind == Kind::Module {
+            match open_deveco_core::validate_module_target(self.target.trim()) {
+                Ok(()) => {}
+                Err(open_deveco_core::ModuleTargetError::ReservedOhosTest) => {
+                    return Some("scaffold.reserved_target");
+                }
+                Err(
+                    open_deveco_core::ModuleTargetError::Empty
+                    | open_deveco_core::ModuleTargetError::InvalidFormat,
+                ) => {
+                    return Some("scaffold.required");
+                }
+            }
+            if self.devices.is_empty()
                 || (self.products.is_empty()
                     && self
                         .project
                         .as_ref()
                         .is_some_and(|p| !p.products.is_empty()))
-                || self.target.trim().is_empty()
-                || !self
-                    .target
-                    .trim()
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
-        {
-            return Some("scaffold.required");
+            {
+                return Some("scaffold.required");
+            }
         }
         None
     }
