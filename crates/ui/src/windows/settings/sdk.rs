@@ -390,6 +390,10 @@ fn sdk_progress_label() -> SharedString {
     format!("{} · {stage} · {size}", progress.package_name).into()
 }
 
+fn is_active_api(api: &str) -> bool {
+    store::sdk_active_version().is_some_and(|v| v.eq_ignore_ascii_case(api))
+}
+
 fn sdk_progress_banner() -> impl IntoElement {
     view()
         .w_full()
@@ -398,21 +402,62 @@ fn sdk_progress_banner() -> impl IntoElement {
         .child(when(
             || store::sdk_message().is_some(),
             || {
-                text(|| {
-                    store::sdk_message()
-                        .map(|(message, _)| message)
-                        .unwrap_or_default()
-                })
-                .test_id("sdk-message")
-                .w_full()
-                .text_size(px(12.))
-                .text_color(|| {
-                    if store::sdk_message().is_some_and(|(_, error)| error) {
+                let is_error = || store::sdk_message().is_some_and(|(_, error)| error);
+                let tone = move || {
+                    if is_error() {
                         theme().destructive
                     } else {
-                        theme().foreground
+                        crate::theme::success()
                     }
-                })
+                };
+                view()
+                    .test_id("sdk-message-banner")
+                    .w_full()
+                    .min_w(px(0.))
+                    .px_2p5()
+                    .py_1p5()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .rounded(move || theme().radius)
+                    .border_1()
+                    .border_color(move || tone().opacity(0.35))
+                    .bg(move || tone().opacity(0.10))
+                    .child(lucide_icon(
+                        move || {
+                            if is_error() {
+                                Lucide::CircleX
+                            } else {
+                                Lucide::CircleCheck
+                            }
+                        },
+                        14.0,
+                        move || color(tone()),
+                    ))
+                    .child(
+                        text(|| {
+                            store::sdk_message()
+                                .map(|(message, _)| message)
+                                .unwrap_or_default()
+                        })
+                        .test_id("sdk-message")
+                        .flex_1()
+                        .min_w(px(0.))
+                        .whitespace_normal()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::X,
+                            tr("editor.banner.dismiss"),
+                            || false,
+                            store::clear_sdk_message,
+                        )
+                        .tooltip(hint_tooltip(tr("editor.banner.dismiss")))
+                        .test_id("sdk-message-dismiss")
+                        .disabled(store::sdk_busy),
+                    )
             },
         ))
         .child(when(store::sdk_busy, || {
@@ -528,6 +573,12 @@ fn installed_group(screen: Screen) -> impl IntoElement {
                 let api = version.api_version.clone();
                 let root = version.root.display().to_string();
                 let path = root.clone();
+                let border_api = api.clone();
+                let bg_api = api.clone();
+                let active_api = api.clone();
+                let active_id = format!("sdk-active-{api}");
+                let activate_id = format!("sdk-activate-{api}");
+                let uninstall_id = format!("sdk-uninstall-{api}");
                 let mut row = view()
                     .w_full()
                     .min_w(px(0.))
@@ -535,9 +586,24 @@ fn installed_group(screen: Screen) -> impl IntoElement {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .px_2()
-                    .py_1()
-                    .bg(|| theme().card)
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(move || theme().radius)
+                    .border_1()
+                    .border_color(move || {
+                        if !harmony && is_active_api(&border_api) {
+                            crate::theme::success().opacity(0.45)
+                        } else {
+                            theme().border
+                        }
+                    })
+                    .bg(move || {
+                        if !harmony && is_active_api(&bg_api) {
+                            crate::theme::success().opacity(0.06)
+                        } else {
+                            theme().card
+                        }
+                    })
                     .child(
                         view()
                             .flex_1()
@@ -573,14 +639,28 @@ fn installed_group(screen: Screen) -> impl IntoElement {
                         let selected = version.clone();
                         row = row.child(
                             when(
+                                move || is_active_api(&active_api),
                                 move || {
-                                    store::sdk_active_version()
-                                        .is_some_and(|v| v.eq_ignore_ascii_case(&api))
-                                },
-                                || {
-                                    text(tr("settings.sdk_active"))
-                                        .text_size(px(12.))
-                                        .text_color(crate::theme::success)
+                                    view()
+                                        .test_id(&active_id)
+                                        .px_2()
+                                        .py(px(2.))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .rounded(px(4.0))
+                                        .border_1()
+                                        .border_color(|| crate::theme::success().opacity(0.35))
+                                        .bg(|| crate::theme::success().opacity(0.12))
+                                        .child(lucide_icon(Lucide::CircleCheck, 12.0, || {
+                                            color(crate::theme::success())
+                                        }))
+                                        .child(
+                                            text(tr("settings.sdk_active"))
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(crate::theme::success),
+                                        )
                                 },
                             )
                             .otherwise(move || {
@@ -590,6 +670,8 @@ fn installed_group(screen: Screen) -> impl IntoElement {
                                     tr("settings.sdk_set_active"),
                                     move || store::set_active_sdk_version(selected.clone()),
                                 )
+                                .test_id(&activate_id)
+                                .tooltip(hint_tooltip(tr("settings.sdk_set_active")))
                                 .disabled(store::sdk_busy)
                             }),
                         );
@@ -601,6 +683,8 @@ fn installed_group(screen: Screen) -> impl IntoElement {
                                     tr("settings.sdk_uninstall"),
                                     move || screen.dialog.set(Some(Dialog::Remove(target.clone()))),
                                 )
+                                .test_id(&uninstall_id)
+                                .tooltip(hint_tooltip(tr("settings.sdk_uninstall")))
                                 .disabled(store::sdk_busy),
                             );
                         }
@@ -957,10 +1041,417 @@ fn package_row(package: Package) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::sdk_size;
+    use nsh_core::prelude::*;
     #[test]
     fn setup_uses_decimal_sizes_for_downloads_and_archives() {
         assert_eq!(sdk_size(100), "100 B");
         assert_eq!(sdk_size(1_230_000), "1.2 MB");
         assert_eq!(sdk_size(2_000_000_000), "2.0 GB");
+    }
+
+    #[test]
+    fn sdk_activation_failure_rollback_and_banner_hold_in_light_and_dark_themes()
+    -> Result<(), String> {
+        use open_deveco_core::{
+            AppServices, CoreError, CoreResult, DeviceInfo, DeviceService, Diagnostic, LanguageId,
+            LogRecordLevel, LspService, OutlineSymbol, ProjectInfo, ProjectService,
+            ProjectTreeItem, RecentProjectRecord, ResourceEntry, SdkComponentKind,
+            SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SdkService,
+            ToolchainSettings,
+        };
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, Mutex};
+
+        type ConfigHook = Mutex<Option<String>>;
+        type DeviceCalls = Mutex<Vec<ToolchainSettings>>;
+        type LspCalls = Mutex<Vec<(PathBuf, ToolchainSettings)>>;
+
+        struct MockSdkUiServices {
+            fallback: Arc<dyn ProjectService>,
+            installed: Vec<SdkInstalledVersion>,
+            persisted_toolchain: Mutex<ToolchainSettings>,
+            config: Mutex<SdkManagerConfig>,
+            fail_save_config: ConfigHook,
+            device_calls: DeviceCalls,
+            lsp_calls: LspCalls,
+        }
+
+        impl ProjectService for MockSdkUiServices {
+            fn name(&self) -> &'static str {
+                "mock-ui-sdk-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                self.fallback.detect_project(root)
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                self.fallback.list_recent_projects()
+            }
+            fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
+                self.fallback.save_recent_project(project)
+            }
+            fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                self.fallback.list_project_files(root)
+            }
+            fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
+                self.fallback.read_project_file(file_path)
+            }
+            fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
+                self.fallback.write_project_file(file_path, content)
+            }
+            fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
+                self.fallback.rename_project_file(old_path, new_path)
+            }
+            fn create_project_entry(
+                &self,
+                workspace_root: &Path,
+                relative_path: &Path,
+                is_dir: bool,
+            ) -> CoreResult<()> {
+                self.fallback
+                    .create_project_entry(workspace_root, relative_path, is_dir)
+            }
+            fn delete_project_entry(
+                &self,
+                workspace_root: &Path,
+                relative_path: &Path,
+            ) -> CoreResult<()> {
+                self.fallback
+                    .delete_project_entry(workspace_root, relative_path)
+            }
+            fn index_resources(&self, root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                self.fallback.index_resources(root)
+            }
+            fn extract_outline(
+                &self,
+                file_path: &Path,
+                content: &str,
+            ) -> CoreResult<Vec<OutlineSymbol>> {
+                self.fallback.extract_outline(file_path, content)
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(self.persisted_toolchain.lock().unwrap().clone())
+            }
+            fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+                *self.persisted_toolchain.lock().unwrap() = settings.clone();
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                self.fallback.load_ui_locale()
+            }
+            fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+                self.fallback.save_ui_locale(locale)
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                self.fallback.load_log_level()
+            }
+            fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()> {
+                self.fallback.save_log_level(level)
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, root: &Path) -> CoreResult<()> {
+                self.fallback.watch_workspace(root)
+            }
+            fn take_workspace_changed(&self) -> bool {
+                self.fallback.take_workspace_changed()
+            }
+            fn resolve_resource(
+                &self,
+                workspace_root: &Path,
+                resource_expr: &str,
+            ) -> CoreResult<Option<String>> {
+                self.fallback
+                    .resolve_resource(workspace_root, resource_expr)
+            }
+            fn sdk_version_paths(
+                &self,
+                tools: &mut ToolchainSettings,
+                root: &Path,
+                version: &SdkInstalledVersion,
+            ) {
+                tools.sdk_path = Some(root.display().to_string());
+                tools.hdc_path = Some(
+                    root.join(&version.api_version)
+                        .join("toolchains")
+                        .join("hdc")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+
+        impl SdkService for MockSdkUiServices {
+            fn name(&self) -> &'static str {
+                "mock-ui-sdk"
+            }
+            fn scan_installed_versions(
+                &self,
+                _sdk_root: &Path,
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                Ok(self.installed.clone())
+            }
+            fn list_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+            ) -> CoreResult<Vec<SdkPackageInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                _packages: &[SdkPackageInfo],
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+                _progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+                _cancelled: &(dyn Fn() -> bool + Send + Sync),
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                Ok(self.installed.clone())
+            }
+            fn uninstall_sdk_package(
+                &self,
+                _sdk_root: &Path,
+                _api_version: &str,
+                _component: Option<&str>,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_sdk_manager_config(&self) -> CoreResult<SdkManagerConfig> {
+                Ok(self.config.lock().unwrap().clone())
+            }
+            fn save_sdk_manager_config(&self, config: &SdkManagerConfig) -> CoreResult<()> {
+                if let Some(msg) = self.fail_save_config.lock().unwrap().clone() {
+                    return Err(CoreError::Internal(msg));
+                }
+                *self.config.lock().unwrap() = config.clone();
+                Ok(())
+            }
+        }
+
+        impl DeviceService for MockSdkUiServices {
+            fn name(&self) -> &'static str {
+                "mock-ui-device"
+            }
+            fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn configure_toolchain(&self, toolchain: &ToolchainSettings) {
+                self.device_calls.lock().unwrap().push(toolchain.clone());
+            }
+        }
+
+        impl LspService for MockSdkUiServices {
+            fn name(&self) -> &'static str {
+                "mock-ui-lsp"
+            }
+            fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+                Ok(content.to_string())
+            }
+            fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
+                self.lsp_calls
+                    .lock()
+                    .unwrap()
+                    .push((workspace_root.to_path_buf(), toolchain.clone()));
+            }
+        }
+
+        struct RestoreServices(AppServices);
+        impl Drop for RestoreServices {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        let mut err_bgs = Vec::new();
+        let mut err_fgs = Vec::new();
+        let mut ok_bgs = Vec::new();
+        let mut ok_fgs = Vec::new();
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let sdk_root = PathBuf::from("/tmp/ui-sdk-root");
+            let api14_hdc = sdk_root.join("API14/toolchains/hdc").display().to_string();
+            let api14_persisted = ToolchainSettings {
+                sdk_path: Some(sdk_root.display().to_string()),
+                hdc_path: Some(api14_hdc.clone()),
+                ..Default::default()
+            };
+            let base = crate::services::test_services();
+            let mock = Arc::new(MockSdkUiServices {
+                fallback: base.project.clone(),
+                installed: vec![
+                    SdkInstalledVersion {
+                        api_version: "API14".into(),
+                        root: sdk_root.join("API14"),
+                        components: vec![SdkComponentKind::Ets, SdkComponentKind::Toolchains],
+                        disk_size_bytes: 120,
+                    },
+                    SdkInstalledVersion {
+                        api_version: "API15".into(),
+                        root: sdk_root.join("API15"),
+                        components: vec![SdkComponentKind::Ets, SdkComponentKind::Toolchains],
+                        disk_size_bytes: 150,
+                    },
+                ],
+                persisted_toolchain: Mutex::new(api14_persisted.clone()),
+                config: Mutex::new(SdkManagerConfig {
+                    install_dir: Some(sdk_root.display().to_string()),
+                    active_version: Some("API14".into()),
+                    ..Default::default()
+                }),
+                fail_save_config: Mutex::new(Some("disk full".into())),
+                device_calls: Mutex::new(Vec::new()),
+                lsp_calls: Mutex::new(Vec::new()),
+            });
+
+            let previous = crate::services::default_services();
+            let _restore = RestoreServices(previous);
+            crate::services::set_app_services(AppServices {
+                project: mock.clone(),
+                sdk: mock.clone(),
+                device: mock.clone(),
+                lsp: mock.clone(),
+                ..base
+            });
+
+            #[super::component]
+            fn SdkActivationUiHarness() -> impl super::IntoElement {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                super::store::open_sdk_manager();
+                let root = PathBuf::from("/tmp/ui-sdk-root");
+                let persisted = ToolchainSettings {
+                    sdk_path: Some(root.display().to_string()),
+                    hdc_path: Some(root.join("API14/toolchains/hdc").display().to_string()),
+                    ..Default::default()
+                };
+                super::store::sync_test_sdk_toolchain(persisted);
+                super::scroll().size_full().child(
+                    super::view()
+                        .w_full()
+                        .flex_col()
+                        .p_4()
+                        .child(super::sdk_manager(super::signal(String::new()))),
+                )
+            }
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                SdkActivationUiHarness,
+            >());
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_core::geometry::Size::new(
+                nsh_core::geometry::Points(1000.0),
+                nsh_core::geometry::Points(900.0),
+            );
+            let mut app = nsh_testing::Headless::start(config).expect("sdk ui harness");
+            app.wait_for("id:sdk-active-API14")?;
+            app.wait_for("id:sdk-activate-API15")?;
+            assert_eq!(app.screen().count("id:sdk-message-banner")?, 0);
+            mock.device_calls.lock().unwrap().clear();
+            mock.lsp_calls.lock().unwrap().clear();
+
+            // Activation fails on config persistence -> UI stays on API14, banner explains error.
+            app.press("id:sdk-activate-API15")?;
+            app.wait_for("id:sdk-message-banner")?;
+            app.wait_for("id:sdk-message")?;
+            assert!(
+                app.screen()
+                    .texts()
+                    .iter()
+                    .any(|t| t.contains("SDK configuration failed") && t.contains("disk full"))
+            );
+            assert_eq!(app.screen().count("id:sdk-active-API14")?, 1);
+            assert_eq!(app.screen().count("id:sdk-activate-API15")?, 1);
+            assert_eq!(app.screen().count("id:sdk-active-API15")?, 0);
+            assert_eq!(*mock.persisted_toolchain.lock().unwrap(), api14_persisted);
+            assert_eq!(
+                mock.config.lock().unwrap().active_version.as_deref(),
+                Some("API14")
+            );
+            assert!(mock.device_calls.lock().unwrap().is_empty());
+            assert!(mock.lsp_calls.lock().unwrap().is_empty());
+
+            let err_layout = app.screen().layout("id:sdk-message-banner")?.unwrap();
+            assert!(
+                !err_layout.hidden
+                    && !err_layout.clipped
+                    && err_layout.bounds.size.height > super::px(0.)
+            );
+            let err_bg = app
+                .screen()
+                .view_style("id:sdk-message-banner")?
+                .unwrap()
+                .background_color;
+            assert!(err_bg.is_some());
+            err_bgs.push(err_bg);
+            err_fgs.push(
+                app.screen()
+                    .span_style("id:sdk-message-banner >> text:/.+/")?
+                    .color,
+            );
+
+            app.press("id:sdk-message-dismiss")?;
+            app.wait_for_gone("id:sdk-message-banner", std::time::Duration::from_secs(1))?;
+
+            // Clean retry activates API15 and updates Device/LSP and banner.
+            *mock.fail_save_config.lock().unwrap() = None;
+            app.press("id:sdk-activate-API15")?;
+            app.wait_for("id:sdk-active-API15")?;
+            app.wait_for("id:sdk-message-banner")?;
+            assert!(
+                app.screen()
+                    .texts()
+                    .iter()
+                    .any(|t| t.contains("Active SDK version switched to: API15"))
+            );
+            assert_eq!(app.screen().count("id:sdk-activate-API14")?, 1);
+            assert_eq!(app.screen().count("id:sdk-active-API14")?, 0);
+            assert_eq!(
+                mock.config.lock().unwrap().active_version.as_deref(),
+                Some("API15")
+            );
+            assert_eq!(
+                mock.persisted_toolchain.lock().unwrap().hdc_path.as_deref(),
+                Some("/tmp/ui-sdk-root/API15/toolchains/hdc")
+            );
+            assert_eq!(mock.device_calls.lock().unwrap().len(), 1);
+            assert_eq!(mock.lsp_calls.lock().unwrap().len(), 1);
+
+            let ok_bg = app
+                .screen()
+                .view_style("id:sdk-message-banner")?
+                .unwrap()
+                .background_color;
+            assert!(ok_bg.is_some());
+            ok_bgs.push(ok_bg);
+            ok_fgs.push(
+                app.screen()
+                    .span_style("id:sdk-message-banner >> text:/.+/")?
+                    .color,
+            );
+
+            app.press("id:sdk-message-dismiss")?;
+            app.wait_for_gone("id:sdk-message-banner", std::time::Duration::from_secs(1))?;
+        }
+
+        assert_ne!(err_bgs[0], err_bgs[1]);
+        assert_ne!(err_fgs[0], err_fgs[1]);
+        assert_ne!(ok_bgs[0], ok_bgs[1]);
+        assert_ne!(ok_fgs[0], ok_fgs[1]);
+        Ok(())
     }
 }

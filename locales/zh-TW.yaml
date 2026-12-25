@@ -1228,6 +1228,7 @@ settings:
   quality_project: "開啟專案後可編輯這些專案設定。"
   sdk_cancel_failed: "無法取消 SDK 工作"
   sdk_config_failed: "SDK 設定失敗"
+  sdk_rollback_failed: "還原原工具鏈設定也失敗"
   sdk_fetching: "正在取得 SDK 清單…"
   sdk_manifest_failed: "無法取得 SDK 清單"
   sdk_stage_cancelled: "已取消"

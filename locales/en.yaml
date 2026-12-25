@@ -1228,6 +1228,7 @@ settings:
   quality_project: "Open a project to edit these project settings."
   sdk_cancel_failed: "Could not cancel the SDK task"
   sdk_config_failed: "SDK configuration failed"
+  sdk_rollback_failed: "Previous toolchain rollback also failed"
   sdk_fetching: "Fetching SDK manifest…"
   sdk_manifest_failed: "Could not fetch the SDK manifest"
   sdk_stage_cancelled: "Cancelled"
