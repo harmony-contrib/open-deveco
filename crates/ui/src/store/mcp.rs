@@ -26,6 +26,20 @@ pub(crate) fn service() -> Option<Arc<dyn Service>> {
     FACTORY.get().map(|factory| factory(app_services()))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CopyTarget {
+    Client(&'static str),
+    Stdio,
+    Http,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CopyState {
+    None,
+    Current,
+    Stale,
+}
+
 #[derive(Default, Clone)]
 pub(super) struct ServerState {
     settings: Settings,
@@ -33,6 +47,7 @@ pub(super) struct ServerState {
     port: Option<String>,
     live: Option<Arc<dyn Session>>,
     generation: u64,
+    copied: Option<(u64, u16, CopyTarget)>,
     error: Option<SharedString>,
     audit: Vec<Audit>,
     pending: Option<Approval>,
@@ -112,6 +127,7 @@ pub(crate) fn port_invalid() -> bool {
 pub(crate) fn error() -> Option<SharedString> {
     state().with(|s| s.mcp.error.clone())
 }
+#[cfg(test)]
 pub(crate) fn session_id() -> Option<u64> {
     state().with(|s| s.mcp.live.as_ref().map(|_| s.mcp.generation))
 }
@@ -121,7 +137,7 @@ pub(crate) fn active_port() -> Option<u16> {
 fn live() -> Option<Arc<dyn Session>> {
     state().with(|s| s.mcp.live.clone())
 }
-pub(crate) fn copy(client: &str, mode: Transport) -> bool {
+pub(crate) fn copy(client: &str, mode: Transport, target: CopyTarget) -> bool {
     if changed() {
         return false;
     }
@@ -129,12 +145,49 @@ pub(crate) fn copy(client: &str, mode: Transport) -> bool {
         match live.snippet(client, mode) {
             Ok(snippet) => {
                 drop(set_clipboard_text(snippet));
+                let port = live.port();
+                state().update(|s| {
+                    s.mcp.copied = Some((s.mcp.generation, port, target));
+                });
                 return true;
             }
-            Err(e) => state().update(|s| s.preference_error = Some(e.to_string().into())),
+            Err(e) => state().update(|s| {
+                s.mcp.copied = None;
+                s.preference_error = Some(e.to_string().into());
+            }),
         }
     }
     false
+}
+
+pub(crate) fn copy_state_for(target: CopyTarget) -> CopyState {
+    copy_state_matching(|saved| saved == target)
+}
+
+pub(crate) fn manual_copy_state() -> CopyState {
+    copy_state_matching(|saved| matches!(saved, CopyTarget::Stdio | CopyTarget::Http))
+}
+
+fn copy_state_matching(matches: impl FnOnce(CopyTarget) -> bool) -> CopyState {
+    if changed() {
+        return CopyState::None;
+    }
+    state().with(|s| {
+        let Some(live) = s.mcp.live.as_ref() else {
+            return CopyState::None;
+        };
+        let Some((generation, port, saved)) = s.mcp.copied else {
+            return CopyState::None;
+        };
+        if !matches(saved) {
+            return CopyState::None;
+        }
+        if generation == s.mcp.generation && port == live.port() {
+            CopyState::Current
+        } else {
+            CopyState::Stale
+        }
+    })
 }
 
 pub(super) fn stop() {
@@ -757,6 +810,75 @@ mod switch_tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<RestoreHarness>()))
             .expect("restore harness");
         app.wait_for("id:restore-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_state_tracks_active_session_port_and_marks_restarts_stale() -> Result<(), String> {
+        let mock = Arc::new(MockLoopbackService::default());
+        *mock.fail_allow.lock().unwrap() = Some("build_project".into());
+        let _guard = install_test_service(mock);
+
+        #[component]
+        fn CopyStateHarness() -> impl IntoElement {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            prepare_test_workspace(PathBuf::from("/samples/Mercury"));
+            let p1 = free_loopback_port();
+            let mut p2 = free_loopback_port();
+            while p2 == p1 {
+                p2 = free_loopback_port();
+            }
+
+            assert_eq!(manual_copy_state(), CopyState::None);
+            edit(|s| s.enabled = true);
+            set_port(&p1.to_string());
+            apply(prepare().unwrap()).unwrap();
+            assert_eq!(manual_copy_state(), CopyState::None);
+
+            // Copy HTTP config on active session p1.
+            assert!(copy("", Transport::Http, CopyTarget::Http));
+            assert_eq!(manual_copy_state(), CopyState::Current);
+            assert_eq!(
+                copy_state_for(CopyTarget::Client("VSCode")),
+                CopyState::None
+            );
+
+            // Unsaved edit hides copy indicator; reverting without restart keeps Current.
+            set_port(&p2.to_string());
+            assert_eq!(manual_copy_state(), CopyState::None);
+            assert!(!copy("", Transport::Http, CopyTarget::Http));
+            set_port(&p1.to_string());
+            assert_eq!(manual_copy_state(), CopyState::Current);
+
+            // Failed reconfigure that restarts/restores same-port session marks copy Stale.
+            edit(|s| {
+                s.allow.insert("build_project".into());
+            });
+            assert!(apply(prepare().unwrap()).is_err());
+            state().update(discard);
+            assert_eq!(manual_copy_state(), CopyState::Stale);
+
+            // Re-copying on restored session restores Current.
+            assert!(copy("", Transport::Http, CopyTarget::Http));
+            assert_eq!(manual_copy_state(), CopyState::Current);
+
+            // Switching to p2 marks previous copy Stale until copied again.
+            set_port(&p2.to_string());
+            apply(prepare().unwrap()).unwrap();
+            assert_eq!(manual_copy_state(), CopyState::Stale);
+            assert!(copy("", Transport::Http, CopyTarget::Http));
+            assert_eq!(manual_copy_state(), CopyState::Current);
+
+            // Stop clears copy history completely.
+            stop();
+            assert_eq!(manual_copy_state(), CopyState::None);
+            view().size_full().test_id("copy-state-ok")
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<CopyStateHarness>()))
+            .expect("copy state harness");
+        app.wait_for("id:copy-state-ok")?;
         Ok(())
     }
 }
