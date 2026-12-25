@@ -200,6 +200,10 @@ fn settings_window_content() -> impl IntoElement {
             tr("settings.title"),
             None,
         ))
+        .child(when(
+            store::toolchain_has_conflict,
+            toolchain_conflict_banner,
+        ))
         .child(crate::controls::viewport::horizontal(
             // Allow the sidebar to shrink before introducing horizontal
             // scrolling, including at 150% and 200% on the default window.
@@ -717,10 +721,53 @@ fn settings_footer() -> impl IntoElement {
         )
 }
 
+fn toolchain_conflict_banner() -> impl IntoElement {
+    view()
+        .test_id("settings-toolchain-conflict")
+        .w_full()
+        .min_w(px(0.0))
+        .px_4()
+        .py_2()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .bg(|| theme().card)
+        .border_b_1()
+        .border_color(crate::theme::warning)
+        .child(lucide_icon(Lucide::TriangleExclamationPoint, 13.0, || {
+            color(crate::theme::warning())
+        }))
+        .child(
+            text(tr("settings.toolchain_conflict"))
+                .flex_1()
+                .min_w(px(180.0))
+                .text_size(px(12.5))
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            secondary_button(
+                tr("settings.toolchain_conflict_keep_saved"),
+                store::resolve_toolchain_conflict_keep_saved,
+            )
+            .test_id("settings-conflict-keep-saved"),
+        )
+        .child(
+            primary_button(
+                tr("settings.toolchain_conflict_keep_local"),
+                store::resolve_toolchain_conflict_keep_local,
+            )
+            .test_id("settings-conflict-keep-local"),
+        )
+}
+
 fn settings_footer_hint(truncate: bool) -> impl IntoElement {
     let hint = text(move || {
         if let Some(message) = store::preference_error() {
             message
+        } else if store::toolchain_has_conflict() {
+            tr("settings.toolchain_conflict")()
         } else if store::settings_changed() {
             tr("settings.unsaved")()
         } else if store::settings_page() == SettingsPage::Toolchains {
@@ -734,7 +781,7 @@ fn settings_footer_hint(truncate: bool) -> impl IntoElement {
     .text_size(px(12.0))
     .line_height(LineHeight::Normal)
     .text_color(|| {
-        if store::preference_error().is_some() {
+        if store::preference_error().is_some() || store::toolchain_has_conflict() {
             theme().destructive
         } else {
             theme().muted_foreground
@@ -2184,5 +2231,88 @@ mod tests {
                 .is_none()
         );
         Ok(())
+    }
+
+    #[component]
+    fn ToolchainConflictFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::test_seed_toolchain(open_deveco_core::ToolchainSettings {
+            node_path: Some("/old/node".into()),
+            ..Default::default()
+        });
+        store::open_toolchain_settings();
+        store::set_draft_node_path("/local/node".into());
+        store::test_sync_toolchain_merge(open_deveco_core::ToolchainSettings {
+            node_path: Some("/saved/node".into()),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| format!("draft={}", store::draft_node_path())))
+            .child(text(|| {
+                format!(
+                    "saved={}",
+                    store::current_toolchain().node_path.unwrap_or_default()
+                )
+            }))
+            .child(
+                secondary_button("Simulate second conflict", || {
+                    store::set_draft_node_path("/local/two".into());
+                    store::test_sync_toolchain_merge(open_deveco_core::ToolchainSettings {
+                        node_path: Some("/saved/two".into()),
+                        ..Default::default()
+                    });
+                })
+                .test_id("settings-simulate-conflict"),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(settings_window_content()),
+            )
+    }
+
+    #[test]
+    fn toolchain_conflict_banner_resolves_saved_or_local_values() -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ToolchainConflictFixture>());
+        config.viewport = Size::new(px(1100.0), px(760.0));
+        let mut app = Headless::start(config).expect("toolchain conflict fixture");
+        app.wait_for("draft=/local/node")?;
+        app.wait_for("saved=/saved/node")?;
+        app.wait_for("id:settings-toolchain-conflict")?;
+        app.wait_for("Toolchain settings changed in another window. Choose which values to keep.")?;
+
+        // Applying without resolving must keep the remote path untouched.
+        app.press("id:settings-apply")?;
+        app.wait_for("draft=/local/node")?;
+        app.wait_for("saved=/saved/node")?;
+        app.wait_for("id:settings-toolchain-conflict")?;
+
+        app.press("id:settings-conflict-keep-saved")?;
+        app.wait_for_gone(
+            "id:settings-toolchain-conflict",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("draft=/saved/node")?;
+        app.wait_for("saved=/saved/node")?;
+
+        // Keeping local edits requires the same explicit choice, then persists.
+        app.press("id:settings-simulate-conflict")?;
+        app.wait_for("id:settings-toolchain-conflict")?;
+        app.wait_for("draft=/local/two")?;
+        app.wait_for("saved=/saved/two")?;
+        app.press("id:settings-conflict-keep-local")?;
+        app.wait_for_gone(
+            "id:settings-toolchain-conflict",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("draft=/local/two")?;
+        app.press("id:settings-apply")?;
+        app.wait_for("saved=/local/two")
     }
 }

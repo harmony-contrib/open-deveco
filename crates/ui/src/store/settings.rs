@@ -4,6 +4,358 @@ use open_deveco_core::model::InterfacePreferences;
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolchainField {
+    ArkUiXSdkPath,
+    ArkUiXAcePath,
+    ArkUiXAndroidSdkPath,
+    ArkUiXAdbPath,
+    ArkUiXXcodePath,
+    ArkUiXXcrunPath,
+    SdkPath,
+    ArkdownPath,
+    OhpmPath,
+    BuildBackend,
+    HvigorwPath,
+    DisableHvigorDaemon,
+    DisableBuildCache,
+    BuildJobs,
+    HdcPath,
+    NodePath,
+    JavaHome,
+    CargoHome,
+    CangjieHome,
+    NativeProfile,
+    NativeWorkspace,
+    Cmake,
+    Clangd,
+    NdkPath,
+    PreviewerPath,
+}
+
+fn merge_toolchain_value<T: Clone + PartialEq>(
+    draft: &mut T,
+    base: &mut T,
+    latest: &T,
+    field: ToolchainField,
+    conflicts: &mut Vec<ToolchainField>,
+) {
+    let local_changed = *draft != *base;
+    let remote_changed = *latest != *base;
+    if !local_changed {
+        draft.clone_from(latest);
+        base.clone_from(latest);
+    } else if remote_changed && *draft == *latest {
+        base.clone_from(latest);
+    } else if remote_changed {
+        conflicts.push(field);
+    }
+}
+
+/// Merge saved toolchain fields into a draft per field. Clean fields follow
+/// `latest`; locally edited fields stay in `draft` and conflicting fields are
+/// reported without changing either side. `base` advances with clean fields.
+pub(crate) fn merge_toolchain(
+    draft: &mut ToolchainSettings,
+    base: &mut ToolchainSettings,
+    latest: &ToolchainSettings,
+) -> Vec<ToolchainField> {
+    let mut conflicts = Vec::new();
+    // ArkUI-X paths are edited on their own page and must not erase each other.
+    macro_rules! merge_arkui {
+        ($field:ident, $variant:ident) => {
+            merge_toolchain_value(
+                &mut draft.arkui_x.$field,
+                &mut base.arkui_x.$field,
+                &latest.arkui_x.$field,
+                ToolchainField::$variant,
+                &mut conflicts,
+            );
+        };
+    }
+    merge_arkui!(sdk_path, ArkUiXSdkPath);
+    merge_arkui!(ace_path, ArkUiXAcePath);
+    merge_arkui!(android_sdk_path, ArkUiXAndroidSdkPath);
+    merge_arkui!(adb_path, ArkUiXAdbPath);
+    merge_arkui!(xcode_path, ArkUiXXcodePath);
+    merge_arkui!(xcrun_path, ArkUiXXcrunPath);
+    macro_rules! merge_flat {
+        ($($field:ident => $variant:ident),+ $(,)?) => {
+            $(
+                merge_toolchain_value(
+                    &mut draft.$field,
+                    &mut base.$field,
+                    &latest.$field,
+                    ToolchainField::$variant,
+                    &mut conflicts,
+                );
+            )+
+        };
+    }
+    merge_flat!(
+        sdk_path => SdkPath,
+        arkdown_path => ArkdownPath,
+        ohpm_path => OhpmPath,
+        build_backend => BuildBackend,
+        hvigorw_path => HvigorwPath,
+        disable_hvigor_daemon => DisableHvigorDaemon,
+        disable_build_cache => DisableBuildCache,
+        build_jobs => BuildJobs,
+        hdc_path => HdcPath,
+        node_path => NodePath,
+        java_home => JavaHome,
+        cargo_home => CargoHome,
+        cangjie_home => CangjieHome,
+        native_profile => NativeProfile,
+        native_workspace => NativeWorkspace,
+        cmake => Cmake,
+        clangd => Clangd,
+        ndk_path => NdkPath,
+        previewer_path => PreviewerPath,
+    );
+    conflicts
+}
+
+fn mark_toolchain_conflict<T: PartialEq>(
+    draft: &T,
+    base: &T,
+    latest: &T,
+    field: ToolchainField,
+    conflicts: &mut Vec<ToolchainField>,
+) {
+    if draft != base && latest != base && draft != latest {
+        conflicts.push(field);
+    }
+}
+
+fn toolchain_conflicts(
+    draft: &ToolchainSettings,
+    base: &ToolchainSettings,
+    latest: &ToolchainSettings,
+) -> Vec<ToolchainField> {
+    let mut conflicts = Vec::new();
+    macro_rules! check_arkui {
+        ($field:ident, $variant:ident) => {
+            mark_toolchain_conflict(
+                &draft.arkui_x.$field,
+                &base.arkui_x.$field,
+                &latest.arkui_x.$field,
+                ToolchainField::$variant,
+                &mut conflicts,
+            );
+        };
+    }
+    check_arkui!(sdk_path, ArkUiXSdkPath);
+    check_arkui!(ace_path, ArkUiXAcePath);
+    check_arkui!(android_sdk_path, ArkUiXAndroidSdkPath);
+    check_arkui!(adb_path, ArkUiXAdbPath);
+    check_arkui!(xcode_path, ArkUiXXcodePath);
+    check_arkui!(xcrun_path, ArkUiXXcrunPath);
+    macro_rules! check_flat {
+        ($($field:ident => $variant:ident),+ $(,)?) => {
+            $(
+                mark_toolchain_conflict(
+                    &draft.$field,
+                    &base.$field,
+                    &latest.$field,
+                    ToolchainField::$variant,
+                    &mut conflicts,
+                );
+            )+
+        };
+    }
+    check_flat!(
+        sdk_path => SdkPath,
+        arkdown_path => ArkdownPath,
+        ohpm_path => OhpmPath,
+        build_backend => BuildBackend,
+        hvigorw_path => HvigorwPath,
+        disable_hvigor_daemon => DisableHvigorDaemon,
+        disable_build_cache => DisableBuildCache,
+        build_jobs => BuildJobs,
+        hdc_path => HdcPath,
+        node_path => NodePath,
+        java_home => JavaHome,
+        cargo_home => CargoHome,
+        cangjie_home => CangjieHome,
+        native_profile => NativeProfile,
+        native_workspace => NativeWorkspace,
+        cmake => Cmake,
+        clangd => Clangd,
+        ndk_path => NdkPath,
+        previewer_path => PreviewerPath,
+    );
+    conflicts
+}
+
+fn copy_toolchain_field(
+    source: &ToolchainSettings,
+    target: &mut ToolchainSettings,
+    field: ToolchainField,
+) {
+    match field {
+        ToolchainField::ArkUiXSdkPath => {
+            target.arkui_x.sdk_path.clone_from(&source.arkui_x.sdk_path)
+        }
+        ToolchainField::ArkUiXAcePath => {
+            target.arkui_x.ace_path.clone_from(&source.arkui_x.ace_path)
+        }
+        ToolchainField::ArkUiXAndroidSdkPath => target
+            .arkui_x
+            .android_sdk_path
+            .clone_from(&source.arkui_x.android_sdk_path),
+        ToolchainField::ArkUiXAdbPath => {
+            target.arkui_x.adb_path.clone_from(&source.arkui_x.adb_path)
+        }
+        ToolchainField::ArkUiXXcodePath => target
+            .arkui_x
+            .xcode_path
+            .clone_from(&source.arkui_x.xcode_path),
+        ToolchainField::ArkUiXXcrunPath => target
+            .arkui_x
+            .xcrun_path
+            .clone_from(&source.arkui_x.xcrun_path),
+        ToolchainField::SdkPath => target.sdk_path.clone_from(&source.sdk_path),
+        ToolchainField::ArkdownPath => target.arkdown_path.clone_from(&source.arkdown_path),
+        ToolchainField::OhpmPath => target.ohpm_path.clone_from(&source.ohpm_path),
+        ToolchainField::BuildBackend => target.build_backend = source.build_backend,
+        ToolchainField::HvigorwPath => target.hvigorw_path.clone_from(&source.hvigorw_path),
+        ToolchainField::DisableHvigorDaemon => {
+            target.disable_hvigor_daemon = source.disable_hvigor_daemon;
+        }
+        ToolchainField::DisableBuildCache => {
+            target.disable_build_cache = source.disable_build_cache;
+        }
+        ToolchainField::BuildJobs => target.build_jobs = source.build_jobs,
+        ToolchainField::HdcPath => target.hdc_path.clone_from(&source.hdc_path),
+        ToolchainField::NodePath => target.node_path.clone_from(&source.node_path),
+        ToolchainField::JavaHome => target.java_home.clone_from(&source.java_home),
+        ToolchainField::CargoHome => target.cargo_home.clone_from(&source.cargo_home),
+        ToolchainField::CangjieHome => target.cangjie_home.clone_from(&source.cangjie_home),
+        ToolchainField::NativeProfile => {
+            target.native_profile.clone_from(&source.native_profile);
+        }
+        ToolchainField::NativeWorkspace => {
+            target.native_workspace.clone_from(&source.native_workspace);
+        }
+        ToolchainField::Cmake => target.cmake.clone_from(&source.cmake),
+        ToolchainField::Clangd => target.clangd.clone_from(&source.clangd),
+        ToolchainField::NdkPath => target.ndk_path.clone_from(&source.ndk_path),
+        ToolchainField::PreviewerPath => {
+            target.previewer_path.clone_from(&source.previewer_path);
+        }
+    }
+}
+
+/// Combine the latest persisted database snapshot with this window's
+/// synchronized state. Fields that were never persisted (for example
+/// auto-detected defaults) keep their in-memory value; real external writes
+/// replace fields that differ from both the state and the last DB snapshot.
+fn effective_latest_toolchain(
+    db: &ToolchainSettings,
+    saved: &ToolchainSettings,
+    persisted: &ToolchainSettings,
+) -> ToolchainSettings {
+    let mut latest = saved.clone();
+    macro_rules! pick_arkui {
+        ($field:ident) => {
+            if db.arkui_x.$field != persisted.arkui_x.$field
+                && db.arkui_x.$field != saved.arkui_x.$field
+            {
+                latest.arkui_x.$field.clone_from(&db.arkui_x.$field);
+            }
+        };
+    }
+    pick_arkui!(sdk_path);
+    pick_arkui!(ace_path);
+    pick_arkui!(android_sdk_path);
+    pick_arkui!(adb_path);
+    pick_arkui!(xcode_path);
+    pick_arkui!(xcrun_path);
+    macro_rules! pick_flat {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if db.$field != persisted.$field && db.$field != saved.$field {
+                    latest.$field.clone_from(&db.$field);
+                }
+            )+
+        };
+    }
+    pick_flat!(
+        sdk_path,
+        arkdown_path,
+        ohpm_path,
+        build_backend,
+        hvigorw_path,
+        disable_hvigor_daemon,
+        disable_build_cache,
+        build_jobs,
+        hdc_path,
+        node_path,
+        java_home,
+        cargo_home,
+        cangjie_home,
+        native_profile,
+        native_workspace,
+        cmake,
+        clangd,
+        ndk_path,
+        previewer_path,
+    );
+    latest
+}
+
+fn update_remote_toolchain(s: &mut IdeState, incoming: &ToolchainSettings) {
+    merge_toolchain(&mut s.toolchain_draft, &mut s.toolchain_base, incoming);
+    s.toolchain = incoming.clone();
+}
+
+/// Whether local edits conflict with a toolchain value saved from another
+/// window. The caller must resolve the conflict before applying.
+pub(crate) fn toolchain_has_conflict() -> bool {
+    state().with(|s| {
+        !toolchain_conflicts(&s.toolchain_draft, &s.toolchain_base, &s.toolchain).is_empty()
+    })
+}
+
+pub(crate) fn resolve_toolchain_conflict_keep_saved() {
+    state().update(|s| {
+        let latest = s.toolchain.clone();
+        let conflicts = toolchain_conflicts(&s.toolchain_draft, &s.toolchain_base, &latest);
+        for field in conflicts {
+            copy_toolchain_field(&latest, &mut s.toolchain_draft, field);
+            copy_toolchain_field(&latest, &mut s.toolchain_base, field);
+        }
+    });
+}
+
+pub(crate) fn resolve_toolchain_conflict_keep_local() {
+    state().update(|s| {
+        let latest = s.toolchain.clone();
+        let conflicts = toolchain_conflicts(&s.toolchain_draft, &s.toolchain_base, &latest);
+        for field in conflicts {
+            copy_toolchain_field(&latest, &mut s.toolchain_base, field);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_seed_toolchain(saved: ToolchainSettings) {
+    state().update(|s| {
+        s.show_settings_modal = false;
+        s.preference_error = None;
+        s.toolchain = saved.clone();
+        s.toolchain_draft = saved.clone();
+        s.toolchain_base = saved;
+        s.toolchain_persisted = ToolchainSettings::default();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_sync_toolchain_merge(incoming: ToolchainSettings) {
+    state().update(|s| update_remote_toolchain(s, &incoming));
+}
+
 pub fn ui_language() -> LanguageOption {
     state().with(|s| s.ui_language)
 }
@@ -181,6 +533,7 @@ fn select_location(location: SettingsLocation) {
         let next = location.clone();
         if was_closed {
             s.toolchain_draft = s.toolchain.clone();
+            s.toolchain_base = s.toolchain.clone();
             s.pref_draft = s.preferences.clone();
             s.preference_error = None;
             s.settings_history = vec![location];
@@ -643,6 +996,7 @@ pub fn close_settings_modal() {
         s.preference_error = None;
         s.pref_draft = s.preferences.clone();
         s.toolchain_draft = s.toolchain.clone();
+        s.toolchain_base = s.toolchain.clone();
     });
     if sdk_changed {
         super::sdk::refresh_sdk_installed();
@@ -809,12 +1163,59 @@ pub(crate) fn apply_toolchain_draft() {
     persist_toolchain(false);
 }
 
+fn report_toolchain_error(context: &str, err: &dyn std::fmt::Display) {
+    log::error!("{context}: {err}");
+    state().update(|s| {
+        s.preference_error = Some(err.to_string().into());
+        s.status_message =
+            StatusText::Custom(format!("{}: {err}", nsh_core::t!("status.save_failed")).into());
+        push_log(s, format!("[settings] {}", s.status_message.resolve()));
+    });
+}
+
 fn persist_toolchain(close: bool) {
-    quality_settings::stage_terminal();
     let services = app_services();
-    let draft = services
+    let (raw_draft, saved_tools, persisted_tools, base_tools) = state().with_untracked(|s| {
+        (
+            s.toolchain_draft.clone(),
+            s.toolchain.clone(),
+            s.toolchain_persisted.clone(),
+            s.toolchain_base.clone(),
+        )
+    });
+    let db_tools = match services.project.load_toolchain_settings() {
+        Ok(tools) => services.project.normalize_toolchain_settings(tools),
+        Err(err) => {
+            report_toolchain_error("Failed to load the latest toolchain settings", &err);
+            return;
+        }
+    };
+    let latest = effective_latest_toolchain(&db_tools, &saved_tools, &persisted_tools);
+    let mut draft = services
         .project
-        .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
+        .normalize_toolchain_settings(raw_draft.clone());
+    let mut base = base_tools;
+    let conflicts = merge_toolchain(&mut draft, &mut base, &latest);
+    if !conflicts.is_empty() {
+        let latest_changed = saved_tools != latest;
+        state().update(|s| {
+            s.toolchain = latest;
+            s.toolchain_base = base;
+            s.toolchain_draft = draft;
+            s.toolchain_persisted = db_tools.clone();
+        });
+        if latest_changed {
+            let tools = state().with(|s| s.toolchain.clone());
+            let root = state().with(|s| s.project.root.clone());
+            services.device.configure_toolchain(&tools);
+            services.lsp.configure_workspace(&root, &tools);
+            super::tree_view::refresh_libraries();
+            native::prepare(false);
+            refresh_devices();
+        }
+        return;
+    }
+    quality_settings::stage_terminal();
     let mut prefs = draft_pref(Clone::clone);
     let previous = preferences();
     let memory_supported = crate::maintenance::memory_monitoring_supported();
@@ -822,8 +1223,9 @@ fn persist_toolchain(close: bool) {
     let update_agc = agc_changed();
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
-    let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
-    let sdk_changed = super::sdk::sdk_location_changed();
+    let refresh_tools = tools_changed || saved_tools != draft;
+    let cross_changed = saved_tools.arkui_x != draft.arkui_x;
+    let sdk_changed = super::sdk::sdk_location_changed() || saved_tools.sdk_path != draft.sdk_path;
     let sdk_cfg_changed =
         super::sdk::sdk_config_changed() || sdk_changed || prefs.http_proxy != previous.http_proxy;
     let persist = || -> open_deveco_core::CoreResult<()> {
@@ -912,7 +1314,13 @@ fn persist_toolchain(close: bool) {
                 if let Some(level) = changes.log {
                     s.log_level = level;
                 }
+                if tools_changed {
+                    s.toolchain_persisted = draft.clone();
+                } else {
+                    s.toolchain_persisted = db_tools.clone();
+                }
                 s.toolchain_draft = draft.clone();
+                s.toolchain_base = draft.clone();
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
@@ -937,21 +1345,14 @@ fn persist_toolchain(close: bool) {
                 super::sdk::refresh_sdk_installed();
                 super::migration::inputs_changed();
             }
-            if tools_changed {
+            if refresh_tools {
                 super::tree_view::refresh_libraries();
                 native::prepare(false);
                 refresh_devices();
             }
         }
         Err(err) => {
-            log::error!("Failed to save toolchain settings modal: {err}");
-            state().update(|s| {
-                s.preference_error = Some(err.to_string().into());
-                s.status_message = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("status.save_failed")).into(),
-                );
-                push_log(s, format!("[settings] {}", s.status_message.resolve()));
-            });
+            report_toolchain_error("Failed to save toolchain settings modal", &err);
         }
     }
 }
@@ -1166,13 +1567,10 @@ fn sync_windows(reload_sdk: bool) {
                     s.pref_draft.font_size = prefs.font_size;
                 }
             }
-            if s.toolchain_draft == s.toolchain {
-                s.toolchain_draft = tools.clone();
-            }
+            update_remote_toolchain(s, &tools);
             s.preferences = prefs.clone();
             s.ui_language = lang;
             s.log_level = level;
-            s.toolchain = tools.clone();
         });
         if changed || reload_sdk {
             super::tree_view::refresh_libraries();
@@ -1590,5 +1988,166 @@ mod tests {
                 ..incoming
             }
         );
+    }
+
+    fn toolchain(node: Option<&str>, jobs: Option<u16>) -> ToolchainSettings {
+        ToolchainSettings {
+            node_path: node.map(str::to_owned),
+            build_jobs: jobs.and_then(std::num::NonZeroU16::new),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn toolchain_merge_adopts_remote_fields_and_preserves_local_edits() {
+        let saved = toolchain(Some("/bin/x"), None);
+        let mut draft = saved.clone();
+        draft.build_jobs = std::num::NonZeroU16::new(4);
+        let latest = toolchain(Some("/bin/y"), None);
+        let mut base = saved.clone();
+
+        let conflicts = merge_toolchain(&mut draft, &mut base, &latest);
+        assert!(conflicts.is_empty());
+        assert_eq!(draft.build_jobs.map(|n| n.get()), Some(4));
+        assert_eq!(draft.node_path.as_deref(), Some("/bin/y"));
+        assert_eq!(base, latest);
+    }
+
+    #[test]
+    fn toolchain_merge_reports_same_field_conflict_without_overwriting_draft() {
+        let saved = toolchain(Some("/bin/x"), None);
+        let mut draft = saved.clone();
+        draft.node_path = Some("/bin/mine".into());
+        let latest = toolchain(Some("/bin/theirs"), None);
+        let mut base = saved.clone();
+
+        assert_eq!(
+            merge_toolchain(&mut draft, &mut base, &latest),
+            vec![ToolchainField::NodePath]
+        );
+        assert_eq!(draft.node_path.as_deref(), Some("/bin/mine"));
+        assert_eq!(base.node_path.as_deref(), Some("/bin/x"));
+        assert_eq!(latest.node_path.as_deref(), Some("/bin/theirs"));
+    }
+
+    #[test]
+    fn toolchain_merge_converges_equal_local_and_remote_edits() {
+        let saved = toolchain(Some("/bin/x"), None);
+        let mut draft = toolchain(Some("/bin/y"), None);
+        let latest = toolchain(Some("/bin/y"), None);
+        let mut base = saved;
+
+        assert!(merge_toolchain(&mut draft, &mut base, &latest).is_empty());
+        assert_eq!(draft.node_path.as_deref(), Some("/bin/y"));
+        assert_eq!(base, latest);
+    }
+
+    #[test]
+    fn effective_latest_toolchain_keeps_detected_defaults_and_adopts_external_writes() {
+        let saved = ToolchainSettings {
+            sdk_path: Some("/detected/sdk".into()),
+            node_path: Some("/bin/x".into()),
+            ..Default::default()
+        };
+        let persisted = ToolchainSettings {
+            node_path: Some("/bin/x".into()),
+            ..Default::default()
+        };
+        let external = ToolchainSettings {
+            node_path: Some("/bin/y".into()),
+            ..Default::default()
+        };
+
+        let latest = effective_latest_toolchain(&external, &saved, &persisted);
+        assert_eq!(latest.sdk_path.as_deref(), Some("/detected/sdk"));
+        assert_eq!(latest.node_path.as_deref(), Some("/bin/y"));
+
+        let unchanged = effective_latest_toolchain(&persisted, &saved, &persisted);
+        assert_eq!(unchanged, saved);
+    }
+
+    #[component]
+    fn ToolchainSyncChecks() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let draft_jobs =
+            || crate::store::state().with(|s| s.toolchain_draft.build_jobs.map(|n| n.get()));
+        let base = toolchain(Some("/bin/x"), None);
+        let remote = toolchain(Some("/bin/y"), None);
+
+        // Two windows edit different fields: later Apply keeps both changes.
+        test_seed_toolchain(base.clone());
+        open_toolchain_settings();
+        set_build_jobs(4);
+        test_sync_toolchain_merge(remote.clone());
+        assert!(toolchain_changed());
+        assert!(!toolchain_has_conflict());
+        assert_eq!(draft_node_path(), "/bin/y");
+        assert_eq!(draft_jobs(), Some(4));
+        apply_toolchain_draft();
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/y"));
+        assert_eq!(current_toolchain().build_jobs.map(|n| n.get()), Some(4));
+        assert!(!toolchain_changed());
+        assert!(!toolchain_has_conflict());
+
+        // Cancel discards local edits but keeps the path committed remotely.
+        test_seed_toolchain(base.clone());
+        open_toolchain_settings();
+        set_build_jobs(6);
+        test_sync_toolchain_merge(remote.clone());
+        close_settings_modal();
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/y"));
+        assert_eq!(current_toolchain().build_jobs, None);
+        assert_eq!(draft_node_path(), "/bin/y");
+        assert_eq!(draft_jobs(), None);
+        open_toolchain_settings();
+        assert_eq!(draft_node_path(), "/bin/y");
+        assert_eq!(draft_jobs(), None);
+        assert!(!toolchain_has_conflict());
+
+        // Same-field edits require an explicit choice before writing.
+        test_seed_toolchain(base.clone());
+        open_toolchain_settings();
+        set_draft_node_path("/bin/mine".into());
+        test_sync_toolchain_merge(remote.clone());
+        assert!(toolchain_has_conflict());
+        assert_eq!(draft_node_path(), "/bin/mine");
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/y"));
+        apply_toolchain_draft();
+        assert!(toolchain_has_conflict());
+        assert_eq!(draft_node_path(), "/bin/mine");
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/y"));
+        assert!(toolchain_changed());
+        resolve_toolchain_conflict_keep_saved();
+        assert!(!toolchain_has_conflict());
+        assert_eq!(draft_node_path(), "/bin/y");
+        assert!(!toolchain_changed());
+        apply_toolchain_draft();
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/y"));
+        assert!(!toolchain_has_conflict());
+
+        test_seed_toolchain(base);
+        open_toolchain_settings();
+        set_draft_node_path("/bin/mine".into());
+        test_sync_toolchain_merge(remote);
+        assert!(toolchain_has_conflict());
+        resolve_toolchain_conflict_keep_local();
+        assert!(!toolchain_has_conflict());
+        assert_eq!(draft_node_path(), "/bin/mine");
+        assert!(toolchain_changed());
+        apply_toolchain_draft();
+        assert_eq!(current_toolchain().node_path.as_deref(), Some("/bin/mine"));
+        assert!(!toolchain_changed());
+        assert!(!toolchain_has_conflict());
+        text("Toolchain sync checks")
+    }
+
+    #[test]
+    fn toolchain_sync_merges_fields_and_resolves_same_field_conflicts() -> Result<(), String> {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ToolchainSyncChecks>(),
+        ))
+        .unwrap();
+        app.wait_for("Toolchain sync checks")
     }
 }

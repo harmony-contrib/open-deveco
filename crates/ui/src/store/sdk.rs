@@ -857,28 +857,6 @@ pub fn set_active_sdk_version(version: SdkInstalledVersion) {
     }
 }
 
-// Only follow a changed tool path where the user is still viewing its saved
-// value. This also preserves edits on unrelated Settings pages.
-fn merge_paths(draft: &mut ToolchainSettings, saved: &ToolchainSettings, next: &ToolchainSettings) {
-    macro_rules! sync {
-        ($($field:ident),+) => {
-            $(if draft.$field == saved.$field {
-                draft.$field.clone_from(&next.$field);
-            })+
-        }
-    }
-    sync!(
-        sdk_path,
-        hdc_path,
-        ndk_path,
-        previewer_path,
-        ohpm_path,
-        hvigorw_path,
-        node_path,
-        java_home
-    );
-}
-
 fn apply_activation(
     root: &std::path::Path,
     active: Option<String>,
@@ -893,12 +871,15 @@ fn apply_activation(
         }
         return Err(error);
     }
+    let persisted = services.project.normalize_toolchain_settings(tools.clone());
     services.device.configure_toolchain(&tools);
     let workspace_root = state().with_untracked(|s| s.project.root.clone());
     services.lsp.configure_workspace(&workspace_root, &tools);
     state().update(|s| {
-        merge_paths(&mut s.toolchain_draft, &s.toolchain, &tools);
+        let _ =
+            super::settings::merge_toolchain(&mut s.toolchain_draft, &mut s.toolchain_base, &tools);
         s.toolchain = tools;
+        s.toolchain_persisted = persisted;
     });
     super::settings::sync_sdk();
     Ok(())
@@ -1234,7 +1215,15 @@ mod tests {
             disable_build_cache: true,
             ..Default::default()
         };
-        merge_paths(&mut draft, &saved, &next);
+        let mut base = saved.clone();
+        let conflicts = crate::store::merge_toolchain(&mut draft, &mut base, &next);
+        assert_eq!(
+            conflicts,
+            vec![
+                crate::store::ToolchainField::HdcPath,
+                crate::store::ToolchainField::NodePath,
+            ]
+        );
         assert_eq!(draft.sdk_path.as_deref(), Some("sdk"));
         assert_eq!(draft.node_path, None);
         assert_eq!(draft.hdc_path.as_deref(), Some("mine/hdc"));
