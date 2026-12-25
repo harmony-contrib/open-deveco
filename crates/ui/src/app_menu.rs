@@ -337,6 +337,7 @@ fn zoom_menu() -> Item {
             display::set_zoom(percent)
         })
         .checked(percent == current)
+        .radio()
     }));
     menu("customize.zoom", items)
 }
@@ -422,7 +423,9 @@ fn view_menu() -> Item {
     ]
     .into_iter()
     .map(|(pos, key)| {
-        action(key, move || breadcrumbs::set_position(pos)).checked(pos == breadcrumbs::position())
+        action(key, move || breadcrumbs::set_position(pos))
+            .checked(pos == breadcrumbs::position())
+            .radio()
     })
     .collect();
     positions.push(Item::separator());
@@ -535,11 +538,13 @@ fn build_menu(busy: bool) -> Item {
         action("analysis.package", store::analysis::choose_package),
         Item::separator(),
         action("run_config.debug", || profiles::set_mode(BuildMode::Debug))
-            .checked(profiles::mode() == BuildMode::Debug),
+            .checked(profiles::mode() == BuildMode::Debug)
+            .radio(),
         action("run_config.release", || {
             profiles::set_mode(BuildMode::Release)
         })
-        .checked(profiles::mode() == BuildMode::Release),
+        .checked(profiles::mode() == BuildMode::Release)
+        .radio(),
         command(
             profiles::sign_action().to_string(),
             true,
@@ -1092,7 +1097,8 @@ fn running_list() -> Item {
                     }
                 }
             })
-            .checked(store::run_output::selected() == Some(id)),
+            .checked(store::run_output::selected() == Some(id))
+            .radio(),
         );
     }
     for id in debug {
@@ -1110,7 +1116,8 @@ fn running_list() -> Item {
                     }
                 }
             })
-            .checked(store::debug_sessions::selected() == Some(id)),
+            .checked(store::debug_sessions::selected() == Some(id))
+            .radio(),
         );
     }
     menu("run_tabs.list", items)
@@ -1153,7 +1160,11 @@ fn view_debugging_menu() -> Item {
 }
 
 fn layouts_menu(entries: store::layouts::Entries) -> Item {
-    let mut items = vec![registered_action("layouts.default").checked(entries.active == Some(0))];
+    let mut items = vec![
+        registered_action("layouts.default")
+            .checked(entries.active == Some(0))
+            .radio(),
+    ];
     if !entries.names.is_empty() {
         items.push(Item::separator());
     }
@@ -1178,7 +1189,7 @@ fn layouts_menu(entries: store::layouts::Entries) -> Item {
             crate::windows::layouts::confirm_delete(id)
         });
         children.extend([rename, Item::separator(), delete]);
-        items.push(Item::submenu(name, children).checked(active));
+        items.push(Item::submenu(name, children).checked(active).radio());
     }
     items.extend([Item::separator(), registered_action("layouts.save_as")]);
     menu("layouts.title", items)
@@ -1207,6 +1218,7 @@ fn active_tool_menu() -> Item {
             }
         })
         .checked(mode == Some(target))
+        .radio()
     };
     let can_group = state.can_group;
     let mut group_tabs = action_if(can_group, "window.group_tabs", move || {
@@ -1488,6 +1500,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         store::set_ui_language(lang)
                     })
                     .checked(store::ui_language() == lang)
+                    .radio()
                 }),
             ));
             tools.push(menu(
@@ -1501,6 +1514,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 .map(|(level, key)| {
                     action(key, move || store::set_log_level(level))
                         .checked(store::log_level() == level)
+                        .radio()
                 }),
             ));
             bar.push(menu("menu.tools", tools).disabled(blocked));

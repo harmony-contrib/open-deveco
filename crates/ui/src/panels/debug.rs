@@ -7,8 +7,8 @@ use super::console;
 use crate::{
     controls::{
         button, command_button, context_submenu, icon_button, icon_menu, icon_menu_check_action,
-        lucide_icon, menu_action, menu_divider, popup_menu, secondary_button, text_field,
-        with_context_menu,
+        icon_menu_radio_action, lucide_icon, menu_action, menu_divider, popup_menu,
+        secondary_button, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -814,7 +814,7 @@ fn format_action(
     key: &'static str,
     view_mode: Signal<store::ValueViewMode>,
 ) -> AnyElement {
-    icon_menu_check_action(
+    icon_menu_radio_action(
         move || view_mode.get() == mode,
         tr(key),
         move || view_mode.set(mode),

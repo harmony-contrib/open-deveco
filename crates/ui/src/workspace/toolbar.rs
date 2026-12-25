@@ -285,7 +285,7 @@ fn compact_items() -> impl IntoElement {
                         .into_iter()
                         .map(|c| {
                             let index = c.index;
-                            icon_menu_check_action(
+                            icon_menu_radio_action(
                                 move || c.active,
                                 c.name,
                                 move || profiles::choose(index),
@@ -684,10 +684,10 @@ fn variant_items() -> Vec<AnyElement> {
                 .get()
                 .into_iter()
                 .map(|(product, target)| {
-                    let mark =
-                        profiles::selected_variant(&product, &target).then_some(Lucide::Check);
-                    crate::controls::context_menu_action(
-                        mark,
+                    let selected_product = product.clone();
+                    let selected_target = target.clone();
+                    crate::controls::context_menu_radio_action(
+                        move || profiles::selected_variant(&selected_product, &selected_target),
                         format!("{product} · {target}"),
                         None,
                         || false,
@@ -706,8 +706,9 @@ fn variant_items() -> Vec<AnyElement> {
             ]
             .into_iter()
             .map(|(mode, key)| {
-                crate::controls::context_menu_action(
-                    (profiles::mode() == mode).then_some(Lucide::Check),
+                let selected_mode = mode.clone();
+                crate::controls::context_menu_radio_action(
+                    move || profiles::mode() == selected_mode,
                     tr(key),
                     None,
                     || false,

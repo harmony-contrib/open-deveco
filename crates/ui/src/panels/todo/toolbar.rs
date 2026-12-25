@@ -1,6 +1,6 @@
 use super::model::{self, Results, Tab, options, tab};
 use super::*;
-use crate::controls::{hint_tooltip, lucide_icon, menu_action_row};
+use crate::controls::{hint_tooltip, icon_menu_check_action, icon_menu_check_action_with_shortcut};
 
 fn switch(next: Tab) {
     if tab() != next {
@@ -213,12 +213,8 @@ impl Group {
         });
     }
     fn item(self, key: &'static str, shortcut: &'static str) -> impl IntoElement {
-        let mark = when(
+        icon_menu_check_action_with_shortcut(
             move || self.active(),
-            || lucide_icon(Lucide::Check, 13., || color(theme().ring)),
-        );
-        menu_action_row(
-            mark,
             tr(key),
             SharedString::from(key_label(shortcut)),
             move || self.toggle(),

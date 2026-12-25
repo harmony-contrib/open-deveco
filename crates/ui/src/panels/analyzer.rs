@@ -2,7 +2,7 @@
 use crate::editor::CodeViewTypography;
 use crate::{
     controls::{
-        button, icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip,
+        button, icon_button, icon_menu_radio_action, lucide_icon, popup_menu, scope_chip,
         text_field,
     },
     i18n::{tr, tr_string},
@@ -372,7 +372,7 @@ fn choices(
             })),
     );
     for (i, &key) in options.iter().enumerate() {
-        menu = menu.child(icon_menu_check_action(
+        menu = menu.child(icon_menu_radio_action(
             move || selected.get() == i,
             tr(key),
             move || selected.set(i),
@@ -1220,7 +1220,7 @@ fn compare_view(
             } else {
                 format!("{} · {} ms", item.finished, item.elapsed_ms)
             };
-            menu = menu.child(icon_menu_check_action(
+            menu = menu.child(icon_menu_radio_action(
                 move || selected == index,
                 SharedString::from(name),
                 move || baseline.set(Some(index)),

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
     controls::{
-        command_shortcut_label, hint_tooltip, icon_menu_action, icon_menu_check_action,
+        command_shortcut_label, hint_tooltip, icon_menu_action, icon_menu_radio_action,
         lucide_icon, menu_divider, popup_menu, semantic_icon, spinner_icon,
     },
     i18n::tr,
@@ -347,21 +347,20 @@ fn level_item(
     current: Memo<HighlightLevel>,
 ) -> nsh_base::MenuItemElement {
     let label = tr(target.key());
-    let action_checked = move || current.get() == target;
-    let state_checked = move || current.get() == target;
-    icon_menu_check_action(action_checked, label, move || {
-        if let Some(path) = store::pane_path(split) {
-            set_highlight_level(path, target);
-        }
-    })
+    icon_menu_radio_action(
+        move || current.get() == target,
+        label,
+        move || {
+            if let Some(path) = store::pane_path(split) {
+                set_highlight_level(path, target);
+            }
+        },
+    )
     .test_id(match target {
         HighlightLevel::AllProblems => "inspection-widget-level-all",
         HighlightLevel::Syntax => "inspection-widget-level-syntax",
         HighlightLevel::None => "inspection-widget-level-none",
     })
-    .role(AccessibilityRole::MenuItemRadio)
-    .accessibility_label(label)
-    .checked(move || Some(state_checked()))
 }
 
 fn focus_problem(split: crate::store::GroupId, next: bool) {

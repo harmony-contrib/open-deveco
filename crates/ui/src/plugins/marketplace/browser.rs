@@ -27,7 +27,7 @@ fn filters(query: Signal<MarketplaceQuery>, data: &[String], category: bool) -> 
                 value.clone()
             };
             let selected = value.clone();
-            icon_menu_check_action(
+            icon_menu_radio_action(
                 move || {
                     query.with(|q| {
                         if category {
@@ -86,7 +86,7 @@ fn sort(query: Signal<MarketplaceQuery>) -> impl IntoElement {
         items
             .into_iter()
             .map(move |(sort, key)| {
-                icon_menu_check_action(
+                icon_menu_radio_action(
                     move || query.with(|q| q.sort == sort),
                     tr(key),
                     move || query.update(|q| q.sort = sort),

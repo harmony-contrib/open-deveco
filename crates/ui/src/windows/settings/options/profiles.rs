@@ -1,6 +1,6 @@
 //! Inspection profiles have their own picker and name dialog within Settings.
 use super::*;
-use crate::controls::{icon_menu, icon_menu_check_action};
+use crate::controls::{icon_menu, icon_menu_radio_action};
 use open_deveco_core::model::InspectionProfile;
 use quality::profiles as model;
 
@@ -42,7 +42,7 @@ pub(super) fn bar(rules: Rules) -> View {
             .chain(snapshot.named.into_keys().map(InspectionProfile::Named))
             .map(|id| {
                 let selected = id == snapshot.active;
-                icon_menu_check_action(
+                icon_menu_radio_action(
                     move || selected,
                     name(&id),
                     move || model::select(rules, id.clone()),

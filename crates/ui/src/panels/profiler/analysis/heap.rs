@@ -9,7 +9,7 @@ mod tests;
 use super::super::{compare_with, heap_baseline, heap_baselines};
 use crate::{
     controls::{
-        button, context_menu_action, icon_button, icon_menu_check_action, item_background,
+        button, context_menu_action, icon_button, icon_menu_radio_action, item_background,
         lucide_icon, popup_menu, secondary_button, select_trigger, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
@@ -256,7 +256,7 @@ fn compare_to() -> impl IntoElement {
             })),
     );
     for (i, name) in choices {
-        menu = menu.child(icon_menu_check_action(
+        menu = menu.child(icon_menu_radio_action(
             move || current == Some(i),
             name,
             move || {

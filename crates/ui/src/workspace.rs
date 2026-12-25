@@ -17,7 +17,7 @@ use open_deveco_core::{BuildMode, BuildTarget, EmulatorCommand, EmulatorStatus};
 use crate::controls::{
     badge_pill, command_menu_action, context_menu_action, context_submenu,
     floating_context_menu_layer, hint_tooltip, hint_tooltip_with_shortcut, icon_button,
-    icon_menu_action, icon_menu_check_action, item_background, lucide_icon, menu_divider, popup,
+    icon_menu_action, icon_menu_radio_action, item_background, lucide_icon, menu_divider, popup,
     popup_menu, spinner_icon, stripe_button, tool_title, with_context_menu,
 };
 use crate::editor::editor_pane;
@@ -1119,7 +1119,7 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                     .into_iter()
                     .map(|device| {
                         let id = device.id.clone();
-                        icon_menu_check_action(
+                        icon_menu_radio_action(
                             move || cross::selected().as_ref() == Some(&id),
                             format!("{} · {}", device.name, device.id),
                             move || cross::select(&device.id),
@@ -2369,7 +2369,7 @@ fn status_items() -> impl IntoElement {
                                 })),
                         )
                         .children(LanguageOption::ALL.into_iter().map(|lang| {
-                            icon_menu_check_action(
+                            icon_menu_radio_action(
                                 move || store::ui_language() == lang,
                                 lang.native_name(),
                                 move || store::set_ui_language(lang),

@@ -151,7 +151,7 @@ fn modules() -> impl IntoElement {
                     });
                     icon_menu_check_action(
                         move || checked.get(),
-                        title.clone(),
+                        title,
                         move || {
                             assistant().update(|s| {
                                 if let Some(name) = &module {
@@ -168,9 +168,6 @@ fn modules() -> impl IntoElement {
                             })
                         },
                     )
-                    .role(AccessibilityRole::MenuItemCheckbox)
-                    .accessibility_label(title)
-                    .checked(move || Some(checked.get()))
                     .close_on_select(false)
                     .disabled(|| assistant().with(|s| s.busy))
                     .test_id(&format!("migration.module.{i}"))

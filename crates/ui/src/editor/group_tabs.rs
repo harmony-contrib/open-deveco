@@ -460,9 +460,8 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
                             .into_iter()
                             .filter(|idx| indices.contains(idx))
                             .map(|index| {
-                                controls::context_menu_action(
-                                    (Some(index) == store::pane_file_index(group))
-                                        .then_some(Lucide::Check),
+                                controls::context_menu_radio_action(
+                                    move || Some(index) == store::pane_file_index(group),
                                     store::tab_title(index),
                                     None,
                                     || false,

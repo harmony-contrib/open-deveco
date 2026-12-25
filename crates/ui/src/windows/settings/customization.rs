@@ -1,7 +1,7 @@
 //! Editor pages share the outer Settings draft. A child dialog edits its own
 //! copy first, so cancelling it cannot mutate a pending change on another page.
 use super::*;
-use crate::controls::{button, icon_menu_check_action, option_checkbox};
+use crate::controls::{button, icon_menu_radio_action, option_checkbox};
 use open_deveco_core::model::{
     CustomizationPreferences, EditorTint, ExpansionKey, FileTemplate, FileTemplates, LiveTemplate,
     LiveTemplates, TemplateFile, TodoFilter, TodoIcon, TodoRule, TodoRules,
@@ -167,7 +167,7 @@ fn choices<T: Copy + PartialEq + 'static>(
     set: impl Fn(T) + Copy + 'static,
 ) -> impl IntoElement {
     crate::theme::combo(key, move || label(get())).children(values.into_iter().map(move |value| {
-        icon_menu_check_action(
+        icon_menu_radio_action(
             move || get() == value,
             move || label(value),
             move || set(value),

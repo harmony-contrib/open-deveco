@@ -1,7 +1,9 @@
 use super::*;
 use crate::controls::button;
 use crate::{
-    controls::{icon_menu, icon_menu_action, primary_button, secondary_button},
+    controls::{
+        icon_menu, icon_menu_action, icon_menu_radio_action, primary_button, secondary_button,
+    },
     projects,
 };
 use nsh_core::file_dialog::OpenDialog;
@@ -81,9 +83,11 @@ fn move_menu(path: Signal<PathBuf>) -> AnyElement {
             .map(|name| {
                 let checked = current == Some(&name);
                 let label = name.clone();
-                icon_menu_action(checked.then_some(Lucide::Check), label, None, move || {
-                    group::move_to(path.get(), &name)
-                })
+                icon_menu_radio_action(
+                    move || checked,
+                    label,
+                    move || group::move_to(path.get(), &name),
+                )
                 .into_element()
             })
             .collect::<Vec<_>>()
@@ -434,7 +438,7 @@ fn grouped_list(
 
 pub(super) fn customize() -> impl IntoElement {
     use super::customize::{heading, link, numbers, row};
-    use crate::{controls::icon_menu_check_action, theme::combo};
+    use crate::theme::combo;
 
     let modes = [
         ("projects.ask", ProjectOpening::Ask),
@@ -449,7 +453,7 @@ pub(super) fn customize() -> impl IntoElement {
             .0)()
     });
     for (key, mode) in modes {
-        opening = opening.child(icon_menu_check_action(
+        opening = opening.child(icon_menu_radio_action(
             move || projects::settings().opening == mode,
             tr(key),
             move || {
@@ -472,7 +476,7 @@ pub(super) fn customize() -> impl IntoElement {
         ("Eclipse", KeymapPreset::Eclipse),
         ("Visual Studio", KeymapPreset::VisualStudio),
     ] {
-        keys = keys.child(icon_menu_check_action(
+        keys = keys.child(icon_menu_radio_action(
             move || crate::workbench::settings().preset == preset,
             label,
             move || {
@@ -504,7 +508,7 @@ pub(super) fn customize() -> impl IntoElement {
         "Fira Code",
     ] {
         let family = if name == "monospace" { "" } else { name };
-        editor_font = editor_font.child(icon_menu_check_action(
+        editor_font = editor_font.child(icon_menu_radio_action(
             move || store::editor_pref(|p| p.editor_font == family),
             name,
             move || store::quick_preference(|p| p.editor_font = family.to_owned()),

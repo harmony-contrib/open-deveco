@@ -988,7 +988,13 @@ fn grouped_tab_row(
     let row = menu_item()
         .test_id(&item_id)
         .close_on_select(true)
+        .role(AccessibilityRole::MenuItemRadio)
+        .accessibility_label(label.clone())
         .checked(selected)
+        .indicator(when(selected, || {
+            lucide_icon(Lucide::Check, 13., || color(theme().ring))
+        }))
+        .indicator_style(|s| s.size(px(13.)).mr(px(8.)).items_center().justify_center())
         .on_select(activate)
         .px_2()
         .py_1()
@@ -1007,17 +1013,6 @@ fn grouped_tab_row(
                 .gap_2()
                 .flex_1()
                 .min_w(px(0.))
-                .child(
-                    view()
-                        .w(px(13.))
-                        .h(px(13.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .when(selected, |v| {
-                            v.child(lucide_icon(Lucide::Check, 13., || color(theme().ring)))
-                        }),
-                )
                 .child(
                     text(label)
                         .flex_1()
@@ -1409,15 +1404,239 @@ pub(crate) fn icon_menu_action(
     menu_action_row(leading, label, shortcut.unwrap_or_default(), on_select)
 }
 
+/// Shared layout for checkable menu items. The visual mark lives in the
+/// item's indicator slot, so the accessibility state and the visible check
+/// mark have one source of truth and update together.
+fn menu_choice_action_row(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: impl IntoReactive<SharedString>,
+    role: AccessibilityRole,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let state = computed(checked);
+    let mark = state;
+    let label = label.into_reactive();
+    let accessible_label = label.clone();
+    let shortcut = shortcut.into_reactive();
+    let has_shortcut = shortcut.clone().map(|s| !s.is_empty());
+    menu_item()
+        .role(role)
+        .checked(move || Some(state.get()))
+        .accessibility_label(move || accessible_label.get())
+        .indicator(when(
+            move || mark.get(),
+            || lucide_icon(Lucide::Check, 13.0, move || color(theme().ring)),
+        ))
+        .indicator_style(|s| s.size(px(15.0)).mr(px(8.0)).items_center().justify_center())
+        .on_select(on_select)
+        .min_h(px(26.0))
+        .py_1()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                )
+                .child(when(has_shortcut, move || {
+                    text(shortcut.clone())
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                })),
+        )
+}
+
+fn menu_choice_action_row_detail(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    role: AccessibilityRole,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let state = computed(checked);
+    let mark = state;
+    let label = label.into_reactive();
+    let accessible_label = label.clone();
+    let detail = detail.into_reactive();
+    menu_item()
+        .role(role)
+        .checked(move || Some(state.get()))
+        .accessibility_label(move || accessible_label.get())
+        .indicator(when(
+            move || mark.get(),
+            || lucide_icon(Lucide::Check, 13.0, move || color(theme().ring)),
+        ))
+        .indicator_style(|s| s.size(px(15.0)).mr(px(8.0)).items_center().justify_center())
+        .on_select(on_select)
+        .min_h(px(38.0))
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                )
+                .child(
+                    text(detail)
+                        .text_size(px(11.0))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+}
+
 pub(crate) fn icon_menu_check_action(
     checked: impl Fn() -> bool + 'static,
     label: impl IntoReactive<SharedString>,
     on_select: impl Fn() + 'static,
 ) -> nsh_base::MenuItemElement {
-    let leading = when(checked, || {
-        lucide_icon(Lucide::Check, 13.0, move || color(theme().ring))
-    });
-    menu_action_row(leading, label, "", on_select)
+    menu_choice_action_row(
+        checked,
+        label,
+        "",
+        AccessibilityRole::MenuItemCheckbox,
+        on_select,
+    )
+}
+
+pub(crate) fn icon_menu_check_action_with_shortcut(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row(
+        checked,
+        label,
+        shortcut,
+        AccessibilityRole::MenuItemCheckbox,
+        on_select,
+    )
+}
+
+pub(crate) fn icon_menu_radio_action(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row(
+        checked,
+        label,
+        "",
+        AccessibilityRole::MenuItemRadio,
+        on_select,
+    )
+}
+
+pub(crate) fn icon_menu_radio_action_with_shortcut(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row(
+        checked,
+        label,
+        shortcut,
+        AccessibilityRole::MenuItemRadio,
+        on_select,
+    )
+}
+
+pub(crate) fn icon_menu_check_action_detail(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row_detail(
+        checked,
+        label,
+        detail,
+        AccessibilityRole::MenuItemCheckbox,
+        on_select,
+    )
+}
+
+pub(crate) fn icon_menu_radio_action_detail(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row_detail(
+        checked,
+        label,
+        detail,
+        AccessibilityRole::MenuItemRadio,
+        on_select,
+    )
+}
+
+pub(crate) fn context_menu_check_action(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: Option<&'static str>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row(
+        checked,
+        label,
+        shortcut.unwrap_or_default(),
+        AccessibilityRole::MenuItemCheckbox,
+        on_select,
+    )
+    .disabled(disabled)
+    .style_when(disabled, |s| s.opacity(0.45))
+}
+
+pub(crate) fn context_menu_radio_action(
+    checked: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: Option<&'static str>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    menu_choice_action_row(
+        checked,
+        label,
+        shortcut.unwrap_or_default(),
+        AccessibilityRole::MenuItemRadio,
+        on_select,
+    )
+    .disabled(disabled)
+    .style_when(disabled, |s| s.opacity(0.45))
 }
 
 pub(crate) fn command_menu_action(
@@ -1531,6 +1750,68 @@ pub fn context_submenu(
     context_submenu_with_state(icon, label, items, false)
 }
 
+fn context_submenu_trigger(
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    disabled: bool,
+    checked: Option<(bool, AccessibilityRole)>,
+) -> View {
+    let trigger = view()
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.45))
+        .h(px(26.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .w(px(15.0))
+                        .h(px(15.0))
+                        .items_center()
+                        .justify_center()
+                        .when_some(icon, |v, icon| {
+                            v.child(lucide_icon(icon, 13.0, move || {
+                                color(theme().muted_foreground)
+                            }))
+                        }),
+                )
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                ),
+        )
+        .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
+            color(theme().muted_foreground)
+        }));
+    if let Some((checked, role)) = checked {
+        trigger
+            .role(role)
+            .accessibility_state(move || AccessibilityState {
+                checked: Some(if checked {
+                    nsh_core::Checked::True
+                } else {
+                    nsh_core::Checked::False
+                }),
+                ..AccessibilityState::default()
+            })
+    } else {
+        trigger
+    }
+}
+
 pub(crate) fn context_submenu_with_state(
     icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,
@@ -1540,48 +1821,32 @@ pub(crate) fn context_submenu_with_state(
     submenu()
         .disabled(disabled)
         .offset(px(2.0))
-        .trigger(
-            view()
-                .disabled(disabled)
-                .disabled_style(|s| s.opacity(0.45))
-                .h(px(26.0))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(move || theme().accent))
-                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            view()
-                                .w(px(15.0))
-                                .h(px(15.0))
-                                .items_center()
-                                .justify_center()
-                                .when_some(icon, |v, icon| {
-                                    v.child(lucide_icon(icon, 13.0, move || {
-                                        color(theme().muted_foreground)
-                                    }))
-                                }),
-                        )
-                        .child(
-                            text(label)
-                                .text_size(px(12.5))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().popover_foreground),
-                        ),
-                )
-                .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
-                    color(theme().muted_foreground)
-                })),
-        )
+        .trigger(context_submenu_trigger(icon, label, disabled, None))
+        .children(items)
+}
+
+pub(crate) fn context_submenu_with_check(
+    icon: Option<Lucide>,
+    checked: bool,
+    radio: bool,
+    label: impl IntoReactive<SharedString>,
+    items: impl IntoIterator<Item = AnyElement>,
+    disabled: bool,
+) -> impl IntoElement {
+    let role = if radio {
+        AccessibilityRole::MenuItemRadio
+    } else {
+        AccessibilityRole::MenuItemCheckbox
+    };
+    submenu()
+        .disabled(disabled)
+        .offset(px(2.0))
+        .trigger(context_submenu_trigger(
+            icon,
+            label,
+            disabled,
+            Some((checked, role)),
+        ))
         .children(items)
 }
 
@@ -1589,6 +1854,15 @@ pub(crate) fn context_submenu_with_state(
 pub(crate) enum FloatingMenuItem {
     Action {
         icon: Option<Lucide>,
+        label: SharedString,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        checked: Option<(bool, bool)>,
+        on_select: std::rc::Rc<dyn Fn()>,
+    },
+    Check {
+        radio: bool,
+        checked: bool,
         label: SharedString,
         shortcut: Option<SharedString>,
         disabled: bool,
@@ -1612,6 +1886,61 @@ impl FloatingMenuItem {
     ) -> Self {
         Self::Action {
             icon,
+            label: label.into(),
+            shortcut,
+            disabled,
+            checked: None,
+            on_select: std::rc::Rc::new(on_select),
+        }
+    }
+
+    /// A stateful action that keeps its own leading icon (a square check or
+    /// crosshair) while exposing a checkbox state to assistive technologies.
+    pub(crate) fn toggle(
+        checked: bool,
+        icon: Option<Lucide>,
+        label: impl Into<SharedString>,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        on_select: impl Fn() + 'static,
+    ) -> Self {
+        Self::Action {
+            icon,
+            label: label.into(),
+            shortcut,
+            disabled,
+            checked: Some((checked, false)),
+            on_select: std::rc::Rc::new(on_select),
+        }
+    }
+
+    pub(crate) fn check(
+        checked: bool,
+        label: impl Into<SharedString>,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        on_select: impl Fn() + 'static,
+    ) -> Self {
+        Self::Check {
+            radio: false,
+            checked,
+            label: label.into(),
+            shortcut,
+            disabled,
+            on_select: std::rc::Rc::new(on_select),
+        }
+    }
+
+    pub(crate) fn radio(
+        checked: bool,
+        label: impl Into<SharedString>,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        on_select: impl Fn() + 'static,
+    ) -> Self {
+        Self::Check {
+            radio: true,
+            checked,
             label: label.into(),
             shortcut,
             disabled,
@@ -1643,10 +1972,47 @@ impl FloatingMenuItem {
                 label,
                 shortcut,
                 disabled,
+                checked,
                 on_select,
-            } => icon_menu_action(icon, label, shortcut, move || on_select())
-                .disabled(disabled)
-                .into_element(),
+            } => {
+                let item = icon_menu_action(icon, label, shortcut, move || on_select());
+                let item = match checked {
+                    Some((checked, true)) => {
+                        item.role(AccessibilityRole::MenuItemRadio).checked(checked)
+                    }
+                    Some((checked, false)) => item
+                        .role(AccessibilityRole::MenuItemCheckbox)
+                        .checked(checked),
+                    None => item,
+                };
+                item.disabled(disabled).into_element()
+            }
+            Self::Check {
+                radio,
+                checked,
+                label,
+                shortcut,
+                disabled,
+                on_select,
+            } => {
+                let activate = move || on_select();
+                let item = if radio {
+                    icon_menu_radio_action_with_shortcut(
+                        move || checked,
+                        label,
+                        shortcut.unwrap_or_default(),
+                        activate,
+                    )
+                } else {
+                    icon_menu_check_action_with_shortcut(
+                        move || checked,
+                        label,
+                        shortcut.unwrap_or_default(),
+                        activate,
+                    )
+                };
+                item.disabled(disabled).into_element()
+            }
             Self::Submenu { icon, label, items } => {
                 context_submenu(icon, label, items.into_iter().map(Self::into_element))
                     .into_element()
@@ -2926,6 +3292,137 @@ mod tests {
         app.wait_for("Tab focus Some(0)")?;
         app.wait_for("Tab pending None")?;
         app.wait_for("Tab selected 0")?;
+        Ok(())
+    }
+
+    #[component]
+    fn CheckableMenu() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let checked = signal(true);
+        let choice = signal(1u8);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                popup_menu()
+                    .trigger(
+                        view()
+                            .test_id("menu-trigger")
+                            .accessible(true)
+                            .label("Menu")
+                            .focusable(true)
+                            .p_2()
+                            .child(text("Menu")),
+                    )
+                    .child(
+                        icon_menu_check_action(
+                            move || checked.get(),
+                            "Show sidebar",
+                            move || checked.update(|on| *on = !*on),
+                        )
+                        .test_id("show-sidebar")
+                        .close_on_select(false),
+                    )
+                    .child(
+                        icon_menu_radio_action(
+                            move || choice.get() == 1,
+                            "Name",
+                            move || choice.set(1),
+                        )
+                        .test_id("radio-name")
+                        .close_on_select(false),
+                    )
+                    .child(
+                        icon_menu_radio_action(
+                            move || choice.get() == 2,
+                            "Size",
+                            move || choice.set(2),
+                        )
+                        .test_id("radio-size")
+                        .close_on_select(false),
+                    )
+                    .child(icon_menu_action(None, "About", None, || {}).test_id("about")),
+            )
+            .child(text(move || {
+                format!("value sidebar:{} choice:{}", checked.get(), choice.get())
+            }))
+    }
+
+    #[test]
+    fn checked_menu_items_expose_roles_and_reactive_state() -> Result<(), String> {
+        use nsh_core::Checked;
+        use nsh_core::platform::{Idiom, Os};
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CheckableMenu>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("value sidebar:true choice:1")?;
+        app.press("id:menu-trigger")?;
+        app.wait_for("role:menuitemcheckbox[Show sidebar]")?;
+        assert_eq!(
+            app.screen().count("role:menuitemcheckbox[Show sidebar]")?,
+            1
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[Show sidebar]")?
+                .checked,
+            Some(Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Name]")?
+                .checked,
+            Some(Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Size]")?
+                .checked,
+            Some(Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitem[About]")?
+                .checked,
+            None
+        );
+
+        app.press_key("down")?;
+        app.press_key("space")?;
+        app.wait_for("value sidebar:false choice:1")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[Show sidebar]")?
+                .checked,
+            Some(Checked::False)
+        );
+        app.press_key("space")?;
+        app.wait_for("value sidebar:true choice:1")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[Show sidebar]")?
+                .checked,
+            Some(Checked::True)
+        );
+
+        app.press_key("down")?;
+        app.press_key("down")?;
+        app.press_key("space")?;
+        app.wait_for("value sidebar:true choice:2")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Name]")?
+                .checked,
+            Some(Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Size]")?
+                .checked,
+            Some(Checked::True)
+        );
         Ok(())
     }
 }

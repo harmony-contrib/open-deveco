@@ -1,8 +1,8 @@
 //! Editor controls along the bottom edge of the workspace.
 use crate::{
     controls::{
-        context_menu_action, context_submenu, hint_tooltip, icon_button, icon_menu_action,
-        icon_menu_check_action, lucide_icon, menu_divider, popup_menu,
+        context_menu_radio_action, context_submenu, hint_tooltip, icon_button, icon_menu_action,
+        icon_menu_check_action, icon_menu_radio_action, lucide_icon, menu_divider, popup_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -332,7 +332,7 @@ pub(crate) fn controls() -> impl IntoElement {
                             ))
                             .child(heading("inline.language"))
                             .children(store::LANGUAGES.map(|(lang, label)| {
-                                icon_menu_check_action(
+                                icon_menu_radio_action(
                                     move || store::active_language_label() == label,
                                     label,
                                     move || store::set_language(Some(lang)),
@@ -381,7 +381,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                         Ending::Crlf => "navigation.crlf",
                                         Ending::Cr => "navigation.cr",
                                     };
-                                    icon_menu_check_action(
+                                    icon_menu_radio_action(
                                         move || format::ending() == value,
                                         tr(name),
                                         move || format::set_ending(value),
@@ -413,8 +413,8 @@ pub(crate) fn controls() -> impl IntoElement {
                                 Some(Lucide::RefreshCw),
                                 tr("navigation.reload"),
                                 FileEncoding::ALL.into_iter().map(|enc| {
-                                    context_menu_action(
-                                        (format::encoding() == enc).then_some(Lucide::Check),
+                                    context_menu_radio_action(
+                                        move || format::encoding() == enc,
                                         enc.label(),
                                         None,
                                         || false,
@@ -427,8 +427,8 @@ pub(crate) fn controls() -> impl IntoElement {
                                 Some(Lucide::FileCode),
                                 tr("navigation.convert"),
                                 FileEncoding::ALL.into_iter().map(|enc| {
-                                    context_menu_action(
-                                        (format::encoding() == enc).then_some(Lucide::Check),
+                                    context_menu_radio_action(
+                                        move || format::encoding() == enc,
                                         enc.label(),
                                         None,
                                         || format::locked(store::focused_group()),
@@ -477,7 +477,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                 [(2, true), (4, true), (2, false), (4, false)]
                                     .into_iter()
                                     .map(|(n, spaces)| {
-                                        icon_menu_check_action(
+                                        icon_menu_radio_action(
                                             move || {
                                                 format::indent(store::focused_group())
                                                     == (n, spaces)

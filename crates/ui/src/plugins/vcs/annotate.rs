@@ -3,7 +3,8 @@
 //! menus, hover cards, date formats and revision navigation.
 use super::*;
 use crate::controls::{
-    context_menu_action, context_submenu, modal_backdrop, modal_shell, secondary_button,
+    context_menu_action, context_menu_check_action, context_menu_radio_action, context_submenu,
+    modal_backdrop, modal_shell, secondary_button,
 };
 use crate::icons::Lucide;
 use nsh_base::theme;
@@ -180,15 +181,12 @@ pub(crate) fn open_in_log(root: PathBuf, commit: String) {
     graph::open_commit(root, commit);
 }
 
-fn toggle_item(checked: bool, key: &'static str, action: fn()) -> AnyElement {
-    context_menu_action(
-        checked.then_some(Lucide::Check),
-        tr(key),
-        None,
-        || false,
-        action,
-    )
-    .into_element()
+fn check_item(checked: bool, key: &'static str, action: fn()) -> AnyElement {
+    context_menu_check_action(move || checked, tr(key), None, || false, action).into_element()
+}
+
+fn radio_item(checked: bool, key: &'static str, action: fn()) -> AnyElement {
+    context_menu_radio_action(move || checked, tr(key), None, || false, action).into_element()
 }
 
 pub(crate) fn menu_items(
@@ -284,27 +282,27 @@ pub(crate) fn menu_items(
 
     let settings = prefs();
     let options = vec![
-        toggle_item(
+        check_item(
             settings.ignore_whitespace,
             "vcs.ignore_whitespace",
             toggle_ignore_whitespace,
         ),
-        toggle_item(
+        radio_item(
             settings.movement == AnnotateMovement::WithinFile,
             "vcs.detect_movements_within_file",
             toggle_within_file,
         ),
-        toggle_item(
+        radio_item(
             settings.movement == AnnotateMovement::AcrossFiles,
             "vcs.detect_movements_across_files",
             toggle_across_files,
         ),
-        toggle_item(
+        check_item(
             settings.commit_timestamp,
             "vcs.show_commit_timestamp",
             toggle_commit_timestamp,
         ),
-        toggle_item(
+        check_item(
             settings.relative_dates,
             "vcs.show_relative_dates",
             toggle_relative_dates,

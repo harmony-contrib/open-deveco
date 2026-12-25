@@ -1,6 +1,6 @@
 //! 左侧工具栏：工程文件树（含展开箭头旋转、右键增删改）。
 
-use crate::controls::icon_menu_check_action;
+use crate::controls::{icon_menu_check_action, icon_menu_radio_action};
 use crate::store::{
     ProjectTreeNode as Node,
     tree_ops::{self, Edit},
@@ -167,14 +167,11 @@ fn view_menu() -> impl IntoElement {
         ]
         .into_iter()
         .map(|mode| {
-            icon_menu_check_action(
+            icon_menu_radio_action(
                 move || tree_view::plugin_view().is_none() && tree_view::mode() == mode,
                 tr(view_key(mode)),
                 move || tree_view::set_mode(mode),
             )
-            .role(AccessibilityRole::MenuItemRadio)
-            .accessibility_label(tr(view_key(mode)))
-            .checked(move || Some(tree_view::mode() == mode))
             .into_element()
         })
         .collect();
@@ -191,7 +188,7 @@ fn view_menu() -> impl IntoElement {
                 let label = view.title;
                 let label2 = label.clone();
                 entries.push(
-                    icon_menu_check_action(
+                    icon_menu_radio_action(
                         move || {
                             tree_view::plugin_view_provider() == check_provider
                                 && tree_view::plugin_view().as_deref() == Some(check_id.as_str())
@@ -201,14 +198,6 @@ fn view_menu() -> impl IntoElement {
                             crate::plugins::project_view::select_view(&select_provider, &select_id)
                         },
                     )
-                    .role(AccessibilityRole::MenuItemRadio)
-                    .accessibility_label(move || SharedString::from(label.clone()))
-                    .checked(move || {
-                        Some(
-                            tree_view::plugin_view_provider() == provider
-                                && tree_view::plugin_view().as_deref() == Some(id.as_str()),
-                        )
-                    })
                     .into_element(),
                 );
             }
@@ -325,7 +314,7 @@ fn tree_actions(
         ),
     ];
     let sort_options = open_deveco_core::TreeSortMode::ALL.map(|mode| {
-        icon_menu_check_action(
+        icon_menu_radio_action(
             move || tree_view::sort_mode() == mode,
             tr(mode.i18n_key()),
             move || tree_view::set_sort_mode(mode),

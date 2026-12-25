@@ -6,7 +6,7 @@ mod tree;
 
 use crate::{
     controls::{
-        button, icon_button, icon_menu, icon_menu_check_action, menu_action, option_checkbox,
+        button, icon_button, icon_menu, icon_menu_radio_action, menu_action, option_checkbox,
         secondary_button, text_field,
     },
     i18n::{tr, tr_string},
@@ -49,7 +49,7 @@ fn filters() -> impl IntoElement {
     let patterns = computed(|| index().with(|s| s.patterns.clone().unwrap_or_default()));
     dynamic(move || {
         let mut menu = icon_menu(Lucide::ListFilter, "todo.filter_items", 26.)
-            .child(icon_menu_check_action(
+            .child(icon_menu_radio_action(
                 || index().with(|s| s.selected.is_none() && s.selected_filter.is_none()),
                 tr("todo.show_all"),
                 || todo::choose(None),
@@ -58,7 +58,7 @@ fn filters() -> impl IntoElement {
         if let Some(rules) = rules.get() {
             for filter in rules.filters {
                 let selected = filter.clone();
-                menu = menu.child(icon_menu_check_action(
+                menu = menu.child(icon_menu_radio_action(
                     move || index().with(|s| s.selected_filter.as_ref() == Some(&selected)),
                     SharedString::from(filter.name.clone()),
                     move || todo::choose_filter(filter.clone()),
@@ -72,7 +72,7 @@ fn filters() -> impl IntoElement {
         }
         for pattern in patterns.get() {
             let selected = pattern.clone();
-            menu = menu.child(icon_menu_check_action(
+            menu = menu.child(icon_menu_radio_action(
                 move || index().with(|s| s.selected.as_ref() == Some(&selected)),
                 SharedString::from(if rules.get().is_some() {
                     pattern.name.clone()
