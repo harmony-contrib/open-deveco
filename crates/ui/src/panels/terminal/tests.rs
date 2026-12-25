@@ -263,3 +263,138 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
     assert_eq!(trace.sizes.len(), 6);
     Ok(())
 }
+
+#[test]
+fn more_menu_copy_matches_pane_selection_and_updates_across_splits() -> Result<(), String> {
+    *TRACE.lock().unwrap() = Trace::default();
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(900.), px(360.));
+    let mut app = Headless::start(config).expect("terminal host");
+    app.set_clipboard(Some("sentinel".into()));
+    app.wait_for("id:show")?;
+    app.press("id:show")?;
+    app.wait_for("id:terminal-surface-1")?;
+    app.wait_until("initial terminal output", Duration::from_secs(2), |_| {
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 1 && data == b"\x1b[2;1R")
+    })?;
+
+    let more = "label:Terminal Options";
+    let more_copy = "id:terminal-options-copy";
+    let ctx_copy = "id:terminal-copy";
+
+    // 1. Empty selection disables Copy in both More and context menus.
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(!app.screen().enabled(more_copy)?);
+    assert_eq!(app.screen().clipboard(), Some("sentinel"));
+    app.press_key("escape")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    app.right_click("id:terminal-surface-1")?;
+    app.wait_for(ctx_copy)?;
+    assert!(!app.screen().enabled(ctx_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(ctx_copy, Duration::from_secs(1))?;
+
+    // 2. Selecting text enables Copy in both menus and copies active selection.
+    app.press(more)?;
+    app.wait_for("Select All")?;
+    app.press("Select All")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    app.right_click("id:terminal-surface-1")?;
+    app.wait_for(ctx_copy)?;
+    assert!(app.screen().enabled(ctx_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(ctx_copy, Duration::from_secs(1))?;
+
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(app.screen().enabled(more_copy)?);
+    app.press(more_copy)?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+    assert!(
+        app.screen()
+            .clipboard()
+            .is_some_and(|c| c.contains("project-1")),
+        "expected clipboard to contain terminal output, got {:?}",
+        app.screen().clipboard()
+    );
+
+    // 3. Clearing selection by clicking the surface disables Copy in both menus again.
+    app.drag(
+        "id:terminal-surface-1",
+        nsh_core::geometry::Point {
+            x: px(0.),
+            y: px(0.),
+        },
+        Default::default(),
+    )?;
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(!app.screen().enabled(more_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    app.right_click("id:terminal-surface-1")?;
+    app.wait_for(ctx_copy)?;
+    assert!(!app.screen().enabled(ctx_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(ctx_copy, Duration::from_secs(1))?;
+
+    // 4. Switching to a split pane updates Copy to the newly focused pane's selection.
+    app.press(more)?;
+    app.wait_for("Select All")?;
+    app.press("Select All")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(app.screen().enabled(more_copy)?);
+    app.press("Split Right")?;
+    app.wait_for("id:terminal-surface-2")?;
+    app.wait_until("split pane sized", Duration::from_secs(2), |_| {
+        let trace = TRACE.lock().unwrap();
+        trace.sizes.len() == 2 && trace.sizes[0].0.abs_diff(trace.sizes[1].0) <= 1
+    })?;
+
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(
+        !app.screen().enabled(more_copy)?,
+        "new split pane with empty selection must not inherit previous pane's Copy state"
+    );
+    app.press_key("escape")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    app.right_click("id:terminal-surface-2")?;
+    app.wait_for(ctx_copy)?;
+    assert!(!app.screen().enabled(ctx_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(ctx_copy, Duration::from_secs(1))?;
+
+    // Focusing back to pane 1 (via right-click, preserving selection) re-enables Copy.
+    app.right_click("id:terminal-surface-1")?;
+    app.wait_for(ctx_copy)?;
+    assert!(app.screen().enabled(ctx_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(ctx_copy, Duration::from_secs(1))?;
+
+    app.press(more)?;
+    app.wait_for(more_copy)?;
+    assert!(app.screen().enabled(more_copy)?);
+    app.press_key("escape")?;
+    app.wait_for_gone(more_copy, Duration::from_secs(1))?;
+
+    close_focused_pane(&mut app)?;
+    app.wait_for_gone("id:terminal-surface-1", Duration::from_secs(1))?;
+    close_focused_pane(&mut app)?;
+    app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
+    Ok(())
+}
