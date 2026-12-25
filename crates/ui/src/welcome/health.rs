@@ -1273,7 +1273,7 @@ mod tests {
             crate::services::set_app_services(services);
 
             let mut config = EngineConfig::new(Root::of::<crate::App>());
-            config.environment.os = nsh_core::platform::Os::Android;
+            config.environment.os = nsh_core::platform::Os::MacOs;
             config.environment.color_scheme = scheme;
             config.viewport = nsh_core::geometry::Size::new(
                 nsh_core::geometry::Points(1120.),
