@@ -240,27 +240,31 @@ enum ResultView {
     Canceled,
 }
 
+struct CollectContext {
+    invalid: String,
+    snapshot: String,
+    active_bundle: String,
+    no_data: String,
+}
+
 fn collect(
     profiler: &dyn ProfilerService,
     action: Action,
     device: &dyn open_deveco_core::DeviceService,
     mut history: snapshots::History,
-    invalid: String,
-    snapshot: String,
-    active_bundle: String,
-    no_data: String,
+    ctx: CollectContext,
 ) -> CoreResult<ResultView> {
     let (captured_device, captured_bundle, report) = match action {
         Action::StopMonitor => (String::new(), String::new(), profiler.stop_monitor()?),
-        Action::Import(paths) => return history.load(profiler, paths, &invalid, &no_data),
+        Action::Import(paths) => return history.load(profiler, paths, &ctx.invalid, &ctx.no_data),
         Action::Select(id, compare) => {
             history.select(id, compare);
-            return history.display(profiler, &no_data);
+            return history.display(profiler, &ctx.no_data);
         }
         Action::Pull(id, bundle, cancel) => {
             let report = snapshots::fetch(device, profiler, &id, &bundle, &cancel)?;
             history.push_pulled(id, bundle, report);
-            return history.display(profiler, &no_data);
+            return history.display(profiler, &ctx.no_data);
         }
         Action::Cancel => {
             profiler.cancel_recording();
@@ -275,19 +279,19 @@ fn collect(
                     }
                     (t.device_id, t.bundle_name)
                 }
-                Action::Stop(id) => (id, active_bundle),
+                Action::Stop(id) => (id, ctx.active_bundle),
                 _ => unreachable!(),
             };
             profiler.stop_capture(&id)?;
             let report = profiler
                 .latest_report()
-                .ok_or_else(|| open_deveco_core::CoreError::Internal(no_data.clone()))?;
+                .ok_or_else(|| open_deveco_core::CoreError::Internal(ctx.no_data.clone()))?;
             (id, bundle_name, report)
         }
     };
     if report.heap.is_some() {
-        history.push_captured(snapshot, captured_device, captured_bundle, report);
-        return history.display(profiler, &no_data);
+        history.push_captured(ctx.snapshot, captured_device, captured_bundle, report);
+        return history.display(profiler, &ctx.no_data);
     }
     Ok(ResultView::Report(Arc::new(report)))
 }
@@ -331,11 +335,13 @@ fn dispatch(action: Action) {
     let stale = nsh_core::t!("attach.stale");
     let changing_baseline = matches!(action, Action::Select(_, true));
     let stop_monitor = matches!(action, Action::StopMonitor);
-    let no_data = nsh_core::t!("failures.profile");
     let history = state().with_untracked(|s| s.history.clone());
-    let invalid = nsh_core::t!("profile_view.import_limit");
-    let snapshot = nsh_core::t!("profile_view.snapshot");
-    let active_bundle = bundle();
+    let ctx = CollectContext {
+        invalid: nsh_core::t!("profile_view.import_limit"),
+        snapshot: nsh_core::t!("profile_view.snapshot"),
+        active_bundle: bundle(),
+        no_data: nsh_core::t!("failures.profile"),
+    };
     state().update(|s| {
         s.busy = true;
         s.error = None;
@@ -364,10 +370,7 @@ fn dispatch(action: Action) {
                 action,
                 services.device.as_ref(),
                 history,
-                invalid,
-                snapshot,
-                active_bundle,
-                no_data,
+                ctx,
             )
             .map_err(|e| e.to_string())
         },
