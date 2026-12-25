@@ -40,14 +40,17 @@ fn cpp_attach_source(s: &IdeState, path: Option<&Path>) -> Option<String> {
     relevant.then_some(name)
 }
 
-fn context(s: &IdeState, split: bool) -> ProviderContext {
-    let file = s.pane_index(split).and_then(|index| s.files.get(index));
+fn context(s: &IdeState, group: GroupId) -> ProviderContext {
+    let file = s.pane_index(group).and_then(|index| s.files.get(index));
     let path = file.map(|file| file.full_path.clone());
-    let local = if split == s.groups.split_focused || s.split_file_index == s.active_file_index {
-        &s.diagnostics
-    } else {
-        &s.groups.other_diagnostics
-    };
+    let local: &[Diagnostic] =
+        if group == s.groups.focused || s.pane_index(group) == s.pane_index(s.groups.focused) {
+            &s.diagnostics
+        } else {
+            s.groups
+                .group(group)
+                .map_or(&[], |group| group.diagnostics.as_slice())
+        };
     let diagnostics = file
         .map(|file| {
             s.native_diagnostics
@@ -144,13 +147,15 @@ fn context(s: &IdeState, split: bool) -> ProviderContext {
     }
 }
 
-pub(crate) fn for_pane(split: bool) -> BannerStack {
-    state().with(|s| evaluate(&context(s, split)))
+pub(crate) fn for_pane(split: impl Into<GroupId>) -> BannerStack {
+    let group = split.into();
+    state().with(|s| evaluate(&context(s, group)))
 }
 
-pub(crate) fn simplified(split: bool) -> bool {
+pub(crate) fn simplified(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
     state().with(|s| {
-        s.pane_index(split)
+        s.pane_index(group)
             .and_then(|index| s.files.get(index))
             .is_some_and(|file| s.simplified_editors.contains(&file.full_path))
     })
@@ -168,7 +173,8 @@ pub(crate) fn dismiss_persistent(id: &str) {
     });
 }
 
-pub(crate) fn perform(split: bool, action: BannerActionKind) {
+pub(crate) fn perform(split: impl Into<GroupId>, action: BannerActionKind) {
+    let group = split.into();
     match action {
         BannerActionKind::SyncNow => super::trigger_sync(),
         BannerActionKind::OpenProjectStructure => crate::windows::signing::open_structure(),
@@ -188,7 +194,7 @@ pub(crate) fn perform(split: bool, action: BannerActionKind) {
             crate::windows::resources::open_table(Some(target.directory), target.kind.as_str());
         }
         BannerActionKind::OpenTranslationsEditor(directory) => {
-            crate::windows::resources::string_tabs::open(split, directory);
+            crate::windows::resources::string_tabs::open(group.legacy_split(), directory);
         }
         BannerActionKind::NavigateToSource(path) => navigate_to_source(&path),
         BannerActionKind::ToggleSimpleHighlighting(path) => {

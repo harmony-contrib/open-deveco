@@ -130,7 +130,7 @@ pub(crate) fn position(trigger: View) -> impl IntoElement {
 pub(crate) fn select_next() {
     super::editing::run(EditorCommand::SelectNextOccurrence);
 }
-pub(super) fn marks(split: bool) -> Vec<EditorDecoration> {
+pub(super) fn marks(split: impl Into<crate::store::GroupId>) -> Vec<EditorDecoration> {
     nav::bookmarks(split)
         .into_iter()
         .map(|line| {

@@ -10,6 +10,7 @@ use crate::{
     plugins::{EditorTarget, byte_at},
     services::app_services,
     store,
+    store::GroupId,
 };
 use changes::{Alignment, Document, Hunk, advance, apply_hunks, hunks, map_range, parts_of};
 use nsh_base::editor::{EditorApi, EditorEdit, EditorRange};
@@ -74,14 +75,14 @@ impl Snapshot {
         })
     }
 
-    fn split(&self) -> bool {
-        self.target == EditorTarget::Split
+    fn split(&self) -> GroupId {
+        self.target.group()
     }
 
     fn current(&self) -> Option<(Rc<EditorApi>, SharedString)> {
         if !self.target.visible()
             || store::pane_path(self.split()).as_ref() != Some(&self.path)
-            || store::format::locked(self.split() != store::split_focused())
+            || store::format::locked(self.split())
         {
             return None;
         }
@@ -308,7 +309,8 @@ pub(crate) fn fix_at_selection(diagnostic: Diagnostic, prompt: String) -> bool {
     true
 }
 
-pub(crate) fn active(split: bool) -> bool {
+pub(crate) fn active(split: impl Into<GroupId>) -> bool {
+    let split = split.into();
     session().with(|s| {
         s.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.split() == split

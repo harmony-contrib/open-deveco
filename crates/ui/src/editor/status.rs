@@ -386,7 +386,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                         tr(name),
                                         move || format::set_ending(value),
                                     )
-                                    .disabled(|| format::locked(false))
+                                    .disabled(|| format::locked(store::focused_group()))
                                 },
                             ))
                     },
@@ -431,7 +431,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                         (format::encoding() == enc).then_some(Lucide::Check),
                                         enc.label(),
                                         None,
-                                        || format::locked(false),
+                                        || format::locked(store::focused_group()),
                                         move || format::convert_to_encoding(enc),
                                     )
                                     .into_element()
@@ -451,7 +451,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                     None,
                                     format::toggle_bom,
                                 )
-                                .disabled(|| format::locked(false)),
+                                .disabled(|| format::locked(store::focused_group())),
                             )
                     },
                 ))
@@ -463,13 +463,13 @@ pub(crate) fn controls() -> impl IntoElement {
                             .trigger(
                                 dropdown_trigger(
                                     || {
-                                        let (n, spaces) = format::indent(false);
+                                        let (n, spaces) = format::indent(store::focused_group());
                                         indentation(n, spaces)
                                     },
                                     "status-indent",
                                     "navigation.indent",
                                 )
-                                .disabled(|| format::locked(false))
+                                .disabled(|| format::locked(store::focused_group()))
                                 .disabled_style(|s| s.opacity(0.45)),
                             )
                             .child(heading("navigation.indent"))
@@ -478,11 +478,14 @@ pub(crate) fn controls() -> impl IntoElement {
                                     .into_iter()
                                     .map(|(n, spaces)| {
                                         icon_menu_check_action(
-                                            move || format::indent(false) == (n, spaces),
+                                            move || {
+                                                format::indent(store::focused_group())
+                                                    == (n, spaces)
+                                            },
                                             move || indentation(n, spaces),
                                             move || format::set_indent(Some((n, spaces))),
                                         )
-                                        .disabled(|| format::locked(false))
+                                        .disabled(|| format::locked(store::focused_group()))
                                     }),
                             )
                             .child(menu_divider())
@@ -493,13 +496,13 @@ pub(crate) fn controls() -> impl IntoElement {
                                     None,
                                     || format::set_indent(None),
                                 )
-                                .disabled(|| format::locked(false)),
+                                .disabled(|| format::locked(store::focused_group())),
                             )
                     },
                 ))
                 .child(column_selection_indicator())
                 .child(when(
-                    || format::locked(false),
+                    || format::locked(store::focused_group()),
                     || {
                         icon_button(
                             Lucide::Lock,
@@ -518,7 +521,7 @@ pub(crate) fn controls() -> impl IntoElement {
                     },
                 ))
                 .child(when(
-                    || !format::locked(false),
+                    || !format::locked(store::focused_group()),
                     || {
                         icon_button(
                             Lucide::LockOpen,

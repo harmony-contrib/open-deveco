@@ -577,7 +577,7 @@ struct Hovered {
     top: f32,
 }
 
-fn navigate(split: bool, handle: ComponentRef<Editor>, marker: &RulerMarker) {
+fn navigate(split: crate::store::GroupId, handle: ComponentRef<Editor>, marker: &RulerMarker) {
     store::focus_group(split);
     let Some(api) = handle.api::<EditorApi>() else {
         return;
@@ -685,7 +685,7 @@ fn preview(hovered: Signal<Option<Hovered>>, extent: Signal<(f32, f32)>) -> impl
 /// It shares the gutter's measured viewport without blocking text selection
 /// or the native scroll bar outside marker hit boxes.
 pub(super) fn layer(
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     handle: ComponentRef<Editor>,
     _focused: Signal<bool>,
     viewport: Signal<Option<super::gutter::Viewport>>,
@@ -693,6 +693,7 @@ pub(super) fn layer(
     markers: Memo<Vec<RulerMarker>>,
     cursor: Signal<TextPosition>,
 ) -> impl IntoElement {
+    let split = split.into();
     let extent = signal((0_f32, 0_f32));
     let hovered = signal(None::<Hovered>);
     let structural = computed(move || {

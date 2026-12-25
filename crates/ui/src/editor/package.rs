@@ -39,7 +39,11 @@ fn row() -> View {
         .gap_2()
 }
 
-pub(super) fn inspector(path: PathBuf, split: bool) -> impl IntoElement {
+pub(super) fn inspector(
+    path: PathBuf,
+    split: impl Into<crate::store::GroupId>,
+) -> impl IntoElement {
+    let split = split.into();
     let state = signal(None::<Result<Arc<Report>, String>>);
     let service = app_services().build;
     let archive = path.clone();
@@ -1353,7 +1357,7 @@ fn browse_panel(
     query: Signal<String>,
     archive: Option<PathBuf>,
     module_hint: String,
-    split: bool,
+    split: crate::store::GroupId,
 ) -> impl IntoElement {
     let mut header = row()
         .gap_0()
@@ -1862,7 +1866,11 @@ fn browse_panel(
     )
 }
 
-fn body(report: Arc<Report>, split: bool, archive: Option<PathBuf>) -> impl IntoElement {
+fn body(
+    report: Arc<Report>,
+    split: crate::store::GroupId,
+    archive: Option<PathBuf>,
+) -> impl IntoElement {
     let data = signal(report);
     let expanded = signal(HashSet::<Vec<usize>>::new());
     let selection = signal(Vec::<usize>::new());
@@ -2089,7 +2097,7 @@ mod tests {
             signatures: vec![("entry.hap".into(), PackageSignature::Unsigned)],
             ..Default::default()
         };
-        body(Arc::new(report), false, None)
+        body(Arc::new(report), crate::store::GroupId(0), None)
     }
 
     #[test]
@@ -2304,7 +2312,7 @@ mod tests {
             .flex_col()
             .child(view().flex_1().min_h(px(0.)).child(body(
                 Arc::new(rich_report()),
-                false,
+                crate::store::GroupId(0),
                 Some(PathBuf::from("/tmp/entry.hap")),
             )))
             .child(

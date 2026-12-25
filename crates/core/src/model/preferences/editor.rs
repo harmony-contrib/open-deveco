@@ -187,6 +187,17 @@ pub enum TabsLayout {
     Squeeze,
     MultipleRows,
 }
+/// Where an editor group places its tab bar. `None` hides the bar while the
+/// group still owns its tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabPosition {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+    None,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabPolicy {
     #[default]
@@ -207,6 +218,7 @@ pub struct EditorTabs {
     pub policy: TabPolicy,
     pub after_close: AfterClose,
     pub layout: TabsLayout,
+    pub position: TabPosition,
     pub icons: bool,
     pub extensions: bool,
     pub parent_on_duplicate: bool,
@@ -221,6 +233,7 @@ impl Default for EditorTabs {
             policy: TabPolicy::Unchanged,
             after_close: AfterClose::Right,
             layout: TabsLayout::Scroll,
+            position: TabPosition::Top,
             icons: true,
             extensions: true,
             parent_on_duplicate: true,
@@ -321,6 +334,8 @@ mod tests {
         assert!(options.general.scroll_beyond_last_line);
         assert!(options.sticky_lines.enabled);
         assert_eq!(options.sticky_lines.max_lines, 5);
+        assert_eq!(options.editor_tabs.position, TabPosition::Top);
+        assert_eq!(options.editor_tabs.limit, 30);
         assert!(options.valid());
         options.sticky_lines.max_lines = 0;
         assert!(!options.valid());

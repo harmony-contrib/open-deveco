@@ -262,7 +262,7 @@ pub(crate) fn selection(
     let selected = signal(None);
     let flags = computed(move || prefs.with(|o| (o.from_source, o.fields)));
     let cursor = computed(editor_cursor_pos);
-    let path = computed(|| pane_path(split_focused()));
+    let path = computed(|| pane_path(focused_group()));
     effect(move || {
         path.get();
         selected.set(None);
@@ -289,11 +289,7 @@ pub(crate) fn selection(
 // The editor jump queue takes focus. Previewing a row via arrow keys must
 // instead move the caret in-place so the next arrow still belongs to the tree.
 pub(crate) fn preview(at: TextPosition) {
-    let editor = if split_focused() {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    };
+    let editor = EditorTarget::active();
     if let Some((_, api)) = editor.api() {
         api.scroll_to_line(at.line);
         api.set_selections(vec![EditorSelection::caret(EditorPosition::new(

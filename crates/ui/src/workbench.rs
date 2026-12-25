@@ -80,6 +80,12 @@ fn split(direction: SplitDirection) {
     }
 }
 
+fn split_move(direction: SplitDirection) {
+    if let Some(index) = store::active_file_index() {
+        store::split_and_move_tab(index, store::focused_group(), direction);
+    }
+}
+
 macro_rules! actions {
     ($($group:literal { $($id:literal, $deveco:literal, $vscode:literal, $enabled:expr, $run:expr;)* })*) => {
         pub(crate) const ACTIONS: &[Action] = &[$($(Action {id:$id,group:$group,deveco:$deveco,vscode:$vscode,enabled:$enabled,run:$run},)*)*];
@@ -274,8 +280,8 @@ actions! {
         "editor.toggle_sticky_lines", "", "", editing::available, store::toggle_sticky_lines;
         "editor.toggle_scroll_beyond", "", "", editing::available, store::toggle_scroll_beyond_last_line;
         "editor.toggle_ligatures", "", "", editing::available, store::toggle_ligatures;
-        "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::split_focused(), 1);
-        "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::split_focused(), -1);
+        "editor.increase_font_size", "", "", || editing::available() && store::presentation_controls().increase, || store::zoom_pane(store::focused_group(), 1);
+        "editor.decrease_font_size", "", "", || editing::available() && store::presentation_controls().decrease, || store::zoom_pane(store::focused_group(), -1);
         "editor.reset_font_size", "", "", || editing::available() && store::presentation_controls().reset, store::reset_font_size;
         "tabs.project", "alt+1", "mod+shift+e", always, || store::select_left_stripe_tab(LeftToolTab::Project);
         "tabs.bookmarks", "mod+2", "", always, || store::select_left_stripe_tab(LeftToolTab::Bookmarks);
@@ -330,7 +336,9 @@ actions! {
         "explorer.refresh", "", "", always, store::refresh_workspace_tree;
         "editor.split_right", "", "mod+\\", || document() && store::can_split_active(), || split(SplitDirection::Right);
         "editor.split_down", "", "", || document() && store::can_split_active(), || split(SplitDirection::Down);
-        "editor.close_split", "", "", || store::split_mode().is_some(), store::close_split;
+        "editor.split_move_right", "", "", || document() && store::can_split_active(), || split_move(SplitDirection::Right);
+        "editor.split_move_down", "", "", || document() && store::can_split_active(), || split_move(SplitDirection::Down);
+        "editor.close_split", "", "", || store::editor_group_count() > 1, store::close_split;
         "vcs.open", "mod+9", "", always, plugins::vcs::graph::toggle;
         "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;
     }

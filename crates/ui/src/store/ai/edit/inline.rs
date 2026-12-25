@@ -5,16 +5,18 @@ use crate::{
     controls::{icon_button, lucide_icon, primary_button, secondary_button, text_field},
     i18n::{tr, tr_string},
     icons::Lucide,
+    store::GroupId,
 };
 use nsh_base::{editor::EditorBlock, theme};
 
 const PROMPT_LIMIT: u32 = 8000;
 
 pub(crate) fn blocks(
-    split: bool,
+    split: impl Into<GroupId>,
     source: Memo<SharedString>,
     path: Memo<Option<PathBuf>>,
 ) -> Vec<EditorBlock> {
+    let split = split.into();
     session().with(|s| {
         let Some(snapshot) = s.snapshot.as_ref() else {
             return Vec::new();

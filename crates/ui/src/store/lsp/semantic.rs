@@ -4,13 +4,14 @@ use nsh_base::editor::{EditorDecoration, EditorPosition, EditorRange, EditorToke
 use nsh_core::element::StyleRefinement;
 
 #[derive(Default, Clone)]
-struct Tokens([Vec<SemanticToken>; 2]);
+struct Tokens(std::collections::HashMap<GroupId, Vec<SemanticToken>>);
 
-pub(crate) fn watch_semantics(split: bool) {
-    let lane = if split {
-        Query::SemanticSplit
-    } else {
+pub(crate) fn watch_semantics(split: impl Into<GroupId>) {
+    let split = split.into();
+    let lane = if split.is_primary() {
         Query::SemanticPrimary
+    } else {
+        Query::SemanticSplit
     };
     let snapshot = computed(move || {
         let f = plugin_file(pane_file_index(split)?)?;
@@ -24,7 +25,9 @@ pub(crate) fn watch_semantics(split: bool) {
         untracked(|| {
             lane.cancel();
             let publish = move |tokens| {
-                crate::projects::local::<Tokens>().update(|d| d.0[split as usize] = tokens)
+                crate::projects::local::<Tokens>().update(|d| {
+                    d.0.insert(split, tokens);
+                })
             };
             publish(Vec::new());
             let Some((path, text)) = next else { return };
@@ -94,9 +97,13 @@ fn decorate(token: &SemanticToken) -> Option<EditorDecoration> {
     (styled || d.token.is_some()).then_some(d)
 }
 
-pub(crate) fn semantic_decorations(split: bool) -> Vec<EditorDecoration> {
-    crate::projects::local::<Tokens>()
-        .with(|d| d.0[split as usize].iter().filter_map(decorate).collect())
+pub(crate) fn semantic_decorations(split: impl Into<GroupId>) -> Vec<EditorDecoration> {
+    let split = split.into();
+    crate::projects::local::<Tokens>().with(|d| {
+        d.0.get(&split)
+            .map(|tokens| tokens.iter().filter_map(decorate).collect())
+            .unwrap_or_default()
+    })
 }
 
 #[cfg(test)]

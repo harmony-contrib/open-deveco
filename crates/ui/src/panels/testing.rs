@@ -720,7 +720,8 @@ pub(crate) fn panel() -> impl IntoElement {
         )
 }
 
-pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
+pub(crate) fn lenses(split: impl Into<store::GroupId>) -> Vec<EditorBlock> {
+    let split = split.into();
     let index = store::pane_file_index(split);
     let Some(file) = index.and_then(store::plugin_file) else {
         return vec![];
@@ -735,7 +736,11 @@ pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
             .enumerate()
             .filter(|(_, marker)| !marker.skipped)
             .map(|(index, marker)| {
-                EditorBlock::above(format!("hypium-live:{split}:{index}"), marker.line, px(22.))
+                EditorBlock::above(
+                    format!("hypium-live:{}:{index}", split.index()),
+                    marker.line,
+                    px(22.),
+                )
             })
             .collect();
     }

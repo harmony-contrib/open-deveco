@@ -461,9 +461,10 @@ pub(crate) fn preview_toolbar(mode: Signal<PreviewMode>) -> impl IntoElement {
 
 pub(super) fn markdown_preview_view(
     path: PathBuf,
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     sync: ScrollSync,
 ) -> impl IntoElement {
+    let split = split.into();
     let content_h = signal(0f32);
     let view_h = signal(0f32);
     effect(move || {

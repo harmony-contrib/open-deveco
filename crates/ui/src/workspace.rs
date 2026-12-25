@@ -67,6 +67,8 @@ pub fn workspace_shell() -> impl IntoElement {
     let _emulator_poll = set_interval(Duration::from_millis(200), store::emulator::poll);
 
     view()
+        .can_drop(crate::editor::group_tabs::accepts_tab)
+        .on_drop(crate::editor::group_tabs::detach_drop)
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             if e.key.as_ref() == "Escape" && !e.is_composing && !crate::modals::is_open() {
                 store::ai::dismiss_inline();

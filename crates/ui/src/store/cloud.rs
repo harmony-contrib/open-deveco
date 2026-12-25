@@ -761,7 +761,7 @@ pub(crate) fn open_resource(resource: Resource, preview: bool) {
                 if preview {
                     preview_file(index);
                 } else {
-                    keep_tab(split_focused(), index);
+                    keep_tab(focused_group(), index);
                     crate::editor::activate_file(index);
                 }
             } else {

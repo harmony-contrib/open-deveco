@@ -74,7 +74,7 @@ fn relative_files() -> impl Iterator<Item = (String, PathBuf)> {
     let mut files = project::search_files();
     // The current editor should be offered even when more than twelve
     // matching files precede it in the project tree.
-    if let Some(index) = pane_file_index(split_focused())
+    if let Some(index) = pane_file_index(focused_group())
         && let Some(prefix) = files.get_mut(..=index)
     {
         prefix.rotate_right(1);

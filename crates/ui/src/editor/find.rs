@@ -204,7 +204,7 @@ fn clear() {
     state().update(|s| s.target = None);
 }
 pub(super) fn clear_split() {
-    if state().with_untracked(|s| s.target == Some(EditorTarget::Split)) {
+    if state().with_untracked(|s| s.target.is_some_and(|target| !target.group().is_primary())) {
         clear();
     }
 }

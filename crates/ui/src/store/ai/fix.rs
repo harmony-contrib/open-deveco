@@ -110,7 +110,7 @@ pub(super) fn poll() {
     }
     let display = store::format::display(content);
     let target = EditorTarget::active();
-    if !target.visible() || store::format::locked(target.split() != store::split_focused()) {
+    if !target.visible() || store::format::locked(target.group()) {
         return;
     }
     let Some((_, api)) = target.api() else {

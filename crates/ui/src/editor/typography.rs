@@ -37,11 +37,11 @@ impl CodeViewTypography for DiffViewElement {
 /// Document panes whose typography comes from the editor Font preferences
 /// and the per-file presentation zoom.
 pub(crate) trait PaneEditorTypography: Sized {
-    fn pane_typography(self, split: bool) -> Self;
+    fn pane_typography(self, split: crate::store::GroupId) -> Self;
 }
 
 impl PaneEditorTypography for EditorElement {
-    fn pane_typography(self, split: bool) -> Self {
+    fn pane_typography(self, split: crate::store::GroupId) -> Self {
         self.font_size(move || px(store::pane_editor_font_size(split)))
             .line_height(move || px(store::pane_editor_line_height(split)))
     }

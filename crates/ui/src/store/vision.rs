@@ -19,38 +19,38 @@ use std::collections::BTreeMap;
 mod linked;
 
 #[derive(Clone, Default)]
-struct Cursors([TextPosition; 2]);
+struct Cursors(std::collections::HashMap<GroupId, TextPosition>);
 #[derive(Clone, Default)]
-struct Highlights([Vec<DocumentHighlight>; 2]);
+struct Highlights(std::collections::HashMap<GroupId, Vec<DocumentHighlight>>);
 #[derive(Clone, Default)]
 struct Rows {
     revision: u64,
     lines: BTreeMap<u32, Vec<CodeLens>>,
 }
 #[derive(Clone, Default)]
-struct Lenses([Rows; 2]);
+struct Lenses(std::collections::HashMap<GroupId, Rows>);
 
-pub(crate) fn moved(split: bool, pos: EditorPosition) {
+pub(crate) fn moved(split: impl Into<GroupId>, pos: EditorPosition) {
+    let group = split.into();
     let next = TextPosition {
         line: pos.line,
         column: pos.column,
     };
     let state = crate::projects::local::<Cursors>();
-    if state.with_untracked(|c| c.0[split as usize] != next) {
-        state.update(|c| c.0[split as usize] = next);
+    if state.with_untracked(|c| c.0.get(&group).copied() != Some(next)) {
+        state.update(|c| {
+            c.0.insert(group, next);
+        });
     }
 }
 
-fn target(split: bool) -> EditorTarget {
-    if split {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    }
+fn target(split: impl Into<GroupId>) -> EditorTarget {
+    EditorTarget::from_group(split.into())
 }
 
-fn document(split: bool) -> Option<(PathBuf, SharedString)> {
-    let file = plugin_file(pane_file_index(split)?)?;
+fn document(split: impl Into<GroupId>) -> Option<(PathBuf, SharedString)> {
+    let group = split.into();
+    let file = plugin_file(pane_file_index(group)?)?;
     let text = file
         .content
         .filter(|t| !t.is_empty() && t.len() <= 1024 * 1024)?;
@@ -60,30 +60,32 @@ fn document(split: bool) -> Option<(PathBuf, SharedString)> {
     Some((file.full_path, text))
 }
 
-pub(crate) fn watch(split: bool) {
-    let i = split as usize;
-    let docs = computed(move || (crate::plugins::catalog().generation, document(split)));
+pub(crate) fn watch(split: impl Into<GroupId>) {
+    let group = split.into();
+    let docs = computed(move || (crate::plugins::catalog().generation, document(group)));
     let previous_generation = std::cell::Cell::new(None);
-    let cursor = computed(move || crate::projects::local::<Cursors>().with(|c| c.0[i]));
-    let lens_query = if split {
-        Query::LensesSplit
-    } else {
+    let cursor = computed(move || {
+        crate::projects::local::<Cursors>().with(|c| c.0.get(&group).copied().unwrap_or_default())
+    });
+    let lens_query = if group.is_primary() {
         Query::LensesPrimary
-    };
-    let caret_query = if split {
-        Query::VisionSplit
     } else {
+        Query::LensesSplit
+    };
+    let caret_query = if group.is_primary() {
         Query::VisionPrimary
+    } else {
+        Query::VisionSplit
     };
     effect(move || {
         let (generation, doc) = docs.get();
         untracked(|| {
             lens_query.cancel();
             let same = previous_generation.replace(Some(generation)) == Some(generation);
-            linked::invalidate(split, doc.as_ref().filter(|_| same));
+            linked::invalidate(group, doc.as_ref().filter(|_| same));
             let publish = move |lines| {
                 crate::projects::local::<Lenses>().update(|state| {
-                    let r = &mut state.0[i];
+                    let r = state.0.entry(group).or_default();
                     r.revision = r.revision.wrapping_add(1);
                     r.lines = lines;
                 });
@@ -115,8 +117,11 @@ pub(crate) fn watch(split: bool) {
         let mut pos = cursor.get();
         untracked(|| {
             caret_query.cancel();
-            let publish =
-                move |items| crate::projects::local::<Highlights>().update(|h| h.0[i] = items);
+            let publish = move |items| {
+                crate::projects::local::<Highlights>().update(|h| {
+                    h.0.insert(group, items);
+                })
+            };
             publish(Vec::new());
             let Some((path, text)) = doc else { return };
             let bom = text.starts_with('\u{feff}');
@@ -156,7 +161,7 @@ pub(crate) fn watch(split: bool) {
                             }
                         }
                         publish(highlights);
-                        linked::install(split, snapshot, pos, ranges);
+                        linked::install(group, snapshot, pos, ranges);
                     }
                 },
             );
@@ -187,14 +192,21 @@ fn decorate(h: DocumentHighlight) -> EditorDecoration {
     d
 }
 
-pub(crate) fn decorations(split: bool) -> Vec<EditorDecoration> {
-    crate::projects::local::<Highlights>()
-        .with(|h| h.0[split as usize].iter().copied().map(decorate).collect())
+pub(crate) fn decorations(split: impl Into<GroupId>) -> Vec<EditorDecoration> {
+    let group = split.into();
+    crate::projects::local::<Highlights>().with(|h| {
+        h.0.get(&group)
+            .map(|items| items.iter().copied().map(decorate).collect())
+            .unwrap_or_default()
+    })
 }
 
-pub(crate) fn blocks(split: bool) -> Vec<EditorBlock> {
+pub(crate) fn blocks(split: impl Into<GroupId>) -> Vec<EditorBlock> {
+    let group = split.into();
     crate::projects::local::<Lenses>().with(|l| {
-        let rows = &l.0[split as usize];
+        let Some(rows) = l.0.get(&group) else {
+            return Vec::new();
+        };
         rows.lines
             .keys()
             .map(|line| {
@@ -204,13 +216,16 @@ pub(crate) fn blocks(split: bool) -> Vec<EditorBlock> {
     })
 }
 
-pub(crate) fn render(split: bool, block: &EditorBlock) -> AnyElement {
+pub(crate) fn render(split: impl Into<GroupId>, block: &EditorBlock) -> AnyElement {
+    let group = split.into();
     let state = crate::projects::local::<Lenses>();
-    let i = split as usize;
     let (revision, lenses) = state.with_untracked(|v| {
+        let rows = v.0.get(&group);
         (
-            v.0[i].revision,
-            v.0[i].lines.get(&block.line).cloned().unwrap_or_default(),
+            rows.map_or(0, |r| r.revision),
+            rows.and_then(|r| r.lines.get(&block.line))
+                .cloned()
+                .unwrap_or_default(),
         )
     });
     let mut row = view()
@@ -257,10 +272,12 @@ pub(crate) fn render(split: bool, block: &EditorBlock) -> AnyElement {
                 .rounded(px(3.))
                 .hover(|s| s.bg(|| theme().accent))
                 .on_press(move || {
-                    if !state.with_untracked(|l| l.0[i].revision == revision) {
+                    if state.with_untracked(|l| l.0.get(&group).map_or(0, |r| r.revision))
+                        != revision
+                    {
                         return;
                     }
-                    focus_group(split);
+                    focus_group(group);
                     super::lsp::open_lens(&lens);
                 })
                 .child(
@@ -273,8 +290,8 @@ pub(crate) fn render(split: bool, block: &EditorBlock) -> AnyElement {
     row.into_element()
 }
 
-pub(crate) fn edit(split: bool, text: &SharedString) -> SharedString {
-    linked::mirror(split, text).unwrap_or_else(|| text.clone())
+pub(crate) fn edit(split: impl Into<GroupId>, text: &SharedString) -> SharedString {
+    linked::mirror(split.into(), text).unwrap_or_else(|| text.clone())
 }
 
 #[cfg(test)]

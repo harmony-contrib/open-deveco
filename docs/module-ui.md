@@ -52,8 +52,9 @@
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、多区域停靠布局、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`ohpm_index`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`、`kit`、`source`、`migration`、`ui_generation`、`application_agent`、`programming_agent`、`assistant`） |
-| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰，并支持多光标、列选择模式、大小写/排序、标尺、空白符与缩进参考线）、每个编辑窗格顶部的[上下文通知横幅](../crates/ui/src/editor/banner.rs)、带语法高亮与折叠控制的粘性行（`gutter.rs`）、编辑命令分发（`editing.rs`）、状态栏列选择指示器（`status.rs`）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
-| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`refactor.rs` 管理重构选择、Refactoring Preview 分栏工作台与多文件撤销确认；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） || [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
+| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签递归分屏代码编辑器（`pane.rs` / `group_tabs.rs`，任意 N 路嵌套水平/垂直分屏树、可拖动分隔线、标签拖出为独立窗口并可合并回原窗口、标签 Git 状态着色与错误波浪线、预览/固定标签、标签栏 Top/Left/Right/Bottom/None 位置；绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰，并支持多光标、列选择模式、大小写/排序、标尺、空白符与缩进参考线）、每个编辑窗格顶部的[上下文通知横幅](../crates/ui/src/editor/banner.rs)、带语法高亮与折叠控制的粘性行（`gutter.rs`）、编辑命令分发（`editing.rs`）、状态栏列选择指示器（`status.rs`）、标签右键菜单（`tab_menu.rs`）与多标签 [Compare Files / Compare Directories 对比工作台](../crates/ui/src/editor/compare.rs) |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`refactor.rs` 管理重构选择、Refactoring Preview 分栏工作台与多文件撤销确认；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
+| [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、统一样式 Tooltip、下拉菜单、右键上下文菜单、工作区浮层菜单宿主 `floating_context_menu_layer`，以及 `controls/code.rs` 只读语法高亮代码卡片与 Split/Unified Diff 预览）。共享 `tab_item` 可单独使用，也可通过 `tab_list` 组成单一 Tab 停靠点的水平 Tablist：左右方向键与 Home/End 移动并同步焦点和选中项，Escape 取消尚未生效的切换且不拦截窗口 Esc。 |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | 工作台外观、编辑器和终端配色、JSON 导入导出与热加载 |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
@@ -255,6 +256,14 @@
 栅格图像预览在底部状态条显示悬停像素坐标 `(x, y)`、`#AARRGGBB` 与 `rgba(...)` 读数，并可一键复制颜色值。SVG 文件按可编辑源码打开，顶部工具栏提供「源码 / 分栏 / 预览」三种模式：源码模式编辑 XML，分栏模式在左侧编辑并在右侧实时渲染矢量预览，预览模式查看带缩放和背景切换的完整图形。SVG 源码保存走普通文本写入，不交给语言服务做诊断或格式化。
 
 [恢复工程会话](../crates/ui/src/store/session.rs)时会重新打开媒体标签并恢复分屏位置。栅格媒体预览不接受文本编辑，也不会将图像作为源码交给语言服务。不同工程窗口各自保留缩放、背景、网格设置、资源对照表中的编辑内容、图片转换对话框和分层图标向导的选项。
+
+### 递归分屏、标签页与独立编辑窗口
+
+[编辑器分组模型](../crates/ui/src/store/groups.rs)使用递归二叉树 `SplitNode::Leaf(EditorGroup) | SplitNode::Branch { axis, children, weights }`，支持任意层级的水平与垂直嵌套分屏（例如三列、左一列加右侧上下两组）。每个叶组拥有独立的标签顺序、活动文档、预览标签、光标、诊断与折叠状态；焦点组与非焦点组严格隔离，保存、查找、补全与诊断只作用于目标组。拖动分隔线会按比例更新对应分支的权重，关闭任意组时其标签自动合并到最近的兄弟组并在分支只剩一项时自动折叠布局。
+
+标签栏支持多行折叠、Top/Left/Right/Bottom/None 位置、图标与扩展名、同名父目录消歧、字母排序、预览标签斜体与固定标签图标置顶、页签上限（未修改或最久未用策略）以及关闭后激活策略（在「设置 → 编辑器 → 编辑器标签页」配置）。标签标题实时显示 Git 状态颜色（修改为蓝色、新增为绿色、未跟踪为警告色、忽略为弱化色），当前文件或工程诊断存在错误时显示红色波浪下划线。
+
+拖动标签可在同组内重排或跨组移动；右键菜单提供「向右/向下拆分并移动」「移至对侧分组」「将标签页移至新窗口」「固定/取消固定」「关闭未修改标签页」等完整生命周期操作。关闭主窗口时标签支持保存提示与重新打开；将已保存的标签拖出标签区域或移到新窗口会创建独立的浮动编辑器窗口（复用工程启动路径并共享磁盘文件，不覆盖原工程的会话记录），在浮动窗口的标签菜单选择「将标签页合并回原窗口」会先保存浮动窗口中的修改，再把标签送回原工程分组并关闭浮动窗口。未保存的标签页需先保存后才能移至独立窗口。
 
 ### 对比文件与目录
 

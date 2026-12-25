@@ -5,9 +5,9 @@ use nsh_core::prelude::*;
 use crate::controls::{command_menu_action, context_menu_action, context_submenu, menu_divider};
 use crate::i18n::tr;
 use crate::icons::Lucide;
-use crate::store::{self, CopyPathKind, SplitDirection};
+use crate::store::{self, CopyPathKind, GroupId, SplitDirection};
 
-fn can_close_side(split: bool, index: usize, left: bool) -> bool {
+fn can_close_side(split: impl Into<GroupId>, index: usize, left: bool) -> bool {
     let tabs = store::group_tabs(split);
     let Some(pos) = tabs.iter().position(|&i| i == index) else {
         return false;
@@ -21,7 +21,8 @@ fn cannot_compare(index: usize) -> bool {
         || store::tab_file_path(index).is_none_or(|p| !store::format::is_text(&p))
 }
 
-pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement> {
+pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> Vec<AnyElement> {
+    let split = split.into();
     let focus = move || store::focus_group(split);
     vec![
         command_menu_action(None, "editor.close_tab", move || {
@@ -162,6 +163,52 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             store::split_tab(idx, SplitDirection::Down)
         })
         .disabled(move || !store::can_split_tab(idx))
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::Columns2),
+            "editor.split_move_right",
+            move || {
+                focus();
+                store::split_and_move_tab(idx, split, SplitDirection::Right)
+            },
+        )
+        .disabled(move || !store::can_split_tab(idx))
+        .into_element(),
+        command_menu_action(Some(Lucide::Rows2), "editor.split_move_down", move || {
+            focus();
+            store::split_and_move_tab(idx, split, SplitDirection::Down)
+        })
+        .disabled(move || !store::can_split_tab(idx))
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("tab_menu.move_opposite_group"),
+            None,
+            move || store::group_ids().len() < 2,
+            move || {
+                focus();
+                store::move_tab_to_opposite(idx, split)
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::AppWindow),
+            tr("tab_menu.move_new_window"),
+            None,
+            move || store::tab_file_path(idx).is_none() || store::is_tab_dirty(idx),
+            move || {
+                focus();
+                store::detach_tab(idx, split)
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::RotateCcwClock),
+            tr("tab_menu.merge_window"),
+            None,
+            move || crate::projects::detached_origin().is_none(),
+            store::merge_detached_window,
+        )
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(

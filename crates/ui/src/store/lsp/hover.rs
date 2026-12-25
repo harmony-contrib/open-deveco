@@ -55,7 +55,8 @@ fn lsp_position(mut pos: TextPosition, source: &str) -> TextPosition {
     pos
 }
 
-fn current(split: bool, index: usize, source: &SharedString) -> bool {
+fn current(split: impl Into<GroupId>, index: usize, source: &SharedString) -> bool {
+    let split = split.into();
     pane_file_index(split) == Some(index)
         && state().with(|s| {
             s.screen == AppScreen::Workspace
@@ -67,7 +68,7 @@ fn current(split: bool, index: usize, source: &SharedString) -> bool {
 }
 
 pub(crate) fn request_pane_hover(
-    split: bool,
+    split: impl Into<GroupId>,
     line: u32,
     column: u32,
     diagnostics: &[String],
@@ -80,6 +81,7 @@ pub(crate) fn request_pane_hover(
         return;
     }
     cancel_exit(false);
+    let split = split.into();
     let Some(index) = pane_file_index(split) else {
         return;
     };
@@ -279,11 +281,7 @@ pub(crate) fn hover_fix() {
     let Some(tip) = hover_tooltip() else { return };
     clear_hover_tooltip();
     focus_group(tip.split);
-    let target = if tip.split {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    };
+    let target = EditorTarget::from_group(tip.split);
     if let Some((_, api)) = target.api() {
         api.focus();
         let position = EditorPosition::new(tip.position.line, tip.position.column);
@@ -314,7 +312,13 @@ mod tests {
         state().update(|s| {
             s.status_message = StatusText::Custom("Background work".into());
             s.files[1].content = Some("windowManager".into());
-            s.split_file_index = Some(1);
+            let split = s
+                .groups
+                .split_group(GroupId::PRIMARY, SplitDirection::Right);
+            if let Some(split) = split {
+                s.join_group(1, split);
+                s.set_group_active(split, Some(1));
+            }
             s.split_mode = Some(SplitDirection::Right);
         });
         view()
@@ -323,7 +327,14 @@ mod tests {
             .child(
                 nsh_base::button()
                     .on_press(|| {
-                        request_pane_hover(true, 0, 1, &["**Diagnostic**".into()], 80., 300.);
+                        request_pane_hover(
+                            GroupId::SPLIT,
+                            0,
+                            1,
+                            &["**Diagnostic**".into()],
+                            80.,
+                            300.,
+                        );
                     })
                     .child(text("Inspect other pane")),
             )

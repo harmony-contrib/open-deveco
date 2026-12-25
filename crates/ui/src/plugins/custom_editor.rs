@@ -460,12 +460,14 @@ fn editor_body() -> impl IntoElement {
                 .child(dynamic(move || {
                     let active = state().with_untracked(|s| s.active.clone());
                     if let (Some(session), Some(body)) = (active, panel.get()) {
+                        let form_key = session.document.path.display().to_string();
                         vec![
                             manager::panel(
                                 &session.editor.provider,
                                 &session.editor.id,
                                 &body,
                                 PanelHost::Editor,
+                                Some(&form_key),
                             )
                             .into_element(),
                         ]

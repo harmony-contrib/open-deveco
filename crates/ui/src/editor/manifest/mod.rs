@@ -176,7 +176,7 @@ fn apply_primary() {
 }
 
 pub(crate) fn apply_if_open() -> bool {
-    if store::split_focused() {
+    if !store::focused_group().is_primary() {
         return true;
     }
     let Some(form) = state().with_untracked(|s| s.form.clone()) else {

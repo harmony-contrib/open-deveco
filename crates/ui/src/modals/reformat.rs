@@ -22,7 +22,7 @@ fn state() -> Signal<Draft> {
 }
 
 pub fn open() {
-    if store::format::locked(false) || !crate::plugins::source_open() {
+    if store::format::locked(store::focused_group()) || !crate::plugins::source_open() {
         return;
     }
     state().set(Draft {

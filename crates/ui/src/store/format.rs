@@ -1,6 +1,6 @@
 //! Per-document controls. NSH edits LF text without a BOM. Keep the disk
 //! representation in FileEntry so save, diffs and local history agree.
-use super::{FileEntry, IdeState, state};
+use super::{FileEntry, GroupId, IdeState, focused_group, state};
 use nsh_core::prelude::*;
 use open_deveco_core::FileEncoding;
 use std::{collections::HashMap, path::PathBuf};
@@ -40,26 +40,22 @@ pub(super) struct Options {
 }
 pub(super) type Formats = HashMap<PathBuf, Options>;
 
-fn file(s: &IdeState, split: bool) -> Option<&FileEntry> {
-    s.files.get(if split {
-        s.split_file_index
-    } else {
-        s.active_file_index
-    }?)
+fn file(s: &IdeState, group: impl Into<GroupId>) -> Option<&FileEntry> {
+    s.pane_index(group).and_then(|i| s.files.get(i))
 }
 pub(crate) fn is_text(path: &std::path::Path) -> bool {
     !super::analysis::is_package(path)
         && open_deveco_core::MediaKind::from_path(path) != Some(open_deveco_core::MediaKind::Raster)
 }
 pub(crate) fn active_is_text() -> bool {
-    state().with(|s| file(s, false).is_some_and(|f| is_text(&f.full_path)))
+    state().with(|s| file(s, s.groups.focused).is_some_and(|f| is_text(&f.full_path)))
 }
 fn options(s: &IdeState, f: &FileEntry) -> Options {
     s.formats.get(&f.full_path).copied().unwrap_or_default()
 }
 fn edit(apply: impl FnOnce(&mut Options)) {
     state().update(|s| {
-        if let Some(path) = file(s, false)
+        if let Some(path) = file(s, s.groups.focused)
             .filter(|f| is_text(&f.full_path) && !super::tree_view::readonly(s, &f.full_path))
             .map(|f| f.full_path.clone())
         {
@@ -151,7 +147,7 @@ pub(crate) fn encoding_rule_for(
 
 pub(crate) fn ending() -> Ending {
     state().with(|s| {
-        file(s, false)
+        file(s, s.groups.focused)
             .map(|f| {
                 options(s, f)
                     .ending
@@ -169,7 +165,7 @@ pub(crate) fn ending() -> Ending {
 }
 pub(crate) fn bom() -> bool {
     state().with(|s| {
-        file(s, false).is_some_and(|f| {
+        file(s, s.groups.focused).is_some_and(|f| {
             let opts = options(s, f);
             opts.bom
                 .or_else(|| opts.encoding.map(|e| e == FileEncoding::Utf8Bom))
@@ -261,7 +257,7 @@ pub(crate) fn encode_bytes(text: &str, encoding: FileEncoding) -> Vec<u8> {
 }
 pub(crate) fn encoding() -> FileEncoding {
     state().with(|s| {
-        file(s, false)
+        file(s, s.groups.focused)
             .map(|f| {
                 let opts = options(s, f);
                 opts.encoding.unwrap_or_else(|| {
@@ -299,7 +295,9 @@ pub(crate) fn encoding_for(s: &IdeState, path: &std::path::Path) -> FileEncoding
         })
 }
 pub(crate) fn reload_auto_encoding() {
-    let Some(path) = state().with_untracked(|s| file(s, false).map(|f| f.full_path.clone())) else {
+    let Some(path) =
+        state().with_untracked(|s| file(s, s.groups.focused).map(|f| f.full_path.clone()))
+    else {
         return;
     };
     let Ok(bytes) = std::fs::read(&path) else {
@@ -309,7 +307,9 @@ pub(crate) fn reload_auto_encoding() {
     reload_with_encoding(detected);
 }
 pub(crate) fn reload_with_encoding(target: FileEncoding) {
-    let Some(path) = state().with_untracked(|s| file(s, false).map(|f| f.full_path.clone())) else {
+    let Some(path) =
+        state().with_untracked(|s| file(s, s.groups.focused).map(|f| f.full_path.clone()))
+    else {
         return;
     };
     let Ok(bytes) = std::fs::read(&path) else {
@@ -330,7 +330,7 @@ pub(crate) fn reload_with_encoding(target: FileEncoding) {
     });
 }
 pub(crate) fn convert_to_encoding(target: FileEncoding) {
-    if locked(false) {
+    if locked(focused_group()) {
         return;
     }
     edit(|o| {
@@ -350,14 +350,14 @@ pub(crate) fn convert_to_encoding(target: FileEncoding) {
     });
 }
 pub(crate) fn set_ending(value: Ending) {
-    if locked(false) {
+    if locked(focused_group()) {
         return;
     }
     edit(|o| o.ending = Some(value));
     super::update_active_content(super::active_content());
 }
 pub(crate) fn toggle_bom() {
-    if locked(false) {
+    if locked(focused_group()) {
         return;
     }
     let value = !bom();
@@ -371,9 +371,10 @@ pub(crate) fn toggle_bom() {
     });
     super::update_active_content(super::active_content());
 }
-pub(crate) fn indent(split: bool) -> (u32, bool) {
+pub(crate) fn indent(split: impl Into<GroupId>) -> (u32, bool) {
+    let group = split.into();
     state().with(|s| {
-        let Some(f) = file(s, split) else {
+        let Some(f) = file(s, group) else {
             return (s.preferences.tab_width.into(), s.preferences.spaces);
         };
         if let Some(explicit) = options(s, f).indent {
@@ -398,7 +399,7 @@ pub(super) fn discard_encoding(formats: &mut Formats, path: &std::path::Path) {
 }
 
 pub(crate) fn set_indent(value: Option<(u32, bool)>) {
-    if !locked(false) {
+    if !locked(focused_group()) {
         edit(|o| o.indent = value)
     }
 }
@@ -419,12 +420,13 @@ pub(crate) fn set_locked(s: &mut IdeState, path: &std::path::Path, locked: bool)
     s.formats.entry(path.to_owned()).or_default().locked = locked;
 }
 
-pub(crate) fn locked(split: bool) -> bool {
-    state().with(|s| file(s, split).is_some_and(|f| !is_text(&f.full_path) || read_only(s, f)))
+pub(crate) fn locked(split: impl Into<GroupId>) -> bool {
+    let group = split.into();
+    state().with(|s| file(s, group).is_some_and(|f| !is_text(&f.full_path) || read_only(s, f)))
 }
 pub(crate) fn immutable() -> bool {
     state().with(|s| {
-        file(s, false).is_some_and(|file| {
+        file(s, s.groups.focused).is_some_and(|file| {
             !is_text(&file.full_path) || super::tree_view::readonly(s, &file.full_path)
         })
     })
@@ -454,7 +456,7 @@ mod tests {
             set_ending(Ending::Crlf);
             toggle_lock();
             store::set_language(Some(LanguageId::ArkTs));
-            assert!(locked(false));
+            assert!(locked(focused_group()));
             state().with_untracked(|s| {
                 let f = &s.files[0];
                 assert_eq!(f.language, LanguageId::PlainText);
@@ -471,7 +473,7 @@ mod tests {
             f.language = LanguageId::PlainText;
         });
         assert!(store::active_file_path().as_deref().is_some_and(is_text));
-        assert!(!locked(false));
+        assert!(!locked(focused_group()));
         text("Read-only preview")
     }
 

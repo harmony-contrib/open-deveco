@@ -5,64 +5,79 @@ use crate::{
     i18n::tr,
     icons::Lucide,
     plugins::{self, Target},
-    store::{self, SplitDirection},
+    store::{self, GroupId, SplitDirection},
 };
 use nsh_base::theme;
 use nsh_core::{LineHeight, prelude::*};
-use open_deveco_core::model::TabsLayout;
+use open_deveco_core::{model::TabsLayout, plugin::ChangeKind};
 
 #[derive(Clone, Copy)]
 struct Tab {
     index: usize,
-    split: bool,
+    group: GroupId,
 }
 
 impl Tab {
     fn activate(self) {
-        store::focus_group(self.split);
+        store::focus_group(self.group);
         super::activate_file(self.index);
     }
 
     fn close(self) {
-        store::focus_group(self.split);
+        store::focus_group(self.group);
         store::close_tab(self.index);
     }
 
     fn drop_at(self, event: &DragEvent) {
         if let Some(id) = super::compare::dragging(&event.value) {
-            super::compare::drop_on_group(id, self.split);
+            super::compare::drop_on_group(id, self.group.legacy_split());
             return;
         }
         let Some(&source) = event.value.downcast_ref::<Tab>() else {
             return;
         };
-        if self.index == source.index && self.split == source.split {
+        if self.index == source.index && self.group == source.group {
             return;
         }
         let before = if event.position.x < event.size.width * 0.5 {
             Some(self.index)
         } else {
-            let tabs = store::group_tabs(self.split);
+            let tabs = store::group_tabs(self.group);
             let Some(pos) = tabs.iter().position(|&i| i == self.index) else {
                 return;
             };
             tabs.get(pos + 1).copied()
         };
-        if self.split != source.split || before != Some(source.index) {
-            store::move_tab(source.index, source.split, self.split, before);
+        if self.group != source.group || before != Some(source.index) {
+            store::move_tab(source.index, source.group, self.group, before);
         }
     }
+}
+
+pub(crate) fn accepts_tab(value: &DragValue) -> bool {
+    value.downcast_ref::<Tab>().is_some()
 }
 
 fn accepts(value: &DragValue) -> bool {
     value.downcast_ref::<Tab>().is_some() || super::compare::dragging(value).is_some()
 }
 
-fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
-    let Tab { index, split } = tab;
-    let prefix = if split { "split-" } else { "" };
+/// Dropping a tab outside any tab strip or split target detaches it into its
+/// own floating editor window.
+pub(crate) fn detach_drop(event: &DragEvent) {
+    if let Some(tab) = event.value.downcast_ref::<Tab>() {
+        store::detach_tab(tab.index, tab.group);
+    }
+}
+
+fn tab_id(group: GroupId, name: &str) -> String {
+    format!("{}{name}", group.prefix())
+}
+
+fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement {
+    let Tab { index, group } = tab;
     let active =
-        computed(move || !super::covered(split) && store::pane_file_index(split) == Some(index));
+        computed(move || !super::covered(group) && store::pane_file_index(group) == Some(index));
     let hovered = signal(false);
     let drop_before = signal(None::<bool>);
     let anchor = element_ref();
@@ -89,7 +104,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
         .on_mouse_leave(move |_: &nsh_core::MouseEvent| hovered.set(false))
         .on_mouse_up(move |e: &nsh_core::MouseEvent| match e.button {
             Some(nsh_core::MouseButton::Middle) => tab.close(),
-            Some(nsh_core::MouseButton::Right) => store::focus_group(split),
+            Some(nsh_core::MouseButton::Right) => store::focus_group(group),
             _ => {}
         })
         .can_drop(accepts)
@@ -100,6 +115,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
             tab.drop_at(event);
         })
         .relative()
+        .when(vertical, |v| v.w_full().pr_2())
         .h(px(40.))
         .flex_row()
         .flex_shrink_0()
@@ -123,7 +139,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
         })
         .child(
             view()
-                .test_id(&format!("{prefix}editor-tab-{index}"))
+                .test_id(&tab_id(group, &format!("editor-tab-{index}")))
                 .role(AccessibilityRole::Tab)
                 .accessible(true)
                 .label(move || title.get())
@@ -141,7 +157,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
                 }))
                 .on_press(move |e: &PressEvent| {
                     if e.clicks == 2 {
-                        store::keep_tab(split, index);
+                        store::keep_tab(group, index);
                     }
                     tab.activate();
                 })
@@ -162,6 +178,14 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
                 .gap_1p5()
                 .pl_2p5()
                 .pr_1p5()
+                .when(group.index() > 1, |v| {
+                    v.child(
+                        text(group.label())
+                            .text_size(px(10.))
+                            .text_color(|| theme().muted_foreground)
+                            .flex_shrink_0(),
+                    )
+                })
                 .child(when(
                     move || store::is_tab_pinned(index),
                     || lucide_icon(Lucide::Pin, 11., || color(theme().ring)),
@@ -172,23 +196,31 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
                 .justify_center()
                 .child(
                     text(move || title.get())
-                        .style_when(move || store::preview_tab(split, index), |s| s.italic())
+                        .test_id(&tab_id(group, &format!("tab-title-{index}")))
+                        .style_when(move || store::preview_tab(group, index), |s| s.italic())
+                        .style_when(
+                            move || store::tab_has_error(index),
+                            |s| {
+                                s.underline()
+                                    .text_decoration_wavy()
+                                    .text_decoration_color(|| theme().destructive)
+                            },
+                        )
                         .max_w(move || px(max_title.get()))
                         .truncate()
                         .text_size(px(13.5))
                         .line_height(LineHeight::Normal)
-                        .text_color(move || {
-                            if active.get() {
-                                theme().foreground
-                            } else {
-                                theme().muted_foreground
-                            }
+                        .text_color(move || match store::tab_git_status(index) {
+                            Some(ChangeKind::Ignored) => theme().muted_foreground,
+                            Some(kind) => crate::plugins::vcs::change_color(kind),
+                            None if active.get() => theme().foreground,
+                            None => theme().muted_foreground,
                         }),
                 ),
         )
         .child(
             nsh_base::button()
-                .test_id(&format!("{prefix}close-tab-{index}"))
+                .test_id(&tab_id(group, &format!("close-tab-{index}")))
                 .accessibility_label(move || {
                     SharedString::from(format!("{} {}", tr("editor.close_tab")(), title.get()))
                 })
@@ -207,11 +239,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
                 .hover(|s| s.bg(|| theme().secondary))
                 .child(when(dot, move || {
                     view()
-                        .test_id(if split {
-                            "split-tab-unsaved"
-                        } else {
-                            "tab-unsaved"
-                        })
+                        .test_id(&tab_id(group, "tab-unsaved"))
                         .accessible(true)
                         .label(tr("editor.unsaved"))
                         .w(px(7.))
@@ -249,15 +277,24 @@ fn tab_item(tab: Tab, max_title: Memo<f32>) -> impl IntoElement {
                     .style_when(move || drop_before.get() == Some(false), |s| s.right_0())
             },
         ));
-    let mut items = super::tab_menu::tab_context_menu_items(index, split);
+    let mut items = super::tab_menu::tab_context_menu_items(index, group);
     items.push(plugins::menu_items("editorTab.context", Target::Tab(index)));
     with_context_menu(item, items)
 }
 
-fn split_button(icon: Lucide, key: &'static str, direction: SplitDirection) -> impl IntoElement {
+fn split_button(
+    group: GroupId,
+    icon: Lucide,
+    key: &'static str,
+    direction: SplitDirection,
+) -> impl IntoElement {
     let over = signal(false);
+    let test_id = match group.index() {
+        0 => key.to_owned(),
+        _ => format!("{}{key}", group.prefix()),
+    };
     view()
-        .test_id(key)
+        .test_id(&test_id)
         .can_drop(accepts)
         .on_drag_enter(move |_: &DragEvent| over.set(true))
         .on_drag_leave(move |_: &DragEvent| over.set(false))
@@ -267,58 +304,77 @@ fn split_button(icon: Lucide, key: &'static str, direction: SplitDirection) -> i
                 super::compare::drop_on_split(id, direction);
                 return;
             }
-            let Some(source) = e.value.downcast_ref::<Tab>() else {
+            let Some(source) = e.value.downcast_ref::<Tab>().copied() else {
                 return;
             };
-            store::focus_group(source.split);
-            store::split_tab(source.index, direction);
-            // Keep the last tab in both groups so neither group is empty.
-            if !source.split
-                && store::group_tabs(false).len() > 1
-                && store::group_tabs(true).contains(&source.index)
-            {
-                store::move_tab(source.index, false, true, None);
+            if source.group == group && store::group_tabs(group).len() > 1 {
+                store::split_and_move_tab(source.index, group, direction);
+            } else if source.group != group {
+                if let Some(created) = store::split_tab_in(source.index, group, direction, false) {
+                    store::move_tab(source.index, source.group, created, None);
+                }
+            } else {
+                store::split_tab_in(source.index, group, direction, false);
             }
         })
-        .child(controls::command_button(
-            icon,
-            key,
-            move || over.get() || store::split_mode() == Some(direction),
-            move || {
-                if super::compare::visible(false) || super::compare::focused() {
-                    super::compare::split_active(direction);
-                } else if let Some(index) = store::pane_file_index(false) {
-                    store::focus_group(false);
-                    store::split_tab(index, direction);
-                }
-            },
-        ))
+        .child(
+            controls::command_button(
+                icon,
+                key,
+                move || over.get() || store::split_mode() == Some(direction),
+                move || {
+                    if super::compare::visible(group.legacy_split()) || super::compare::focused() {
+                        super::compare::split_active(direction);
+                    } else if let Some(index) = store::pane_file_index(group) {
+                        store::focus_group(group);
+                        store::split_tab(index, direction);
+                    }
+                },
+            )
+            .test_id(&format!("{test_id}.action")),
+        )
 }
 
-pub(super) fn tab_bar(split: bool) -> impl IntoElement {
-    let tabs = computed(move || store::group_tabs(split));
+pub(super) fn tab_bar(group: impl Into<GroupId>) -> impl IntoElement {
+    tab_bar_inner(group.into(), false, false)
+}
+
+/// Vertical tab strip for the Left/Right tab-position settings.
+pub(super) fn tab_bar_side(group: impl Into<GroupId>, right: bool) -> impl IntoElement {
+    tab_bar_inner(group.into(), true, right)
+}
+
+fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElement {
+    let tabs = computed(move || store::group_tabs(group));
     let layout = computed(|| store::editor_pref(|p| p.editor_options.editor_tabs.layout));
     let room = signal(0f32);
     let height = signal(40f32);
     let max_title = computed(move || {
         let label = match layout.get() {
-            TabsLayout::Scroll => 280.,
+            TabsLayout::Scroll => {
+                if vertical {
+                    128.
+                } else {
+                    280.
+                }
+            }
             TabsLayout::Squeeze => room.get() / tabs.with(Vec::len).max(1) as f32 - 82.,
             TabsLayout::MultipleRows => room.get() - 82.,
         };
         label.clamp(24., 280.)
     });
     let strip = dynamic(move || {
-        let multiline = layout.get() == TabsLayout::MultipleRows;
+        let multiline = layout.get() == TabsLayout::MultipleRows && !vertical;
         let list = view()
             .role(AccessibilityRole::Tablist)
+            .flex_row()
+            .items_center()
             .when(multiline, |v| {
                 v.flex_wrap()
                     .w_full()
                     .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
             })
-            .flex_row()
-            .items_center()
+            .when(vertical, |v| v.flex_col().items_start().w_full())
             .child(each(
                 move || tabs.get(),
                 |idx| *idx,
@@ -326,17 +382,22 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
                     tab_item(
                         Tab {
                             index: item.get_untracked(),
-                            split,
+                            group,
                         },
                         max_title,
+                        vertical,
                     )
                 },
             ))
-            .child(plugins::vcs::diff_tabs::strip(split))
-            .child(crate::windows::resources::string_tabs::strip(split))
-            .child(super::compare::strip(split));
+            .child(plugins::vcs::diff_tabs::strip(group.legacy_split()))
+            .child(crate::windows::resources::string_tabs::strip(
+                group.legacy_split(),
+            ))
+            .child(super::compare::strip(group.legacy_split()));
         let strip = if multiline {
             scroll()
+        } else if vertical {
+            scroll().w_full()
         } else {
             scroll().horizontal()
         };
@@ -347,34 +408,45 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
             .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
             .child(list)
     });
+    let bar_id = match group.index() {
+        0 => "editor-tabs".to_owned(),
+        1 => "split-editor-tabs".to_owned(),
+        other => format!("pane{other}-editor-tabs"),
+    };
     view()
-        .test_id(if split {
-            "split-editor-tabs"
-        } else {
-            "editor-tabs"
-        })
-        .h(move || {
-            px(if layout.get() == TabsLayout::MultipleRows {
-                height.get().clamp(40., 120.)
+        .test_id(&bar_id)
+        .when(vertical, move |v| {
+            let v = v.w(px(190.)).h_full().flex_col();
+            if right {
+                v.border_l_1()
             } else {
-                40.
-            })
+                v.border_r_1()
+            }
         })
-        .w_full()
+        .when(!vertical, |v| {
+            v.w_full()
+                .h(move || {
+                    px(if layout.get() == TabsLayout::MultipleRows {
+                        height.get().clamp(40., 120.)
+                    } else {
+                        40.
+                    })
+                })
+                .flex_row()
+                .border_b_1()
+        })
         .min_w(px(0.))
         .flex_shrink_0()
-        .flex_row()
         .items_center()
         .justify_between()
         .bg(|| theme().sidebar)
-        .border_b_1()
         .border_color(|| theme().border)
         .can_drop(accepts)
         .on_drop(move |e: &DragEvent| {
             if let Some(id) = super::compare::dragging(&e.value) {
-                super::compare::drop_on_group(id, split);
+                super::compare::drop_on_group(id, group.legacy_split());
             } else if let Some(source) = e.value.downcast_ref::<Tab>() {
-                store::move_tab(source.index, source.split, split, None);
+                store::move_tab(source.index, source.group, group, None);
             }
         })
         .child(strip)
@@ -389,12 +461,12 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
                             .filter(|idx| indices.contains(idx))
                             .map(|index| {
                                 controls::context_menu_action(
-                                    (Some(index) == store::pane_file_index(split))
+                                    (Some(index) == store::pane_file_index(group))
                                         .then_some(Lucide::Check),
                                     store::tab_title(index),
                                     None,
                                     || false,
-                                    move || Tab { index, split }.activate(),
+                                    move || Tab { index, group }.activate(),
                                 )
                                 .into_element()
                             })
@@ -404,29 +476,49 @@ pub(super) fn tab_bar(split: bool) -> impl IntoElement {
             },
         ))
         .child(when(
-            move || store::pane_file_index(split).is_some() || super::compare::has_tabs(split),
+            move || {
+                store::pane_file_index(group).is_some()
+                    || super::compare::has_tabs(group.legacy_split())
+            },
             move || {
                 let tools = view().px_1p5().flex_row().items_center().gap_1();
-                if split {
-                    tools.child(controls::command_button(
-                        Lucide::X,
-                        "editor.close_split",
-                        || false,
-                        store::close_split,
+                tools
+                    .child(split_button(
+                        group,
+                        Lucide::Columns2,
+                        "editor.split_right",
+                        SplitDirection::Right,
                     ))
-                } else {
-                    tools
-                        .child(split_button(
-                            Lucide::Columns2,
-                            "editor.split_right",
-                            SplitDirection::Right,
-                        ))
-                        .child(split_button(
-                            Lucide::Rows2,
-                            "editor.split_down",
-                            SplitDirection::Down,
-                        ))
-                }
+                    .child(split_button(
+                        group,
+                        Lucide::Rows2,
+                        "editor.split_down",
+                        SplitDirection::Down,
+                    ))
+                    .child(when(
+                        move || store::group_ids().len() > 1,
+                        move || {
+                            let id = match group.index() {
+                                0 => "editor.close_split".to_owned(),
+                                _ => format!("{}{}", group.prefix(), "editor.close_split"),
+                            };
+                            view().test_id(&id).child(dynamic(move || {
+                                let key = if store::focused_group() == group {
+                                    "editor.close_split"
+                                } else {
+                                    "editor.close_group"
+                                };
+                                controls::command_button(
+                                    Lucide::X,
+                                    key,
+                                    || false,
+                                    move || store::close_editor_group(group),
+                                )
+                                .test_id(&format!("{id}.action"))
+                                .into_element()
+                            }))
+                        },
+                    ))
             },
         ))
 }
@@ -436,6 +528,7 @@ mod tests {
     use super::*;
     use nsh_core::{geometry::point, platform::Os};
     use nsh_testing::Headless;
+    use std::path::PathBuf;
 
     #[component]
     fn Tabs() -> impl IntoElement {
@@ -480,6 +573,7 @@ mod tests {
     fn start() -> Headless {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Tabs>());
         config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
         Headless::start(config).unwrap()
     }
@@ -511,6 +605,7 @@ mod tests {
     fn open_split(direction: SplitDirection) -> Result<Headless, String> {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());
         config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:workspace-editor")?;
@@ -535,6 +630,7 @@ mod tests {
     fn a_new_split_copies_the_caret_and_unsplit_restores_the_original_view() -> Result<(), String> {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());
         config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:workspace-editor")?;
@@ -676,5 +772,148 @@ mod tests {
         app.wait_for("Tabs [1] []")?;
         app.press_key("cmd+shift+t")?;
         app.wait_for("id:editor-tab-0")
+    }
+
+    #[test]
+    fn nested_recursive_splits_form_three_columns_and_stacked_groups() -> Result<(), String> {
+        // Three columns from the primary group, then a third column from the middle group.
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1400.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.press("id:split-editor.split_right.action")?;
+        app.wait_for("id:pane2-editor")?;
+        let first = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let second = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        let third = app.screen().layout("id:pane2-editor")?.unwrap().bounds;
+        assert!(
+            first.size.width > px(0.) && second.size.width > px(0.) && third.size.width > px(0.)
+        );
+        assert!(first.right() <= second.left());
+        assert!(second.right() <= third.left());
+
+        // Left 1 + right top/bottom, then close the bottom group and merge it
+        // into its sibling without closing the window.
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        app.press("Split Right")?;
+        app.wait_for("id:split-editor")?;
+        app.press("id:split-editor.split_down.action")?;
+        app.wait_for("id:pane2-editor")?;
+        let left = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        let top = app.screen().layout("id:split-editor")?.unwrap().bounds;
+        let bottom = app.screen().layout("id:pane2-editor")?.unwrap().bounds;
+        assert!(left.right() <= top.left());
+        assert!(top.bottom() <= bottom.top());
+        assert!(bottom.right() <= top.right() + px(1.));
+        app.press("id:pane2-editor.close_split.action")?;
+        app.wait_for_gone("id:pane2-editor", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:split-editor")
+    }
+
+    #[test]
+    fn tab_menu_splits_and_moves_tabs_between_groups() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("Tabs [0, 1] []")?;
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Split and Move Right")?;
+        app.wait_for("Move to Opposite Group")?;
+        app.wait_for("Move Tab to New Window")?;
+        app.press("Split and Move Right")?;
+        app.wait_for("Tabs [0] [1]")?;
+        app.right_click("id:split-editor-tab-1")?;
+        app.press("Move to Opposite Group")?;
+        app.wait_for("Tabs [0, 1] []")?;
+        app.wait_for("id:editor-tab-1")
+    }
+
+    #[component]
+    fn StyledTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor();
+        store::git::seed_status(
+            PathBuf::from("inactive.rs"),
+            open_deveco_core::plugin::ChangeKind::Modified,
+        );
+        store::seed_active_diagnostics(vec![open_deveco_core::Diagnostic {
+            file: PathBuf::from("active.ets"),
+            line: 1,
+            column: 0,
+            severity: open_deveco_core::DiagnosticSeverity::Error,
+            message: "error".into(),
+            code: None,
+            range: None,
+        }]);
+        view()
+            .size_full()
+            .flex_col()
+            .child(tab_bar(false))
+            .child(text(|| format!("status {:?}", store::tab_git_status(1))))
+            .child(text(|| format!("error {}", store::tab_has_error(0))))
+            .child(text("Styled"))
+    }
+
+    #[test]
+    fn tab_titles_reflect_git_status_and_error_underlines() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StyledTabs>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Styled")?;
+        app.wait_for("status Some(Modified)")?;
+        app.wait_for("error true")?;
+        let error = app
+            .screen()
+            .span_style("id:editor-tab-0 >> text:/active\\.ets/")?;
+        assert_eq!(error.decoration_style, nsh_core::DecorationStyle::Wavy);
+        assert!(error.decoration_color.is_some());
+        let modified = app
+            .screen()
+            .span_style("id:editor-tab-1 >> text:/inactive\\.rs/")?;
+        assert_ne!(modified.color, error.color);
+        Ok(())
+    }
+
+    #[component]
+    fn PositionedTabs() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_plugin_editor_arkts("alpha");
+        store::quick_preference(|p| {
+            p.editor_options.editor_tabs.position = open_deveco_core::model::TabPosition::Left;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn editor_tab_position_can_move_the_strip_to_the_side() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PositionedTabs>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:workspace-editor")?;
+        let tabs = app.screen().layout("id:editor-tabs")?.unwrap().bounds;
+        let editor = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+        assert!(tabs.right() <= editor.left());
+        Ok(())
     }
 }

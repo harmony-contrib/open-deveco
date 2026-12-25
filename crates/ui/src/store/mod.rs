@@ -420,7 +420,7 @@ pub struct HoverTooltip {
     pub doc_back: Vec<open_deveco_core::DocumentationInfo>,
     pub doc_forward: Vec<open_deveco_core::DocumentationInfo>,
     position: open_deveco_core::TextPosition,
-    split: bool,
+    split: GroupId,
     file: usize,
     source: SharedString,
 }

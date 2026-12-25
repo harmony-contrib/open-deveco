@@ -617,7 +617,7 @@ fn media_convert_eligible(path: &std::path::Path, format: ImageConvertFormat) ->
 }
 
 fn open_in_editor(index: usize) {
-    store::keep_tab(store::split_focused(), index);
+    store::keep_tab(store::focused_group(), index);
     crate::editor::activate_file(index);
 }
 

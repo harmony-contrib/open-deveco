@@ -19,7 +19,7 @@ use std::{
     any::{Any, TypeId},
     cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, RwLock},
 };
@@ -40,6 +40,7 @@ pub(crate) struct Scope {
     owner: Owner,
     signals: RefCell<HashMap<TypeId, Box<dyn Any>>>,
     services: AppServices,
+    detached: bool,
 }
 
 // A non-focused project deliberately differs from both the surface globals
@@ -51,6 +52,7 @@ pub(crate) fn test_scope() {
         owner: Owner::current(),
         signals: RefCell::new(HashMap::new()),
         services: default_services(),
+        detached: false,
     }));
 }
 
@@ -77,13 +79,24 @@ pub(crate) fn on_project(action: impl FnOnce()) {
 /// NSH runs after-render callbacks detached from their component owner.
 /// Keep document lookups in the initiating project even if another window
 /// takes focus, and ignore work for projects which have since closed.
-pub(crate) fn after_render(action: impl FnOnce() + 'static) {
-    let owner = scope().map(|scope| scope.owner);
+pub(crate) fn owner() -> Option<Owner> {
+    scope().map(|scope| scope.owner)
+}
+
+pub(crate) fn after_render_owner(owner: Option<Owner>, action: impl FnOnce() + 'static) {
+    // Model unit tests call store operations outside a reactive runtime.
+    if try_global::<()>().is_none() {
+        return;
+    }
     nsh_core::element::after_render(move || match owner {
         Some(owner) if owner.is_live() => owner.run(action),
         Some(_) => {}
         None => action(),
     });
+}
+
+pub(crate) fn after_render(action: impl FnOnce() + 'static) {
+    after_render_owner(owner(), action);
 }
 
 pub(crate) fn services() -> Option<AppServices> {
@@ -134,11 +147,24 @@ pub(crate) fn active() -> bool {
     global::<Focused>().get().0 == id()
 }
 
+/// Whether the current project scope belongs to a detached editor window.
+pub(crate) fn is_detached_window() -> bool {
+    scope().is_some_and(|scope| scope.detached)
+}
+
+#[derive(Clone, PartialEq)]
+struct DetachedFrom {
+    origin: u64,
+    line: u32,
+    group: usize,
+}
+
 #[derive(Clone, PartialEq)]
 struct ProjectWindow {
     id: WorkspaceId,
     files: Vec<(PathBuf, u32)>,
     folders: Vec<PathBuf>,
+    detached_from: Option<DetachedFrom>,
 }
 #[derive(Clone)]
 struct Windows {
@@ -153,6 +179,7 @@ impl Default for Windows {
                 id: WorkspaceId(0),
                 files: Vec::new(),
                 folders: vec![],
+                detached_from: None,
             }],
         }
     }
@@ -196,11 +223,108 @@ fn new_window(folders: Vec<PathBuf>) {
 }
 
 fn add_window(folders: Vec<PathBuf>, files: Vec<(PathBuf, u32)>) {
+    add_window_with(folders, files, None);
+}
+
+fn add_window_with(
+    folders: Vec<PathBuf>,
+    files: Vec<(PathBuf, u32)>,
+    detached_from: Option<DetachedFrom>,
+) {
     global::<Windows>().update(|s| {
         let id = WorkspaceId(s.next);
         s.next += 1;
-        s.windows.push(ProjectWindow { id, folders, files });
+        s.windows.push(ProjectWindow {
+            id,
+            folders,
+            files,
+            detached_from,
+        });
     });
+}
+
+/// Open a detached editor window containing the dragged/requested document.
+/// The new window owns an independent workspace store, like a second project
+/// window, and remembers which window it came from so it can merge back.
+pub(crate) fn detach_tab(path: PathBuf, line: u32) -> bool {
+    detach_tab_in_group(path, line, 0)
+}
+
+pub(crate) fn detach_tab_in_group(path: PathBuf, line: u32, group: usize) -> bool {
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let origin = id().0;
+    let mut folders: Vec<PathBuf> = store::workspace_folders()
+        .into_iter()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .collect();
+    if folders.is_empty() {
+        let root = store::current_project_root();
+        let root = if root.as_os_str().is_empty() {
+            path.parent()
+                .map(Path::to_path_buf)
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("."))
+        } else {
+            root
+        };
+        folders.push(root);
+    }
+    add_window_with(
+        folders,
+        vec![(path, line.max(1))],
+        Some(DetachedFrom {
+            origin,
+            line: line.max(1),
+            group,
+        }),
+    );
+    true
+}
+
+/// Origin details when the current window was opened by detaching a tab.
+pub(crate) fn detached_origin() -> Option<(PathBuf, u32)> {
+    let current = id();
+    global::<Windows>().with_untracked(|s| {
+        let window = s.windows.iter().find(|w| w.id == current)?;
+        let source = window.detached_from.as_ref()?;
+        let path = window.files.first().map(|(path, _)| path.clone())?;
+        Some((path, source.line))
+    })
+}
+
+/// Return the detached tab to its originating window and close this one.
+pub(crate) fn merge_detached_back() -> bool {
+    let current = id();
+    let Some((origin, group, path, line)) = global::<Windows>().with_untracked(|s| {
+        let window = s.windows.iter().find(|w| w.id == current)?;
+        let source = window.detached_from.as_ref()?;
+        let (path, line) = window.files.first().cloned()?;
+        Some((source.origin, source.group, path, line))
+    }) else {
+        return false;
+    };
+    let origin_id = WorkspaceId(origin);
+    let mut merged = false;
+    visit(|window_id, window| {
+        if window_id == origin_id {
+            store::focus_group(store::GroupId(group));
+            store::reload_clean_path(&path);
+            store::open_diagnostic_location(path.clone(), line, 1);
+            window.focus();
+            merged = true;
+        }
+    });
+    if merged {
+        let current_window = global::<Mounted>()
+            .with_untracked(|m| m.0.get(&current).map(|(_, window)| window.clone()));
+        global::<Windows>().update(|s| s.windows.retain(|w| w.id != current));
+        if let Some(window) = current_window {
+            window.close();
+        }
+    }
+    merged
 }
 
 pub(crate) fn desktop() -> impl IntoElement {
@@ -209,7 +333,13 @@ pub(crate) fn desktop() -> impl IntoElement {
         || global::<Windows>().with(|s| s.windows.clone()),
         |item| item.id,
         |item, _| {
-            let ProjectWindow { id, folders, files } = item.get_untracked();
+            let ProjectWindow {
+                id,
+                folders,
+                files,
+                detached_from,
+            } = item.get_untracked();
+            let detached = detached_from.is_some();
             let name = if id.0 == 0 {
                 "main".to_owned()
             } else {
@@ -222,7 +352,7 @@ pub(crate) fn desktop() -> impl IntoElement {
                         global::<Windows>().update(|s| s.windows.retain(|w| w.id != id));
                     }
                 })
-                .content(move || mount(id, folders.clone(), files.clone(), title))
+                .content(move || mount(id, folders.clone(), files.clone(), title, detached))
         },
     ))
 }
@@ -232,6 +362,7 @@ fn mount(
     folders: Vec<PathBuf>,
     files: Vec<(PathBuf, u32)>,
     title: Signal<String>,
+    detached: bool,
 ) -> impl IntoElement {
     let owner = Owner::current();
     let services = if id.0 == 0 {
@@ -245,6 +376,7 @@ fn mount(
         owner,
         signals: RefCell::new(HashMap::new()),
         services,
+        detached,
     }));
     let window = current_window();
     global::<Mounted>().update(|m| {
@@ -554,6 +686,7 @@ mod tests {
                         owner,
                         services,
                         signals: RefCell::new(HashMap::new()),
+                        detached: false,
                     }));
                     global::<Mounted>().update(|m| {
                         m.0.insert(id, (owner, current_window()));
@@ -595,6 +728,7 @@ mod tests {
             owner: Owner::current(),
             signals: RefCell::new(HashMap::new()),
             services: crate::services::test_services(),
+            detached: false,
         }));
         store::seed_plugin_editor();
         view()

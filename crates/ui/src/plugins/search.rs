@@ -1066,7 +1066,7 @@ mod headless {
         ui.press_key("shift+tab")?;
         ui.press_key("enter")?;
         ui.wait_for("split Some(1)")?;
-        ui.wait_for("selected Some(0)")
+        ui.wait_for("selected Some(1)")
     }
 
     #[test]
@@ -1088,7 +1088,7 @@ mod headless {
         ui.type_text("id:workbench.query", "inctrs")?;
         ui.press("id:workbench.open_right")?;
         ui.wait_for("split Some(1)")?;
-        ui.wait_for("selected Some(0)")?;
+        ui.wait_for("selected Some(1)")?;
         ui.press_key("mod+p")?;
         ui.wait_for("id:workbench.query")?;
         ui.type_text("id:workbench.query", "/kymp")?;

@@ -902,6 +902,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         ChangeKind::Copied => "plugin_tools.copied",
         ChangeKind::Untracked => "plugin_tools.untracked",
         ChangeKind::Conflicted => "plugin_tools.conflicted",
+        ChangeKind::Ignored => "plugin_tools.ignored",
     };
     let hint = SharedString::from(format!(
         "{} · {}",

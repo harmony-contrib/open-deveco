@@ -159,6 +159,8 @@ fn shell() -> impl IntoElement {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .bg(move || theme().background)
+            .can_drop(crate::editor::group_tabs::accepts_tab)
+            .on_drop(crate::editor::group_tabs::detach_drop)
             .child(theme::display::attach())
             .child(
                 windows::project_page()

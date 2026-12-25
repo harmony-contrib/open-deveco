@@ -66,15 +66,11 @@ fn session() -> Signal<Session> {
     crate::projects::local::<Session>()
 }
 
-pub(crate) fn active(split: bool) -> bool {
+pub(crate) fn active(split: impl Into<GroupId>) -> bool {
+    let split = split.into();
     session().with(|s| {
         s.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.target
-                == (if split {
-                    EditorTarget::Split
-                } else {
-                    EditorTarget::Primary
-                })
+            snapshot.target.group() == split
                 && snapshot.target.visible()
                 && store::pane_path(split).as_ref() == Some(&snapshot.path)
         })
@@ -151,7 +147,7 @@ pub(crate) fn close(id: u64) {
     };
     state.update(Session::clear);
     if snapshot.target.visible()
-        && store::pane_path(snapshot.target == EditorTarget::Split).as_ref() == Some(&snapshot.path)
+        && store::pane_path(snapshot.target.group()).as_ref() == Some(&snapshot.path)
     {
         snapshot.target.focused();
         snapshot.target.focus_source();
@@ -245,22 +241,16 @@ pub(super) fn poll() {
 }
 
 pub(crate) fn blocks(
-    split: bool,
+    split: impl Into<GroupId>,
     source: Memo<SharedString>,
     path: Memo<Option<PathBuf>>,
 ) -> Vec<EditorBlock> {
+    let split = split.into();
     session().with(|s| {
         let Some(snapshot) = s.snapshot.as_ref() else {
             return Vec::new();
         };
-        if snapshot.target
-            != (if split {
-                EditorTarget::Split
-            } else {
-                EditorTarget::Primary
-            })
-            || path.get().as_ref() != Some(&snapshot.path)
-        {
+        if snapshot.target.group() != split || path.get().as_ref() != Some(&snapshot.path) {
             return Vec::new();
         }
         let _ = source.get();

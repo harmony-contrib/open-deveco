@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 struct Pane {
-    split: bool,
+    split: crate::store::GroupId,
     handle: Handle,
     info: Memo<Arc<GitEditorInfo>>,
     active: Signal<Option<usize>>,
@@ -85,7 +85,7 @@ impl Pane {
     fn keys(self, focused: Signal<bool>) {
         effect(move || {
             if (!focused.get() && self.active.get().is_none())
-                || store::split_focused() != self.split
+                || store::focused_group() != self.split
             {
                 return;
             }
@@ -285,7 +285,7 @@ fn annotation_bands(pane: Pane) -> Vec<AnnotateBand> {
     result
 }
 
-fn original(value: Arc<str>, split: bool) -> impl IntoElement {
+fn original(value: Arc<str>, split: crate::store::GroupId) -> impl IntoElement {
     let lines = value.lines().count().clamp(1, 7);
     let row = move || store::pane_line_height(split);
     nsh_base::editor()
@@ -308,7 +308,7 @@ fn operation(pane: Pane, change: GitLineChange) -> Signal<Option<Operation>> {
     let Some(file) = store::pane_file_index(pane.split).and_then(store::plugin_file) else {
         return result;
     };
-    if file.dirty || store::format::locked(store::split_focused() != pane.split) {
+    if file.dirty || store::format::locked(pane.split) {
         return result;
     }
     let (Some((root, path)), Some(buffer)) = (store::git::locate(&file.full_path), file.content)
@@ -408,8 +408,10 @@ fn tools(pane: Pane, index: usize, info: Arc<GitEditorInfo>, doc: Rc<Document>) 
         let file = store::pane_file_index(pane.split).and_then(store::plugin_file);
         if pane.doc.get_untracked().as_deref() != Some(write_doc.as_ref())
             || !Arc::ptr_eq(&info, &store::git::editor_info(pane.split))
-            || store::format::locked(store::split_focused() != pane.split)
-            || file.as_ref().is_none_or(|f| f.full_path != write_doc.path)
+            || store::format::locked(pane.split)
+            || file
+                .as_ref()
+                .is_none_or(|f| f.dirty || f.full_path != write_doc.path)
         {
             store::set_status_custom(nsh_core::t!("vcs.save_first"));
             pane.close();
@@ -601,12 +603,13 @@ fn popover(pane: Pane, index: usize) -> Option<impl IntoElement> {
 }
 
 pub(super) fn layer(
-    split: bool,
+    split: impl Into<crate::store::GroupId>,
     handle: Handle,
     focused: Signal<bool>,
     viewport: Signal<Option<Viewport>>,
     doc: Memo<Option<Rc<Document>>>,
 ) -> impl IntoElement {
+    let split = split.into();
     let info = computed(move || store::git::editor_info(split));
     let active = signal(None);
     let pane = Pane {
@@ -641,7 +644,11 @@ pub(super) fn layer(
             },
             move |band, _| {
                 let data = band.get_untracked();
-                let id = if split { "split-git" } else { "git" };
+                let id = if split.legacy_split() {
+                    "split-git"
+                } else {
+                    "git"
+                };
                 let path = pane
                     .doc
                     .with_untracked(|doc| doc.as_ref().map(|document| document.path.clone()));
@@ -725,7 +732,7 @@ pub(super) fn layer(
             |bar| (bar.index, bar.line),
             move |bar, _| {
                 let bar_value = bar.get_untracked();
-                let id = if split {
+                let id = if split.legacy_split() {
                     "split-git-change"
                 } else {
                     "git-change"

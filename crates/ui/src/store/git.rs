@@ -455,7 +455,8 @@ pub(crate) fn annotation() -> String {
     })
 }
 
-pub(crate) fn editor_info(split: bool) -> Arc<GitEditorInfo> {
+pub(crate) fn editor_info(split: impl Into<GroupId>) -> Arc<GitEditorInfo> {
+    let split = !split.into().is_primary();
     crate::projects::local::<Overlay>().with(|o| {
         if split {
             o.split.clone()
@@ -465,7 +466,7 @@ pub(crate) fn editor_info(split: bool) -> Arc<GitEditorInfo> {
     })
 }
 
-pub(crate) fn decorations(split: bool) -> Vec<EditorDecoration> {
+pub(crate) fn decorations(split: impl Into<GroupId>) -> Vec<EditorDecoration> {
     // Interactive bars are drawn by the pane, separately from breakpoints.
     // Use the editor's ruler for folding, wrapping and scroll geometry.
     editor_info(split)
@@ -554,13 +555,21 @@ fn changes_bubble_to_the_repo_root_with_conflicts_first_and_rename_sources_inclu
 }
 
 #[cfg(test)]
-pub(crate) fn seed_editor_info(split: bool, info: GitEditorInfo) {
+pub(crate) fn seed_editor_info(split: impl Into<GroupId>, info: GitEditorInfo) {
+    let split = !split.into().is_primary();
     crate::projects::local::<Overlay>().update(|overlay| {
         if split {
             overlay.split = Arc::new(info);
         } else {
             overlay.primary = Arc::new(info);
         }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_status(path: impl Into<PathBuf>, kind: ChangeKind) {
+    crate::projects::local::<Tree>().update(|tree| {
+        tree.colors.insert(path.into(), kind);
     });
 }
 
