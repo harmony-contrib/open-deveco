@@ -3708,6 +3708,7 @@ ai:
   history_rename: "重新命名對話"
   history_invalid: "標題須為 1 至 160 個字元，不能換行。"
   history_error: "無法儲存對話記錄"
+  history_retry: "重試重新命名"
   export_chat: "匯出為 Markdown"
   chat_user: "我"
   inline_hint: "描述要產生或修改的程式碼…"

@@ -115,4 +115,61 @@ mod tests {
         assert!(db.save_ai_chat(&a, &chat).is_err());
         assert!(db.list_ai_chats(Path::new("")).is_err());
     }
+
+    #[test]
+    fn chat_rename_failure_preserves_previous_title_and_allows_same_title_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path().join("ws");
+        fs::create_dir(&ws).unwrap();
+        let db_path = temp.path().join("history.db");
+        let db = ProjectDb::new(db_path.clone());
+
+        let initial = ChatRecord {
+            id: 10,
+            revision: 10,
+            title: "Alpha".into(),
+            exchanges: vec![ChatExchange {
+                prompt: "Hello".into(),
+                reply: "World".into(),
+                complete: true,
+            }],
+        };
+        db.save_ai_chat(&ws, &initial).unwrap();
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER abort_rename_beta BEFORE UPDATE ON ai_chats
+             WHEN NEW.title = 'Beta'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+
+        let mut rename_b = ChatRecord {
+            revision: 11,
+            title: "Beta".into(),
+            ..initial.clone()
+        };
+        assert!(db.save_ai_chat(&ws, &rename_b).is_err());
+
+        conn.execute_batch("DROP TRIGGER IF EXISTS abort_rename_beta;")
+            .unwrap();
+        drop(conn);
+
+        assert_eq!(db.list_ai_chats(&ws).unwrap()[0].title, "Alpha");
+
+        rename_b.revision = 12;
+        db.save_ai_chat(&ws, &rename_b).unwrap();
+
+        let stale = ChatRecord {
+            revision: 11,
+            title: "Stale".into(),
+            ..initial
+        };
+        db.save_ai_chat(&ws, &stale).unwrap();
+
+        let reopened = ProjectDb::new(db_path).list_ai_chats(&ws).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].title, "Beta");
+        assert_eq!(reopened[0].revision, 12);
+    }
 }

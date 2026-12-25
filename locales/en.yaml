@@ -3708,6 +3708,7 @@ ai:
   history_rename: "Rename chat"
   history_invalid: "Enter a single-line title of 1 to 160 characters."
   history_error: "Could not save chat history"
+  history_retry: "Retry rename"
   export_chat: "Export as Markdown"
   chat_user: "You"
   inline_hint: "Describe the code to generate or change…"
