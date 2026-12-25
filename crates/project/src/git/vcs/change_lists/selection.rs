@@ -21,9 +21,9 @@ fn only<'a>(changes: &'a [VcsChange], path: &str) -> CoreResult<&'a VcsChange> {
         .next()
         .ok_or_else(|| invalid("File is no longer modified"))?;
     if matching.next().is_some() {
-        return Err(invalid(
-            "Stage or unstage the mixed changes in this file before selecting it",
-        ));
+        return Err(invalid(&format!(
+            "Stage or unstage the mixed changes in {path} before splitting, shelving, or committing it"
+        )));
     }
     Ok(file)
 }
@@ -522,5 +522,163 @@ impl Plan {
         }
         db.files.extend(self.remaining);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::git::vcs::change_lists::execute;
+    use open_deveco_core::change_lists::{Action, Item, Request};
+    use std::process::Command;
+
+    struct TestRepo(std::path::PathBuf);
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl TestRepo {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "ode-changelist-sel-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let repo = Self(root);
+            repo.git(&["init", "-b", "main"]);
+            repo.git(&["config", "core.autocrlf", "false"]);
+            repo.git(&["config", "user.name", "Open DevEco Test"]);
+            repo.git(&["config", "user.email", "test@example.invalid"]);
+            repo.git(&["config", "commit.gpgsign", "false"]);
+            repo.git(&["config", "core.hooksPath", "disabled-hooks"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&self.0)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+    }
+
+    #[test]
+    fn mixed_mm_and_am_reject_split_and_list_operations_without_mutating_index() {
+        let r = TestRepo::new("mixed");
+        std::fs::write(r.0.join("mm.ets"), "a\nb\n").unwrap();
+        r.git(&["add", "mm.ets"]);
+        r.git(&["commit", "-m", "initial"]);
+
+        std::fs::write(r.0.join("mm.ets"), "A\nb\n").unwrap();
+        r.git(&["add", "mm.ets"]);
+        std::fs::write(r.0.join("mm.ets"), "A\nB\n").unwrap();
+
+        std::fs::write(r.0.join("am.ets"), "first\n").unwrap();
+        r.git(&["add", "am.ets"]);
+        std::fs::write(r.0.join("am.ets"), "first\nsecond\n").unwrap();
+
+        std::fs::write(r.0.join("clean.ets"), "clean\n").unwrap();
+
+        let other = execute(
+            &r.0,
+            &Request::Create {
+                name: "Clean".into(),
+                comment: String::new(),
+                activate: false,
+                item: Some(Item {
+                    path: "clean.ets".into(),
+                    block: None,
+                }),
+            },
+        )
+        .unwrap()
+        .lists
+        .into_iter()
+        .find(|l| l.name == "Clean")
+        .unwrap()
+        .id;
+
+        let index_before = r.git(&["ls-files", "--stage"]);
+        let cached_before = r.git(&["diff", "--cached"]);
+        let worktree_before = r.git(&["diff"]);
+
+        for path in ["mm.ets", "am.ets"] {
+            let err = execute(&r.0, &Request::Blocks(path.into())).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains(path), "{text}");
+            assert!(text.contains("Stage or unstage"), "{text}");
+        }
+
+        for action in [
+            Action::Commit {
+                message: "Should reject mixed".into(),
+            },
+            Action::Shelve,
+        ] {
+            let err = execute(&r.0, &Request::Preview { list: 0, action }).unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains("Stage or unstage"), "{text}");
+        }
+
+        // Switching active list or moving a whole mixed file must not touch the index.
+        execute(
+            &r.0,
+            &Request::Move {
+                item: Item {
+                    path: "am.ets".into(),
+                    block: None,
+                },
+                list: other,
+                activate: true,
+            },
+        )
+        .unwrap();
+        execute(&r.0, &Request::Activate(0)).unwrap();
+        assert_eq!(r.git(&["ls-files", "--stage"]), index_before);
+        assert_eq!(r.git(&["diff", "--cached"]), cached_before);
+        assert_eq!(r.git(&["diff"]), worktree_before);
+
+        // Move am.ets back to list 0 so Clean list can commit independently.
+        execute(
+            &r.0,
+            &Request::Move {
+                item: Item {
+                    path: "am.ets".into(),
+                    block: None,
+                },
+                list: 0,
+                activate: false,
+            },
+        )
+        .unwrap();
+        let review = execute(
+            &r.0,
+            &Request::Preview {
+                list: other,
+                action: Action::Commit {
+                    message: "Only clean".into(),
+                },
+            },
+        )
+        .unwrap()
+        .review
+        .unwrap();
+        execute(&r.0, &Request::Apply(review)).unwrap();
+        assert_eq!(r.git(&["ls-files", "--stage"]), index_before);
+        assert_eq!(r.git(&["diff", "--cached"]), cached_before);
+        assert_eq!(r.git(&["diff"]), worktree_before);
     }
 }

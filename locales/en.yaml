@@ -2673,6 +2673,8 @@ vcs:
   continue_cherry_pick: "Continue Cherry-Pick"
   continue_revert: "Continue Revert"
   create_patch_file: "Create Patch…"
+  inspect_staged_hint: "Show staged changes (HEAD vs. index)"
+  inspect_unstaged_hint: "Show unstaged changes (index vs. working tree)"
 source:
   expand_all: "Expand All"
   pin: "Pin Tab"
@@ -5366,6 +5368,9 @@ change_lists:
   choose: "Choose Changelist"
   active: "active"
   split: "Partial"
+  mixed: "Mixed"
+  mixed_hint: "Mixed staged and unstaged changes. Inspect each side separately; stage or unstage one side before splitting, shelving, or committing a changelist."
+  mixed_selection_warning: "Mixed staged and unstaged changes in %{files}. Stage or unstage one side before splitting, shelving, or committing this changelist."
 
 merge_view:
   reset_prompt: "Reset the merge result and discard your edits?"

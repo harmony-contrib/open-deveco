@@ -121,18 +121,43 @@ impl<'a> Folder<'a> {
     }
 }
 
+fn mixed_paths(changes: &[VcsChange]) -> BTreeSet<&str> {
+    let mut staged = BTreeSet::new();
+    let mut unstaged = BTreeSet::new();
+    for change in changes {
+        if change.status == ChangeKind::Conflicted {
+            continue;
+        }
+        if change.staged {
+            staged.insert(change.path.as_str());
+        } else {
+            unstaged.insert(change.path.as_str());
+        }
+    }
+    staged.intersection(&unstaged).copied().collect()
+}
+
+fn clean_id_path(id: &str) -> Option<(&str, bool)> {
+    let (_, path) = id.split_once('/')?;
+    match path.strip_suffix("#unstaged") {
+        Some(clean) => Some((clean, true)),
+        None => Some((path, false)),
+    }
+}
+
 fn list_rows(
     changes: &[VcsChange],
     collapsed: &BTreeSet<String>,
     data: &open_deveco_core::change_lists::Snapshot,
 ) -> Vec<Node> {
+    let mixed = mixed_paths(changes);
     let mut groups = BTreeMap::<u64, Vec<usize>>::new();
     let mut seen = BTreeSet::new();
     for (index, change) in changes.iter().enumerate() {
         let Some(owner) = data.files.get(&change.path) else {
             continue;
         };
-        if seen.insert(&change.path) {
+        if seen.insert((change.path.as_str(), change.staged)) {
             for id in std::iter::once(owner.list)
                 .chain(owner.blocks.values().copied())
                 .collect::<BTreeSet<_>>()
@@ -143,7 +168,13 @@ fn list_rows(
     }
     let mut rows = Vec::new();
     for list in &data.lists {
-        let indices = groups.remove(&list.id).unwrap_or_default();
+        let mut indices = groups.remove(&list.id).unwrap_or_default();
+        indices.sort_by(|&a, &b| {
+            changes[a]
+                .path
+                .cmp(&changes[b].path)
+                .then_with(|| changes[b].staged.cmp(&changes[a].staged))
+        });
         let id = format!("list:{}", list.id);
         let mut title = lists::title(list);
         if data.active == list.id {
@@ -161,15 +192,16 @@ fn list_rows(
             continue;
         }
         for index in indices {
-            let path = &changes[index].path;
-            let title = if data.files[path].blocks.is_empty() {
-                path.clone()
+            let change = &changes[index];
+            let path = &change.path;
+            let row_id = if mixed.contains(path.as_str()) && !change.staged {
+                format!("{id}/{path}#unstaged")
             } else {
-                format!("{path} · {}", nsh_core::t!("change_lists.split"))
+                format!("{id}/{path}")
             };
             rows.push(Node {
-                id: format!("{id}/{path}"),
-                title,
+                id: row_id,
+                title: path.clone(),
                 depth: 1,
                 group: "change_lists.title",
                 file: Some(index),
@@ -259,9 +291,13 @@ struct Tree {
     provider: Stored<Provider>,
     root: Stored<PathBuf>,
     changes: Stored<Arc<Vec<VcsChange>>>,
+    mixed: Stored<BTreeSet<String>>,
 }
 
 impl Tree {
+    fn is_mixed(self, path: &str) -> bool {
+        self.mixed.with(|paths| paths.contains(path))
+    }
     fn select(self, row: &Node) {
         self.anchor.focus();
         self.cursor.selected.set(row.id.clone());
@@ -448,22 +484,30 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                 .label(tr("change_lists.check"))
                 .focusable(false)
                 .test_id(&format!("commit-check:{}", node.id))
+                .tooltip(hint_tooltip(tr("change_lists.check")))
                 .accessibility_state(move || AccessibilityState {
                     checked: Some(if selected() {
                         nsh_core::Checked::True
                     } else {
                         nsh_core::Checked::False
                     }),
+                    disabled: writing(),
                     ..Default::default()
                 })
                 .on_press(move |_: &PressEvent| {
                     tree.select(&row);
-                    tree.check(&row)
+                    if !writing() {
+                        tree.check(&row);
+                    }
                 })
                 .w(px(20.))
                 .h(px(20.))
                 .items_center()
                 .justify_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .style_when(writing, |s| s.opacity(0.45))
                 .child(lucide_icon(
                     move || {
                         if selected() {
@@ -473,7 +517,13 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                         }
                     },
                     15.,
-                    || color(theme().ring),
+                    move || {
+                        color(if selected() {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground
+                        })
+                    },
                 ))
                 .into_element(),
         );
@@ -574,6 +624,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         .pl(px(4. + node.depth.min(8) as f32 * 14.))
         .pr_1()
         .rounded(px(4.))
+        .cursor_pointer()
         .bg(move || item_background(active(), false))
         .hover(|s| s.bg(move || item_background(active(), true)));
     let item = node.clone();
@@ -618,6 +669,9 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                     .h_full()
                     .items_center()
                     .justify_center()
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().sidebar_accent))
                     .on_press(move |_: &PressEvent| {
                         tree.select(&clicked);
                         tree.cursor.toggle(&clicked.id);
@@ -891,6 +945,8 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     };
     let kind = c.status;
     let path = c.path.clone();
+    let in_list = node.list().is_some();
+    let is_mixed = tree.is_mixed(&path);
     if let Some(id) = node.list() {
         row = lists::draggable(row, tree.root.with(|r| r.clone()), path.clone(), id);
     }
@@ -904,30 +960,157 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         ChangeKind::Conflicted => "plugin_tools.conflicted",
         ChangeKind::Ignored => "plugin_tools.ignored",
     };
-    let hint = SharedString::from(format!(
-        "{} · {}",
-        nsh_core::t!(label),
-        c.previous
-            .as_ref()
-            .map(|old| format!("{old} → {path}"))
-            .unwrap_or_else(|| path.clone())
-    ));
-    row = row.child(
-        name.tooltip(hint_tooltip(hint))
-            .child(crate::plugins::file_icon(
-                move || filename.clone(),
-                None,
-                None,
-            ))
-            .child(
-                text(SharedString::from(node.title.clone()))
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(13.))
-                    .text_color(move || change_color(kind)),
-            ),
-    );
+    let target = c
+        .previous
+        .as_ref()
+        .map(|old| format!("{old} → {path}"))
+        .unwrap_or_else(|| path.clone());
+    let hint = SharedString::from(if in_list || is_mixed {
+        let side = nsh_core::t!(if c.staged {
+            "plugin_tools.staged"
+        } else {
+            "plugin_tools.unstaged"
+        });
+        let mut message = format!("{side} · {} · {target}", nsh_core::t!(label));
+        if is_mixed {
+            message.push('\n');
+            message.push_str(&nsh_core::t!("change_lists.mixed_hint"));
+        }
+        message
+    } else {
+        format!("{} · {target}", nsh_core::t!(label))
+    });
+    let file_path = SharedString::from(path.clone());
+    let mut name_row = name
+        .tooltip(hint_tooltip(hint))
+        .child(crate::plugins::file_icon(
+            move || file_path.clone(),
+            None,
+            None,
+        ))
+        .child(
+            text(filename)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .text_color(move || change_color(kind)),
+        );
+    if in_list {
+        let split_path = path.clone();
+        name_row = name_row.child(when(
+            move || {
+                lists::snapshot()
+                    .files
+                    .get(&split_path)
+                    .is_some_and(|a| !a.blocks.is_empty())
+            },
+            move || {
+                view()
+                    .px_1()
+                    .flex_shrink_0()
+                    .rounded(px(3.))
+                    .bg(move || {
+                        if active() {
+                            theme().background.opacity(0.22)
+                        } else {
+                            theme().sidebar_accent
+                        }
+                    })
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        text(tr("change_lists.split"))
+                            .text_size(px(10.5))
+                            .text_color(move || {
+                                if active() {
+                                    theme().sidebar_primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    )
+            },
+        ));
+        if c.staged || is_mixed {
+            let staged_row = c.staged;
+            name_row = name_row.child(
+                view()
+                    .px_1()
+                    .flex_shrink_0()
+                    .rounded(px(3.))
+                    .bg(move || {
+                        if active() {
+                            theme().background.opacity(0.22)
+                        } else {
+                            theme().sidebar_accent
+                        }
+                    })
+                    .border_1()
+                    .border_color(move || {
+                        if staged_row {
+                            theme().ring.opacity(0.55)
+                        } else {
+                            theme().border
+                        }
+                    })
+                    .child(
+                        text(tr(if staged_row {
+                            "plugin_tools.staged"
+                        } else {
+                            "plugin_tools.unstaged"
+                        }))
+                        .text_size(px(10.5))
+                        .text_color(move || {
+                            if active() {
+                                theme().sidebar_primary_foreground
+                            } else if staged_row {
+                                theme().ring
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                    ),
+            );
+        }
+        if is_mixed {
+            name_row = name_row.child(
+                view()
+                    .test_id(&format!("commit-mixed:{}", node.id))
+                    .tooltip(hint_tooltip(tr("change_lists.mixed_hint")))
+                    .px_1()
+                    .flex_shrink_0()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .rounded(px(3.))
+                    .bg(move || {
+                        if active() {
+                            theme().background.opacity(0.22)
+                        } else {
+                            theme().card
+                        }
+                    })
+                    .border_1()
+                    .border_color(|| crate::theme::warning().opacity(0.6))
+                    .child(lucide_icon(Lucide::TriangleExclamationPoint, 10.5, || {
+                        color(crate::theme::warning())
+                    }))
+                    .child(
+                        text(tr("change_lists.mixed"))
+                            .text_size(px(10.5))
+                            .text_color(move || {
+                                if active() {
+                                    theme().sidebar_primary_foreground
+                                } else {
+                                    crate::theme::warning()
+                                }
+                            }),
+                    ),
+            );
+        }
+    }
+    row = row.child(name_row);
     if !c.staged
         && matches!(kind, ChangeKind::Modified | ChangeKind::Deleted)
         && provider.supports("discard")
@@ -943,6 +1126,9 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 .h(px(20.))
                 .items_center()
                 .justify_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().sidebar_accent))
                 .accessibility_state(|| AccessibilityState {
                     disabled: writing(),
                     ..Default::default()
@@ -978,11 +1164,31 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 Some(Lucide::FileCode),
                 tr("vcs.jump_source"),
                 Some("F4"),
-                writing,
-                move || tree.open(&jump_node, true),
+                move || kind == ChangeKind::Deleted || writing(),
+                move || {
+                    if kind != ChangeKind::Deleted {
+                        tree.open(&jump_node, true);
+                    }
+                },
             )
             .into_element(),
         );
+        if in_list
+            && ((c.staged && provider.supports("unstage"))
+                || (!c.staged && provider.supports("stage")))
+        {
+            let stage_change = c.clone();
+            let stage_root = tree.root.with(|root| root.clone());
+            let action_key = if c.staged { "vcs.unstage" } else { "vcs.stage" };
+            items.push(
+                context_menu_action(None, tr(action_key), None, writing, move || {
+                    if !writing() {
+                        stage_selection(&stage_root, vec![stage_change.clone()]);
+                    }
+                })
+                .into_element(),
+            );
+        }
         items.push(crate::controls::menu_divider().into_element());
         let can_discard = !c.staged && matches!(kind, ChangeKind::Modified | ChangeKind::Deleted);
         let rollback_paths = vec![path.clone()];
@@ -1095,7 +1301,29 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
         && kind != ChangeKind::Conflicted
         && crate::projects::local::<Window>().with_untracked(|w| w.directory.is_none())
     {
-        lists::file_actions(&mut items, &c);
+        if is_mixed {
+            let move_path = c.path.clone();
+            items.push(
+                context_menu_action(
+                    None,
+                    tr("change_lists.move"),
+                    Some(if nsh_core::element::apple_keys() {
+                        "⇧⌘M"
+                    } else {
+                        "Ctrl+Shift+M"
+                    }),
+                    writing,
+                    move || lists::move_to(move_path.clone()),
+                )
+                .into_element(),
+            );
+            items.push(
+                context_menu_action(None, tr("change_lists.blocks"), None, || true, || {})
+                    .into_element(),
+            );
+        } else {
+            lists::file_actions(&mut items, &c);
+        }
     }
     for (label, op) in [
         (
@@ -1162,6 +1390,12 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -
             .into_element();
     }
     let changes = stored(w.changes.clone());
+    let mixed = stored(
+        mixed_paths(&w.changes)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+    );
     let rows = computed(move || {
         cursor.collapsed.with(|ids| {
             changes.with(|files| {
@@ -1179,10 +1413,22 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -
                 rows.iter()
                     .position(|row| row.id == *id)
                     .or_else(|| {
-                        // A stage operation moves the row into another group.
-                        let (_, path) = id.split_once('/')?;
-                        rows.iter()
-                            .position(|row| row.id.split_once('/').is_some_and(|(_, p)| p == path))
+                        // A stage operation or list toggle moves the row into another group.
+                        let (path, want_unstaged) = clean_id_path(id)?;
+                        changes
+                            .with(|files| {
+                                rows.iter().position(|row| {
+                                    clean_id_path(&row.id).is_some_and(|(p, _)| p == path)
+                                        && row
+                                            .file
+                                            .is_some_and(|idx| files[idx].staged == !want_unstaged)
+                                })
+                            })
+                            .or_else(|| {
+                                rows.iter().position(|row| {
+                                    clean_id_path(&row.id).is_some_and(|(p, _)| p == path)
+                                })
+                            })
                     })
                     .unwrap_or_default()
             })
@@ -1198,6 +1444,7 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -
         provider: stored(provider.clone()),
         root: stored(w.root.clone().unwrap_or_default()),
         changes,
+        mixed,
     };
     cursor.bind(anchor, Focus::Tree);
     if cursor.focus.get_untracked() == Focus::Tree {
@@ -1301,6 +1548,11 @@ pub(super) fn changes(
                     .flex_row()
                     .gap_1p5()
                     .items_center()
+                    .cursor_pointer()
+                    .accessibility_label(tr("vcs.amend"))
+                    .selected(move || draft.with(|d| d.amend))
+                    .disabled(writing)
+                    .disabled_style(|s| s.opacity(0.45))
                     .hover(|s| s.bg(|| theme().sidebar_accent))
                     .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || draft.update(|d| d.amend = !d.amend))
@@ -1313,7 +1565,13 @@ pub(super) fn changes(
                             }
                         },
                         14.,
-                        || color(theme().muted_foreground),
+                        move || {
+                            color(if draft.with(|d| d.amend) {
+                                theme().ring
+                            } else {
+                                theme().muted_foreground
+                            })
+                        },
                     ))
                     .child(
                         text(tr("vcs.amend"))
@@ -1378,11 +1636,74 @@ pub(super) fn changes(
             );
         }
         if list_mode {
+            let mixed_set = mixed_paths(changes)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>();
+            let mixed_in_checked = computed(move || {
+                let Some(checked) = lists::checked() else {
+                    return Vec::new();
+                };
+                if mixed_set.is_empty() {
+                    return Vec::new();
+                }
+                let snapshot = lists::snapshot();
+                snapshot
+                    .files
+                    .iter()
+                    .filter(|(path, owner)| {
+                        mixed_set.contains(*path)
+                            && (owner.list == checked
+                                || owner.blocks.values().any(|id| *id == checked))
+                    })
+                    .map(|(path, _)| path.clone())
+                    .collect::<Vec<_>>()
+            });
+            let mixed_banner = when(
+                move || !mixed_in_checked.with(Vec::is_empty),
+                move || {
+                    let files = mixed_in_checked.get();
+                    let summary = if files.len() > 2 {
+                        format!("{}, {} (+{})", files[0], files[1], files.len() - 2)
+                    } else {
+                        files.join(", ")
+                    };
+                    let warning = SharedString::from(nsh_core::t!(
+                        "change_lists.mixed_selection_warning",
+                        files = summary.as_str()
+                    ));
+                    view()
+                        .test_id("list-mixed-warning")
+                        .w_full()
+                        .min_w(px(0.))
+                        .flex_row()
+                        .items_start()
+                        .gap_1p5()
+                        .p_1p5()
+                        .rounded(px(4.))
+                        .bg(|| theme().card)
+                        .border_1()
+                        .border_color(|| crate::theme::warning().opacity(0.6))
+                        .child(view().pt(px(2.)).flex_shrink_0().child(lucide_icon(
+                            Lucide::TriangleExclamationPoint,
+                            13.,
+                            || color(crate::theme::warning()),
+                        )))
+                        .child(
+                            text(warning)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .line_height(nsh_core::LineHeight::Normal)
+                                .text_color(|| theme().foreground),
+                        )
+                },
+            );
             let disabled =
                 move || lists::commit_disabled() || draft.with(|d| d.message.trim().is_empty());
             commit_keys(cursor, true, disabled, lists::commit);
             return area
-                .child(form.child(lists::buttons(disabled)))
+                .child(form.child(mixed_banner).child(lists::buttons(disabled)))
                 .into_element();
         }
         let staged = changes.iter().any(|c| c.staged)
@@ -1549,5 +1870,467 @@ mod tests {
             ..whole
         };
         assert_eq!(single.selection(&changes), [change("src/5.ets", true)]);
+    }
+
+    #[test]
+    fn list_rows_preserve_both_staged_and_unstaged_entries_for_mm_and_am() {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let changes = vec![
+            VcsChange {
+                path: "am.ets".into(),
+                status: ChangeKind::Added,
+                staged: true,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "am.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "mm.ets".into(),
+                status: ChangeKind::Modified,
+                staged: true,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "mm.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "single.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+        ];
+        let snapshot = open_deveco_core::change_lists::Snapshot {
+            lists: vec![open_deveco_core::change_lists::List::default()],
+            files: ["am.ets", "mm.ets", "single.ets"]
+                .into_iter()
+                .map(|p| (p.to_owned(), Default::default()))
+                .collect(),
+            ..Default::default()
+        };
+        let rows = list_rows(&changes, &BTreeSet::new(), &snapshot);
+        assert_eq!(rows[0].count, Some(5));
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "list:0",
+                "list:0/am.ets",
+                "list:0/am.ets#unstaged",
+                "list:0/mm.ets",
+                "list:0/mm.ets#unstaged",
+                "list:0/single.ets",
+            ]
+        );
+        assert!(changes[rows[1].file.unwrap()].staged);
+        assert_eq!(changes[rows[1].file.unwrap()].status, ChangeKind::Added);
+        assert!(!changes[rows[2].file.unwrap()].staged);
+        assert_eq!(changes[rows[2].file.unwrap()].status, ChangeKind::Modified);
+        assert!(changes[rows[3].file.unwrap()].staged);
+        assert!(!changes[rows[4].file.unwrap()].staged);
+    }
+
+    #[test]
+    fn changelists_surface_mm_and_am_sides_and_guidance_without_mutating_index()
+    -> Result<(), String> {
+        use crate::i18n::{LanguageOption, init_i18n};
+        use crate::services::set_app_services;
+        use open_deveco_core::{
+            AppServices, CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo,
+            ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        };
+        use std::path::Path;
+        use std::sync::Mutex;
+
+        struct MixedTreeProject {
+            changes: Vec<VcsChange>,
+            recorded: Mutex<Vec<Operation>>,
+        }
+
+        impl ProjectService for MixedTreeProject {
+            fn name(&self) -> &'static str {
+                "mixed-tree-test"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "open-deveco".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+                Ok(String::new())
+            }
+            fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+                Ok(folders.to_vec())
+            }
+            fn git_change_lists(
+                &self,
+                _: &Path,
+                req: &open_deveco_core::change_lists::Request,
+            ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
+                assert!(matches!(
+                    req,
+                    open_deveco_core::change_lists::Request::Refresh
+                ));
+                Ok(open_deveco_core::change_lists::Snapshot {
+                    lists: vec![
+                        open_deveco_core::change_lists::List::default(),
+                        open_deveco_core::change_lists::List {
+                            id: 1,
+                            name: "Side".into(),
+                            comment: String::new(),
+                        },
+                    ],
+                    files: [("mm.ets", 0), ("am.ets", 0), ("other.ets", 1)]
+                        .into_iter()
+                        .map(|(p, list)| {
+                            (
+                                p.to_owned(),
+                                open_deveco_core::change_lists::Assignment {
+                                    list,
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            }
+            fn git_vcs(&self, _: &Path, request: &Request) -> CoreResult<Response> {
+                assert!(!request.operation.writes());
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push(request.operation.clone());
+                match &request.operation {
+                    Operation::Status => Ok(Response::Status {
+                        branch: "main".into(),
+                        changes: self.changes.clone(),
+                    }),
+                    Operation::Inspect { path, staged } => {
+                        let patch = match (path.as_str(), *staged) {
+                            ("mm.ets", true) => {
+                                "diff --git a/mm.ets b/mm.ets\n--- a/mm.ets\n+++ b/mm.ets\n@@ -1 +1 @@\n-a\n+mm_staged_preview\n"
+                            }
+                            ("mm.ets", false) => {
+                                "diff --git a/mm.ets b/mm.ets\n--- a/mm.ets\n+++ b/mm.ets\n@@ -1 +1 @@\n-mm_staged_preview\n+mm_unstaged_preview\n"
+                            }
+                            ("am.ets", true) => {
+                                "diff --git a/am.ets b/am.ets\nnew file mode 100644\n--- /dev/null\n+++ b/am.ets\n@@ -0,0 +1 @@\n+am_staged_preview\n"
+                            }
+                            ("am.ets", false) => {
+                                "diff --git a/am.ets b/am.ets\n--- a/am.ets\n+++ b/am.ets\n@@ -1 +1,2 @@\n am_staged_preview\n+am_unstaged_preview\n"
+                            }
+                            _ => "",
+                        };
+                        Ok(Response::Patch {
+                            patch: patch.into(),
+                            hunks: vec![],
+                        })
+                    }
+                    _ => Err(CoreError::NotImplemented("unexpected test op")),
+                }
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        let changes = vec![
+            VcsChange {
+                path: "mm.ets".into(),
+                status: ChangeKind::Modified,
+                staged: true,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "mm.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "am.ets".into(),
+                status: ChangeKind::Added,
+                staged: true,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "am.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+            VcsChange {
+                path: "other.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            },
+        ];
+
+        let original = crate::services::app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MixedTreeProject {
+            changes: changes.clone(),
+            recorded: Mutex::new(Vec::new()),
+        });
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original
+        });
+
+        #[component]
+        fn MixedTreeHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                init_i18n(LanguageOption::En);
+                crate::theme::apply_ide_theme();
+                crate::plugins::initialize();
+                let root = PathBuf::from("/work/mixed-tree");
+                crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                    selected: root.clone(),
+                    repos: vec![root.clone()],
+                    ready: true,
+                    ..Default::default()
+                });
+                let changes = vec![
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Added,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "other.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                ];
+                crate::projects::local::<Window>().set(Window {
+                    root: Some(root),
+                    provider: Some(Provider::git()),
+                    generation: catalog().generation,
+                    operation: Some(Operation::Status),
+                    changes: Arc::new(changes.clone()),
+                    sidebar: Some(Arc::new(Response::Status {
+                        branch: "main".into(),
+                        changes,
+                    })),
+                    ..Default::default()
+                });
+            });
+            view()
+                .size_full()
+                .flex_row()
+                .child(view().w(px(360.)).h_full().child(sidebar()))
+                .child(
+                    view()
+                        .flex_1()
+                        .h_full()
+                        .flex_col()
+                        .child(diff_tabs::strip(false))
+                        .child(text(|| {
+                            SharedString::from(format!(
+                                "Tree diff: {}",
+                                diff_tabs::active_patch(false)
+                            ))
+                        }))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(diff_tabs::content(false)),
+                        ),
+                )
+        }
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MixedTreeHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(1100.), px(720.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+
+        app.wait_for("id:commit-row:list:0/mm.ets")?;
+        app.wait_for("id:commit-row:list:0/mm.ets#unstaged")?;
+        app.wait_for("id:commit-row:list:0/am.ets")?;
+        app.wait_for("id:commit-row:list:0/am.ets#unstaged")?;
+        app.wait_for("id:commit-mixed:list:0/mm.ets")?;
+        app.wait_for("id:commit-mixed:list:0/am.ets#unstaged")?;
+        app.wait_for("id:list-mixed-warning")?;
+
+        // Checking the clean changelist hides the warning without writing to index.
+        app.press("id:commit-check:list:1")?;
+        app.wait_for_gone("id:list-mixed-warning", std::time::Duration::from_secs(1))?;
+        app.press("id:commit-check:list:0")?;
+        app.wait_for("id:list-mixed-warning")?;
+
+        // Clicking both staged and unstaged entries opens separate Inspect diffs.
+        app.press("id:commit-title:list:0/mm.ets")?;
+        app.wait_for("Staged: mm.ets")?;
+        app.wait_for("mm_staged_preview")?;
+        app.press("id:commit-title:list:0/mm.ets#unstaged")?;
+        app.wait_for("Unstaged: mm.ets")?;
+        app.wait_for("mm_unstaged_preview")?;
+
+        app.press("id:commit-title:list:0/am.ets")?;
+        app.wait_for("Staged: am.ets")?;
+        app.wait_for("am_staged_preview")?;
+        app.press("id:commit-title:list:0/am.ets#unstaged")?;
+        app.wait_for("Unstaged: am.ets")?;
+        app.wait_for("am_unstaged_preview")?;
+
+        // Context menu on mixed file disables "Move Changed Lines…" proactively.
+        app.right_click("id:commit-row:list:0/mm.ets#unstaged")?;
+        app.wait_for("role:menuitem[Move Changed Lines…]")?;
+        assert!(!app.screen().enabled("role:menuitem[Move Changed Lines…]")?);
+        assert!(app.screen().enabled("role:menuitem[Stage]")?);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "role:menuitem[Move Changed Lines…]",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // Toggling back to Changes mode and back to Changelists never writes index.
+        app.press("id:list-toggle")?;
+        app.wait_for("id:commit-row:vcs.status/mm.ets")?;
+        app.press("id:list-toggle")?;
+        app.wait_for("id:commit-row:list:0/mm.ets#unstaged")?;
+
+        // Keyboard navigation moves from staged row to unstaged row and opens its diff.
+        app.press("id:commit-title:list:0/mm.ets")?;
+        app.wait_for("mm_staged_preview")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Unstaged: mm.ets")?;
+        app.wait_for("mm_unstaged_preview")?;
+
+        let ops = project.recorded.lock().unwrap().clone();
+        assert!(ops.iter().all(|op| !op.writes()));
+        assert!(ops.contains(&Operation::Inspect {
+            path: "mm.ets".into(),
+            staged: true
+        }));
+        assert!(ops.contains(&Operation::Inspect {
+            path: "mm.ets".into(),
+            staged: false
+        }));
+        assert!(ops.contains(&Operation::Inspect {
+            path: "am.ets".into(),
+            staged: true
+        }));
+        assert!(ops.contains(&Operation::Inspect {
+            path: "am.ets".into(),
+            staged: false
+        }));
+        Ok(())
     }
 }

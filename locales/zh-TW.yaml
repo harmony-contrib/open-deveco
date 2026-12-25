@@ -2673,6 +2673,8 @@ vcs:
   continue_cherry_pick: "繼續挑選"
   continue_revert: "繼續還原"
   create_patch_file: "建立修補檔…"
+  inspect_staged_hint: "顯示已暫存變更（HEAD 與索引）"
+  inspect_unstaged_hint: "顯示未暫存變更（索引與工作區）"
 source:
   expand_all: "全部展開"
   pin: "釘選分頁"
@@ -5366,6 +5368,9 @@ change_lists:
   choose: "選擇變更清單"
   active: "作用中"
   split: "部分變更"
+  mixed: "混合狀態"
+  mixed_hint: "此檔案同時包含已暫存與未暫存變更。可分別檢視兩側差異；在拆分變更行、擱置或提交變更清單前，請先暫存或取消暫存其中一側。"
+  mixed_selection_warning: "%{files} 同時包含已暫存與未暫存變更。在拆分、擱置或提交此變更清單前，請先暫存或取消暫存其中一側。"
 
 merge_view:
   reset_prompt: "要重設合併結果並捨棄已做的編輯嗎？"

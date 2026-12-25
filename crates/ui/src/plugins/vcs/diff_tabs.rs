@@ -25,7 +25,8 @@ impl Preview {
 
     fn label(&self) -> String {
         let prefix = match &self.operation {
-            Operation::Inspect { .. } => nsh_core::t!("vcs.commit_tab"),
+            Operation::Inspect { staged: true, .. } => nsh_core::t!("plugin_tools.staged"),
+            Operation::Inspect { staged: false, .. } => nsh_core::t!("plugin_tools.unstaged"),
             Operation::CommitDiff { id, .. } => id.chars().take(8).collect(),
             Operation::CompareCommits { from, to, .. } => format!(
                 "{} ↔ {}",
@@ -67,6 +68,18 @@ struct Tabs {
 
 fn tabs() -> Signal<Tabs> {
     crate::projects::local()
+}
+
+#[cfg(test)]
+pub(super) fn active_patch(split: bool) -> String {
+    tabs().with(|t| {
+        t.groups[split as usize]
+            .preview
+            .as_ref()
+            .and_then(|p| p.patch())
+            .unwrap_or_default()
+            .to_owned()
+    })
 }
 
 pub(super) fn reset() {
@@ -312,7 +325,7 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
             if active.get() {
                 theme().ring
             } else {
-                theme().sidebar
+                AdaptiveColor::TRANSPARENT
             }
         })
         .on_mouse_up(move |e: &nsh_core::MouseEvent| {
@@ -320,11 +333,13 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                 close()
             }
         })
-        .child(
+        .child({
+            let tip = SharedString::from(format!("{title} · {path}"));
             view()
                 .role(AccessibilityRole::Tab)
                 .accessible(true)
                 .label(title.clone())
+                .cursor_pointer()
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .accessibility_state(move || AccessibilityState {
                     selected: active.get(),
@@ -338,9 +353,7 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                 } else {
                     "git-diff-tab"
                 })
-                .when(!path.is_empty(), |v| {
-                    v.tooltip(hint_tooltip(SharedString::from(path)))
-                })
+                .when(!path.is_empty(), |v| v.tooltip(hint_tooltip(tip)))
                 .h_full()
                 .flex_row()
                 .items_center()
@@ -361,8 +374,8 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
                         .truncate()
                         .text_size(px(13.))
                         .text_color(|| theme().foreground),
-                ),
-        )
+                )
+        })
         .child(icon_button(
             Lucide::X,
             tr("tab_menu.close"),
@@ -431,16 +444,142 @@ fn hunk_line(api: &DiffViewApi, h: &nsh_base::DiffHunk) -> Option<u32> {
         })
 }
 
+fn inspect_sides(root: &Path, path: &str) -> (bool, bool) {
+    crate::projects::local::<Window>().with(|w| {
+        if w.root.as_deref() != Some(root) {
+            return (false, false);
+        }
+        let staged = w
+            .changes
+            .iter()
+            .any(|c| c.path == path && c.staged && c.status != ChangeKind::Conflicted);
+        let unstaged = w
+            .changes
+            .iter()
+            .any(|c| c.path == path && !c.staged && c.status != ChangeKind::Conflicted);
+        (staged, unstaged)
+    })
+}
+
+fn side_button(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    hint: impl Fn() -> SharedString + Copy + 'static,
+    active: bool,
+    id: &'static str,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    crate::controls::button()
+        .test_id(id)
+        .accessibility_label(label)
+        .selected(move || active)
+        .tooltip(hint_tooltip(hint))
+        .on_press(on_press)
+        .h(px(24.))
+        .px_2()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(move || {
+            if active {
+                theme().ring
+            } else {
+                crate::theme::role("button-border")
+            }
+        })
+        .bg(move || {
+            if active {
+                theme().sidebar_primary
+            } else {
+                theme().secondary
+            }
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                if active {
+                    theme().sidebar_primary
+                } else {
+                    theme().accent
+                }
+            })
+        })
+        .child(
+            text(label)
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(move || {
+                    if active {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().secondary_foreground
+                    }
+                }),
+        )
+        .into_element()
+}
+
+fn side_badge(
+    label: impl Fn() -> SharedString + Copy + 'static,
+    hint: impl Fn() -> SharedString + Copy + 'static,
+    staged: bool,
+    id: &'static str,
+) -> AnyElement {
+    view()
+        .test_id(id)
+        .tooltip(hint_tooltip(hint))
+        .h(px(22.))
+        .px_1p5()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.))
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(move || {
+            if staged {
+                theme().ring.opacity(0.6)
+            } else {
+                theme().border
+            }
+        })
+        .child(
+            text(label)
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if staged {
+                        theme().ring
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
+        .into_element()
+}
+
 fn render(split: bool, p: Preview) -> AnyElement {
     use super::super::manager::note;
     let Some(result) = &p.result else {
-        return note(tr("vcs.busy")).into_element();
+        return view().p_3().child(note(tr("vcs.busy"))).into_element();
     };
     if let Err(message) = result {
-        return note(SharedString::from(message.clone())).into_element();
+        return view()
+            .p_3()
+            .child(
+                text(SharedString::from(message.clone()))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().destructive),
+            )
+            .into_element();
     }
     let Some(patch) = p.patch() else {
-        return note(tr("vcs.no_diff")).into_element();
+        return view().p_3().child(note(tr("vcs.no_diff"))).into_element();
     };
     let first = (patch.len() <= super::panel::RICH_PATCH)
         .then(|| first_change(patch))
@@ -489,6 +628,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
         .h(px(36.))
         .items_center()
         .flex_row()
+        .gap_1()
         .px_2()
         .border_b_1()
         .border_color(|| theme().border)
@@ -554,6 +694,100 @@ fn render(split: bool, p: Preview) -> AnyElement {
             .text_size(px(12.5))
             .text_color(|| theme().foreground),
         );
+    if let Operation::Inspect { path, staged } = &p.operation {
+        let (has_staged, has_unstaged) = inspect_sides(&p.root, path);
+        if has_staged && has_unstaged {
+            let staged_root = p.root.clone();
+            let staged_path = path.clone();
+            let unstaged_root = p.root.clone();
+            let unstaged_path = path.clone();
+            let active_staged = *staged;
+            toolbar = toolbar
+                .child(
+                    view()
+                        .test_id("git.diff.mixed")
+                        .tooltip(hint_tooltip(tr("change_lists.mixed_hint")))
+                        .h(px(22.))
+                        .px_1p5()
+                        .flex_shrink_0()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(4.))
+                        .bg(|| theme().card)
+                        .border_1()
+                        .border_color(|| crate::theme::warning().opacity(0.6))
+                        .child(lucide_icon(Lucide::TriangleExclamationPoint, 12., || {
+                            color(crate::theme::warning())
+                        }))
+                        .child(
+                            text(tr("change_lists.mixed"))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground),
+                        ),
+                )
+                .child(side_button(
+                    tr("plugin_tools.staged"),
+                    tr("vcs.inspect_staged_hint"),
+                    active_staged,
+                    "git.diff.staged",
+                    move || {
+                        if !active_staged {
+                            store::focus_group(split);
+                            open(
+                                staged_root.clone(),
+                                Operation::Inspect {
+                                    path: staged_path.clone(),
+                                    staged: true,
+                                },
+                                false,
+                                None,
+                            );
+                        }
+                    },
+                ))
+                .child(side_button(
+                    tr("plugin_tools.unstaged"),
+                    tr("vcs.inspect_unstaged_hint"),
+                    !active_staged,
+                    "git.diff.unstaged",
+                    move || {
+                        if active_staged {
+                            store::focus_group(split);
+                            open(
+                                unstaged_root.clone(),
+                                Operation::Inspect {
+                                    path: unstaged_path.clone(),
+                                    staged: false,
+                                },
+                                false,
+                                None,
+                            );
+                        }
+                    },
+                ));
+        } else {
+            toolbar = toolbar.child(side_badge(
+                tr(if *staged {
+                    "plugin_tools.staged"
+                } else {
+                    "plugin_tools.unstaged"
+                }),
+                tr(if *staged {
+                    "vcs.inspect_staged_hint"
+                } else {
+                    "vcs.inspect_unstaged_hint"
+                }),
+                *staged,
+                if *staged {
+                    "git.diff.staged"
+                } else {
+                    "git.diff.unstaged"
+                },
+            ));
+        }
+    }
     let anchor = element_ref();
     if let Some(path) = p.path().map(str::to_owned) {
         let root = p.root.clone();
@@ -746,5 +980,296 @@ mod tests {
         app.wait_for_gone("id:split-git-diff-tab", std::time::Duration::from_secs(1))?;
         app.wait_for("id:split-editor")?;
         app.wait_for("Shared: xyoriginal")
+    }
+
+    #[test]
+    fn mixed_mm_and_am_inspect_switches_between_staged_and_unstaged_without_writes()
+    -> Result<(), String> {
+        use crate::services::set_app_services;
+        use open_deveco_core::{
+            AppServices, CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo,
+            ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        };
+        use std::sync::Mutex;
+
+        struct MixedInspectProject {
+            recorded: Mutex<Vec<Operation>>,
+        }
+
+        impl ProjectService for MixedInspectProject {
+            fn name(&self) -> &'static str {
+                "mixed-inspect-test"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "open-deveco".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+                Ok(String::new())
+            }
+            fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+                Ok(folders.to_vec())
+            }
+            fn git_change_lists(
+                &self,
+                _: &Path,
+                _: &open_deveco_core::change_lists::Request,
+            ) -> CoreResult<open_deveco_core::change_lists::Snapshot> {
+                Ok(Default::default())
+            }
+            fn git_vcs(&self, _: &Path, request: &Request) -> CoreResult<Response> {
+                assert!(!request.operation.writes());
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push(request.operation.clone());
+                match &request.operation {
+                    Operation::Inspect { path, staged } => {
+                        let patch = match (path.as_str(), *staged) {
+                            ("mm.ets", true) => {
+                                "diff --git a/mm.ets b/mm.ets\n--- a/mm.ets\n+++ b/mm.ets\n@@ -1 +1 @@\n-head\n+staged_mm\n"
+                            }
+                            ("mm.ets", false) => {
+                                "diff --git a/mm.ets b/mm.ets\n--- a/mm.ets\n+++ b/mm.ets\n@@ -1 +1 @@\n-staged_mm\n+unstaged_mm\n"
+                            }
+                            ("am.ets", true) => {
+                                "diff --git a/am.ets b/am.ets\nnew file mode 100644\n--- /dev/null\n+++ b/am.ets\n@@ -0,0 +1 @@\n+staged_am\n"
+                            }
+                            ("am.ets", false) => {
+                                "diff --git a/am.ets b/am.ets\n--- a/am.ets\n+++ b/am.ets\n@@ -1 +1,2 @@\n staged_am\n+unstaged_am\n"
+                            }
+                            _ => "",
+                        };
+                        Ok(Response::Patch {
+                            patch: patch.into(),
+                            hunks: vec![],
+                        })
+                    }
+                    _ => Err(CoreError::NotImplemented("unexpected test operation")),
+                }
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        let original = crate::services::app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MixedInspectProject {
+            recorded: Mutex::new(Vec::new()),
+        });
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original
+        });
+
+        #[component]
+        fn MixedHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                let root = PathBuf::from("/work/mixed-diff");
+                crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                    selected: root.clone(),
+                    repos: vec![root.clone()],
+                    ready: true,
+                    ..Default::default()
+                });
+                let changes = vec![
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Added,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                ];
+                crate::projects::local::<Window>().set(Window {
+                    root: Some(root),
+                    provider: Some(Provider::git()),
+                    generation: catalog().generation,
+                    operation: Some(Operation::Status),
+                    changes: Arc::new(changes),
+                    ..Default::default()
+                });
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(secondary_button("Inspect MM", || {
+                            preview_change(&VcsChange {
+                                path: "mm.ets".into(),
+                                status: ChangeKind::Modified,
+                                staged: true,
+                                previous: None,
+                                message: String::new(),
+                            });
+                        }))
+                        .child(secondary_button("Inspect AM", || {
+                            preview_change(&VcsChange {
+                                path: "am.ets".into(),
+                                status: ChangeKind::Added,
+                                staged: true,
+                                previous: None,
+                                message: String::new(),
+                            });
+                        })),
+                )
+                .child(text(|| {
+                    let patch = tabs().with(|t| {
+                        t.groups[0]
+                            .preview
+                            .as_ref()
+                            .and_then(|p| p.patch())
+                            .unwrap_or_default()
+                            .to_owned()
+                    });
+                    SharedString::from(format!("Loaded patch: {patch}"))
+                }))
+                .child(strip(false))
+                .child(view().flex_1().min_h(px(0.)).child(content(false)))
+        }
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MixedHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Inspect MM")?;
+        app.press("Inspect MM")?;
+        app.wait_for("Staged: mm.ets")?;
+        app.wait_for("id:git.diff.mixed")?;
+        app.wait_for("staged_mm")?;
+        assert!(app.screen().selected("id:git.diff.staged")?);
+        assert!(!app.screen().selected("id:git.diff.unstaged")?);
+        app.press("id:git.diff.unstaged")?;
+        app.wait_for("Unstaged: mm.ets")?;
+        app.wait_for("unstaged_mm")?;
+        assert!(!app.screen().selected("id:git.diff.staged")?);
+        assert!(app.screen().selected("id:git.diff.unstaged")?);
+
+        app.press("Inspect AM")?;
+        app.wait_for("Staged: am.ets")?;
+        app.wait_for("staged_am")?;
+        app.press("id:git.diff.unstaged")?;
+        app.wait_for("Unstaged: am.ets")?;
+        app.wait_for("unstaged_am")?;
+
+        let ops = project.recorded.lock().unwrap().clone();
+        assert_eq!(
+            ops,
+            vec![
+                Operation::Inspect {
+                    path: "mm.ets".into(),
+                    staged: true
+                },
+                Operation::Inspect {
+                    path: "mm.ets".into(),
+                    staged: false
+                },
+                Operation::Inspect {
+                    path: "am.ets".into(),
+                    staged: true
+                },
+                Operation::Inspect {
+                    path: "am.ets".into(),
+                    staged: false
+                },
+            ]
+        );
+        Ok(())
     }
 }

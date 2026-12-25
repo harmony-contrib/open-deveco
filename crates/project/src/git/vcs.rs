@@ -264,6 +264,24 @@ impl Repository<'_> {
         self.git(&args)
     }
 
+    fn no_index_diff(&self, path: &str) -> CoreResult<String> {
+        let output = self.run(&[
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--full-index",
+            "--",
+            "/dev/null",
+            path,
+        ])?;
+        if !matches!(output.exit_code, Some(0 | 1)) {
+            return Err(CoreError::ProcessFailed(output.err_summary()));
+        }
+        Ok(output.stdout)
+    }
+
     fn diff(&self, path: &str, staged: bool) -> CoreResult<String> {
         if !staged
             && self
@@ -271,21 +289,7 @@ impl Repository<'_> {
                 .iter()
                 .any(|c| c.path == path && c.status == ChangeKind::Untracked)
         {
-            let output = self.run(&[
-                "diff",
-                "--no-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--full-index",
-                "--",
-                "/dev/null",
-                path,
-            ])?;
-            if !matches!(output.exit_code, Some(0 | 1)) {
-                return Err(CoreError::ProcessFailed(output.err_summary()));
-            }
-            return Ok(output.stdout);
+            return self.no_index_diff(path);
         }
         self.patch(Some(path), staged)
     }
@@ -367,16 +371,18 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
                 Some(_) => return Err(invalid("Invalid Git commit ID")),
                 None => repo.head()?,
             };
-            let patch = if hash.is_empty()
-                || repo
-                    .status()?
-                    .iter()
-                    .any(|c| c.path == *path && c.status == ChangeKind::Untracked)
+            let patch = if hash.is_empty() {
+                if repo.0.join(path).exists() {
+                    repo.no_index_diff(path)?
+                } else {
+                    String::new()
+                }
+            } else if repo
+                .status()?
+                .iter()
+                .any(|c| c.path == *path && c.status == ChangeKind::Untracked)
             {
-                repo.diff(
-                    path,
-                    hash.is_empty() && !repo.git(&["ls-files", "--", path])?.is_empty(),
-                )?
+                repo.no_index_diff(path)?
             } else {
                 repo.git(&[
                     "diff",
@@ -429,4 +435,199 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
         Operation::Conflict { path } => repo.conflict(path)?,
         _ => repo.write(request)?,
     })
+}
+
+#[cfg(test)]
+mod mixed_tests {
+    use super::*;
+    use std::process::Command;
+
+    struct TempRepo(std::path::PathBuf);
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl TempRepo {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "ode-vcs-mixed-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let repo = Self(root);
+            repo.git(&["init", "-b", "main"]);
+            repo.git(&["config", "core.autocrlf", "false"]);
+            repo.git(&["config", "user.name", "Open DevEco Test"]);
+            repo.git(&["config", "user.email", "test@example.invalid"]);
+            repo.git(&["config", "commit.gpgsign", "false"]);
+            repo.git(&["config", "core.hooksPath", "disabled-hooks"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&self.0)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        fn read(&self, operation: Operation) -> Response {
+            execute(
+                &self.0,
+                &Request {
+                    provider: String::new(),
+                    generation: 1,
+                    operation,
+                    git: None,
+                    confirmation: None,
+                },
+            )
+            .unwrap()
+        }
+    }
+
+    #[test]
+    fn inspect_separates_staged_and_unstaged_for_mm_and_am_without_changing_index() {
+        let repo = TempRepo::new("inspect");
+        let am_unborn = repo.0.join("am_unborn.ets");
+        std::fs::write(&am_unborn, "line1\n").unwrap();
+        repo.git(&["add", "am_unborn.ets"]);
+        std::fs::write(&am_unborn, "line1\nline2\n").unwrap();
+
+        let index_before = repo.git(&["ls-files", "--stage"]);
+        let Response::Status { changes, .. } = repo.read(Operation::Status) else {
+            panic!("expected status")
+        };
+        let am_entries: Vec<_> = changes
+            .iter()
+            .filter(|c| c.path == "am_unborn.ets")
+            .collect();
+        assert_eq!(am_entries.len(), 2);
+        assert!(am_entries[0].staged && am_entries[0].status == ChangeKind::Added);
+        assert!(!am_entries[1].staged && am_entries[1].status == ChangeKind::Modified);
+
+        let Response::Patch {
+            patch: staged_patch,
+            hunks: staged_hunks,
+        } = repo.read(Operation::Inspect {
+            path: "am_unborn.ets".into(),
+            staged: true,
+        })
+        else {
+            panic!("expected staged patch")
+        };
+        assert!(staged_patch.contains("+line1"));
+        assert!(!staged_patch.contains("+line2"));
+        assert!(staged_hunks.is_empty());
+
+        let Response::Patch {
+            patch: unstaged_patch,
+            hunks: unstaged_hunks,
+        } = repo.read(Operation::Inspect {
+            path: "am_unborn.ets".into(),
+            staged: false,
+        })
+        else {
+            panic!("expected unstaged patch")
+        };
+        assert!(unstaged_patch.contains("+line2"));
+        assert!(!unstaged_patch.contains("+line1"));
+        assert_eq!(unstaged_hunks.len(), 1);
+
+        let Response::Diff {
+            patch: compare_patch,
+        } = repo.read(Operation::Compare {
+            path: "am_unborn.ets".into(),
+            id: None,
+        })
+        else {
+            panic!("expected compare patch")
+        };
+        assert!(compare_patch.contains("+line1") && compare_patch.contains("+line2"));
+        assert_eq!(repo.git(&["ls-files", "--stage"]), index_before);
+
+        // Commit base file and verify MM and AM with a valid HEAD.
+        std::fs::write(&am_unborn, "one\nkeep\ntwo\n").unwrap();
+        repo.git(&["add", "am_unborn.ets"]);
+        repo.git(&["commit", "-m", "initial"]);
+
+        std::fs::write(&am_unborn, "one-staged\nkeep\ntwo\n").unwrap();
+        repo.git(&["add", "am_unborn.ets"]);
+        std::fs::write(&am_unborn, "one-staged\nkeep\ntwo-unstaged\n").unwrap();
+
+        let am_head = repo.0.join("am_head.ets");
+        std::fs::write(&am_head, "added-staged\n").unwrap();
+        repo.git(&["add", "am_head.ets"]);
+        std::fs::write(&am_head, "added-staged\nadded-unstaged\n").unwrap();
+
+        let index_snapshot = repo.git(&["ls-files", "--stage"]);
+        let Response::Patch {
+            patch: mm_staged,
+            hunks: mm_staged_hunks,
+        } = repo.read(Operation::Inspect {
+            path: "am_unborn.ets".into(),
+            staged: true,
+        })
+        else {
+            panic!("expected MM staged patch")
+        };
+        assert!(mm_staged.contains("+one-staged"));
+        assert!(!mm_staged.contains("two-unstaged"));
+        assert_eq!(mm_staged_hunks.len(), 1);
+
+        let Response::Patch {
+            patch: mm_unstaged,
+            hunks: mm_unstaged_hunks,
+        } = repo.read(Operation::Inspect {
+            path: "am_unborn.ets".into(),
+            staged: false,
+        })
+        else {
+            panic!("expected MM unstaged patch")
+        };
+        assert!(mm_unstaged.contains("+two-unstaged"));
+        assert!(!mm_unstaged.contains("-one"));
+        assert_eq!(mm_unstaged_hunks.len(), 1);
+
+        let Response::Patch {
+            patch: am_staged, ..
+        } = repo.read(Operation::Inspect {
+            path: "am_head.ets".into(),
+            staged: true,
+        })
+        else {
+            panic!("expected AM staged patch")
+        };
+        assert!(am_staged.contains("+added-staged"));
+        assert!(!am_staged.contains("+added-unstaged"));
+
+        let Response::Patch {
+            patch: am_unstaged,
+            hunks: am_unstaged_hunks,
+        } = repo.read(Operation::Inspect {
+            path: "am_head.ets".into(),
+            staged: false,
+        })
+        else {
+            panic!("expected AM unstaged patch")
+        };
+        assert!(am_unstaged.contains("+added-unstaged"));
+        assert!(!am_unstaged.contains("+added-staged"));
+        assert_eq!(am_unstaged_hunks.len(), 1);
+        assert_eq!(repo.git(&["ls-files", "--stage"]), index_snapshot);
+    }
 }

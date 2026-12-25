@@ -2673,6 +2673,8 @@ vcs:
   continue_cherry_pick: "继续挑选"
   continue_revert: "继续还原"
   create_patch_file: "创建补丁…"
+  inspect_staged_hint: "显示已暂存更改（HEAD 与索引）"
+  inspect_unstaged_hint: "显示未暂存更改（索引与工作区）"
 source:
   expand_all: "全部展开"
   pin: "固定标签页"
@@ -5366,6 +5368,9 @@ change_lists:
   choose: "选择变更列表"
   active: "活动"
   split: "部分变更"
+  mixed: "混合状态"
+  mixed_hint: "此文件同时包含已暂存和未暂存变更。可分别查看两侧差异；在拆分变更行、搁置或提交变更列表前，请先暂存或取消暂存其中一侧。"
+  mixed_selection_warning: "%{files} 同时包含已暂存和未暂存变更。在拆分、搁置或提交此变更列表前，请先暂存或取消暂存其中一侧。"
 
 merge_view:
   reset_prompt: "要重置合并结果并丢弃已做的编辑吗？"
