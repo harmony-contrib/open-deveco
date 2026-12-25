@@ -328,7 +328,14 @@ fn more_menu_copy_matches_pane_selection_and_updates_across_splits() -> Result<(
     );
 
     // 3. Clearing selection by clicking the surface disables Copy in both menus again.
-    app.press("id:terminal-surface-1")?;
+    app.drag(
+        "id:terminal-surface-1",
+        nsh_core::geometry::Point {
+            x: px(0.),
+            y: px(0.),
+        },
+        Default::default(),
+    )?;
     app.press(more)?;
     app.wait_for(more_copy)?;
     assert!(!app.screen().enabled(more_copy)?);
@@ -352,13 +359,9 @@ fn more_menu_copy_matches_pane_selection_and_updates_across_splits() -> Result<(
     assert!(app.screen().enabled(more_copy)?);
     app.press("Split Right")?;
     app.wait_for("id:terminal-surface-2")?;
-    app.wait_until("split pane output", Duration::from_secs(2), |_| {
-        TRACE
-            .lock()
-            .unwrap()
-            .input
-            .iter()
-            .any(|(id, data)| *id == 2 && data == b"\x1b[2;1R")
+    app.wait_until("split pane sized", Duration::from_secs(2), |_| {
+        let trace = TRACE.lock().unwrap();
+        trace.sizes.len() == 2 && trace.sizes[0].0.abs_diff(trace.sizes[1].0) <= 1
     })?;
 
     app.press(more)?;
