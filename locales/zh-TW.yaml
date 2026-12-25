@@ -4104,6 +4104,8 @@ inline:
   simulator_unsupported: "專案未宣告"
   simulator_missing_hint: "請安裝對應的外部模擬器 SDK 元件後再啟動"
   simulator_unsupported_hint: "請在 module.json5 的 deviceTypes 中宣告對應裝置類型"
+  clear_history: "清除歷史"
+  remove_history: "移除記錄"
   levels: "日誌層級"
   scope: "相依性範圍"
   invalid_name: "名稱不能包含路徑分隔符號"

@@ -4104,6 +4104,8 @@ inline:
   simulator_unsupported: "Не настроено"
   simulator_missing_hint: "Установите внешний компонент SDK симулятора для запуска"
   simulator_unsupported_hint: "Добавьте соответствующий deviceTypes в module.json5"
+  clear_history: "Очистить историю"
+  remove_history: "Удалить устройство"
   levels: "Уровень журнала"
   scope: "Область зависимостей"
   invalid_name: "Имя не может содержать разделители пути"

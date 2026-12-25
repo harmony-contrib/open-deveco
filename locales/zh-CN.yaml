@@ -4104,6 +4104,8 @@ inline:
   simulator_unsupported: "工程未声明"
   simulator_missing_hint: "请安装对应的外部模拟器 SDK 组件后再启动"
   simulator_unsupported_hint: "请在 module.json5 的 deviceTypes 中声明对应设备类型"
+  clear_history: "清空历史"
+  remove_history: "移除记录"
   levels: "日志级别"
   scope: "依赖作用域"
   invalid_name: "名称不能包含路径分隔符"
