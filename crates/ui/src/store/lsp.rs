@@ -1895,6 +1895,15 @@ fn apply_resource_fix(edit: &WorkspaceEdit) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub enum WorkspaceSymbolStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed(SharedString),
+}
+
 pub fn show_workspace_symbol_modal() -> bool {
     state().with(|s| s.show_workspace_symbol_modal)
 }
@@ -1905,6 +1914,14 @@ pub fn workspace_symbol_query() -> String {
 
 pub fn workspace_symbol_results() -> Vec<WorkspaceSymbol> {
     state().with(|s| s.workspace_symbol_results.clone())
+}
+
+pub fn workspace_symbol_status() -> WorkspaceSymbolStatus {
+    state().with(|s| s.workspace_symbol_status.clone())
+}
+
+fn normalize_symbol_error(error: &str) -> String {
+    error.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2038,6 +2055,7 @@ pub(crate) fn seed_workspace_symbol_fixture(
         s.active_file_index = None;
         s.workspace_symbol_query.clear();
         s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = WorkspaceSymbolStatus::Idle;
         s.show_workspace_symbol_modal = false;
     });
 }
@@ -2101,13 +2119,32 @@ pub(super) fn update_plugin_inventory() {
 }
 
 pub fn open_workspace_symbol_modal() {
-    state().update(|s| s.show_workspace_symbol_modal = true);
+    state().update(|s| {
+        s.show_workspace_symbol_modal = true;
+        s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = WorkspaceSymbolStatus::Loading;
+    });
     set_workspace_symbol_query(String::new());
 }
 
 pub fn close_workspace_symbol_modal() {
     Query::Workspace.cancel();
-    state().update(|s| s.show_workspace_symbol_modal = false);
+    state().update(|s| {
+        s.show_workspace_symbol_modal = false;
+        s.workspace_symbol_status = WorkspaceSymbolStatus::Idle;
+    });
+}
+
+pub fn retry_workspace_symbol_search() {
+    let (open, query) = state().with_untracked(|s| {
+        (
+            s.show_workspace_symbol_modal,
+            s.workspace_symbol_query.clone(),
+        )
+    });
+    if open {
+        set_workspace_symbol_query(query);
+    }
 }
 
 pub fn set_workspace_symbol_query(query: String) {
@@ -2119,6 +2156,7 @@ pub fn set_workspace_symbol_query(query: String) {
             s.workspace_symbol_results.clear();
         }
         s.workspace_symbol_query = query.clone();
+        s.workspace_symbol_status = WorkspaceSymbolStatus::Loading;
     });
     let worker_query = query.clone();
     let fuzzy = crate::plugins::everywhere_open();
@@ -2152,9 +2190,19 @@ pub fn set_workspace_symbol_query(query: String) {
                     return;
                 }
                 match result {
-                    Ok(items) => s.workspace_symbol_results = items,
+                    Ok(items) => {
+                        s.workspace_symbol_results = items;
+                        s.workspace_symbol_status = WorkspaceSymbolStatus::Ready;
+                    }
                     Err(error) => {
                         s.workspace_symbol_results.clear();
+                        let detail = normalize_symbol_error(&error);
+                        let message = if detail.is_empty() {
+                            nsh_core::t!("modals.workspace_symbol_failed_unknown")
+                        } else {
+                            nsh_core::t!("modals.workspace_symbol_failed", error = detail)
+                        };
+                        s.workspace_symbol_status = WorkspaceSymbolStatus::Failed(message.into());
                         push_log(
                             s,
                             format!("[lsp] {}: {error}", nsh_core::t!("activity.symbols")),
@@ -2400,6 +2448,7 @@ impl PluginUndo {
         s.reference_workspace.clear();
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = WorkspaceSymbolStatus::Idle;
         s.code_actions.clear();
         s.binding_edit = None;
         s.showing_actions = false;
@@ -3244,6 +3293,11 @@ mod tests {
         );
         assert_eq!(external.prefix, "/sdk/api14/");
         assert_eq!(external.file_line, "Index.ets:3");
+        assert_eq!(
+            normalize_symbol_error("  server \n crashed \t twice  "),
+            "server crashed twice"
+        );
+        assert_eq!(normalize_symbol_error("   \n\t "), "");
     }
 }
 

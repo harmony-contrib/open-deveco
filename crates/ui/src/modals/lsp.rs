@@ -1,9 +1,10 @@
 //! Cursor-anchored editor operations and workspace symbol search.
 use crate::controls::{
-    modal_layer, modal_shell, popup_key, popup_selection, popup_tabs, primary_button,
-    secondary_button, selected_input, text_field,
+    lucide_icon, modal_layer, modal_shell, popup_key, popup_selection, popup_tabs, primary_button,
+    secondary_button, selected_input, spinner_icon, text_field_with_ref,
 };
 use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
 use crate::{plugins::EditorTarget, store};
 use nsh_base::{
     editor::{EditorPosition, EditorRange},
@@ -313,7 +314,9 @@ pub(crate) fn signature() -> impl IntoElement {
 
 pub fn workspace_symbol_modal() -> impl IntoElement {
     super::dismiss_on_escape(store::close_workspace_symbol_modal);
+    let query_field = element_ref();
     let selected = signal(0usize);
+    let status = computed(store::workspace_symbol_status);
     let results_len = computed(move || store::workspace_symbol_results().len());
     let active_index = move || selected.get().min(results_len.get().saturating_sub(1));
     let jump_selected = move || {
@@ -363,7 +366,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                     .text_color(move || theme().popover_foreground),
             )
             .child(
-                text_field()
+                text_field_with_ref(query_field)
                     .test_id("workspace-symbol-query")
                     .auto_focus(true)
                     .submit_behavior(SubmitBehavior::Submit)
@@ -379,7 +382,80 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                     .placeholder(tr_string("modals.workspace_symbol_placeholder")),
             )
             .child(when(
-                move || results_len.get() == 0,
+                move || {
+                    results_len.get() == 0
+                        && matches!(status.get(), store::WorkspaceSymbolStatus::Loading)
+                },
+                || {
+                    view()
+                        .test_id("workspace-symbol-loading")
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(spinner_icon(14.0, || color(theme().ring)))
+                        .child(
+                            text(tr("modals.workspace_symbol_loading"))
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                },
+            ))
+            .child(when(
+                move || {
+                    results_len.get() == 0
+                        && matches!(status.get(), store::WorkspaceSymbolStatus::Failed(_))
+                },
+                move || {
+                    view()
+                        .test_id("workspace-symbol-error")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(4.0))
+                        .bg(move || theme().destructive.opacity(0.08))
+                        .border_1()
+                        .border_color(move || theme().destructive.opacity(0.45))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(lucide_icon(
+                            Lucide::CircleExclamationPoint,
+                            13.5,
+                            move || color(theme().destructive),
+                        ))
+                        .child(
+                            text(move || match status.get() {
+                                store::WorkspaceSymbolStatus::Failed(msg) => msg,
+                                _ => SharedString::default(),
+                            })
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
+                            .text_size(px(12.0))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().destructive),
+                        )
+                        .child(
+                            secondary_button(tr("modals.workspace_symbol_retry"), move || {
+                                store::retry_workspace_symbol_search();
+                                query_field.focus();
+                            })
+                            .test_id("workspace-symbol-retry"),
+                        )
+                },
+            ))
+            .child(when(
+                move || {
+                    results_len.get() == 0
+                        && !matches!(
+                            status.get(),
+                            store::WorkspaceSymbolStatus::Loading
+                                | store::WorkspaceSymbolStatus::Failed(_)
+                        )
+                },
                 || {
                     text(tr("modals.workspace_symbol_empty"))
                         .test_id("workspace-symbol-empty")
@@ -388,163 +464,179 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground)
                 },
             ))
-            .child(scroll().max_h(px(354.0)).w_full().child(
-                view().w_full().flex_col().gap_0p5().child(each(
-                    move || {
-                        let root = store::current_project_root();
-                        let modules = store::project_modules();
-                        store::workspace_symbol_results()
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, symbol)| {
-                                let location =
-                                    store::workspace_symbol_location(&symbol, &root, &modules);
-                                (idx, symbol, location)
-                            })
-                            .collect::<Vec<_>>()
-                    },
-                    |(idx, symbol, location)| {
-                        (
-                            *idx,
-                            symbol.file.clone(),
-                            symbol.range.start.line,
-                            symbol.range.start.column,
-                            symbol.name.clone(),
-                            symbol.kind,
-                            symbol.container.clone(),
-                            location.full.clone(),
-                        )
-                    },
-                    move |item, _| {
-                        let (idx, symbol, location) = item.get_untracked();
-                        let is_selected = move || active_index() == idx;
-                        let detail_color = move || {
-                            if is_selected() {
-                                theme().sidebar_primary_foreground.opacity(0.82)
-                            } else {
-                                theme().muted_foreground
-                            }
-                        };
-                        let row = element_ref();
-                        effect(move || {
-                            if is_selected() {
-                                row.reveal(Default::default());
-                            }
-                        });
-                        let container = symbol
-                            .container
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|c| !c.is_empty() && *c != symbol.name)
-                            .map(str::to_owned);
-                        let a11y_label = match &container {
-                            Some(c) => format!("{} ({c}) — {}", symbol.name, location.full),
-                            None => format!("{} — {}", symbol.name, location.full),
-                        };
-                        let prefix = location.prefix;
-                        let file_line = location.file_line;
-                        let mut loc = view()
-                            .max_w(relative(0.58))
-                            .min_w(px(0.))
-                            .flex_shrink(1.)
-                            .flex_row()
-                            .items_center();
-                        if !prefix.is_empty() {
-                            loc = loc.child(
-                                text(prefix)
+            .child(when(
+                move || results_len.get() > 0,
+                move || {
+                    scroll().max_h(px(354.0)).w_full().child(
+                        view().w_full().flex_col().gap_0p5().child(each(
+                            move || {
+                                let root = store::current_project_root();
+                                let modules = store::project_modules();
+                                store::workspace_symbol_results()
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(idx, symbol)| {
+                                        let location = store::workspace_symbol_location(
+                                            &symbol, &root, &modules,
+                                        );
+                                        (idx, symbol, location)
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                            |(idx, symbol, location)| {
+                                (
+                                    *idx,
+                                    symbol.file.clone(),
+                                    symbol.range.start.line,
+                                    symbol.range.start.column,
+                                    symbol.name.clone(),
+                                    symbol.kind,
+                                    symbol.container.clone(),
+                                    location.full.clone(),
+                                )
+                            },
+                            move |item, _| {
+                                let (idx, symbol, location) = item.get_untracked();
+                                let is_selected = move || active_index() == idx;
+                                let detail_color = move || {
+                                    if is_selected() {
+                                        theme().sidebar_primary_foreground.opacity(0.82)
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                };
+                                let row = element_ref();
+                                effect(move || {
+                                    if is_selected() {
+                                        row.reveal(Default::default());
+                                    }
+                                });
+                                let container = symbol
+                                    .container
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|c| !c.is_empty() && *c != symbol.name)
+                                    .map(str::to_owned);
+                                let a11y_label = match &container {
+                                    Some(c) => {
+                                        format!("{} ({c}) — {}", symbol.name, location.full)
+                                    }
+                                    None => format!("{} — {}", symbol.name, location.full),
+                                };
+                                let prefix = location.prefix;
+                                let file_line = location.file_line;
+                                let mut loc = view()
+                                    .max_w(relative(0.58))
                                     .min_w(px(0.))
                                     .flex_shrink(1.)
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(detail_color),
-                            );
-                        }
-                        loc = loc.child(
-                            text(file_line)
-                                .flex_shrink_0()
-                                .text_size(px(12.))
-                                .line_height(LineHeight::Normal)
-                                .text_color(detail_color),
-                        );
-                        view()
-                            .element_ref(&row)
-                            .test_id(&format!("workspace-symbol-item-{idx}"))
-                            .w_full()
-                            .min_w(px(0.))
-                            .child(
-                                crate::controls::button()
-                                    .test_id(&format!("workspace-symbol-row-{idx}"))
-                                    .selected(is_selected)
-                                    .accessibility_label(SharedString::from(a11y_label))
-                                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                                        location.full,
-                                    )))
-                                    .cursor_pointer()
                                     .flex_row()
-                                    .items_center()
-                                    .gap_2()
+                                    .items_center();
+                                if !prefix.is_empty() {
+                                    loc = loc.child(
+                                        text(prefix)
+                                            .min_w(px(0.))
+                                            .flex_shrink(1.)
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(detail_color),
+                                    );
+                                }
+                                loc = loc.child(
+                                    text(file_line)
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(detail_color),
+                                );
+                                view()
+                                    .element_ref(&row)
+                                    .test_id(&format!("workspace-symbol-item-{idx}"))
                                     .w_full()
                                     .min_w(px(0.))
-                                    .justify_start()
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded(px(3.0))
-                                    .bg(move || {
-                                        crate::controls::item_background(is_selected(), false)
-                                    })
-                                    .hover(move |s| {
-                                        s.bg(move || {
-                                            crate::controls::item_background(is_selected(), true)
-                                        })
-                                    })
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.0)).outline_color(move || theme().ring)
-                                    })
-                                    .on_press(move || store::jump_to_workspace_symbol(idx))
-                                    .child(crate::controls::semantic_icon(
-                                        crate::icons::symbol_icon(symbol.kind),
-                                        15.,
-                                    ))
                                     .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.))
+                                        crate::controls::button()
+                                            .test_id(&format!("workspace-symbol-row-{idx}"))
+                                            .selected(is_selected)
+                                            .accessibility_label(SharedString::from(a11y_label))
+                                            .tooltip(crate::controls::hint_tooltip(
+                                                SharedString::from(location.full),
+                                            ))
+                                            .cursor_pointer()
                                             .flex_row()
                                             .items_center()
-                                            .gap_1p5()
+                                            .gap_2()
+                                            .w_full()
+                                            .min_w(px(0.))
+                                            .justify_start()
+                                            .px_2()
+                                            .py_1p5()
+                                            .rounded(px(3.0))
+                                            .bg(move || {
+                                                crate::controls::item_background(
+                                                    is_selected(),
+                                                    false,
+                                                )
+                                            })
+                                            .hover(move |s| {
+                                                s.bg(move || {
+                                                    crate::controls::item_background(
+                                                        is_selected(),
+                                                        true,
+                                                    )
+                                                })
+                                            })
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.0))
+                                                    .outline_color(move || theme().ring)
+                                            })
+                                            .on_press(move || store::jump_to_workspace_symbol(idx))
+                                            .child(crate::controls::semantic_icon(
+                                                crate::icons::symbol_icon(symbol.kind),
+                                                15.,
+                                            ))
                                             .child(
-                                                text(symbol.name)
+                                                view()
+                                                    .flex_1()
                                                     .min_w(px(0.))
-                                                    .flex_shrink(1.)
-                                                    .truncate()
-                                                    .text_left()
-                                                    .text_size(px(12.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || {
-                                                        if is_selected() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().popover_foreground
-                                                        }
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        text(symbol.name)
+                                                            .min_w(px(0.))
+                                                            .flex_shrink(1.)
+                                                            .truncate()
+                                                            .text_left()
+                                                            .text_size(px(12.5))
+                                                            .line_height(LineHeight::Normal)
+                                                            .text_color(move || {
+                                                                if is_selected() {
+                                                                    theme()
+                                                                        .sidebar_primary_foreground
+                                                                } else {
+                                                                    theme().popover_foreground
+                                                                }
+                                                            }),
+                                                    )
+                                                    .when_some(container, |v, c| {
+                                                        v.child(
+                                                            text(format!("({c})"))
+                                                                .min_w(px(0.))
+                                                                .flex_shrink(1.)
+                                                                .truncate()
+                                                                .text_size(px(11.5))
+                                                                .line_height(LineHeight::Normal)
+                                                                .text_color(detail_color),
+                                                        )
                                                     }),
                                             )
-                                            .when_some(container, |v, c| {
-                                                v.child(
-                                                    text(format!("({c})"))
-                                                        .min_w(px(0.))
-                                                        .flex_shrink(1.)
-                                                        .truncate()
-                                                        .text_size(px(11.5))
-                                                        .line_height(LineHeight::Normal)
-                                                        .text_color(detail_color),
-                                                )
-                                            }),
+                                            .child(loc),
                                     )
-                                    .child(loc),
-                            )
-                    },
-                )),
+                            },
+                        )),
+                    )
+                },
             ))
             .child(
                 view().flex_row().justify_end().child(
@@ -943,5 +1035,160 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:workspace-symbol-modal", gone)?;
         app.wait_for("Active /workspace/demo/moduleA/src/main/ets/pages/Sym02.ets")
+    }
+
+    #[derive(Clone)]
+    enum DelayedReply {
+        Immediate(Result<Vec<WorkspaceSymbol>, String>),
+        Blocked {
+            gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+            outcome: Result<Vec<WorkspaceSymbol>, String>,
+        },
+    }
+
+    struct DelayedSymbolProvider {
+        reply: std::sync::Mutex<DelayedReply>,
+    }
+
+    impl LspService for DelayedSymbolProvider {
+        fn name(&self) -> &'static str {
+            "delayed-symbol-provider"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.to_owned())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn workspace_symbols(&self, _: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+            let reply = self.reply.lock().unwrap().clone();
+            let result = match reply {
+                DelayedReply::Immediate(res) => res,
+                DelayedReply::Blocked { gate, outcome } => {
+                    let (lock, cvar) = &*gate;
+                    let guard = lock.lock().unwrap();
+                    let _ = cvar.wait_timeout_while(guard, Duration::from_secs(5), |open| !*open);
+                    outcome
+                }
+            };
+            result.map_err(open_deveco_core::CoreError::Internal)
+        }
+    }
+
+    #[test]
+    fn loading_empty_and_error_states_are_distinct_with_retry_and_clear_on_new_query()
+    -> Result<(), String> {
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let gate1 = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let provider = Arc::new(DelayedSymbolProvider {
+            reply: std::sync::Mutex::new(DelayedReply::Immediate(Ok(Vec::new()))),
+        });
+        set_app_services(AppServices {
+            lsp: provider.clone(),
+            ..old
+        });
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<WorkspaceSymbolHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(900.), px(640.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        // 1. Slow open stays in Loading (must not show Empty or Error prematurely).
+        app.wait_for("Open Symbols")?;
+        *provider.reply.lock().unwrap() = DelayedReply::Blocked {
+            gate: gate1.clone(),
+            outcome: Ok(Vec::new()),
+        };
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-loading")?;
+        app.wait_for("Searching workspace symbols…")?;
+        assert!(!app.screen().matches("id:workspace-symbol-empty")?);
+        assert!(!app.screen().matches("id:workspace-symbol-error")?);
+
+        // Release -> Empty success result renders Empty only.
+        *gate1.0.lock().unwrap() = true;
+        gate1.1.notify_all();
+        app.wait_for("id:workspace-symbol-empty")?;
+        app.wait_for("No matching workspace symbols")?;
+        assert!(!app.screen().matches("id:workspace-symbol-loading")?);
+        assert!(!app.screen().matches("id:workspace-symbol-error")?);
+
+        // 2. Failing query surfaces localized error + Retry button, not Empty.
+        *provider.reply.lock().unwrap() =
+            DelayedReply::Immediate(Err("server offline\ntry again".to_owned()));
+        app.type_text("id:workspace-symbol-query", "fail")?;
+        app.wait_for("id:workspace-symbol-error")?;
+        app.wait_for("Failed to load workspace symbols: internal error: server offline try again")?;
+        app.wait_for("id:workspace-symbol-retry")?;
+        assert!(!app.screen().matches("id:workspace-symbol-empty")?);
+        assert!(!app.screen().matches("id:workspace-symbol-loading")?);
+
+        // 3. Clicking Retry clears the error, shows Loading while delayed, then loads symbols and restores input focus.
+        let gate2 = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let sym_a = WorkspaceSymbol {
+            name: "RecoveredSymbol".into(),
+            kind: CompletionKind::Function,
+            container: Some("Service".into()),
+            file: file_a(),
+            range: TextRange {
+                start: TextPosition { line: 4, column: 0 },
+                end: TextPosition { line: 4, column: 8 },
+            },
+        };
+        *provider.reply.lock().unwrap() = DelayedReply::Blocked {
+            gate: gate2.clone(),
+            outcome: Ok(vec![sym_a]),
+        };
+        app.press("id:workspace-symbol-retry")?;
+        app.wait_for_gone("id:workspace-symbol-error", gone)?;
+        app.wait_for("id:workspace-symbol-loading")?;
+        assert!(!app.screen().matches("id:workspace-symbol-empty")?);
+
+        *gate2.0.lock().unwrap() = true;
+        gate2.1.notify_all();
+        app.wait_for_gone("id:workspace-symbol-loading", gone)?;
+        app.wait_for("RecoveredSymbol")?;
+        assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+        assert!(!app.screen().matches("id:workspace-symbol-error")?);
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleA/src/main/ets/pages/Index.ets")?;
+
+        // 4. Typing a new query after an error clears the previous error immediately while loading.
+        *provider.reply.lock().unwrap() = DelayedReply::Immediate(Err("stale error".to_owned()));
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-error")?;
+        app.wait_for("Failed to load workspace symbols: internal error: stale error")?;
+
+        let gate3 = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let sym_b = WorkspaceSymbol {
+            name: "FreshSymbol".into(),
+            kind: CompletionKind::Struct,
+            container: None,
+            file: file_b(),
+            range: TextRange {
+                start: TextPosition { line: 2, column: 0 },
+                end: TextPosition { line: 2, column: 6 },
+            },
+        };
+        *provider.reply.lock().unwrap() = DelayedReply::Blocked {
+            gate: gate3.clone(),
+            outcome: Ok(vec![sym_b]),
+        };
+        app.type_text("id:workspace-symbol-query", "fresh")?;
+        app.wait_for_gone("id:workspace-symbol-error", gone)?;
+        app.wait_for("id:workspace-symbol-loading")?;
+
+        *gate3.0.lock().unwrap() = true;
+        gate3.1.notify_all();
+        app.wait_for("FreshSymbol")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleB/src/main/ets/pages/Index.ets")
     }
 }

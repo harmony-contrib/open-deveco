@@ -296,6 +296,7 @@ pub fn refresh_plugin_languages() {
         s.undo_prompt = None;
         s.show_workspace_symbol_modal = false;
         s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = lsp::WorkspaceSymbolStatus::Idle;
         let prefs = s.preferences.clone();
         for file in &mut s.files {
             if matches!(file.language, LanguageId::Plugin | LanguageId::PlainText) {
