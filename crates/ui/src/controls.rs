@@ -1079,9 +1079,23 @@ pub(crate) fn config_menu_with_test_id(
     test_id: Option<&'static str>,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
+    config_menu_with_state(icon, label, max_width, test_id, || false, items)
+}
+
+/// A [`config_menu`] with an explicit test id and reactive disabled state.
+pub(crate) fn config_menu_with_state(
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    test_id: Option<&'static str>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
     let mut trigger = view()
         .accessible(true)
         .label(label)
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.45))
         .focusable(true)
         .cursor_pointer()
         .min_h(px(28.0))
@@ -1333,8 +1347,10 @@ pub(crate) fn menu_action_row_detail<E: IntoElement>(
     on_select: impl Fn() + 'static,
 ) -> nsh_base::MenuItemElement {
     let label = label.into_reactive();
+    let accessible_label = label.clone();
     let detail = detail.into_reactive();
     menu_item()
+        .accessibility_label(move || accessible_label.get())
         .on_select(on_select)
         .min_h(px(38.0))
         .px_2()

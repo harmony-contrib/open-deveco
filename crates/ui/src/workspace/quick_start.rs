@@ -1,7 +1,7 @@
 //! Help opens the Studio guide in the browser or a Quick Start tool in this project.
 use super::{RightPanelTab, stripes};
 use crate::{
-    controls::{button, command_shortcut_label, icon_button},
+    controls::{button, command_shortcut_label, hint_tooltip, icon_button},
     i18n::tr,
     icons::Lucide,
     store::{
@@ -75,6 +75,8 @@ fn link(key: &'static str, run: fn()) -> ButtonElement {
         .rounded(px(3.))
         .py_1()
         .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .disabled_style(|s| s.opacity(0.45))
         .child(
             text(tr(key))
                 .text_size(px(12.5))
@@ -324,8 +326,26 @@ fn resources() -> View {
             card("learn.resources")
                 .child(link("learn.studio_guide", open_guide))
                 .child(link("learn.copy_guide", copy_guide)),
-            card("learn.whats_new")
-                .child(link("maintenance.check", crate::maintenance::manual_check)),
+            card("learn.whats_new").child(if crate::maintenance::update_check_supported() {
+                link("maintenance.check", crate::maintenance::manual_check).into_element()
+            } else {
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        link("maintenance.check", || {})
+                            .disabled(true)
+                            .tooltip(hint_tooltip(tr("maintenance.check_unavailable"))),
+                    )
+                    .child(
+                        text(tr("maintenance.check_unavailable"))
+                            .test_id("quick-start.maintenance.check-unavailable")
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .into_element()
+            }),
         ))
         .child(
             card("learn.shortcuts").w_full().child(
@@ -598,6 +618,84 @@ mod tests {
         ui.press("id:quick-start.learn.api_reference")?;
         ui.wait_for("api true")?;
         *RAPID_ROOT.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct QuickStartUpdateService;
+
+    impl open_deveco_core::AppMaintenanceService for QuickStartUpdateService {
+        fn check_update(
+            &self,
+            _: open_deveco_core::UpdateChannel,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::AppUpdateInfo>> {
+            Ok(None)
+        }
+
+        fn export_bundle(
+            &self,
+            _: &[(String, String)],
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DiagnosticBundle> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "diagnostic bundle",
+            ))
+        }
+
+        fn take_crash_report(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[component]
+    fn QuickStartUpdateHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(panel()))
+    }
+
+    #[test]
+    fn whats_new_check_updates_gates_on_maintenance_service() -> Result<(), String> {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        {
+            let _service = crate::maintenance::set_test_service(None);
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<QuickStartUpdateHarness>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.viewport = Size::new(px(760.), px(1000.));
+            let mut ui = Headless::start(config).map_err(|error| error.to_string())?;
+            ui.wait_for("id:quick-start.maintenance.check")?;
+            ui.wait_for("id:quick-start.maintenance.check-unavailable")?;
+            assert!(!ui.screen().enabled("id:quick-start.maintenance.check")?);
+        }
+        {
+            let _service = crate::maintenance::set_test_service(Some(std::sync::Arc::new(
+                QuickStartUpdateService,
+            )));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<QuickStartUpdateHarness>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.viewport = Size::new(px(760.), px(1000.));
+            let mut ui = Headless::start(config).map_err(|error| error.to_string())?;
+            ui.wait_for("id:quick-start.maintenance.check")?;
+            assert!(ui.screen().enabled("id:quick-start.maintenance.check")?);
+            assert_eq!(
+                ui.screen()
+                    .count("id:quick-start.maintenance.check-unavailable")?,
+                0
+            );
+        }
         Ok(())
     }
 }

@@ -23,8 +23,8 @@ pub(crate) fn settings_transfer() -> impl IntoElement {
 
 use crate::{
     controls::{
-        config_menu, hint_tooltip, lucide_icon, menu_action, option_checkbox, secondary_button,
-        secondary_icon_button,
+        config_menu, config_menu_with_state, hint_tooltip, lucide_icon, menu_action,
+        option_checkbox, secondary_button, secondary_icon_button,
     },
     i18n::tr,
     icons::Lucide,
@@ -90,8 +90,41 @@ fn memory_sampling_capability() -> MemorySamplingCapability {
     )
 }
 
+#[cfg(test)]
+pub(crate) struct TestServiceGuard {
+    previous: Option<TestService>,
+}
+
+#[cfg(test)]
+impl Drop for TestServiceGuard {
+    fn drop(&mut self) {
+        *TEST_SERVICE
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = self.previous.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_service(
+    service: Option<Arc<dyn AppMaintenanceService>>,
+) -> TestServiceGuard {
+    let service = match service {
+        Some(service) => TestService::Service(service),
+        None => TestService::NoService,
+    };
+    let previous = TEST_SERVICE
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .replace(service);
+    TestServiceGuard { previous }
+}
+
 pub(crate) fn memory_monitoring_supported() -> bool {
     memory_sampling_capability().is_supported()
+}
+
+pub(crate) fn update_check_supported() -> bool {
+    service().is_some()
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -308,21 +341,25 @@ fn channel_name(channel: UpdateChannel) -> &'static str {
 }
 
 pub(super) fn update_settings() -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_col()
-        .gap_4()
-        .child(
-            row()
-                .child(option_checkbox(
+    let supported = update_check_supported();
+    let mut content = view().w_full().flex_col().gap_4().child(
+        row()
+            .child(
+                option_checkbox(
                     "maintenance.automatic",
                     || store::draft_pref(|p| p.maintenance.automatic),
                     |on| store::edit_pref(|p| p.maintenance.automatic = on),
-                ))
-                .child(config_menu(
-                    Lucide::RefreshCw,
-                    || tr(channel_name(store::draft_pref(|p| p.maintenance.channel)))(),
-                    || px(200.),
+                )
+                .test_id("maintenance.automatic")
+                .disabled(move || !supported),
+            )
+            .child(config_menu_with_state(
+                Lucide::RefreshCw,
+                || tr(channel_name(store::draft_pref(|p| p.maintenance.channel)))(),
+                || px(200.),
+                Some("maintenance.channel"),
+                move || !supported,
+                if supported {
                     [UpdateChannel::Preview, UpdateChannel::Stable]
                         .into_iter()
                         .map(|channel| {
@@ -331,11 +368,14 @@ pub(super) fn update_settings() -> impl IntoElement {
                             })
                             .into_element()
                         })
-                        .collect(),
-                )),
-        )
-        .child(note("maintenance.network"))
-        .child(
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            )),
+    );
+    if supported {
+        content = content.child(note("maintenance.network")).child(
             text(|| {
                 format!(
                     "{}  {}",
@@ -345,9 +385,12 @@ pub(super) fn update_settings() -> impl IntoElement {
                         .unwrap_or_else(|| "—".into())
                 )
             })
+            .test_id("maintenance.last-checked")
             .text_size(px(12.5))
             .text_color(|| theme().muted_foreground),
-        )
+        );
+    }
+    content = content
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
         .child(
             text(concat!("Open-DevEco ", env!("CARGO_PKG_VERSION")))
@@ -369,13 +412,31 @@ pub(super) fn update_settings() -> impl IntoElement {
                         check(options, proxy, false);
                     },
                 )
-                .disabled(|| state().with(|s| s.checking)),
+                .test_id("maintenance.check")
+                .focusable(true)
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr(if supported {
+                    "maintenance.check"
+                } else {
+                    "maintenance.check_unavailable"
+                })))
+                .busy(move || supported && state().with(|s| s.checking))
+                .disabled(move || !supported || state().with(|s| s.checking)),
             ),
-        )
-        .child(when(
-            || store::draft_pref(|p| p.maintenance.ignored_version.is_some()),
-            || {
-                row().child(secondary_button(
+        );
+    if !supported {
+        content = content.child(
+            view()
+                .test_id("maintenance.updates-unavailable")
+                .w_full()
+                .child(note("maintenance.check_unavailable")),
+        );
+    }
+    content.child(when(
+        || store::draft_pref(|p| p.maintenance.ignored_version.is_some()),
+        || {
+            row().child(
+                secondary_button(
                     || -> SharedString {
                         format!(
                             "{} {}",
@@ -386,9 +447,12 @@ pub(super) fn update_settings() -> impl IntoElement {
                         .into()
                     },
                     || store::edit_pref(|p| p.maintenance.ignored_version = None),
-                ))
-            },
-        ))
+                )
+                .focusable(true)
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
+            )
+        },
+    ))
 }
 
 pub(super) fn manual_check() {
@@ -416,7 +480,15 @@ fn check(options: MaintenanceSettings, proxy: String, automatic: bool) {
     if !should_check(&options, automatic) {
         return;
     }
-    let Some(service) = service() else { return };
+    let Some(service) = service() else {
+        if !automatic {
+            show(Notice::Message(
+                "maintenance.check",
+                nsh_core::t!("maintenance.check_unavailable"),
+            ));
+        }
+        return;
+    };
     if state().with_untracked(|s| s.checking) {
         return;
     }
@@ -1026,30 +1098,6 @@ mod tests {
         }
     }
 
-    struct ServiceGuard {
-        previous: Option<TestService>,
-    }
-
-    impl Drop for ServiceGuard {
-        fn drop(&mut self) {
-            *TEST_SERVICE
-                .write()
-                .unwrap_or_else(|error| error.into_inner()) = self.previous.take();
-        }
-    }
-
-    fn set_test_service(service: Option<Arc<dyn AppMaintenanceService>>) -> ServiceGuard {
-        let service = match service {
-            Some(service) => TestService::Service(service),
-            None => TestService::NoService,
-        };
-        let previous = TEST_SERVICE
-            .write()
-            .unwrap_or_else(|error| error.into_inner())
-            .replace(service);
-        ServiceGuard { previous }
-    }
-
     #[test]
     fn memory_capability_distinguishes_missing_service_and_unsupported_service() {
         let _lock = SERVICE_TEST_LOCK
@@ -1205,6 +1253,229 @@ mod tests {
         app.wait_for("Show memory usage in the status bar")?;
         app.wait_for("Memory warning threshold")?;
         assert_eq!(app.screen().count("id:maintenance-memory")?, 1);
+        Ok(())
+    }
+
+    type UpdateCheckOutcome = Arc<Mutex<CoreResult<Option<AppUpdateInfo>>>>;
+    type UpdateCheckCalls = Arc<Mutex<Vec<(UpdateChannel, String)>>>;
+
+    #[derive(Clone)]
+    struct MockUpdateService {
+        outcome: UpdateCheckOutcome,
+        calls: UpdateCheckCalls,
+    }
+
+    impl MockUpdateService {
+        fn new(outcome: CoreResult<Option<AppUpdateInfo>>) -> Self {
+            Self {
+                outcome: Arc::new(Mutex::new(outcome)),
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn set(&self, outcome: CoreResult<Option<AppUpdateInfo>>) {
+            *self.outcome.lock().unwrap() = outcome;
+        }
+
+        fn calls(&self) -> Vec<(UpdateChannel, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl AppMaintenanceService for MockUpdateService {
+        fn check_update(
+            &self,
+            channel: UpdateChannel,
+            http_proxy: &str,
+        ) -> CoreResult<Option<AppUpdateInfo>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((channel, http_proxy.to_owned()));
+            self.outcome.lock().unwrap().clone()
+        }
+
+        fn export_bundle(&self, _: &[(String, String)]) -> CoreResult<DiagnosticBundle> {
+            Err(CoreError::NotImplemented("diagnostic bundle"))
+        }
+
+        fn take_crash_report(&self) -> Option<PathBuf> {
+            None
+        }
+
+        fn memory_sampling(&self) -> MemorySamplingCapability {
+            MemorySamplingCapability::Supported
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    #[component]
+    fn UpdateSettingsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::quick_preference(|p| {
+            p.maintenance.automatic = false;
+            p.maintenance.channel = UpdateChannel::Stable;
+            p.maintenance.ignored_version = Some("2.0.0".into());
+        });
+        store::open_preferences();
+        store::select_settings_page(store::SettingsPage::Updates);
+        view()
+            .size_full()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        secondary_button("Direct manual check", manual_check)
+                            .test_id("maintenance.test-direct"),
+                    )
+                    .child(
+                        secondary_button("Run startup auto-check", || {
+                            let prefs = store::preferences();
+                            check(prefs.maintenance, prefs.http_proxy, true);
+                        })
+                        .test_id("maintenance.test-auto"),
+                    )
+                    .child(
+                        secondary_button("Apply draft", store::apply_toolchain_draft)
+                            .test_id("maintenance.test-apply"),
+                    ),
+            )
+            .child(update_settings())
+            .child(notice_window())
+    }
+
+    fn update_harness_config(scheme: nsh_core::platform::ColorScheme) -> EngineConfig {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<UpdateSettingsHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = scheme;
+        config.viewport = Size::new(px(960.), px(720.));
+        config
+    }
+
+    #[test]
+    fn update_settings_and_manual_check_gate_on_service_and_preserve_check_modes()
+    -> Result<(), String> {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let unavailable_text = "This host cannot check for updates directly. Update through your app store or use the desktop build.";
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let _restore = Restore(app_services());
+            set_app_services(test_services());
+
+            {
+                let _service = set_test_service(None);
+                assert!(!update_check_supported());
+                let mut app = Headless::start(update_harness_config(scheme))
+                    .map_err(|error| error.to_string())?;
+                app.wait_for("id:maintenance.check")?;
+                app.wait_for("id:maintenance.updates-unavailable")?;
+                app.wait_for(unavailable_text)?;
+                assert!(!app.screen().enabled("id:maintenance.check")?);
+                assert!(!app.screen().enabled("id:maintenance.automatic")?);
+                assert!(!app.screen().enabled("id:maintenance.channel")?);
+                let check_a11y = app
+                    .screen()
+                    .accessibility(Some("id:maintenance.check"))?
+                    .ok_or_else(|| "check button should expose accessibility".to_owned())?;
+                assert!(check_a11y.disabled && !check_a11y.busy);
+                assert_eq!(app.screen().count("id:maintenance.last-checked")?, 0);
+                assert!(
+                    app.screen()
+                        .layout(
+                            "Checks GitHub Releases at startup using your HTTP proxy settings. You choose when to download."
+                        )?
+                        .is_none()
+                );
+
+                // Direct manual check reports the supported update path instead of silently no-op returning.
+                app.press("id:maintenance.test-direct")?;
+                app.wait_for("OK")?;
+                app.wait_for(unavailable_text)?;
+                app.press_key("escape")?;
+                app.wait_for_gone("OK", Duration::from_secs(1))?;
+                // Notice closed, inline settings explanation stays visible.
+                app.wait_for("id:maintenance.updates-unavailable")?;
+            }
+
+            let mock = MockUpdateService::new(Ok(Some(AppUpdateInfo {
+                version: "2.0.0".into(),
+                notes: "Stability fixes".into(),
+                url: "https://example.invalid/releases/v2.0.0".into(),
+            })));
+            {
+                let _service = set_test_service(Some(Arc::new(mock.clone())));
+                assert!(update_check_supported());
+                let mut app = Headless::start(update_harness_config(scheme))
+                    .map_err(|error| error.to_string())?;
+                app.wait_for("id:maintenance.check")?;
+                app.wait_for("id:maintenance.last-checked")?;
+                assert!(app.screen().enabled("id:maintenance.check")?);
+                assert!(app.screen().enabled("id:maintenance.automatic")?);
+                assert!(app.screen().enabled("id:maintenance.channel")?);
+                assert_eq!(app.screen().count("id:maintenance.updates-unavailable")?, 0);
+
+                // Startup auto-check respects automatic=false and skips calling the service.
+                app.press("id:maintenance.test-auto")?;
+                assert!(mock.calls().is_empty());
+
+                // Manual check runs even when automatic=false and shows ignored_version=2.0.0.
+                app.press("id:maintenance.check")?;
+                app.wait_for("Update available")?;
+                app.wait_for("text:/Open-DevEco .* → 2\\.0\\.0/")?;
+                assert_eq!(mock.calls(), vec![(UpdateChannel::Stable, String::new())]);
+                app.press("OK")?;
+                app.wait_for_gone("Update available", Duration::from_secs(1))?;
+                app.wait_for("text:/Last checked  \\d{2}:\\d{2}:\\d{2} UTC/")?;
+
+                // Enable auto-checks and switch channel to Preview.
+                app.press("id:maintenance.automatic")?;
+                app.press("id:maintenance.channel")?;
+                app.wait_for("Beta Channel")?;
+                app.press("Beta Channel")?;
+                app.press("id:maintenance.test-apply")?;
+
+                // Automatic check now runs, but respects ignored_version=2.0.0 silently.
+                app.press("id:maintenance.test-auto")?;
+                assert_eq!(mock.calls().len(), 2);
+                assert_eq!(mock.calls()[1].0, UpdateChannel::Preview);
+                assert!(app.screen().layout("Update available")?.is_none());
+
+                // Newer version than ignored_version pops on automatic check.
+                mock.set(Ok(Some(AppUpdateInfo {
+                    version: "2.1.0".into(),
+                    notes: "New release".into(),
+                    url: "https://example.invalid/releases/v2.1.0".into(),
+                })));
+                app.press("id:maintenance.test-auto")?;
+                app.wait_for("text:/2\\.1\\.0/")?;
+                app.press("OK")?;
+                app.wait_for_gone("Update available", Duration::from_secs(1))?;
+
+                // Manual check when up to date notifies explicitly.
+                mock.set(Ok(None));
+                app.press("id:maintenance.check")?;
+                app.wait_for("Open-DevEco is up to date.")?;
+                app.press("OK")?;
+                app.wait_for_gone("Open-DevEco is up to date.", Duration::from_secs(1))?;
+            }
+        }
         Ok(())
     }
 }

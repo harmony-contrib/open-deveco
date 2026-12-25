@@ -2058,4 +2058,156 @@ mod tests {
         let mut app = Headless::start(config).expect("presentation menu");
         app.wait_for("Presentation mode menu")
     }
+
+    #[derive(Default)]
+    struct MenuUpdateService {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl open_deveco_core::AppMaintenanceService for MenuUpdateService {
+        fn check_update(
+            &self,
+            _: open_deveco_core::UpdateChannel,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::AppUpdateInfo>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        }
+
+        fn export_bundle(
+            &self,
+            _: &[(String, String)],
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DiagnosticBundle> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "diagnostic bundle",
+            ))
+        }
+
+        fn take_crash_report(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    fn verify_update_menus(expected_supported: bool) {
+        let label = tr_string("maintenance.check")();
+        let unavailable = tr_string("maintenance.check_unavailable")();
+        let native = menus(true)();
+        let custom = menus(false)();
+
+        let app_check = native[0]
+            .children
+            .iter()
+            .find(|item| item.label == label)
+            .expect("macOS application Check for Updates item");
+        let help_native = native
+            .iter()
+            .find(|item| item.key == Some("menu.help"))
+            .unwrap()
+            .children
+            .iter()
+            .find(|item| item.label == label)
+            .expect("native Help Check for Updates item");
+        let help_custom = custom
+            .iter()
+            .find(|item| item.key == Some("menu.help"))
+            .unwrap()
+            .children
+            .iter()
+            .find(|item| item.label == label)
+            .expect("custom Help Check for Updates item");
+
+        for item in [app_check, help_native, help_custom] {
+            assert_eq!(item.disabled, !expected_supported);
+            assert_eq!(item.run.is_some(), expected_supported);
+            assert_eq!(
+                item.detail.as_deref(),
+                (!expected_supported).then_some(unavailable.as_str())
+            );
+        }
+        assert_eq!(
+            (crate::workbench::action("maintenance.check").enabled)(),
+            expected_supported
+        );
+    }
+
+    #[component]
+    fn UpdateMenuAbsentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        verify_update_menus(false);
+        text("Update menus absent verified")
+    }
+
+    #[component]
+    fn UpdateMenuPresentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        verify_update_menus(true);
+        let run_help_check = || {
+            let items = menus(false)();
+            let help = items
+                .iter()
+                .find(|item| item.key == Some("menu.help"))
+                .expect("Help menu");
+            let check = help
+                .children
+                .iter()
+                .find(|item| item.label == tr_string("maintenance.check")())
+                .expect("Check for Updates item");
+            (check.run.as_ref().expect("enabled check action"))();
+        };
+        view()
+            .size_full()
+            .child(text("Update menus present verified"))
+            .child(
+                crate::controls::secondary_button("Run Help Check", run_help_check)
+                    .test_id("menu.check.run"),
+            )
+            .child(crate::maintenance::notice_window())
+    }
+
+    #[test]
+    fn help_and_app_update_menus_gate_on_maintenance_service_availability() -> Result<(), String> {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        {
+            let _service = crate::maintenance::set_test_service(None);
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<UpdateMenuAbsentHarness>());
+            config.environment.os = Os::MacOs;
+            Headless::start(config)
+                .expect("update menu absent")
+                .wait_for("Update menus absent verified")?;
+        }
+        {
+            let service = std::sync::Arc::new(MenuUpdateService::default());
+            let _service = crate::maintenance::set_test_service(Some(service.clone()));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<UpdateMenuPresentHarness>());
+            config.environment.os = Os::MacOs;
+            config.viewport = nsh_engine::Size::new(px(1060.), px(720.));
+            let mut app = Headless::start(config).expect("update menu present");
+            app.wait_for("id:menu.check.run")?;
+            app.press("id:menu.check.run")?;
+            app.wait_for("Open-DevEco is up to date.")?;
+            assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            app.press("OK")?;
+            app.wait_for_gone(
+                "Open-DevEco is up to date.",
+                std::time::Duration::from_secs(1),
+            )?;
+        }
+        Ok(())
+    }
 }

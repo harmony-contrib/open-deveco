@@ -9,9 +9,9 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
-    app_icon, field_frame, hint_tooltip, icon_menu_action, inline_input, item_background,
-    lucide_icon, menu_divider, popup_menu, primary_icon_button, secondary_icon_button,
-    section_header, version_badge, with_context_menu,
+    app_icon, field_frame, hint_tooltip, icon_menu_action, icon_menu_action_detail, inline_input,
+    item_background, lucide_icon, menu_divider, popup_menu, primary_icon_button,
+    secondary_icon_button, section_header, version_badge, with_context_menu,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::{IconSpec, Lucide, project_icon};
@@ -258,12 +258,25 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                     None,
                     crate::maintenance::export,
                 ))
-                .child(icon_menu_action(
-                    Some(Lucide::RefreshCw),
-                    tr("maintenance.check"),
-                    None,
-                    crate::maintenance::manual_check,
-                ))
+                .child(
+                    if crate::maintenance::update_check_supported() {
+                        icon_menu_action(
+                            Some(Lucide::RefreshCw),
+                            tr("maintenance.check"),
+                            None,
+                            crate::maintenance::manual_check,
+                        )
+                    } else {
+                        icon_menu_action_detail(
+                            Some(Lucide::RefreshCw),
+                            tr("maintenance.check"),
+                            tr("maintenance.check_unavailable"),
+                            || {},
+                        )
+                        .disabled(true)
+                    }
+                    .test_id("welcome.check_updates"),
+                )
                 .child(icon_menu_action(
                     Some(Lucide::ScrollText),
                     tr("maintenance.logs"),
@@ -1461,5 +1474,84 @@ mod tests {
         app.wait_for("新建项目分组…")?;
         app.wait_for("导入示例")?;
         Ok(())
+    }
+
+    #[test]
+    fn welcome_options_menu_gates_update_check_when_service_is_absent() -> Result<(), String> {
+        let _service_lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service = crate::maintenance::set_test_service(None);
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.viewport = Size::new(Points(920.0), Points(680.0));
+        let mut app = Headless::start(config).expect("start welcome options update test");
+
+        app.wait_for("id:welcome-options")?;
+        app.press("id:welcome-options")?;
+        app.wait_for("id:welcome.check_updates")?;
+        app.wait_for("检查更新…")?;
+        app.wait_for("当前宿主不支持直接检查更新。请通过应用分发渠道更新，或使用桌面版。")?;
+        assert!(!app.screen().enabled("id:welcome.check_updates")?);
+        let item = app
+            .screen()
+            .accessibility(Some("id:welcome.check_updates"))?
+            .ok_or_else(|| "welcome check updates item should expose accessibility".to_owned())?;
+        assert!(item.disabled);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:welcome.check_updates",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        let _service =
+            crate::maintenance::set_test_service(Some(std::sync::Arc::new(WelcomeUpdateService)));
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.viewport = Size::new(Points(920.0), Points(680.0));
+        let mut app = Headless::start(config).expect("start welcome options update present test");
+        app.wait_for("id:welcome-options")?;
+        app.press("id:welcome-options")?;
+        app.wait_for("id:welcome.check_updates")?;
+        assert!(app.screen().enabled("id:welcome.check_updates")?);
+        assert!(
+            app.screen()
+                .layout("当前宿主不支持直接检查更新。请通过应用分发渠道更新，或使用桌面版。")?
+                .is_none()
+        );
+        app.press("id:welcome.check_updates")?;
+        app.wait_for("Open-DevEco 已是最新版本。")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "Open-DevEco 已是最新版本。",
+            std::time::Duration::from_secs(1),
+        )
+    }
+
+    struct WelcomeUpdateService;
+
+    impl open_deveco_core::AppMaintenanceService for WelcomeUpdateService {
+        fn check_update(
+            &self,
+            _: open_deveco_core::UpdateChannel,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::AppUpdateInfo>> {
+            Ok(None)
+        }
+
+        fn export_bundle(
+            &self,
+            _: &[(String, String)],
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DiagnosticBundle> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "diagnostic bundle",
+            ))
+        }
+
+        fn take_crash_report(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            None
+        }
     }
 }

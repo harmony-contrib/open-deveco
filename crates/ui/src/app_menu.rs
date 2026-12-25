@@ -83,12 +83,21 @@ fn survey_item() -> Item {
     }
 }
 
+fn check_updates_item() -> Item {
+    let item = registered_action("maintenance.check");
+    if crate::maintenance::update_check_supported() {
+        item
+    } else {
+        item.detail(tr_string("maintenance.check_unavailable")())
+    }
+}
+
 fn application() -> Item {
     Item::submenu(
         "Open-DevEco",
         [
             registered_action("maintenance.about"),
-            action("maintenance.check", crate::maintenance::manual_check),
+            check_updates_item(),
             Item::separator(),
             action("menu.settings", store::open_preferences),
             Item::separator(),
@@ -1608,7 +1617,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         Item::separator(),
                         registered_action("learn.user_guide"),
                         action("welcome.learn", crate::welcome::show_learn),
-                        action("maintenance.check", crate::maintenance::manual_check),
+                        check_updates_item(),
                         action("maintenance.issue", crate::maintenance::report),
                         survey_item(),
                         action("maintenance.logs", crate::maintenance::logs),
