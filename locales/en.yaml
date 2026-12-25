@@ -3141,6 +3141,8 @@ debugger:
   cancel: "Cancel"
   console: "Console"
   debugger: "Debugger"
+  pruned_missing_files: "Removed %{count} breakpoint(s) for missing source file(s): %{files}"
+  missing_file: "Source file no longer exists on disk."
 
   apply_code: "Apply Code Changes"
   apply_restart: "Apply Changes and Restart Activity"

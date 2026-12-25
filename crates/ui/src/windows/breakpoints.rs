@@ -43,7 +43,7 @@ fn draft() -> Signal<Draft> {
 pub(crate) fn is_open() -> bool {
     draft().with(|s| s.open)
 }
-fn close() {
+pub(crate) fn close() {
     draft().set(Draft::default());
 }
 
@@ -107,15 +107,14 @@ fn done() -> bool {
         reveal_invalid();
         return false;
     }
-    let (points, mode) = draft().with_untracked(|s| {
+    let (points, mode, native) = draft().with_untracked(|s| {
         (
             s.points.clone(),
             (s.exceptions != s.original_mode).then_some(s.exceptions),
+            s.native.changed_filters(),
         )
     });
-    let native = draft().with_untracked(|s| s.native);
-    store::update_breakpoints(points, mode);
-    native.apply();
+    store::commit_breakpoints(points, mode, native);
     close();
     true
 }
@@ -165,8 +164,10 @@ fn check(
         .px_1p5()
         .py_1()
         .rounded(px(4.))
+        .cursor_pointer()
         .hover(|s| s.bg(|| theme().accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .disabled_style(|s| s.opacity(0.4))
         .child(lucide_icon(
             move || {
                 if get() {
@@ -184,7 +185,11 @@ fn check(
                 })
             },
         ))
-        .child(text(tr(label)).text_size(px(13.)))
+        .child(
+            text(tr(label))
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
 }
 
 fn row() -> View {
@@ -222,26 +227,30 @@ fn toggle_exceptions() {
 fn group_row(
     name: SharedString,
     icon: Lucide,
-    collapsed: impl Fn() -> bool + Copy + 'static,
-    expand: impl Fn() + 'static,
-    enabled: impl Fn() -> bool + 'static,
+    fold: (impl Fn() -> bool + Copy + 'static, impl Fn() + 'static),
+    check_state: (impl Fn() -> bool + 'static, impl Fn() -> bool + 'static),
     toggle: impl Fn() + 'static,
     editable: fn() -> bool,
 ) -> impl IntoElement {
+    let (collapsed, expand) = fold;
+    let (enabled, active_tint) = check_state;
     let checked = computed(enabled);
+    let active = computed(active_tint);
     row()
         .w_full()
         .h(px(23.))
+        .pr_1()
         .rounded(px(4.))
         .hover(|s| s.bg(|| theme().accent))
         .child(
             button()
-                .accessibility_label(name.clone())
+                .accessibility_label(crate::controls::disclosure_label(name.clone()))
                 .w(px(18.))
                 .h(px(18.))
                 .items_center()
                 .justify_center()
                 .rounded(px(3.))
+                .cursor_pointer()
                 .hover(|s| s.bg(|| theme().sidebar_accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(expand)
@@ -265,8 +274,10 @@ fn group_row(
                 .items_center()
                 .justify_center()
                 .rounded(px(3.))
+                .cursor_pointer()
                 .hover(|s| s.bg(|| theme().sidebar_accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .disabled_style(|s| s.opacity(0.4))
                 .selected(move || checked.get())
                 .on_press(toggle)
                 .disabled(move || !editable())
@@ -279,14 +290,27 @@ fn group_row(
                         }
                     },
                     14.,
-                    || color(theme().muted_foreground),
+                    move || {
+                        color(if checked.get() {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground
+                        })
+                    },
                 )),
         )
-        .child(lucide_icon(icon, 14., || color(theme().destructive)))
+        .child(lucide_icon(icon, 14., move || {
+            color(if active.get() {
+                theme().destructive
+            } else {
+                theme().muted_foreground
+            })
+        }))
         .child(
             text(name)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(12.5))
+                .text_color(|| theme().foreground)
                 .min_w(px(0.))
                 .truncate(),
         )
@@ -294,26 +318,38 @@ fn group_row(
 
 fn file_group(path: Group, name: String, collapsed: bool) -> impl IntoElement {
     let file = path.clone();
+    let any_file = path.clone();
     let bulk = path.clone();
     group_row(
         name.into(),
         path.icon(),
-        move || collapsed,
-        move || {
-            draft().update(|s| {
-                if !s.collapsed.remove(&path) {
-                    s.collapsed.insert(path.clone());
-                }
-            })
-        },
-        move || {
-            draft().with(|s| {
-                s.points
-                    .iter()
-                    .filter(|p| Group::of(p) == file)
-                    .all(|p| p.enabled)
-            })
-        },
+        (
+            move || collapsed,
+            move || {
+                draft().update(|s| {
+                    if !s.collapsed.remove(&path) {
+                        s.collapsed.insert(path.clone());
+                    }
+                })
+            },
+        ),
+        (
+            move || {
+                draft().with(|s| {
+                    s.points
+                        .iter()
+                        .filter(|p| Group::of(p) == file)
+                        .all(|p| p.enabled)
+                })
+            },
+            move || {
+                draft().with(|s| {
+                    s.points
+                        .iter()
+                        .any(|p| Group::of(p) == any_file && p.enabled)
+                })
+            },
+        ),
         move || {
             draft().update(|s| {
                 let enabled = s.points.iter().any(|p| Group::of(p) == bulk && !p.enabled);
@@ -512,20 +548,26 @@ fn list(project: Owner) -> impl IntoElement {
                 .child(symbolic::add_menu())
                 .child(
                     icon_button(Lucide::Minus, tr("debugger.remove"), || false, remove)
+                        .test_id("debugger.remove")
                         .disabled(|| draft().with(|s| s.selected.is_none())),
                 )
-                .child(icon_button(
-                    Lucide::ListChecks,
-                    tr("debugger.group"),
-                    || draft().with(|s| s.grouped),
-                    || draft().update(|s| s.grouped = !s.grouped),
-                ))
+                .child(
+                    icon_button(
+                        Lucide::ListChecks,
+                        tr("debugger.group"),
+                        || draft().with(|s| s.grouped),
+                        || draft().update(|s| s.grouped = !s.grouped),
+                    )
+                    .test_id("debugger.group"),
+                )
                 .child(symbolic::other_menu()),
         )
         .child(
             scroll()
                 .flex_1()
                 .min_h(px(0.))
+                .rounded(px(4.))
+                .bg(|| theme().background)
                 .border_1()
                 .border_color(|| theme().border)
                 .child(
@@ -536,27 +578,33 @@ fn list(project: Owner) -> impl IntoElement {
                         .child(group_row(
                             tr("breakpoint_policy.ark_exceptions")(),
                             Lucide::Zap,
-                            || draft().with(|s| s.hide_exceptions),
-                            || draft().update(|s| s.hide_exceptions = !s.hide_exceptions),
-                            || draft().with(|s| s.exceptions != Exceptions::None),
+                            (
+                                || draft().with(|s| s.hide_exceptions),
+                                || draft().update(|s| s.hide_exceptions = !s.hide_exceptions),
+                            ),
+                            (
+                                || draft().with(|s| s.exceptions != Exceptions::None),
+                                || draft().with(|s| s.exceptions != Exceptions::None),
+                            ),
                             toggle_exceptions,
                             can_toggle_exceptions,
                         ))
                         .child(when(
                             || draft().with(|s| !s.hide_exceptions),
                             || {
+                                let selected =
+                                    || draft().with(|s| s.selected.is_none() && !s.native_selected);
+                                let enabled = || draft().with(|s| s.exceptions != Exceptions::None);
                                 row()
                                     .pl(px(36.))
+                                    .pr_1()
                                     .rounded(px(4.))
-                                    .hover(|s| s.bg(|| theme().sidebar_accent))
-                                    .style_when(
-                                        || {
-                                            draft().with(|s| {
-                                                s.selected.is_none() && !s.native_selected
-                                            })
-                                        },
-                                        |v| v.bg(|| theme().accent),
-                                    )
+                                    .bg(move || crate::controls::item_background(selected(), false))
+                                    .hover(move |s| {
+                                        s.bg(move || {
+                                            crate::controls::item_background(selected(), true)
+                                        })
+                                    })
                                     .child(
                                         button()
                                             .accessibility_label(tr("debugger.enabled"))
@@ -565,35 +613,51 @@ fn list(project: Owner) -> impl IntoElement {
                                             .items_center()
                                             .justify_center()
                                             .rounded(px(3.))
+                                            .cursor_pointer()
                                             .hover(|s| s.bg(|| theme().accent))
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
+                                            .disabled_style(|s| s.opacity(0.4))
+                                            .selected(enabled)
                                             .on_press(toggle_exceptions)
                                             .disabled(|| !can_toggle_exceptions())
                                             .child(lucide_icon(
-                                                || {
-                                                    if draft()
-                                                        .with(|s| s.exceptions != Exceptions::None)
-                                                    {
+                                                move || {
+                                                    if enabled() {
                                                         Lucide::SquareCheck
                                                     } else {
                                                         Lucide::Square
                                                     }
                                                 },
                                                 15.,
-                                                || color(theme().muted_foreground),
+                                                move || {
+                                                    color(if enabled() {
+                                                        theme().ring
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    })
+                                                },
                                             )),
                                     )
-                                    .child(lucide_icon(Lucide::Zap, 14., || {
-                                        color(theme().destructive)
+                                    .child(lucide_icon(Lucide::Zap, 14., move || {
+                                        color(if enabled() {
+                                            theme().destructive
+                                        } else {
+                                            theme().muted_foreground
+                                        })
                                     }))
                                     .child(
                                         button()
                                             .test_id("debugger.exceptions_row")
+                                            .selected(selected)
+                                            .min_w(px(0.))
                                             .flex_1()
                                             .h(px(24.))
-                                            .justify_center()
+                                            .px_1()
+                                            .flex_row()
+                                            .items_center()
+                                            .cursor_pointer()
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
@@ -605,7 +669,18 @@ fn list(project: Owner) -> impl IntoElement {
                                             })
                                             .child(
                                                 text(tr("debugger.on_exception"))
-                                                    .text_size(px(13.)),
+                                                    .min_w(px(0.))
+                                                    .truncate()
+                                                    .text_size(px(13.))
+                                                    .text_color(move || {
+                                                        if selected() {
+                                                            theme().sidebar_primary_foreground
+                                                        } else if enabled() {
+                                                            theme().foreground
+                                                        } else {
+                                                            theme().muted_foreground
+                                                        }
+                                                    }),
                                             ),
                                     )
                             },
@@ -636,6 +711,11 @@ fn list(project: Owner) -> impl IntoElement {
                                 let enabled = move || {
                                     draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled))
                                 };
+                                let selected_row = move || draft().with(|s| s.selected == Some(i));
+                                let missing_row = move || {
+                                    draft()
+                                        .with(|s| s.points.get(i).is_some_and(policy::missing_file))
+                                };
                                 let toggle = move || {
                                     draft().update(|s| {
                                         if let Some(p) = s.points.get_mut(i) {
@@ -645,12 +725,16 @@ fn list(project: Owner) -> impl IntoElement {
                                 };
                                 let item = row()
                                     .pl(px(36.))
+                                    .pr_1()
                                     .rounded(px(4.))
-                                    .hover(|s| s.bg(|| theme().sidebar_accent))
-                                    .style_when(
-                                        move || draft().with(|s| s.selected == Some(i)),
-                                        |v| v.bg(|| theme().accent),
-                                    )
+                                    .bg(move || {
+                                        crate::controls::item_background(selected_row(), false)
+                                    })
+                                    .hover(move |s| {
+                                        s.bg(move || {
+                                            crate::controls::item_background(selected_row(), true)
+                                        })
+                                    })
                                     .child(
                                         button()
                                             .accessibility_label(tr("debugger.enabled"))
@@ -659,6 +743,7 @@ fn list(project: Owner) -> impl IntoElement {
                                             .items_center()
                                             .justify_center()
                                             .rounded(px(3.))
+                                            .cursor_pointer()
                                             .hover(|s| s.bg(|| theme().accent))
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
@@ -674,15 +759,36 @@ fn list(project: Owner) -> impl IntoElement {
                                                     }
                                                 },
                                                 15.,
-                                                || color(theme().muted_foreground),
+                                                move || {
+                                                    color(if enabled() {
+                                                        theme().ring
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    })
+                                                },
                                             )),
                                     )
                                     .child(
                                         button()
                                             .test_id(&format!("debugger.point-{i}"))
+                                            .selected(selected_row)
+                                            .tooltip(crate::controls::hint_tooltip(move || {
+                                                draft().with(|s| {
+                                                    s.points
+                                                        .get(i)
+                                                        .map(|p| {
+                                                            SharedString::from(policy::caption(
+                                                                p, true,
+                                                            ))
+                                                        })
+                                                        .unwrap_or_default()
+                                                })
+                                            }))
                                             .min_w(px(0.))
                                             .flex_1()
                                             .h(px(24.))
+                                            .px_1()
+                                            .cursor_pointer()
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
@@ -706,21 +812,40 @@ fn list(project: Owner) -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap_1p5()
-                                            .child(lucide_icon(icon, 13., move || {
-                                                color(if enabled() {
-                                                    theme().destructive
-                                                } else {
-                                                    theme().muted_foreground
-                                                })
-                                            }))
+                                            .child(lucide_icon(
+                                                move || {
+                                                    if missing_row() {
+                                                        Lucide::TriangleExclamationPoint
+                                                    } else {
+                                                        icon
+                                                    }
+                                                },
+                                                13.,
+                                                move || {
+                                                    color(if missing_row() {
+                                                        crate::theme::warning()
+                                                    } else if enabled() {
+                                                        theme().destructive
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    })
+                                                },
+                                            ))
                                             .child(
                                                 text(name)
-                                                    .style_when(
-                                                        move || {
-                                                            draft().with(|s| s.error(i).is_some())
-                                                        },
-                                                        |v| v.text_color(|| theme().destructive),
-                                                    )
+                                                    .text_color(move || {
+                                                        if draft().with(|s| s.error(i).is_some()) {
+                                                            theme().destructive
+                                                        } else if missing_row() {
+                                                            crate::theme::warning()
+                                                        } else if selected_row() {
+                                                            theme().sidebar_primary_foreground
+                                                        } else if !enabled() {
+                                                            theme().muted_foreground
+                                                        } else {
+                                                            theme().foreground
+                                                        }
+                                                    })
                                                     .truncate()
                                                     .text_size(px(13.)),
                                             ),
@@ -769,6 +894,18 @@ fn field(label: &'static str, access: fn(&mut Point) -> &mut Option<String>) -> 
                 })
                 .min_w(px(0.))
                 .flex_1()
+                .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
+                .style_when(
+                    move || {
+                        label == "debugger.hits"
+                            && draft().with(|s| {
+                                s.selected
+                                    .and_then(|i| s.points.get(i))
+                                    .is_some_and(invalid_hits)
+                            })
+                    },
+                    |s| s.border_color(|| theme().destructive),
+                )
                 .value(move || {
                     draft().with(|s| {
                         s.selected
@@ -836,17 +973,20 @@ fn options(project: Owner) -> impl IntoElement {
                             },
                         )),
                 )
-                .child(check(
-                    "debugger.enabled",
-                    move || draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled)),
-                    move || {
-                        draft().update(|s| {
-                            if let Some(p) = s.points.get_mut(i) {
-                                p.enabled = !p.enabled;
-                            }
-                        })
-                    },
-                ))
+                .child(
+                    check(
+                        "debugger.enabled",
+                        move || draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled)),
+                        move || {
+                            draft().update(|s| {
+                                if let Some(p) = s.points.get_mut(i) {
+                                    p.enabled = !p.enabled;
+                                }
+                            })
+                        },
+                    )
+                    .test_id("debugger.point_enabled"),
+                )
                 .child(policy::controls(i, is_source))
                 .child(field("debugger.condition", |p| &mut p.condition))
                 .child(field("debugger.hits", |p| &mut p.hit_condition))
@@ -882,33 +1022,70 @@ fn options(project: Owner) -> impl IntoElement {
                     },
                 ));
             if is_source {
-                body = body.child(
-                    view()
-                        .flex_col()
-                        .gap_1()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(|| theme().border)
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(
-                                    text(tr("debugger.source_preview"))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(|| theme().muted_foreground),
-                                )
-                                .child(
-                                    secondary_icon_button(
-                                        Lucide::ExternalLink,
-                                        tr("debugger.jump_to_source"),
-                                        move || jump_selected(project),
+                let missing_source =
+                    move || draft().with(|s| s.points.get(i).is_some_and(policy::missing_file));
+                body = body
+                    .child(when(missing_source, || {
+                        row()
+                            .w_full()
+                            .px_2()
+                            .py_1p5()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(|| crate::theme::warning().opacity(0.45))
+                            .bg(|| crate::theme::warning().opacity(0.10))
+                            .justify_between()
+                            .child(
+                                row()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(lucide_icon(
+                                        Lucide::TriangleExclamationPoint,
+                                        14.,
+                                        || color(crate::theme::warning()),
+                                    ))
+                                    .child(
+                                        text(tr("debugger.missing_file"))
+                                            .text_size(px(12.))
+                                            .text_color(|| crate::theme::warning())
+                                            .min_w(px(0.))
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                secondary_button(tr("debugger.remove"), remove)
+                                    .test_id("debugger.remove_missing"),
+                            )
+                            .test_id("debugger.missing_file_banner")
+                    }))
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(|| theme().border)
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(
+                                        text(tr("debugger.source_preview"))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(|| theme().muted_foreground),
                                     )
-                                    .test_id("debugger.jump_to_source"),
-                                ),
-                        )
-                        .child(preview_for_point(path, line, previews, owner)),
-                );
+                                    .child(
+                                        secondary_icon_button(
+                                            Lucide::ExternalLink,
+                                            tr("debugger.jump_to_source"),
+                                            move || jump_selected(project),
+                                        )
+                                        .test_id("debugger.jump_to_source")
+                                        .disabled(missing_source),
+                                    ),
+                            )
+                            .child(preview_for_point(path, line, previews, owner)),
+                    );
             }
         } else if native {
             body = body.child(native::options());
@@ -1056,7 +1233,10 @@ pub(crate) fn window() -> impl IntoElement {
                             row()
                                 .w_full()
                                 .p_3()
+                                .gap_2()
                                 .justify_end()
+                                .border_t_1()
+                                .border_color(|| theme().border)
                                 .child(when(
                                     || {
                                         draft().with(|s| {
@@ -1069,6 +1249,11 @@ pub(crate) fn window() -> impl IntoElement {
                                             .test_id("debugger.show_invalid")
                                             .min_w(px(0.))
                                             .flex_1()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(4.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(|| theme().accent))
                                             .on_press(reveal_invalid)
                                             .focus_visible(|s| {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
@@ -1119,6 +1304,7 @@ mod tests {
     use super::*;
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
+    use std::path::Path;
     #[component]
     fn Harness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
@@ -1370,5 +1556,435 @@ mod tests {
             assert_eq!(ui.screen().input_text(field)?, Some(value));
         }
         Ok(())
+    }
+
+    #[derive(Default)]
+    struct DiskBreakpointProject {
+        saved: std::sync::Mutex<
+            std::collections::HashMap<PathBuf, open_deveco_core::DebugBreakpoints>,
+        >,
+    }
+
+    impl open_deveco_core::ProjectService for DiskBreakpointProject {
+        fn name(&self) -> &'static str {
+            "disk-breakpoint-project"
+        }
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("demo")
+                    .to_owned(),
+                root: root.to_path_buf(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            let mut items = Vec::new();
+            let mut entries: Vec<_> = std::fs::read_dir(root)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?
+                .filter_map(Result::ok)
+                .collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                items.push(open_deveco_core::ProjectTreeItem {
+                    relative_path: name.clone(),
+                    name,
+                    parent_relative_path: None,
+                    depth: 0,
+                    is_dir: false,
+                    language: Some(open_deveco_core::LanguageId::ArkTs),
+                    directory_role: None,
+                    module_kind: None,
+                    modified_ms: None,
+                });
+            }
+            Ok(items)
+        }
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn write_project_file(
+            &self,
+            path: &Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn rename_project_file(&self, old: &Path, new: &Path) -> open_deveco_core::CoreResult<()> {
+            std::fs::rename(old, new)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn watch_folders(&self, _: &[PathBuf]) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn load_breakpoints(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugBreakpoints> {
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            Ok(self
+                .saved
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default())
+        }
+        fn save_breakpoints(
+            &self,
+            root: &Path,
+            state: &open_deveco_core::DebugBreakpoints,
+        ) -> open_deveco_core::CoreResult<()> {
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            self.saved.lock().unwrap().insert(key, state.clone());
+            Ok(())
+        }
+    }
+
+    static TEST_ROOTS: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn PersistenceHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let (root_a, root_b) = TEST_ROOTS.lock().unwrap().clone().unwrap();
+        let open_a = root_a.clone();
+        let open_b = root_b.clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .child(secondary_button("Open A", move || {
+                        store::open_here(vec![open_a.clone()]);
+                    }))
+                    .child(secondary_button("Open B", move || {
+                        store::open_here(vec![open_b.clone()]);
+                    }))
+                    .child(secondary_button("Back Welcome", store::back_to_welcome))
+                    .child(secondary_button("Toggle Line 2", || {
+                        store::toggle_breakpoint_at_line(1);
+                    }))
+                    .child(secondary_button("Toggle Line 3", || {
+                        store::toggle_breakpoint_at_line(2);
+                    }))
+                    .child(secondary_button(
+                        "Refresh Tree",
+                        store::refresh_workspace_tree,
+                    ))
+                    .child(secondary_button("View Breakpoints", open)),
+            )
+            .child(text(|| {
+                let bps = store::all_breakpoints();
+                let summary: Vec<String> = bps
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}:{}:{}:cond={:?}:hits={:?}:log={:?}:after={}",
+                            p.file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                            p.line,
+                            p.enabled,
+                            p.condition,
+                            p.hit_condition,
+                            p.log_message,
+                            p.after.is_some(),
+                        )
+                    })
+                    .collect();
+                format!(
+                    "proj={} count={} exc={:?} native={:?} bps=[{}]",
+                    store::current_project_root()
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(""),
+                    bps.len(),
+                    store::exceptions(),
+                    store::native_exceptions(),
+                    summary.join("; ")
+                )
+            }))
+            .child(window())
+    }
+
+    #[test]
+    fn breakpoints_persist_isolate_prune_deleted_files_and_never_resurrect() -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::ProjectService;
+        use std::sync::Arc;
+
+        struct Restore(open_deveco_core::AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+                *TEST_ROOTS.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("project_a");
+        let root_b = dir.path().join("project_b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::write(root_a.join("Index.ets"), "a1\na2\na3\na4\n").unwrap();
+        std::fs::write(root_a.join("Keep.ets"), "k1\nk2\nk3\nk4\n").unwrap();
+        std::fs::write(root_b.join("Main.ets"), "b1\nb2\nb3\nb4\n").unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project_svc = Arc::new(DiskBreakpointProject::default());
+        set_app_services(open_deveco_core::AppServices {
+            project: project_svc.clone(),
+            ..original
+        });
+
+        *TEST_ROOTS.lock().unwrap() = Some((root_a.clone(), root_b.clone()));
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<PersistenceHarness>());
+        cfg.viewport = Size::new(px(1100.), px(740.));
+        let mut ui = Headless::start(cfg).unwrap();
+        let gone = std::time::Duration::from_secs(1);
+
+        // 1. Open Project A, add two line breakpoints, configure condition/hits/log/enabled & exceptions.
+        ui.wait_for("Open A")?;
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=0")?;
+        ui.press("Toggle Line 2")?;
+        ui.press("Toggle Line 3")?;
+        ui.wait_for("proj=project_a count=2")?;
+
+        ui.press("View Breakpoints")?;
+        ui.wait_for("id:debugger.point-0")?;
+        ui.press("id:debugger.point-0")?;
+        ui.wait_for("id:debugger.condition")?;
+        ui.type_text("id:debugger.condition", "count > 5")?;
+        ui.type_text("id:debugger.hits", "3")?;
+        ui.type_text("id:debugger.log", "hit {count}")?;
+
+        // Toggle enabled off on the second breakpoint via detail checkbox.
+        ui.press("id:debugger.point-1")?;
+        ui.wait_for("id:debugger.point_enabled")?;
+        ui.press("id:debugger.point_enabled")?;
+
+        // Enable ArkTS exceptions (Uncaught -> All) and C++ exceptions (true, false).
+        ui.press("id:debugger.exceptions_row")?;
+        ui.wait_for("id:debugger.exception_toggle")?;
+        ui.press("id:debugger.exception_toggle")?;
+        ui.press("Also break on caught exceptions")?;
+        ui.press("id:breakpoint_policy.native_row")?;
+        ui.wait_for("id:breakpoint_policy.native_enabled")?;
+        ui.press("id:breakpoint_policy.native_enabled")?;
+        ui.press("id:breakpoint_policy.throw")?;
+        ui.press("id:debugger.done")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+
+        // 2. Return to Welcome, verify session state clears, and open Project B (isolated!).
+        ui.press("Back Welcome")?;
+        ui.wait_for("proj=project_a count=0 exc=None native=(false, false)")?;
+        ui.press("Open B")?;
+        ui.wait_for("proj=project_b count=0 exc=None native=(false, false)")?;
+        ui.press("Toggle Line 2")?;
+        ui.press("View Breakpoints")?;
+        ui.wait_for("id:debugger.exception_toggle")?;
+        ui.press("id:debugger.exception_toggle")?;
+        ui.press("id:debugger.done")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("proj=project_b count=1 exc=Uncaught native=(false, false)")?;
+
+        // 3. Reopen Project A: verify every field of A's breakpoints & exceptions survived!
+        ui.press("Back Welcome")?;
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=2 exc=All native=(true, false)")?;
+        ui.wait_for("cond=Some(\"count > 5\"):hits=Some(\"3\"):log=Some(\"hit {count}\")")?;
+        ui.wait_for("Index.ets:3:false:")?;
+
+        // 4. Cancel after Remove must NOT delete; Done after Remove MUST permanently delete!
+        ui.press("View Breakpoints")?;
+        ui.wait_for("id:debugger.point-1")?;
+        ui.press("id:debugger.point-1")?;
+        ui.press("id:debugger.remove")?;
+        ui.press("id:debugger.cancel")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("proj=project_a count=2")?;
+
+        ui.press("View Breakpoints")?;
+        ui.wait_for("id:debugger.point-1")?;
+        ui.press("id:debugger.point-1")?;
+        ui.press("id:debugger.remove")?;
+        ui.press("id:debugger.done")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("proj=project_a count=1")?;
+
+        // Reopen A: deleted breakpoint must NEVER resurrect, B stays isolated.
+        ui.press("Back Welcome")?;
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=1 exc=All native=(true, false)")?;
+        ui.press("Open B")?;
+        ui.wait_for("proj=project_b count=1 exc=Uncaught native=(false, false)")?;
+
+        // 5. Missing-file handling on reopen: add a breakpoint on a file in DB that gets deleted on disk.
+        let deleted_file = root_a.join("Keep.ets");
+        let mut saved_a = project_svc.load_breakpoints(&root_a).unwrap();
+        saved_a.breakpoints.push(Point {
+            file: deleted_file.clone(),
+            line: 2,
+            ..Default::default()
+        });
+        saved_a.breakpoints[0].after = Some((deleted_file.clone(), 2));
+        project_svc.save_breakpoints(&root_a, &saved_a).unwrap();
+        std::fs::remove_file(&deleted_file).unwrap();
+
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=1")?;
+        ui.wait_for("after=false")?;
+        // Re-creating the file later must not resurrect the pruned breakpoint!
+        std::fs::write(&deleted_file, "new content\n").unwrap();
+        ui.press("Back Welcome")?;
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=1")?;
+
+        // 6. Missing-file handling while project is open (refresh tree after deleting Index.ets).
+        std::fs::remove_file(root_a.join("Index.ets")).unwrap();
+        ui.press("Refresh Tree")?;
+        ui.wait_for("proj=project_a count=0")?;
+        ui.press("Back Welcome")?;
+        ui.press("Open A")?;
+        ui.wait_for("proj=project_a count=0 exc=All native=(true, false)")?;
+        Ok(())
+    }
+
+    #[component]
+    fn MissingFileDialogHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let missing = std::env::temp_dir().join("open-deveco-missing-bp-file-258.ets");
+        view()
+            .child(primary_button("Open Missing", move || {
+                edit(Point {
+                    file: missing.clone(),
+                    line: 4,
+                    ..Default::default()
+                })
+            }))
+            .child(text(|| {
+                format!("Points {}", store::all_breakpoints().len())
+            }))
+            .child(window())
+    }
+
+    #[test]
+    fn missing_file_breakpoint_flags_warning_disables_jump_and_removes_cleanly()
+    -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<MissingFileDialogHarness>());
+        cfg.viewport = Size::new(px(1100.), px(740.));
+        let mut ui = Headless::start(cfg).unwrap();
+        let gone = std::time::Duration::from_secs(1);
+        ui.wait_for("Open Missing")?;
+        ui.press("Open Missing")?;
+        ui.wait_for("id:debugger.missing_file_banner")?;
+        assert!(!ui.screen().enabled("id:debugger.jump_to_source")?);
+        ui.press("id:debugger.remove_missing")?;
+        ui.wait_for_gone("id:debugger.missing_file_banner", gone)?;
+        ui.press("id:debugger.done")?;
+        ui.wait_for_gone("id:debugger.done", gone)?;
+        ui.wait_for("Points 0")
     }
 }

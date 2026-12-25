@@ -1,6 +1,7 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
 mod bookmarks;
+mod breakpoints;
 mod chats;
 mod history;
 
@@ -103,7 +104,11 @@ impl ProjectDb {
                 PRIMARY KEY(workspace_root, path, line)
             );
             CREATE INDEX IF NOT EXISTS idx_bookmarks_workspace
-                ON bookmarks (workspace_root, path, line);",
+                ON bookmarks (workspace_root, path, line);
+            CREATE TABLE IF NOT EXISTS debug_breakpoints (
+                workspace_root TEXT PRIMARY KEY,
+                snapshot TEXT NOT NULL
+            );",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
         migrate_workspace_keys(&conn).map_err(|err| {

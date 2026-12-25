@@ -3141,6 +3141,8 @@ debugger:
   cancel: "取消"
   console: "主控台"
   debugger: "偵錯工具"
+  pruned_missing_files: "已移除 %{count} 個中斷點（原始碼檔案已不存在）：%{files}"
+  missing_file: "原始碼檔案已不存在。"
 
   apply_code: "套用程式碼變更"
   apply_restart: "套用變更並重新啟動應用"

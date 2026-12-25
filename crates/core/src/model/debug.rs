@@ -130,6 +130,15 @@ pub enum ExceptionBreakpoints {
     All,
 }
 
+/// Per-project persisted line/symbolic breakpoints and exception preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebugBreakpoints {
+    pub breakpoints: Vec<SourceBreakpoint>,
+    pub exceptions: ExceptionBreakpoints,
+    pub native_exceptions: (bool, bool),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugThread {
     pub id: i64,

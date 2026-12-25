@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use open_deveco_core::*;
 
@@ -15,6 +15,11 @@ pub(crate) fn seed_debug_snapshot(snapshot: DebugSessionSnapshot) {
         s.watches = snapshot.watches.iter().map(|w| w.name.clone()).collect();
         s.debug_snapshot = Some(snapshot);
     });
+}
+
+#[cfg(test)]
+pub(crate) fn record_test_session(snapshot: DebugSessionSnapshot) {
+    state().update(|s| s.record_session(snapshot));
 }
 pub(crate) mod sessions;
 pub(crate) use sessions as debug_sessions;
@@ -762,20 +767,167 @@ pub(crate) fn exceptions() -> ExceptionBreakpoints {
     state().with(|s| s.exceptions)
 }
 
-#[derive(Default, Clone)]
-struct NativeExceptions(bool, bool);
 pub(crate) fn native_exceptions() -> (bool, bool) {
-    crate::projects::local::<NativeExceptions>().with(|m| (m.0, m.1))
+    state().with(|s| s.native_exceptions)
 }
-pub(crate) fn update_native_exceptions(caught: bool, thrown: bool) {
-    if (caught, thrown) == native_exceptions() {
+
+pub(super) fn snapshot_from_state(s: &IdeState) -> DebugBreakpoints {
+    DebugBreakpoints {
+        breakpoints: s.breakpoints.clone(),
+        exceptions: s.exceptions,
+        native_exceptions: s.native_exceptions,
+    }
+}
+
+pub(super) fn clear_dangling_dependencies(points: &mut [SourceBreakpoint]) -> bool {
+    let mut changed = false;
+    let valid_lines: std::collections::HashSet<(PathBuf, u32)> = points
+        .iter()
+        .filter(|p| matches!(p.target, BreakpointTarget::Source) && p.column.is_none())
+        .map(|p| (p.file.clone(), p.line))
+        .collect();
+    for point in points {
+        if let Some(target) = &point.after
+            && !valid_lines.contains(target)
+        {
+            point.after = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn source_file_exists_in(files: &[FileEntry], path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && (files.iter().any(|f| f.full_path == path) || (path.is_absolute() && path.is_file()))
+}
+
+pub(crate) fn source_file_present(path: &Path) -> bool {
+    state().with_untracked(|s| source_file_exists_in(&s.files, path))
+}
+
+fn reconcile_breakpoints(
+    files: &[FileEntry],
+    points: &mut Vec<SourceBreakpoint>,
+) -> (Vec<PathBuf>, bool) {
+    let mut missing = Vec::new();
+    points.retain(|bp| {
+        if !matches!(bp.target, BreakpointTarget::Source) {
+            return true;
+        }
+        if source_file_exists_in(files, &bp.file) {
+            return true;
+        }
+        if !missing.contains(&bp.file) {
+            missing.push(bp.file.clone());
+        }
+        false
+    });
+    let deps_cleared = clear_dangling_dependencies(points);
+    let changed = !missing.is_empty() || deps_cleared;
+    (missing, changed)
+}
+
+pub(super) fn reconcile_loaded_breakpoints(
+    files: &[FileEntry],
+    data: &mut DebugBreakpoints,
+) -> (Vec<PathBuf>, bool) {
+    let mut deduped = Vec::with_capacity(data.breakpoints.len());
+    let mut normalized = false;
+    for mut bp in std::mem::take(&mut data.breakpoints) {
+        if bp.verified {
+            bp.verified = false;
+        }
+        if deduped
+            .iter()
+            .any(|existing: &SourceBreakpoint| existing.same_location(&bp))
+        {
+            normalized = true;
+            continue;
+        }
+        deduped.push(bp);
+    }
+    data.breakpoints = deduped;
+    let (missing, pruned) = reconcile_breakpoints(files, &mut data.breakpoints);
+    (missing, pruned || normalized)
+}
+
+pub(super) fn missing_breakpoints_message(root: &Path, missing_files: &[PathBuf]) -> String {
+    let names: Vec<String> = missing_files
+        .iter()
+        .map(|path| {
+            open_deveco_core::path::to_posix_rel_path(root, path)
+                .unwrap_or_else(|| path.display().to_string())
+        })
+        .collect();
+    let files = if names.len() > 5 {
+        format!("{}, … (+{})", names[..5].join(", "), names.len() - 5)
+    } else {
+        names.join(", ")
+    };
+    nsh_core::t!(
+        "debugger.pruned_missing_files",
+        count = missing_files.len(),
+        files = files
+    )
+}
+
+pub(super) fn reconcile_live_breakpoints(
+    s: &mut IdeState,
+) -> Option<(Vec<PathBuf>, DebugBreakpoints)> {
+    let (missing, _) = reconcile_breakpoints(&s.files, &mut s.breakpoints);
+    if missing.is_empty() {
+        return None;
+    }
+    let msg = missing_breakpoints_message(&s.project.root, &missing);
+    push_log(s, format!("[dap] {msg}"));
+    Some((missing, snapshot_from_state(s)))
+}
+
+pub(super) fn notify_pruned_breakpoints(root: &Path, missing_files: &[PathBuf]) {
+    if missing_files.is_empty() || nsh_core::element::try_global::<()>().is_none() {
         return;
     }
-    crate::projects::local::<NativeExceptions>().set(NativeExceptions(caught, thrown));
-    if read_debug(|s| s.backend == DebugBackendKind::LldbDap || s.peer_status.is_some())
-        .unwrap_or(false)
-    {
-        dispatch(move |dap, id| dap.set_native_exceptions(id, caught, thrown));
+    let msg = missing_breakpoints_message(root, missing_files);
+    notices::post_in(
+        notices::NotificationGroup::Debug,
+        notices::Level::Warning,
+        msg,
+        None,
+    );
+}
+
+pub(super) fn clear_removed_file_breakpoints_in_session(removed_files: Vec<PathBuf>) {
+    if removed_files.is_empty() {
+        return;
+    }
+    dispatch(move |dap, sid| {
+        for path in &removed_files {
+            dap.set_source_breakpoints(sid, path, &[])?;
+        }
+        Ok(())
+    });
+}
+
+pub(super) fn persist_breakpoints_result(
+    root: &std::path::Path,
+    data: &DebugBreakpoints,
+) -> Option<String> {
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    match app_services().project.save_breakpoints(root, data) {
+        Ok(()) | Err(CoreError::NotImplemented(_)) => None,
+        Err(err) => {
+            log::warn!("Could not save breakpoints: {err}");
+            Some(err.to_string())
+        }
+    }
+}
+
+pub(super) fn persist_breakpoints_for(root: &std::path::Path, data: &DebugBreakpoints) {
+    if let Some(err) = persist_breakpoints_result(root, data) {
+        report_error(err);
     }
 }
 
@@ -785,18 +937,39 @@ pub(crate) fn update_breakpoints(
     points: Vec<SourceBreakpoint>,
     mode: Option<ExceptionBreakpoints>,
 ) {
+    commit_breakpoints(points, mode, None);
+}
+
+pub(crate) fn commit_breakpoints(
+    points: Vec<SourceBreakpoint>,
+    mode: Option<ExceptionBreakpoints>,
+    native: Option<(bool, bool)>,
+) {
     let mode = mode.filter(|&value| supports_exceptions(value));
     let old = all_breakpoints();
-    if old == points && mode.is_none() {
+    let old_native = native_exceptions();
+    let native_change = native.filter(|&value| value != old_native);
+    if old == points && mode.is_none() && native_change.is_none() {
         return;
     }
     let change = mode.filter(|&value| value != displayed_exceptions());
+    let mut to_save = None;
     state().update(|s| {
         s.breakpoints = points.clone();
         if let Some(mode) = mode {
             s.exceptions = mode;
         }
+        if let Some(filters) = native_change {
+            s.native_exceptions = filters;
+        }
+        to_save = Some((s.project.root.clone(), snapshot_from_state(s)));
     });
+    if let Some((root, data)) = to_save {
+        persist_breakpoints_for(&root, &data);
+    }
+    let has_native_session = native_change.is_some()
+        && read_debug(|s| s.backend == DebugBackendKind::LldbDap || s.peer_status.is_some())
+            .unwrap_or(false);
     dispatch(move |dap, sid| {
         let paths: std::collections::BTreeSet<_> =
             old.iter().chain(&points).map(|p| &p.file).collect();
@@ -812,6 +985,9 @@ pub(crate) fn update_breakpoints(
         }
         if let Some(mode) = change {
             dap.set_exception_breakpoints(sid, mode)?;
+        }
+        if has_native_session && let Some((caught, thrown)) = native_change {
+            dap.set_native_exceptions(sid, caught, thrown)?;
         }
         Ok(())
     });
