@@ -409,7 +409,7 @@ fn tree(
             }
         }
     }
-    if !any && !kit::busy() {
+    if !any && !kit::loading() {
         tree = tree.child(note(tr(if data.groups.is_empty() {
             "kit.sdk"
         } else {
@@ -506,6 +506,7 @@ pub(crate) fn panel() -> impl IntoElement {
                     || false,
                     move || {
                         reset();
+                        kit::dismiss();
                         kit::load();
                     },
                 ))

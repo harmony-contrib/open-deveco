@@ -348,8 +348,8 @@ pub(crate) fn body() -> impl IntoElement {
                                     packages.with(|deps| deps.contains(&item.package)),
                                 )];
                             }
-                            let msg = kit::notice().unwrap_or_else(|| {
-                                nsh_core::t!(if kit::busy() {
+                            let msg = kit::catalog_notice().unwrap_or_else(|| {
+                                nsh_core::t!(if kit::loading() {
                                     "kit.loading"
                                 } else if data.partners.is_empty() {
                                     "kit.index"
