@@ -4008,6 +4008,7 @@ projects:
 
 samples:
   invalid: "Check the parent folder and whether a sample with this name already exists."
+  missing_manifest: "This sample is missing required project files (build-profile.json5 or AppScope/app.json5)."
   title: "Import Sample"
   select: "Select a Sample to Import"
   search: "Search samples or tags"

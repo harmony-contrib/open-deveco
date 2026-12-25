@@ -195,6 +195,21 @@ fn browse() {
         }
     });
 }
+fn import_error(
+    error: open_deveco_core::CoreError,
+    invalid: String,
+    missing_manifest: String,
+) -> String {
+    match error {
+        open_deveco_core::CoreError::InvalidInput(_) => invalid,
+        open_deveco_core::CoreError::ProcessFailed(msg)
+            if msg.starts_with("Missing sample manifest") =>
+        {
+            missing_manifest
+        }
+        other => other.to_string(),
+    }
+}
 fn finish() {
     if state().with_untracked(|s| !s.location || s.token.is_some()) {
         return;
@@ -215,15 +230,13 @@ fn finish() {
     });
     let job = cancel.clone();
     let invalid = nsh_core::t!("samples.invalid");
+    let missing_manifest = nsh_core::t!("samples.missing_manifest");
     let project = app_services().project;
     crate::plugins::background_task(
         move |_| {
             project
                 .clone_sample(&sample, &dir, &job)
-                .map_err(|e| match e {
-                    open_deveco_core::CoreError::InvalidInput(_) => invalid,
-                    error => error.to_string(),
-                })
+                .map_err(|e| import_error(e, invalid, missing_manifest))
         },
         move |result| {
             if cancel.load(Ordering::Acquire) {
@@ -871,6 +884,7 @@ mod tests {
     struct MockSampleProject {
         rows: Vec<Sample>,
         parents: std::sync::Mutex<Vec<PathBuf>>,
+        missing_manifest_samples: Vec<String>,
     }
 
     impl open_deveco_core::ProjectService for MockSampleProject {
@@ -1001,6 +1015,11 @@ mod tests {
                     target.display()
                 )));
             }
+            if self.missing_manifest_samples.contains(&sample.name) {
+                return Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Missing sample manifest: AppScope/app.json5".into(),
+                ));
+            }
             Ok(target)
         }
     }
@@ -1055,6 +1074,7 @@ mod tests {
             let project = Arc::new(MockSampleProject {
                 rows: vec![sample(1), sample(2)],
                 parents: std::sync::Mutex::new(Vec::new()),
+                missing_manifest_samples: Vec::new(),
             });
             crate::services::set_app_services(open_deveco_core::AppServices {
                 project: project.clone(),
@@ -1198,6 +1218,81 @@ mod tests {
             app.wait_for("id:samples.destination")?;
             app.press_key("escape")?;
             app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_manifest_shows_source_error_without_blaming_parent_or_leaving_dir()
+    -> Result<(), String> {
+        let invalid_msg =
+            "Check the parent folder and whether a sample with this name already exists.";
+        let missing_msg = "This sample is missing required project files (build-profile.json5 or AppScope/app.json5).";
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let valid_parent = temp.path().join("ValidParent");
+        let missing_parent = temp.path().join("MissingParent");
+        let collision_parent = temp.path().join("CollisionParent");
+        std::fs::create_dir_all(&valid_parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(collision_parent.join("Demo 2")).map_err(|e| e.to_string())?;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let original = app_services();
+            let _restore = ServiceRestore(original.clone());
+            let project = Arc::new(MockSampleProject {
+                rows: vec![sample(1), sample(2)],
+                parents: std::sync::Mutex::new(Vec::new()),
+                missing_manifest_samples: vec!["Demo 1".into()],
+            });
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: project.clone(),
+                ..original
+            });
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ImportDialogFixture>());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1050.), px(760.));
+            let mut app = nsh_testing::Headless::start(cfg).expect("ImportManifestError");
+
+            // Missing AppScope/app.json5 reports a source manifest error rather than telling
+            // the user to pick another local directory, and leaves zero directories behind.
+            app.wait_for("Demo 1")?;
+            app.press("Next")?;
+            app.wait_for("id:samples.destination")?;
+            set_destination(&mut app, &valid_parent.display().to_string())?;
+            app.press("Finish")?;
+            app.wait_for(missing_msg)?;
+            assert_eq!(app.screen().count(invalid_msg)?, 0);
+            assert_eq!(std::fs::read_dir(&valid_parent).unwrap().count(), 0);
+            assert!(app.screen().enabled("Previous")?);
+
+            // Going back clears the stale error and allows selecting a valid sample.
+            app.press("Previous")?;
+            app.wait_for("id:samples.item.examples/2")?;
+            assert_eq!(app.screen().count(missing_msg)?, 0);
+            app.press("id:samples.item.examples/2")?;
+            app.press("Next")?;
+            app.wait_for("id:samples.destination")?;
+
+            // Local parent errors and collisions remain clearly surfaced with samples.invalid.
+            set_destination(&mut app, &missing_parent.display().to_string())?;
+            app.press("Finish")?;
+            app.wait_for(invalid_msg)?;
+            assert_eq!(app.screen().count(missing_msg)?, 0);
+
+            set_destination(&mut app, &collision_parent.display().to_string())?;
+            app.press("Finish")?;
+            app.wait_for(invalid_msg)?;
+            assert_eq!(app.screen().count(missing_msg)?, 0);
+
+            set_destination(&mut app, &valid_parent.display().to_string())?;
+            app.press("Finish")?;
+            app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(2))?;
         }
         Ok(())
     }

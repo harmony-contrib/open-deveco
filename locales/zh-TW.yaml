@@ -4008,6 +4008,7 @@ projects:
 
 samples:
   invalid: "請檢查父目錄是否有效，以及是否已有同名範例。"
+  missing_manifest: "該範例專案缺少必要的專案檔案（build-profile.json5 或 AppScope/app.json5）。"
   title: "匯入範例"
   select: "選取要匯入的範例"
   search: "搜尋範例或能力標籤"

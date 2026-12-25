@@ -4008,6 +4008,7 @@ projects:
 
 samples:
   invalid: "请检查父目录是否有效，以及是否已有同名示例。"
+  missing_manifest: "该示例工程缺少必需的项目文件（build-profile.json5 或 AppScope/app.json5）。"
   title: "导入示例"
   select: "选择要导入的示例"
   search: "搜索示例或能力标签"

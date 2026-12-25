@@ -100,7 +100,7 @@ fn entry(repository: &str, path: &str) -> Option<Sample> {
 }
 
 fn checked(sample: &Sample) -> CoreResult<Sample> {
-    entry(&sample.repository, &sample.path).ok_or_else(|| invalid("Unknown sample source"))
+    entry(&sample.repository, &sample.path).ok_or_else(|| failed("Unknown sample source"))
 }
 
 fn download(repository: &str, path: &str) -> CoreResult<Option<String>> {
@@ -207,6 +207,15 @@ pub(super) fn readme(sample: &Sample) -> CoreResult<String> {
 }
 
 pub(super) fn import(sample: &Sample, parent: &Path, cancel: &AtomicBool) -> CoreResult<PathBuf> {
+    import_with(sample, parent, cancel, git::clone_sample)
+}
+
+fn import_with(
+    sample: &Sample,
+    parent: &Path,
+    cancel: &AtomicBool,
+    clone: impl FnOnce(&str, &str, &Path, &AtomicBool) -> CoreResult<()>,
+) -> CoreResult<PathBuf> {
     let sample = checked(sample)?;
     if !parent.is_absolute() || !parent.is_dir() {
         return Err(invalid(parent.display()));
@@ -228,12 +237,13 @@ pub(super) fn import(sample: &Sample, parent: &Path, cancel: &AtomicBool) -> Cor
     } else {
         sample.path.as_str()
     };
-    git::clone_sample(&sample.repository, relative, &repo, cancel)?;
+    clone(&sample.repository, relative, &repo, cancel)?;
+    let repo_root = repo.canonicalize().map_err(failed)?;
     let project = repo.join(&sample.path);
     for file in ["build-profile.json5", "AppScope/app.json5"] {
         let path = project.join(file);
-        if !path.is_file() || !path.canonicalize().map_err(failed)?.starts_with(&repo) {
-            return Err(invalid("Missing sample manifest"));
+        if !path.is_file() || !path.canonicalize().map_err(failed)?.starts_with(&repo_root) {
+            return Err(failed(format!("Missing sample manifest: {file}")));
         }
     }
     if cancel.load(Ordering::Acquire) {
@@ -242,7 +252,7 @@ pub(super) fn import(sample: &Sample, parent: &Path, cancel: &AtomicBool) -> Cor
     // Reserve the destination exclusively. Only rename into this newly created directory.
     fs::create_dir(&target).map_err(failed)?;
     let checkout = target.join("source");
-    if let Err(e) = fs::rename(repo, &checkout) {
+    if let Err(e) = fs::rename(&repo, &checkout) {
         if let Err(cleanup) = fs::remove_dir(&target) {
             log::warn!("Failed to remove sample directory: {cleanup}");
         }
@@ -289,6 +299,86 @@ mod tests {
         fs::remove_dir(&target).unwrap();
         assert!(import(&row, root.path(), &AtomicBool::new(true)).is_err());
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn import_with_distinguishes_missing_manifest_from_invalid_parent_and_collision_without_leftovers()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let row = entry(APPS, BUILTIN[0]).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // Invalid parent folder (relative and non-existent) returns InvalidInput without cloning.
+        let mut cloned = false;
+        let rel_err = import_with(&row, Path::new("relative/parent"), &cancel, |_, _, _, _| {
+            cloned = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(rel_err, CoreError::InvalidInput(_)));
+        assert!(!cloned);
+
+        let missing_parent = root.path().join("does-not-exist");
+        let missing_parent_err =
+            import_with(&row, &missing_parent, &cancel, |_, _, _, _| Ok(())).unwrap_err();
+        assert!(matches!(missing_parent_err, CoreError::InvalidInput(_)));
+        assert!(!missing_parent.exists());
+
+        // Existing target directory returns InvalidInput and leaves collision untouched.
+        let collide_parent = root.path().join("collide");
+        let collide_target = collide_parent.join(&row.name);
+        fs::create_dir_all(&collide_target).unwrap();
+        let marker = collide_target.join("keep.txt");
+        fs::write(&marker, "keep").unwrap();
+        let collide_err = import_with(&row, &collide_parent, &cancel, |_, _, _, _| {
+            panic!("collision must fail before cloning")
+        })
+        .unwrap_err();
+        assert!(matches!(collide_err, CoreError::InvalidInput(_)));
+        assert!(marker.is_file());
+        assert_eq!(fs::read_dir(&collide_parent).unwrap().count(), 1);
+
+        // Missing AppScope/app.json5 returns ProcessFailed and leaves zero files in parent.
+        let valid_parent = root.path().join("valid-missing-app-json");
+        fs::create_dir_all(&valid_parent).unwrap();
+        let err = import_with(&row, &valid_parent, &cancel, |_, rel, repo, _| {
+            let dir = repo.join(rel);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("build-profile.json5"), "{}").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            CoreError::ProcessFailed(ref msg) if msg == "Missing sample manifest: AppScope/app.json5"
+        ));
+        assert_eq!(fs::read_dir(&valid_parent).unwrap().count(), 0);
+
+        // Missing build-profile.json5 also fails with ProcessFailed and leaves zero files.
+        let err = import_with(&row, &valid_parent, &cancel, |_, rel, repo, _| {
+            let dir = repo.join(rel).join("AppScope");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("app.json5"), "{}").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            CoreError::ProcessFailed(ref msg) if msg == "Missing sample manifest: build-profile.json5"
+        ));
+        assert_eq!(fs::read_dir(&valid_parent).unwrap().count(), 0);
+
+        // Complete fixture imports cleanly and removes staging directory.
+        let imported = import_with(&row, &valid_parent, &cancel, |_, rel, repo, _| {
+            let dir = repo.join(rel);
+            fs::create_dir_all(dir.join("AppScope")).unwrap();
+            fs::write(dir.join("build-profile.json5"), "{}").unwrap();
+            fs::write(dir.join("AppScope/app.json5"), "{}").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(imported.join("AppScope/app.json5").is_file());
+        assert_eq!(fs::read_dir(&valid_parent).unwrap().count(), 1);
     }
 }
 
