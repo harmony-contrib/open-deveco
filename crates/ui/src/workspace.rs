@@ -1304,6 +1304,203 @@ fn emulator_menu_row(
         .into_element()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimulatorTarget {
+    LiteWearable,
+    SmartVision,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimulatorStatus {
+    Ready,
+    ToolMissing,
+    Unsupported,
+}
+
+impl SimulatorTarget {
+    const ALL: [Self; 2] = [Self::LiteWearable, Self::SmartVision];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::LiteWearable => "lite-wearable",
+            Self::SmartVision => "smart-vision",
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::LiteWearable => "inline.lite_wearable_simulator",
+            Self::SmartVision => "inline.smart_vision_simulator",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::LiteWearable => Lucide::Watch,
+            Self::SmartVision => Lucide::Tv,
+        }
+    }
+
+    fn matches_device_type(self, raw: &str) -> bool {
+        let normalized: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match self {
+            Self::LiteWearable => normalized == "litewearable",
+            Self::SmartVision => normalized == "smartvision",
+        }
+    }
+}
+
+fn simulator_tool_available(
+    target: SimulatorTarget,
+    toolchain: &open_deveco_core::ToolchainSettings,
+) -> bool {
+    let previewer_present = toolchain
+        .previewer_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty() && std::path::Path::new(p.trim()).is_file());
+    if previewer_present {
+        // Lite Wearable / Smart Vision require their dedicated simulator binary
+        // rather than silently treating the generic phone previewer as connected.
+        let p = toolchain
+            .previewer_path
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let needle = match target {
+            SimulatorTarget::LiteWearable => "lite",
+            SimulatorTarget::SmartVision => "vision",
+        };
+        if p.contains(needle) {
+            return true;
+        }
+    }
+    let Some(sdk) = toolchain
+        .sdk_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let root = std::path::Path::new(sdk);
+    let candidates: &[&str] = match target {
+        SimulatorTarget::LiteWearable => &[
+            "hmscore/previewer/liteWearable",
+            "previewer/liteWearable",
+            "openharmony/previewer/common/bin/lite_previewer",
+            "default/openharmony/previewer/common/bin/lite_previewer",
+        ],
+        SimulatorTarget::SmartVision => &[
+            "hmscore/previewer/smartVision",
+            "previewer/smartVision",
+            "openharmony/previewer/common/bin/smart_vision_previewer",
+            "default/openharmony/previewer/common/bin/smart_vision_previewer",
+        ],
+    };
+    candidates.iter().any(|rel| root.join(rel).exists())
+}
+
+fn simulator_target_status(
+    target: SimulatorTarget,
+    device_types: &[String],
+    tool_available: bool,
+) -> SimulatorStatus {
+    if !tool_available {
+        return SimulatorStatus::ToolMissing;
+    }
+    if device_types.iter().any(|dt| target.matches_device_type(dt)) {
+        SimulatorStatus::Ready
+    } else {
+        SimulatorStatus::Unsupported
+    }
+}
+
+fn project_device_types() -> Vec<String> {
+    store::project_modules()
+        .into_iter()
+        .flat_map(|m| m.device_types)
+        .collect()
+}
+
+fn simulator_menu_row(
+    target: SimulatorTarget,
+    status: SimulatorStatus,
+    menu: ToolbarPopup,
+) -> AnyElement {
+    let label = tr(target.label_key());
+    let (badge_key, tone, subtitle_key) = match status {
+        SimulatorStatus::Ready => (
+            "inline.simulator_ready",
+            crate::icons::Tone::Success,
+            "inline.simulators",
+        ),
+        SimulatorStatus::ToolMissing => (
+            "inline.simulator_missing",
+            crate::icons::Tone::Warning,
+            "inline.simulator_missing_hint",
+        ),
+        SimulatorStatus::Unsupported => (
+            "inline.simulator_unsupported",
+            crate::icons::Tone::Neutral,
+            "inline.simulator_unsupported_hint",
+        ),
+    };
+    let ready = status == SimulatorStatus::Ready;
+    nsh_base::button()
+        .test_id(&format!("toolbar.simulator.row-{}", target.id()))
+        .focusable(true)
+        .accessibility_label(label)
+        .h(px(38.))
+        .w_full()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .opacity(if ready { 1. } else { 0.78 })
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press(move || {
+            menu.dispatch(move || {
+                if ready {
+                    store::open_previewer();
+                } else {
+                    store::set_status_custom(tr(subtitle_key)());
+                }
+            })
+        })
+        .child(view().w(px(14.)))
+        .child(lucide_icon(target.icon(), 15., move || color(tone.color())))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .child(
+                    text(label)
+                        .w_full()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().popover_foreground),
+                )
+                .child(
+                    text(tr(subtitle_key))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(badge_pill(tr(badge_key), move || tone.color()))
+        .into_element()
+}
+
 fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let menu = ToolbarPopup::new();
     let shown = menu.shown;
@@ -1551,6 +1748,18 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                             for emulator in live {
                                 items.push(emulator_menu_row(emulator, menu, false));
                             }
+                        }
+                        let toolchain = store::current_toolchain();
+                        let device_types = project_device_types();
+                        items.push(menu_divider().into_element());
+                        items.push(project_menu_heading("inline.simulators").into_element());
+                        for target in SimulatorTarget::ALL {
+                            let status = simulator_target_status(
+                                target,
+                                &device_types,
+                                simulator_tool_available(target, &toolchain),
+                            );
+                            items.push(simulator_menu_row(target, status, menu));
                         }
                         items
                     }))
@@ -3100,5 +3309,59 @@ mod tests {
         app.wait_for("全部展开")?;
         app.wait_for("全部折叠")?;
         Ok(())
+    }
+
+    #[test]
+    fn simulator_targets_distinguish_missing_unsupported_and_ready_states() {
+        let supported = vec!["liteWearable".to_owned(), "smart_vision".to_owned()];
+        let phone_only = vec!["phone".to_owned()];
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::LiteWearable, &supported, false),
+            SimulatorStatus::ToolMissing
+        );
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::SmartVision, &supported, false),
+            SimulatorStatus::ToolMissing
+        );
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::LiteWearable, &phone_only, true),
+            SimulatorStatus::Unsupported
+        );
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::SmartVision, &phone_only, true),
+            SimulatorStatus::Unsupported
+        );
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::LiteWearable, &supported, true),
+            SimulatorStatus::Ready
+        );
+        assert_eq!(
+            simulator_target_status(SimulatorTarget::SmartVision, &supported, true),
+            SimulatorStatus::Ready
+        );
+    }
+
+    #[test]
+    fn simulator_tool_detection_requires_matching_external_binary() {
+        let empty = open_deveco_core::ToolchainSettings::default();
+        assert!(!simulator_tool_available(
+            SimulatorTarget::LiteWearable,
+            &empty
+        ));
+        assert!(!simulator_tool_available(
+            SimulatorTarget::SmartVision,
+            &empty
+        ));
+
+        let dir = tempfile::tempdir().expect("temp sdk dir");
+        let lite_bin = dir.path().join("previewer/liteWearable");
+        std::fs::create_dir_all(lite_bin.parent().unwrap()).unwrap();
+        std::fs::write(&lite_bin, b"stub").unwrap();
+        let tc = open_deveco_core::ToolchainSettings {
+            sdk_path: Some(dir.path().display().to_string()),
+            ..Default::default()
+        };
+        assert!(simulator_tool_available(SimulatorTarget::LiteWearable, &tc));
+        assert!(!simulator_tool_available(SimulatorTarget::SmartVision, &tc));
     }
 }
