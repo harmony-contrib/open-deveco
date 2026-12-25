@@ -340,22 +340,31 @@ mod tests {
     }
 
     fn source(id: &str, dir: &str, public_key: &str) -> String {
-        format!(
-            "[[sources]]\nid = \"{id}\"\ndirectory = \"{dir}\"\npublic_key = \"{public_key}\"\n"
-        )
+        let dir = toml::Value::String(dir.into());
+        format!("[[sources]]\nid = \"{id}\"\ndirectory = {dir}\npublic_key = \"{public_key}\"\n")
+    }
+
+    fn abs(name: &str) -> String {
+        if cfg!(windows) {
+            format!(r"C:\opt\plugins\{name}")
+        } else {
+            format!("/opt/plugins/{name}")
+        }
     }
 
     #[test]
     fn parse_isolates_invalid_entries_and_reserves_their_ids() {
         let key = key();
+        let missing_dir = toml::Value::String(abs("two"));
+        let missing_key = format!("[[sources]]\nid = \"missing.key\"\ndirectory = {missing_dir}\n");
         let config = format!(
             "{}{}{}{}{}{}",
-            source("valid.one", "/opt/plugins/one", &key),
-            "[[sources]]\nid = \"missing.key\"\ndirectory = \"/opt/plugins/two\"\n",
+            source("valid.one", &abs("one"), &key),
+            missing_key,
             source("relative.dir", "plugins/three", &key),
-            source("bad.key", "/opt/plugins/four", "zz"),
-            source("valid.one", "/opt/plugins/five", &key),
-            source("unknown.field", "/opt/plugins/six", &key) + "extra = true\n",
+            source("bad.key", &abs("four"), "zz"),
+            source("valid.one", &abs("five"), &key),
+            source("unknown.field", &abs("six"), &key) + "extra = true\n",
         );
         let sources = Sources::parse(config.as_bytes());
         assert_eq!(sources.len(), 1);
@@ -403,7 +412,7 @@ mod tests {
         let key = key();
         let mixed = format!(
             "unexpected = true\n{}",
-            source("valid.one", "/opt/plugins/one", &key)
+            source("valid.one", &abs("one"), &key)
         );
         let sources = Sources::parse(mixed.as_bytes());
         assert_eq!(sources.len(), 1);
@@ -420,7 +429,7 @@ mod tests {
         for index in 0..65 {
             many.push_str(&source(
                 &format!("source.{index}"),
-                &format!("/opt/plugins/{index}"),
+                &abs(&index.to_string()),
                 &key,
             ));
         }

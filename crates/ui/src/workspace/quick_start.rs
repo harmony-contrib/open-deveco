@@ -196,11 +196,11 @@ fn project_structure() -> View {
                     let name = module.name.clone();
                     let module_root = module.root.clone();
                     let config = {
-                        let main = module_root.join("src/main/module.json5");
+                        let main = module_root.join("src").join("main").join("module.json5");
                         if main.exists() {
                             main
                         } else {
-                            module_root.join("src/main/module.json")
+                            module_root.join("src").join("main").join("module.json")
                         }
                     };
                     let build = module_root.join("build-profile.json5");
@@ -556,11 +556,11 @@ mod tests {
     fn quick_start_opens_project_configs_shortcuts_and_api_reference() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
         let root = dir.path().to_path_buf();
-        let module_dir = root.join("entry/src/main");
+        let module_dir = root.join("entry").join("src").join("main");
         std::fs::create_dir_all(&module_dir).map_err(|error| error.to_string())?;
         for path in [
             module_dir.join("module.json5"),
-            root.join("entry/build-profile.json5"),
+            root.join("entry").join("build-profile.json5"),
             root.join("build-profile.json5"),
             root.join("oh-package.json5"),
         ] {
@@ -583,7 +583,13 @@ mod tests {
         ui.press("id:quick-start.module-entry-config")?;
         ui.wait_for(&module_dir.join("module.json5").display().to_string())?;
         ui.press("id:quick-start.module-entry-build")?;
-        ui.wait_for(&root.join("entry/build-profile.json5").display().to_string())?;
+        ui.wait_for(
+            &root
+                .join("entry")
+                .join("build-profile.json5")
+                .display()
+                .to_string(),
+        )?;
         ui.press("id:quick-start.project-oh-package")?;
         ui.wait_for(&root.join("oh-package.json5").display().to_string())?;
 
