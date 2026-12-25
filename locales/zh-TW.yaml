@@ -4543,6 +4543,7 @@ mcp:
   manual: "手動設定用戶端"
   port: "連接埠"
   port_error: "請輸入 1 至 65535 的連接埠號。"
+  start_error: "無法在連接埠 %{port} 上啟動 MCP 伺服器：%{reason}"
   apply_hint: "套用變更後即可複製設定。"
   no_clients: "未偵測到支援的用戶端。可在下方手動設定。"
   copy: "複製設定"

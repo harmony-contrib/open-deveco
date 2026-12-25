@@ -4543,6 +4543,7 @@ mcp:
   manual: "手动配置客户端"
   port: "端口"
   port_error: "请输入 1 至 65535 的端口号。"
+  start_error: "无法在端口 %{port} 上启动 MCP 服务器：%{reason}"
   apply_hint: "应用更改后即可复制配置。"
   no_clients: "未检测到支持的客户端。可在下方手动配置。"
   copy: "复制配置"
