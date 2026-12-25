@@ -161,6 +161,21 @@ pub(super) fn checked() -> Option<u64> {
 pub(super) fn check(id: u64) {
     model().update(|m| m.checked = (m.checked != Some(id)).then_some(id))
 }
+#[cfg(test)]
+pub(super) fn seed_unchecked_lists_for_test(
+    root: PathBuf,
+    changes: Vec<VcsChange>,
+    data: Snapshot,
+) {
+    model().set(Model {
+        root: Some(root),
+        changes: Some(Arc::new(changes)),
+        data: Arc::new(data),
+        mode: Some(true),
+        checked: None,
+        ..Model::default()
+    });
+}
 
 /// Coalesce status updates while a request or its review dialog is open.
 /// Refresh from the latest status on return without discarding the review.

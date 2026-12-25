@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     controls::{
-        context_menu_action, hint_tooltip, icon_button, item_background, lucide_icon,
+        context_menu_action, hint_tooltip, icon_button, item_background, item_color, lucide_icon,
         primary_button, text_field, with_context_menu,
     },
     i18n::tr_string,
@@ -45,6 +45,10 @@ impl Node {
             .next()?
             .parse()
             .ok()
+    }
+
+    fn list_header(&self) -> Option<u64> {
+        self.file.is_none().then(|| self.list()).flatten()
     }
 
     fn selection(&self, changes: &[VcsChange]) -> Vec<VcsChange> {
@@ -349,8 +353,13 @@ impl Tree {
     }
 
     fn check(self, row: &Node) {
-        if let Some(id) = row.list() {
-            lists::check(id);
+        if writing() {
+            return;
+        }
+        if row.list().is_some() {
+            if let Some(id) = row.list_header() {
+                lists::check(id);
+            }
             return;
         }
         let native = self.provider.with(|p| p.id.is_empty());
@@ -471,11 +480,14 @@ fn commit_keys(
     });
 }
 
-fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> {
-    if let Some(id) = node.list() {
-        if node.file.is_some() {
-            return None;
-        }
+fn checkbox(
+    tree: Tree,
+    node: &Node,
+    provider: &Provider,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> Option<AnyElement> {
+    if node.list().is_some() {
+        let id = node.list_header()?;
         let row = node.clone();
         let selected = move || lists::checked() == Some(id);
         return Some(
@@ -496,9 +508,7 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                 })
                 .on_press(move |_: &PressEvent| {
                     tree.select(&row);
-                    if !writing() {
-                        tree.check(&row);
-                    }
+                    tree.check(&row);
                 })
                 .w(px(20.))
                 .h(px(20.))
@@ -506,7 +516,15 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                 .justify_center()
                 .rounded(px(3.))
                 .cursor_pointer()
-                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .hover(|s| {
+                    s.bg(move || {
+                        if active() {
+                            theme().sidebar_primary
+                        } else {
+                            theme().sidebar_accent
+                        }
+                    })
+                })
                 .style_when(writing, |s| s.opacity(0.45))
                 .child(lucide_icon(
                     move || {
@@ -518,7 +536,9 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
                     },
                     15.,
                     move || {
-                        color(if selected() {
+                        color(if active() {
+                            theme().sidebar_primary_foreground
+                        } else if selected() {
                             theme().ring
                         } else {
                             theme().muted_foreground
@@ -578,9 +598,7 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
             })
             .on_press(move |_: &PressEvent| {
                 tree.select(&row);
-                if !writing() {
-                    tree.check(&row);
-                }
+                tree.check(&row);
             })
             .tooltip(hint_tooltip(tr(label)))
             .w(px(20.))
@@ -588,10 +606,21 @@ fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> 
             .items_center()
             .justify_center()
             .rounded(px(3.))
-            .hover(|s| s.bg(|| theme().sidebar_accent))
+            .cursor_pointer()
+            .hover(|s| {
+                s.bg(move || {
+                    if active() {
+                        theme().sidebar_primary
+                    } else {
+                        theme().sidebar_accent
+                    }
+                })
+            })
             .style_when(writing, |s| s.opacity(0.45))
             .child(lucide_icon(icon, 15., move || {
-                color(if staged {
+                color(if active() {
+                    theme().sidebar_primary_foreground
+                } else if staged {
                     theme().ring
                 } else {
                     theme().muted_foreground
@@ -656,10 +685,18 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 .with(|set| id.with(|id| set.contains(id)))
         };
         let clicked = node.clone();
+        let header_list = node.list_header();
         row = row
             .accessibility_state(move || AccessibilityState {
                 selected: active(),
                 expanded: Some(!folded()),
+                checked: header_list.map(|id| {
+                    if lists::checked() == Some(id) {
+                        nsh_core::Checked::True
+                    } else {
+                        nsh_core::Checked::False
+                    }
+                }),
                 ..Default::default()
             })
             .child(
@@ -685,7 +722,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                             }
                         },
                         13.,
-                        || color(theme().muted_foreground),
+                        move || color(item_color(active())),
                     )),
             );
         if node.count.is_none() {
@@ -698,7 +735,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                     }
                 },
                 14.,
-                || color(theme().muted_foreground),
+                move || color(item_color(active())),
             ));
         }
     } else {
@@ -709,7 +746,7 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
             })
             .child(view().w(px(16.)));
     }
-    if let Some(box_view) = checkbox(tree, &node, &provider) {
+    if let Some(box_view) = checkbox(tree, &node, &provider, active) {
         row = row.child(box_view);
     }
     let filename = SharedString::from(node.title.clone());
@@ -724,13 +761,19 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(|| theme().sidebar_foreground),
+                .text_color(move || {
+                    if active() {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().sidebar_foreground
+                    }
+                }),
         );
         if let Some(n) = node.count {
             name = name.child(
                 text(SharedString::from(n.to_string()))
                     .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground),
+                    .text_color(move || item_color(active())),
             );
         }
         let row = row.child(name);
@@ -1470,6 +1513,7 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -
     .estimated_item_size(px(20.))
     .test_id("commit-tree")
     .focusable(true)
+    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
     .element_ref(&anchor)
     .flex_1()
     .w_full()
@@ -2343,6 +2387,414 @@ mod tests {
             path: "am.ets".into(),
             staged: false
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn space_on_changelist_file_row_leaves_parent_list_unchecked_while_header_matches_click()
+    -> Result<(), String> {
+        use crate::i18n::{LanguageOption, init_i18n};
+        use crate::services::set_app_services;
+        use open_deveco_core::change_lists::{
+            Assignment, List, Request as ListRequest, Review, Snapshot,
+        };
+        use open_deveco_core::{
+            AppServices, CoreError, CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo,
+            ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+        };
+        use std::path::Path;
+        use std::sync::Mutex;
+
+        struct ListSpaceProject {
+            snapshot: Snapshot,
+            requests: Mutex<Vec<ListRequest>>,
+            vcs_ops: Mutex<Vec<Operation>>,
+        }
+
+        impl ProjectService for ListSpaceProject {
+            fn name(&self) -> &'static str {
+                "list-space-test"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "open-deveco".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+                Ok(String::new())
+            }
+            fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+                Ok(folders.to_vec())
+            }
+            fn git_change_lists(&self, _: &Path, req: &ListRequest) -> CoreResult<Snapshot> {
+                self.requests.lock().unwrap().push(req.clone());
+                let mut snap = self.snapshot.clone();
+                if let ListRequest::Preview { list, action } = req {
+                    let patch = if *list == 0 {
+                        "diff --git a/alpha.ets b/alpha.ets\n--- a/alpha.ets\n+++ b/alpha.ets\n@@ -1 +1 @@\n-a\n+preview_list_0\n"
+                    } else {
+                        "diff --git a/gamma.ets b/gamma.ets\n--- a/gamma.ets\n+++ b/gamma.ets\n@@ -1 +1 @@\n-g\n+preview_list_1\n"
+                    };
+                    snap.review = Some(Review {
+                        list: *list,
+                        action: action.clone(),
+                        revision: format!("rev-{list}"),
+                        patch: patch.into(),
+                    });
+                }
+                Ok(snap)
+            }
+            fn git_vcs(&self, _: &Path, request: &Request) -> CoreResult<Response> {
+                self.vcs_ops.lock().unwrap().push(request.operation.clone());
+                Err(CoreError::NotImplemented("unexpected vcs op"))
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        let snapshot = Snapshot {
+            active: 0,
+            lists: vec![
+                List {
+                    id: 0,
+                    name: "Feature".into(),
+                    comment: String::new(),
+                },
+                List {
+                    id: 1,
+                    name: "Other".into(),
+                    comment: String::new(),
+                },
+            ],
+            files: [("alpha.ets", 0), ("beta.ets", 0), ("gamma.ets", 1)]
+                .into_iter()
+                .map(|(p, list)| {
+                    (
+                        p.to_owned(),
+                        Assignment {
+                            list,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+            ..Snapshot::default()
+        };
+
+        let original = crate::services::app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(ListSpaceProject {
+            snapshot: snapshot.clone(),
+            requests: Mutex::new(Vec::new()),
+            vcs_ops: Mutex::new(Vec::new()),
+        });
+        set_app_services(AppServices {
+            project: project.clone(),
+            ..original
+        });
+
+        #[component]
+        fn SpaceToggleHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                init_i18n(LanguageOption::En);
+                crate::theme::apply_ide_theme();
+                crate::plugins::initialize();
+                let root = PathBuf::from("/work/list-space");
+                crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                    selected: root.clone(),
+                    repos: vec![root.clone()],
+                    ready: true,
+                    ..Default::default()
+                });
+                let changes: Vec<VcsChange> = ["alpha.ets", "beta.ets", "gamma.ets"]
+                    .into_iter()
+                    .map(|path| VcsChange {
+                        path: path.into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    })
+                    .collect();
+                crate::projects::local::<Window>().set(Window {
+                    root: Some(root.clone()),
+                    provider: Some(Provider::git()),
+                    generation: catalog().generation,
+                    operation: Some(Operation::Status),
+                    changes: Arc::new(changes.clone()),
+                    sidebar: Some(Arc::new(Response::Status {
+                        branch: "main".into(),
+                        changes: changes.clone(),
+                    })),
+                    ..Default::default()
+                });
+                let snap = Snapshot {
+                    active: 0,
+                    lists: vec![
+                        List {
+                            id: 0,
+                            name: "Feature".into(),
+                            comment: String::new(),
+                        },
+                        List {
+                            id: 1,
+                            name: "Other".into(),
+                            comment: String::new(),
+                        },
+                    ],
+                    files: [("alpha.ets", 0), ("beta.ets", 0), ("gamma.ets", 1)]
+                        .into_iter()
+                        .map(|(p, list)| {
+                            (
+                                p.to_owned(),
+                                Assignment {
+                                    list,
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Snapshot::default()
+                };
+                lists::seed_unchecked_lists_for_test(root, changes, snap);
+            });
+            view()
+                .size_full()
+                .child(
+                    view()
+                        .size_full()
+                        .flex_col()
+                        .child(text(|| {
+                            SharedString::from(format!("Checked={:?}", lists::checked()))
+                        }))
+                        .child(view().w(px(360.)).flex_1().min_h(px(0.)).child(sidebar())),
+                )
+                .child(when(lists::visible, || {
+                    crate::modals::dismiss_on_escape(lists::close);
+                    dynamic(lists::dialog)
+                }))
+        }
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SpaceToggleHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(900.), px(720.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+
+        app.wait_for("Checked=None")?;
+        app.wait_for("id:commit-row:list:0/alpha.ets")?;
+        app.wait_for("id:commit-row:list:0/beta.ets")?;
+        app.wait_for("id:commit-row:list:1/gamma.ets")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0/alpha.ets")?
+                .checked,
+            None
+        );
+        assert_eq!(app.screen().count("id:commit-check:list:0/alpha.ets")?, 0);
+
+        app.type_text("id:commit-message", "Feature work")?;
+        assert!(!app.screen().enabled("id:list-commit")?);
+        assert!(!app.screen().enabled("id:list-shelve")?);
+
+        // Focus the commit tree on list:0 (keep it expanded and unchecked), then move to alpha.ets.
+        app.press("id:commit-check:list:0")?;
+        app.wait_for("Checked=Some(0)")?;
+        app.press("id:commit-check:list:0")?;
+        app.wait_for("Checked=None")?;
+        app.press_key("down")?;
+        assert!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0/alpha.ets")?
+                .selected
+        );
+        app.press_key("space")?;
+        app.wait_for("Checked=None")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert!(!app.screen().enabled("id:list-commit")?);
+        assert!(!app.screen().enabled("id:list-shelve")?);
+        assert!(project.vcs_ops.lock().unwrap().is_empty());
+
+        // Second file row in the same changelist also keeps the parent list unchecked on Space.
+        app.press_key("down")?;
+        assert!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0/beta.ets")?
+                .selected
+        );
+        app.press_key("space")?;
+        app.wait_for("Checked=None")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+
+        // Navigate back up to the changelist header row: Space checks the list matching mouse click.
+        app.press_key("up")?;
+        app.press_key("up")?;
+        assert!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0")?
+                .selected
+        );
+        app.press_key("space")?;
+        app.wait_for("Checked=Some(0)")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert!(app.screen().enabled("id:list-commit")?);
+        assert!(app.screen().enabled("id:list-shelve")?);
+
+        app.press("id:list-shelve")?;
+        app.wait_for("text:/preview_list_0/")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("text:/preview_list_0/", std::time::Duration::from_secs(1))?;
+
+        // Mouse click unchecks identically, then Space re-checks identically.
+        app.press("id:commit-check:list:0")?;
+        app.wait_for("Checked=None")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        app.press_key("space")?;
+        app.wait_for("Checked=Some(0)")?;
+
+        // Checking List 1 then pressing Space on List 0's file row keeps List 1 as target.
+        app.press("id:commit-check:list:1")?;
+        app.wait_for("Checked=Some(1)")?;
+        app.press_key("up")?;
+        app.press_key("up")?;
+        assert!(
+            app.screen()
+                .accessibility_state("id:commit-row:list:0/alpha.ets")?
+                .selected
+        );
+        app.press_key("space")?;
+        app.wait_for("Checked=Some(1)")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:1")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:commit-check:list:0")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        app.press("id:list-shelve")?;
+        app.wait_for("text:/preview_list_1/")?;
+        assert!(!app.screen().matches("text:/preview_list_0/")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("text:/preview_list_1/", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }
