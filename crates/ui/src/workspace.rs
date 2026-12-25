@@ -1017,7 +1017,7 @@ fn popup_row_action(
     disabled: impl Fn() -> bool + Copy + 'static,
     menu: ToolbarPopup,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     nsh_base::button()
         .disabled(disabled)
         .on_press(move || {
@@ -1066,7 +1066,7 @@ fn popup_command_action(
     disabled: impl Fn() -> bool + Copy + 'static,
     menu: ToolbarPopup,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     let shortcut = crate::controls::command_shortcut_label(key);
     popup_row_action(
         icon,
@@ -1554,6 +1554,18 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         }
                         items
                     }))
+                    .child(menu_divider())
+                    .child(project_menu_heading("device_tools.previewer_group"))
+                    .child(
+                        popup_command_action(
+                            store::RightPanelTab::Previewer.icon(),
+                            "menu.open_previewer",
+                            || false,
+                            menu,
+                            store::trigger_preview,
+                        )
+                        .test_id("toolbar.device.previewer"),
+                    )
                     .child(menu_divider())
                     .child(project_menu_heading("device_tools.actions"))
                     .child(popup_row_action(
@@ -2958,10 +2970,64 @@ mod tests {
 
         app.wait_for("id:toolbar.device")?;
         app.press("id:toolbar.device")?;
+        app.wait_for("Huawei Previewer")?;
+        app.wait_for("id:toolbar.device.previewer")?;
         app.wait_for("选择多个设备…")?;
         app.wait_for("IP 连接")?;
         app.wait_for("排查设备连接问题")?;
         app.wait_for("设备管理器...")?;
+        Ok(())
+    }
+
+    #[component]
+    fn PreviewerMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(text(|| {
+                format!(
+                    "preview_rev={} selected_device={}",
+                    store::preview_revision(),
+                    store::selected_device_id().unwrap_or_else(|| "none".into())
+                )
+            }))
+    }
+
+    #[test]
+    fn device_menu_previewer_opens_preview_without_changing_target_device() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PreviewerMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("preview_rev=0 selected_device=none")?;
+        app.wait_for("id:toolbar.device")?;
+        app.press("id:toolbar.device")?;
+        app.wait_for("Huawei Previewer")?;
+        app.wait_for("id:toolbar.device.previewer")?;
+
+        // Escape cancels and closes the dropdown without modifying selection.
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:toolbar.device.previewer",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("preview_rev=0 selected_device=none")?;
+
+        // Re-opening and selecting Previewer triggers the Previewer panel.
+        app.press("id:toolbar.device")?;
+        app.wait_for("id:toolbar.device.previewer")?;
+        app.press("id:toolbar.device.previewer")?;
+        app.wait_for_gone(
+            "id:toolbar.device.previewer",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("preview_rev=1 selected_device=none")?;
         Ok(())
     }
 
