@@ -1114,6 +1114,7 @@ fn object_resource(name: &str) -> Resource {
 struct RequestorProject {
     inventory: Mutex<Inventory>,
     pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    trigger_invoke: AtomicBool,
 }
 
 impl CloudProject for RequestorProject {
@@ -1206,7 +1207,7 @@ impl open_deveco_core::ProjectService for RequestorProject {
         Ok(())
     }
     fn take_workspace_changed(&self) -> bool {
-        false
+        self.trigger_invoke.swap(false, Ordering::AcqRel)
     }
     fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
         Ok(None)
@@ -1236,7 +1237,12 @@ fn RequestorHarness() -> impl IntoElement {
         s.cloud.update_inventory(initial, None);
         s.open_tool(BottomTab::Requestor);
     });
-    let _timer = set_interval(Duration::from_millis(20), poll);
+    let _timer = set_interval(Duration::from_millis(20), || {
+        poll();
+        if app_services().project.take_workspace_changed() {
+            super::invoke(false);
+        }
+    });
     view()
         .size_full()
         .flex_col()
@@ -1286,6 +1292,7 @@ fn start_with_inventory_scheme(
             ..Default::default()
         }),
         pause: Mutex::new(None),
+        trigger_invoke: AtomicBool::new(false),
     });
     set_app_services(AppServices {
         build: build.clone(),
@@ -1732,6 +1739,171 @@ fn operation_analyzer_hover_and_error_states_work_in_light_and_dark_themes() -> 
         ui.wait_for("id:cloud.report-error")?;
         ui.wait_for("id:cloud.retry")?;
         drop(restore);
+    }
+    Ok(())
+}
+
+#[test]
+fn requestor_function_selector_distinguishes_busy_state_for_pointer_and_keyboard()
+-> Result<(), String> {
+    const BUSY_DESCRIPTION: &str =
+        "Cloud operation in progress. Function switching is disabled until it finishes.";
+
+    for scheme in [
+        nsh_core::platform::ColorScheme::Light,
+        nsh_core::platform::ColorScheme::Dark,
+    ] {
+        let hello = fn_resource("hello");
+        let world = fn_resource("world");
+        let (_restore, backend, project, mut ui) =
+            start_with_inventory_scheme(vec![program_resource(), hello, world], scheme);
+
+        ui.wait_for("id:cloud.functions >> hello")?;
+        assert!(ui.screen().enabled("id:cloud.functions")?);
+        assert!(ui.screen().press_target("id:cloud.functions")?.is_some());
+        let idle_a11y = ui
+            .screen()
+            .accessibility(Some("id:cloud.functions"))?
+            .ok_or_else(|| "function selector accessibility node should exist".to_owned())?;
+        assert!(!idle_a11y.disabled);
+        assert_eq!(idle_a11y.expanded, Some(false));
+        assert_eq!(
+            idle_a11y.description.as_deref(),
+            Some("Select Cloud Function")
+        );
+
+        let idle_style = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .ok_or_else(|| "function selector view style should exist".to_owned())?;
+        ui.hover("id:cloud.functions")?;
+        let hovered_style = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .ok_or_else(|| "hovered function selector style should exist".to_owned())?;
+        assert_ne!(idle_style.background_color, hovered_style.background_color);
+
+        // Open the function menu via pointer, then verify an already-open menu closes as soon
+        // as an invocation begins so stale menu items cannot stay interactive.
+        ui.press("id:cloud.functions")?;
+        ui.wait_for("id:cloud.requestor.function.world")?;
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:cloud.functions")?
+                .expanded,
+            Some(true)
+        );
+        let (waiting, release) = pause(&backend, Step::Invocation);
+        project.trigger_invoke.store(true, Ordering::Release);
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        ui.wait_for_gone("id:cloud.requestor.function.world", Duration::from_secs(1))?;
+
+        // Pointer and accessibility states reflect the disabled busy state and explain why.
+        assert!(!ui.screen().enabled("id:cloud.functions")?);
+        assert!(ui.screen().press_target("id:cloud.functions")?.is_none());
+        assert!(ui.press("id:cloud.functions").is_err());
+        let busy_a11y = ui
+            .screen()
+            .accessibility(Some("id:cloud.functions"))?
+            .ok_or_else(|| "busy function selector accessibility node should exist".to_owned())?;
+        assert!(busy_a11y.disabled);
+        assert_eq!(busy_a11y.expanded, Some(false));
+        assert_eq!(busy_a11y.description.as_deref(), Some(BUSY_DESCRIPTION));
+
+        let disabled_style = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .ok_or_else(|| "disabled function selector style should exist".to_owned())?;
+        assert!(disabled_style.opacity < 1.0);
+        assert_ne!(idle_style.background_color, disabled_style.background_color);
+        ui.hover("id:cloud.functions")?;
+        let disabled_hovered = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .ok_or_else(|| "hovered disabled selector style should exist".to_owned())?;
+        assert_eq!(
+            disabled_style.background_color,
+            disabled_hovered.background_color
+        );
+
+        // Re-enabled after completion: keyboard can open and switch functions again.
+        release.send(()).unwrap();
+        ui.wait_for("hello replied {}")?;
+        ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
+        assert!(ui.screen().enabled("id:cloud.functions")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_description("id:cloud.functions")?
+                .as_deref(),
+            Some("Select Cloud Function")
+        );
+
+        ui.press("id:cloud.functions")?;
+        ui.wait_for("id:cloud.requestor.function.world")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:cloud.requestor.function.world", Duration::from_secs(1))?;
+        ui.press_key("down")?;
+        ui.wait_for("id:cloud.requestor.function.world")?;
+        ui.press_key("down")?;
+        ui.press_key("return")?;
+        ui.wait_for("id:cloud.functions >> world")?;
+
+        // When focus already sits on the selector and an invocation starts, keyboard keys must
+        // not expand the menu; cancelling must discard the response and re-enable switching.
+        ui.press("id:cloud.functions")?;
+        ui.wait_for("id:cloud.requestor.function.hello")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:cloud.requestor.function.hello", Duration::from_secs(1))?;
+        let (waiting, release) = pause(&backend, Step::Invocation);
+        project.trigger_invoke.store(true, Ordering::Release);
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        for key in ["down", "space", "return", "up"] {
+            ui.press_key(key)?;
+            assert_eq!(ui.screen().count("id:cloud.requestor.function.hello")?, 0);
+            assert_eq!(
+                ui.screen()
+                    .accessibility_state("id:cloud.functions")?
+                    .expanded,
+                Some(false)
+            );
+        }
+
+        ui.press("Cancel >> nth=0")?;
+        release.send(()).unwrap();
+        ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
+        ui.wait_for("Operation interrupted")?;
+        assert_eq!(ui.screen().count("world replied {}")?, 0);
+        assert!(ui.screen().enabled("id:cloud.functions")?);
+        ui.press("id:cloud.functions")?;
+        ui.press("id:cloud.requestor.function.hello")?;
+        ui.wait_for("id:cloud.functions >> hello")?;
+
+        // Re-enabled after an invocation failure as well.
+        backend.fail_invoke.store(true, Ordering::Release);
+        let (waiting, release) = pause(&backend, Step::Invocation);
+        ui.press("id:cloud.run")?;
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!ui.screen().enabled("id:cloud.functions")?);
+        release.send(()).unwrap();
+        ui.wait_for("id:cloud.requestor-error")?;
+        assert!(ui.screen().enabled("id:cloud.functions")?);
+        assert_eq!(
+            ui.screen()
+                .accessibility_description("id:cloud.functions")?
+                .as_deref(),
+            Some("Select Cloud Function")
+        );
+
+        ui.press("id:cloud.functions")?;
+        ui.wait_for("id:cloud.requestor.function.world")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:cloud.requestor.function.world", Duration::from_secs(1))?;
+        ui.press_key("down")?;
+        ui.wait_for("id:cloud.requestor.function.world")?;
+        ui.press_key("down")?;
+        ui.press_key("return")?;
+        ui.wait_for("id:cloud.functions >> world")?;
+        ui.wait_for_gone("id:cloud.requestor-error", Duration::from_secs(1))?;
     }
     Ok(())
 }

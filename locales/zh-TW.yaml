@@ -4728,6 +4728,8 @@ cloud:
   response_empty: "執行雲端函式以檢視回應結果。"
   retry: "重試"
   time_range: "時間範圍"
+  function_busy: "雲端或本機操作正在執行，完成後可切換雲端函式。"
+  app_busy: "雲端或本機操作正在執行，完成後可切換應用。"
 
 cpp:
   close_hierarchy: "關閉包含階層"
