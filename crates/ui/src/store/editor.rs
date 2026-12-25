@@ -696,6 +696,7 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 // Only the final view releases the shared buffer and its LSP/undo state.
 fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record: bool) {
     let group = group.into();
+    let mut closed_media: Option<(bool, PathBuf)> = None;
     if let Some(file) = s.files.get(index) {
         if let Some(g) = s.groups.group_mut(group) {
             g.last_lines.remove(&file.full_path);
@@ -703,6 +704,22 @@ fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record:
         if record {
             s.groups.closed.push(file.full_path.clone());
         }
+        if open_deveco_core::MediaKind::from_path(&file.full_path)
+            == Some(open_deveco_core::MediaKind::Raster)
+        {
+            let clear_split = !group.is_primary();
+            let keep_split = clear_split
+                && s.groups
+                    .group_ids()
+                    .into_iter()
+                    .any(|id| !id.is_primary() && id != group && s.groups.contains(id, index));
+            if !keep_split {
+                closed_media = Some((clear_split, file.full_path.clone()));
+            }
+        }
+    }
+    if let Some((split, path)) = closed_media {
+        crate::editor::media::invalidate_pane_path(split, &path);
     }
     if let Some(g) = s.groups.group_mut(group)
         && g.preview == Some(index)
