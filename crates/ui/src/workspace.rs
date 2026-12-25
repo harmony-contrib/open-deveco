@@ -1570,10 +1570,6 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                             .iter()
                             .filter(|d| d.state == DeviceState::Online)
                             .collect();
-                        let unavailable_devs: Vec<_> = all
-                            .iter()
-                            .filter(|d| d.state != DeviceState::Online)
-                            .collect();
 
                         let mut items = Vec::new();
                         items.push(project_menu_heading("inline.running").into_element());
@@ -1671,8 +1667,42 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                             }
                         }
 
-                        if !unavailable_devs.is_empty() {
-                            items.push(project_menu_heading("inline.unavailable").into_element());
+                        let history_devs = store::device_history();
+                        let unavailable_devs: Vec<_> = all
+                            .iter()
+                            .filter(|d| d.state != DeviceState::Online)
+                            .cloned()
+                            .collect();
+                        let offline_history: Vec<_> = history_devs
+                            .into_iter()
+                            .filter(|h| !all.iter().any(|d| d.id == h.id))
+                            .collect();
+                        let has_unavailable =
+                            !unavailable_devs.is_empty() || !offline_history.is_empty();
+
+                        if has_unavailable {
+                            let has_history = !offline_history.is_empty();
+                            items.push(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(project_menu_heading("inline.unavailable"))
+                                    .child(when(
+                                        move || has_history,
+                                        || {
+                                            inline_mini_button(
+                                                Lucide::Trash,
+                                                || theme().muted_foreground,
+                                                tr("inline.clear_history"),
+                                                || false,
+                                                store::clear_device_history,
+                                            )
+                                            .test_id("toolbar.device.clear-history")
+                                        },
+                                    ))
+                                    .into_element(),
+                            );
                             for device in unavailable_devs {
                                 let label = store::device_label(&device.name, &device.id);
                                 let icon = device_form_icon(&device.name, &device.id, None);
@@ -1703,6 +1733,52 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                 .text_color(|| theme().muted_foreground),
                                         )
                                         .child(badge_pill(tr(badge), move || tone.color()))
+                                        .into_element(),
+                                );
+                            }
+                            for device in offline_history {
+                                let label = store::device_label(&device.name, &device.id);
+                                let icon = device_form_icon(&device.name, &device.id, None);
+                                let id = device.id.clone();
+                                let remove_id = id.clone();
+                                items.push(
+                                    view()
+                                        .test_id(&format!("toolbar.device.history-{id}"))
+                                        .h(px(30.))
+                                        .w_full()
+                                        .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .opacity(0.65)
+                                        .child(view().w(px(14.)))
+                                        .child(lucide_icon(icon, 14., || {
+                                            color(crate::icons::Tone::Neutral.color())
+                                        }))
+                                        .child(
+                                            text(label)
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(badge_pill(tr("panels.device_offline"), || {
+                                            crate::icons::Tone::Neutral.color()
+                                        }))
+                                        .child(
+                                            inline_mini_button(
+                                                Lucide::X,
+                                                || theme().muted_foreground,
+                                                tr("inline.remove_history"),
+                                                || false,
+                                                move || {
+                                                    store::remove_device_history(&remove_id);
+                                                },
+                                            )
+                                            .test_id(&format!("toolbar.device.remove-{id}")),
+                                        )
                                         .into_element(),
                                 );
                             }

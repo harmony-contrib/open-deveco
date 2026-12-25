@@ -4082,6 +4082,8 @@ inline:
   simulator_unsupported: "Not configured"
   simulator_missing_hint: "Install the external simulator SDK component to launch"
   simulator_unsupported_hint: "Add matching deviceTypes in module.json5 to enable"
+  clear_history: "Clear history"
+  remove_history: "Remove device"
   levels: "Log level"
   scope: "Dependency scope"
   invalid_name: "Names cannot contain path separators"

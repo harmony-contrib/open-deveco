@@ -59,12 +59,36 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
     });
 }
 
+const MAX_DEVICE_HISTORY: usize = 16;
+
+fn record_disconnected(
+    history: &mut Vec<DeviceInfo>,
+    previous: &[DeviceInfo],
+    current: &[DeviceInfo],
+) {
+    for dev in previous.iter().rev() {
+        if dev.id.trim().is_empty() {
+            continue;
+        }
+        if current.iter().any(|d| d.id == dev.id) {
+            continue;
+        }
+        history.retain(|h| h.id != dev.id);
+        let mut offline = dev.clone();
+        offline.state = DeviceState::Offline;
+        history.insert(0, offline);
+    }
+    history.retain(|h| !current.iter().any(|d| d.id == h.id));
+    history.truncate(MAX_DEVICE_HISTORY);
+}
+
 fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, announce: bool) {
     // A failed refresh cannot validate the previous list. Invalidate its
     // deployment targets as well as its rows, retaining explicit selection mode.
     s.device_refresh_error = result.as_ref().err().cloned();
+    let previous = std::mem::take(&mut s.devices);
     if !matches!(&result, Ok(list) if !list.is_empty()) {
-        s.devices.clear();
+        record_disconnected(&mut s.device_history, &previous, &[]);
         s.selected_device_id = None;
         if let Some(targets) = &mut s.run_devices {
             targets.clear();
@@ -72,6 +96,7 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
     }
     match result {
         Ok(list) if !list.is_empty() => {
+            record_disconnected(&mut s.device_history, &previous, &list);
             let online = |id: &String| {
                 list.iter()
                     .any(|d| d.id == *id && d.state == DeviceState::Online)
@@ -141,6 +166,22 @@ pub(crate) fn device_list_placeholder() -> SharedString {
 
 pub fn devices() -> Vec<DeviceInfo> {
     state().with(|s| s.devices.clone())
+}
+
+pub fn device_history() -> Vec<DeviceInfo> {
+    state().with(|s| s.device_history.clone())
+}
+
+pub fn remove_device_history(id: &str) {
+    state().update(|s| {
+        s.device_history.retain(|d| d.id != id);
+    });
+}
+
+pub fn clear_device_history() {
+    state().update(|s| {
+        s.device_history.clear();
+    });
 }
 
 pub(crate) fn run_targets() -> Vec<String> {
@@ -1021,5 +1062,54 @@ mod tests {
             [("device".to_string(), false)]
         );
         app.wait_for("Selected Some(\"127.0.0.1:10001\")")
+    }
+
+    #[test]
+    fn device_history_preserves_disconnected_merges_reconnected_and_clears() {
+        let mut s = IdeState::default();
+        let phone = DeviceInfo {
+            id: "dev-phone-1".into(),
+            name: "Mate Phone".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        };
+
+        // Online -> active target selected, history empty.
+        apply_devices(&mut s, Ok(vec![phone.clone()]), false);
+        assert_eq!(s.selected_device_id.as_deref(), Some("dev-phone-1"));
+        assert!(s.device_history.is_empty());
+
+        // Disappear (empty scan) -> active target cleared, device preserved in history as Offline.
+        apply_devices(&mut s, Ok(vec![]), false);
+        assert!(s.devices.is_empty());
+        assert_eq!(s.selected_device_id, None);
+        assert_eq!(s.device_history.len(), 1);
+        assert_eq!(s.device_history[0].id, "dev-phone-1");
+        assert_eq!(s.device_history[0].state, DeviceState::Offline);
+
+        // Reconnect -> merged cleanly by stable ID with zero duplicates.
+        apply_devices(&mut s, Ok(vec![phone.clone()]), false);
+        assert_eq!(s.devices.len(), 1);
+        assert_eq!(s.selected_device_id.as_deref(), Some("dev-phone-1"));
+        assert!(s.device_history.is_empty());
+
+        // Bounded history cap & explicit removal.
+        let many: Vec<_> = (0..(MAX_DEVICE_HISTORY + 4))
+            .map(|i| DeviceInfo {
+                id: format!("dev-{i}"),
+                name: format!("Device {i}"),
+                is_emulator: false,
+                state: DeviceState::Online,
+            })
+            .collect();
+        apply_devices(&mut s, Ok(many), false);
+        apply_devices(&mut s, Ok(vec![]), false);
+        assert_eq!(s.device_history.len(), MAX_DEVICE_HISTORY);
+
+        let first = s.device_history[0].id.clone();
+        s.device_history.retain(|d| d.id != first);
+        assert_eq!(s.device_history.len(), MAX_DEVICE_HISTORY - 1);
+        s.device_history.clear();
+        assert!(s.device_history.is_empty());
     }
 }
