@@ -1536,7 +1536,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
         .trigger(toolbar_pill_trigger(
             "toolbar.device",
             max_width,
-            store::device_summary,
+            store::device_summary_tooltip,
             view()
                 .flex_row()
                 .items_center()
@@ -1551,7 +1551,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                 .child(lucide_icon(active_icon, 14.5, || {
                     color(theme().muted_foreground)
                 })),
-            store::device_summary_tooltip,
+            store::device_summary,
         ))
         .child(when(
             move || menu.shown.get(),
