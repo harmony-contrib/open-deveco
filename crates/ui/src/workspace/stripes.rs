@@ -469,7 +469,11 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
 fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
     let shown = signal(false);
     let trigger_ref = element_ref();
-    trigger_ref.on_focus_in(move || trigger_ref.reveal(Default::default()));
+    trigger_ref.on_focus_in(move || {
+        trigger_ref.reveal(Default::default());
+        #[cfg(test)]
+        tests::mark_more_focused();
+    });
     let controls = Chooser {
         owner: Owner::current(),
         shown,
@@ -909,6 +913,13 @@ mod tests {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static MORE_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn mark_more_focused() {
+        MORE_FOCUSED.store(true, Ordering::Release);
+    }
 
     #[component]
     fn Harness() -> impl IntoElement {
@@ -1649,7 +1660,7 @@ mod tests {
             app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
 
             // Scroll each overflowing stripe section down to reach its final tool/item.
-            for (container, target) in [
+            let initial_clipped = [
                 ("id:stripe.left.top", "id:stripe.tool.todo.title"),
                 ("id:stripe.left.bottom", "id:stripe.tool.inspection.linter"),
                 ("id:stripe.right.top", "id:stripe.tool.maintenance.feedback"),
@@ -1658,13 +1669,39 @@ mod tests {
                     "id:stripe.right.bottom",
                     "id:stripe.tool.maintenance.survey",
                 ),
-            ] {
+            ];
+            for (container, target) in initial_clipped {
                 assert!(
                     app.screen().layout(target)?.is_some_and(|l| l.clipped),
                     "expected {target} to start scrolled past {container} on 440px viewport"
                 );
+            }
+            for (container, targets) in [
+                (
+                    "id:stripe.left.top",
+                    ["id:stripe.tool.todo.title"].as_slice(),
+                ),
+                (
+                    "id:stripe.left.bottom",
+                    ["id:stripe.tool.inspection.linter"].as_slice(),
+                ),
+                (
+                    "id:stripe.right.top",
+                    ["id:stripe.tool.maintenance.feedback"].as_slice(),
+                ),
+                (
+                    "id:stripe.right.bottom",
+                    [
+                        "id:stripe.tool.cloud.analyzer",
+                        "id:stripe.tool.maintenance.survey",
+                    ]
+                    .as_slice(),
+                ),
+            ] {
                 app.scroll(container, px(1200.))?;
-                wait_visible_in_container(&mut app, target, container)?;
+                for &target in targets {
+                    wait_visible_in_container(&mut app, target, container)?;
+                }
             }
 
             // More Tools remains visible and unclipped even after scrolling top & bottom groups.
@@ -1701,7 +1738,18 @@ mod tests {
         app.wait_for("id:todo.filter")?;
         wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
 
-        // Scroll back to top, return focus to More Tools via Escape, then Shift+Tab into LeftTop's last item.
+        // Move keyboard focus onto More Tools, keep Todo scrolled off-screen, then Shift+Tab into LeftTop's last item.
+        MORE_FOCUSED.store(false, Ordering::Release);
+        for _ in 0..80 {
+            app.press_key("tab")?;
+            if MORE_FOCUSED.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        assert!(
+            MORE_FOCUSED.load(Ordering::Acquire),
+            "expected Tab traversal to focus id:stripe.more"
+        );
         app.scroll("id:stripe.left.top", px(-1200.))?;
         wait_visible_in_container(
             &mut app,
@@ -1713,10 +1761,6 @@ mod tests {
                 .layout("id:stripe.tool.todo.title")?
                 .is_some_and(|l| l.clipped)
         );
-        app.press("id:stripe.more")?;
-        app.wait_for("id:stripe.search")?;
-        app.press_key("escape")?;
-        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
         app.press_key("shift+tab")?;
         wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
 
@@ -1742,7 +1786,10 @@ mod tests {
 
         // Restore zoom and tall window height: gap expands cleanly and all icons fit unclipped.
         app.set_environment("restore zoom", |env| env.ui_scale = 1.0)?;
-        app.set_viewport(Size::new(px(1160.), px(960.)))?;
+        // Return scroll offset to 0 before growing past overflow: nsh-testing runs `pull_back` on
+        // `MountItem::Frame` before `resize_anchor`'s negative `ScrollBy` in the same batch.
+        app.scroll("id:stripe.left.top", px(-1200.))?;
+        app.set_viewport(Size::new(px(1160.), px(1080.)))?;
         wait_visible_in_container(
             &mut app,
             "id:stripe.tool.tabs.project",
