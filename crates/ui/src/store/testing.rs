@@ -1540,7 +1540,7 @@ mod tests {
             ui.wait_for("Notice: Error | Failed")?;
             ui.wait_for("RunScope: [fails]")?;
             assert!(ui.screen().shows("StatusBar: Failed"));
-            assert!(ui.screen().texts().iter().any(|t| *t == "Failed"));
+            assert!(ui.screen().texts().contains(&"Failed"));
             assert!(ui.screen().enabled("id:hypium.rerun")?);
 
             // 2. Run passing single test B (`adds`) while A stays failed in retained results.
@@ -1548,7 +1548,7 @@ mod tests {
             ui.wait_for("Notice: Success | Tests finished")?;
             ui.wait_for("RunScope: [adds]")?;
             assert!(ui.screen().shows("StatusBar: Tests finished"));
-            assert!(ui.screen().texts().iter().any(|t| *t == "Tests finished"));
+            assert!(ui.screen().texts().contains(&"Tests finished"));
             let texts = ui.screen().texts();
             let cur_idx = texts
                 .iter()
@@ -1561,13 +1561,11 @@ mod tests {
             let current_slice = &texts[cur_idx..ret_idx];
             let retained_slice = &texts[ret_idx..];
             assert!(
-                current_slice.iter().any(|t| *t == "Passed 1")
-                    && current_slice.iter().any(|t| *t == "Failed 0"),
+                current_slice.contains(&"Passed 1") && current_slice.contains(&"Failed 0"),
                 "expected passing current-run counts, got {current_slice:?}"
             );
             assert!(
-                retained_slice.iter().any(|t| *t == "Passed 1")
-                    && retained_slice.iter().any(|t| *t == "Failed 1"),
+                retained_slice.contains(&"Passed 1") && retained_slice.contains(&"Failed 1"),
                 "expected cumulative retained counts, got {retained_slice:?}"
             );
             assert!(ui.screen().enabled("id:hypium.rerun")?);
@@ -1640,7 +1638,7 @@ mod tests {
             ui.wait_for("StatusBar: Tests stopped")?;
             ui.wait_for("Notice: Info | Tests stopped")?;
             assert!(!ui.screen().shows("StatusBar: Tests finished"));
-            assert!(ui.screen().texts().iter().any(|t| *t == "Tests stopped"));
+            assert!(ui.screen().texts().contains(&"Tests stopped"));
 
             // 10. Runner returning Err while job is cancelled still reports Tests stopped.
             *behavior.lock().unwrap() = MockRunBehavior::WaitCancelError;
