@@ -164,11 +164,9 @@ impl AnchorRegistry {
             store::set_status_custom(missing_anchor_message(label));
             return;
         }
-        let target = self.headings.with(|list| {
-            list.iter()
-                .find(|h| h.slug == anchor)
-                .map(|h| h.element.clone())
-        });
+        let target = self
+            .headings
+            .with(|list| list.iter().find(|h| h.slug == anchor).map(|h| h.element));
         let Some(element) = target else {
             store::set_status_custom(missing_anchor_message(label));
             return;
@@ -621,7 +619,7 @@ fn render_block(
                 .filter(|info| !info.slug.is_empty())
             {
                 let slug = info.slug.clone();
-                let el = info.element.clone();
+                let el = info.element;
                 let laid_out = Arc::clone(&info.laid_out);
                 let heading_path = base_file.to_path_buf();
                 let sync = anchors.sync;
@@ -852,7 +850,7 @@ pub(super) fn markdown_preview_view(
         let found = anchors.headings.with(|list| {
             list.iter()
                 .find(|h| h.slug == pending.anchor)
-                .map(|h| (h.element.clone(), h.laid_out.load(Ordering::Acquire)))
+                .map(|h| (h.element, h.laid_out.load(Ordering::Acquire)))
         });
         if let Some((el, true)) = found {
             clear_pending_anchor();
