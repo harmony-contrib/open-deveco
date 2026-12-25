@@ -451,6 +451,7 @@ pub(crate) fn open_entry(entry: &super::OhpmResultEntry, anchor: Option<ElementR
     );
 }
 
+#[cfg(test)]
 pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
     let (requested, resolved) =
         state().with(|s| (s.ohpm_result_source.clone(), s.ohpm_resolved_source.clone()));
