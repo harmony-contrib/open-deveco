@@ -1527,6 +1527,161 @@ mod tests {
             .wait_for("Select tabs menu")
     }
 
+    #[component]
+    fn ResizeToolWindowMenu() -> impl IntoElement {
+        use store::dock::{Mode, Slot, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        store::dock::set_viewport_width(1080.);
+        store::dock::set_viewport_height(660.);
+
+        let resize_menu = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.resize"))
+                .unwrap()
+        };
+        let item = |key: &'static str| {
+            resize_menu()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some(key))
+                .unwrap()
+        };
+
+        let idle = resize_menu();
+        assert_eq!(idle.label, "Resize");
+        assert_eq!(
+            idle.children
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Stretch to Left",
+                "Stretch to Right",
+                "Stretch to Top",
+                "Stretch to Bottom",
+            ]
+        );
+        for direction in idle.children.iter() {
+            assert!(direction.disabled && direction.run.is_none());
+            assert_eq!(
+                direction.detail.as_deref(),
+                Some("Requires an active tool window")
+            );
+        }
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Dock);
+        let left = item("window.resize_left");
+        assert!(!left.disabled && left.run.is_some() && left.detail.is_none());
+        assert_eq!(
+            left.shortcut.as_deref(),
+            crate::workbench::shortcut("window.resize_left").as_deref()
+        );
+        assert!(!item("window.resize_right").disabled);
+        let top = item("window.resize_up");
+        assert!(top.disabled && top.run.is_none());
+        assert_eq!(
+            top.detail.as_deref(),
+            Some("This direction is unavailable for the current dock edge")
+        );
+        assert!(item("window.resize_down").disabled);
+
+        (item("window.resize_left").run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::RightTop), Some(426.));
+        (item("window.resize_left").run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::RightTop), Some(440.));
+        let bounded = item("window.resize_left");
+        assert!(bounded.disabled && bounded.run.is_none());
+        assert_eq!(
+            bounded.detail.as_deref(),
+            Some("Not enough space to resize in this direction")
+        );
+        (item("window.resize_right").run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::RightTop), Some(392.));
+
+        let project = Tool::Left(store::LeftToolTab::Project);
+        project.set_mode(Mode::Dock);
+        assert!(!item("window.resize_left").disabled);
+        assert!(!item("window.resize_right").disabled);
+        assert!(item("window.resize_up").disabled);
+        (item("window.resize_right").run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::LeftTop), Some(426.));
+        (item("window.resize_left").run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::LeftTop), Some(378.));
+
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        terminal.set_mode(Mode::Dock);
+        assert!(item("window.resize_left").disabled);
+        assert!(item("window.resize_right").disabled);
+        assert!(!item("window.resize_up").disabled);
+        assert!(!item("window.resize_down").disabled);
+        (item("window.resize_up").run.as_ref().unwrap())();
+        assert!((store::dock::size(Slot::BottomLeft).unwrap() - 285.6).abs() < 0.01);
+        (item("window.resize_down").run.as_ref().unwrap())();
+        assert!((store::dock::size(Slot::BottomLeft).unwrap() - 237.6).abs() < 0.01);
+
+        previewer.set_mode(Mode::Float);
+        for key in [
+            "window.resize_left",
+            "window.resize_right",
+            "window.resize_up",
+            "window.resize_down",
+        ] {
+            let floating = item(key);
+            assert!(floating.disabled && floating.run.is_none(), "{key}");
+            assert_eq!(
+                floating.detail.as_deref(),
+                Some("Dock the tool window to resize it"),
+                "{key}"
+            );
+        }
+
+        previewer.set_mode(Mode::Dock);
+        store::dock::resize(Slot::LeftTop, 378.);
+        store::dock::resize(Slot::RightTop, 3000.);
+        store::dock::set_viewport_width(900.);
+        let shrunk = item("window.resize_right");
+        assert!(!shrunk.disabled && shrunk.run.is_some());
+        assert!(item("window.resize_left").disabled);
+        (shrunk.run.as_ref().unwrap())();
+        assert_eq!(store::dock::size(Slot::RightTop), Some(220.));
+
+        project.set_mode(Mode::Dock);
+        store::dock::set_viewport_width(600.);
+        for key in ["window.resize_left", "window.resize_right"] {
+            let narrow = item(key);
+            assert!(narrow.disabled && narrow.run.is_none(), "{key}");
+            assert_eq!(
+                narrow.detail.as_deref(),
+                Some("Not enough space to resize in this direction"),
+                "{key}"
+            );
+        }
+        text("Resize tool window menu")
+    }
+
+    #[test]
+    fn active_tool_window_menu_resizes_docked_edges_with_bounds_and_modes() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ResizeToolWindowMenu>());
+        Headless::start(config)
+            .expect("resize tool window menu")
+            .wait_for("Resize tool window menu")
+    }
+
     #[cfg(feature = "terminal")]
     #[component]
     fn SelectTabsMenuUi() -> impl IntoElement {
@@ -1580,6 +1735,90 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("Select Next Tab", std::time::Duration::from_secs(1))?;
         app.wait_for("tabs=2 active=Some(1) editor=[0, 1]")?;
+        Ok(())
+    }
+
+    #[component]
+    fn ResizeMenuUi() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "resize-width={:?}",
+                        store::dock::size(store::dock::Slot::RightTop)
+                    )
+                })
+                .test_id("resize-menu-state"),
+            )
+            .child(expanded_menu())
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn window_menu_resizes_tool_window_and_escape_closes_submenu_without_change()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ResizeMenuUi>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("resize menu ui");
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("text:/resize-width=None/")?;
+        app.press("Previewer")?;
+        app.wait_for("id:preview.refresh")?;
+        let width = |app: &Headless| -> Result<f32, String> {
+            Ok(app
+                .screen()
+                .layout("id:workspace-right")?
+                .ok_or("missing workspace-right")?
+                .bounds
+                .size
+                .width
+                .0)
+        };
+        let before = width(&app)?;
+
+        app.press("Window")?;
+        app.wait_for("Active Tool Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Resize")?;
+        let trigger = "role:menuitem[Resize]";
+        assert_eq!(
+            app.screen().accessibility_state(trigger)?.expanded,
+            Some(false)
+        );
+        assert!(app.screen().accessibility_state(trigger)?.has_popup);
+        app.press("Resize")?;
+        app.wait_for("Stretch to Left")?;
+        assert_eq!(
+            app.screen().accessibility_state(trigger)?.expanded,
+            Some(true)
+        );
+        app.press("Stretch to Left")?;
+        app.wait_for("text:/resize-width=Some/")?;
+        let grown = width(&app)?;
+        assert!(grown > before, "before {before}, grown {grown}");
+
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Resize")?;
+        app.press("Resize")?;
+        app.wait_for("Stretch to Left")?;
+        app.press_key("escape")?;
+        app.press_key("escape")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Stretch to Left", std::time::Duration::from_secs(1))?;
+        assert_eq!(width(&app)?, grown);
         Ok(())
     }
 

@@ -177,6 +177,14 @@ fn target_contextual(target: &RowTarget) -> bool {
     matches!(target, RowTarget::Builtin(index) if super::contextual_shortcut(ACTIONS[*index].id))
 }
 
+fn contexts_disjoint(left: &RowTarget, right: &RowTarget) -> bool {
+    matches!(
+        (left, right),
+        (RowTarget::Builtin(a), RowTarget::Builtin(b))
+            if super::editor_only(ACTIONS[*a].id) != super::editor_only(ACTIONS[*b].id)
+    )
+}
+
 fn target_label(target: &RowTarget, prefs: &KeymapSettings) -> String {
     rows_for(prefs)
         .into_iter()
@@ -401,6 +409,7 @@ fn change_row(target: &RowTarget, key: Option<String>) -> Result<KeymapSettings,
                     && *other_shortcut == shortcut
                     && !target_contextual(target)
                     && !target_contextual(other)
+                    && !contexts_disjoint(target, other)
             })
             .map(|(other, _, _)| target_label(other, &prefs));
         if let Some(name) = conflict {

@@ -263,25 +263,8 @@ fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
 fn main_row(focus: [ElementRef; 6]) -> View {
     use Slot::{LeftTop, RightTop};
     let width = signal(900_f32);
-    const EDITOR_MIN: f32 = 260.;
-    const LEFT_MIN: f32 = 210.;
-    const RIGHT_MIN: f32 = 220.;
     let single = move || width.get() < 500.;
-    let preferred = move |slot| {
-        dock::size(slot).unwrap_or_else(|| match dock::at(slot) {
-            Some(Tool::Right(RightPanelTab::Database)) => 510.,
-            Some(Tool::Right(RightPanelTab::Kits | RightPanelTab::QuickStart)) => 464.,
-            Some(Tool::Right(
-                RightPanelTab::Assistant
-                | RightPanelTab::ApplicationAgent
-                | RightPanelTab::AppAnalyzer,
-            )) => 440.,
-            Some(Tool::Right(RightPanelTab::GraphicsProfiler | RightPanelTab::Simulator)) => 460.,
-            Some(Tool::Right(RightPanelTab::Documentation)) => 430.,
-            Some(Tool::Ohpm) => 860.,
-            _ => (width.get() * 0.35).clamp(if slot == LeftTop { 252. } else { 268. }, 462.),
-        })
-    };
+    let preferred = move |slot| dock::preferred_width(slot, width.get());
     let limit = move |left: bool| {
         let w = width.get();
         // Fixed panels do not shrink to fit the editor. Leave one pixel
@@ -289,15 +272,15 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         if single() {
             return px(w);
         }
-        let available = w - EDITOR_MIN - 2.;
-        let left_max = (available - RIGHT_MIN).max(LEFT_MIN);
-        if left && store::show_right_panel() {
-            px(left_max)
-        } else if !left && store::show_left_sidebar() {
-            px((available - preferred(LeftTop).clamp(LEFT_MIN, left_max)).max(RIGHT_MIN))
-        } else {
-            px(w - EDITOR_MIN - 1.)
-        }
+        let slot = if left { LeftTop } else { RightTop };
+        let bounds = dock::side_bounds(
+            slot,
+            w,
+            store::show_left_sidebar(),
+            store::show_right_panel(),
+            dock::preferred_width(LeftTop, w),
+        );
+        px(bounds.max)
     };
     let side_panel = move |slot: Slot, left: bool| {
         let id = if left {
@@ -322,14 +305,14 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                 px(if single() {
                     width.get()
                 } else if left {
-                    LEFT_MIN
+                    dock::LEFT_MIN
                 } else {
-                    RIGHT_MIN
+                    dock::RIGHT_MIN
                 })
             })
             .max_size(move || Some(limit(left)))
             .on_resize(move |v: &Points| {
-                if width.get_untracked() >= 710. {
+                if width.get_untracked() >= dock::WORKSPACE_COMPACT_WIDTH {
                     dock::resize(slot, v.0);
                 }
             })
@@ -343,7 +326,8 @@ fn main_row(focus: [ElementRef; 6]) -> View {
             let w = bounds.size.width.0;
             if w > 0. {
                 width.set(w);
-                store::compact_workspace(w < 710.);
+                dock::set_viewport_width(w);
+                store::compact_workspace(w < dock::WORKSPACE_COMPACT_WIDTH);
             }
         })
         .child(
@@ -357,7 +341,7 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                                 || !single()
                                 || !(store::show_left_sidebar() || store::show_right_panel())
                         })
-                        .min_size(move || px(width.get().min(EDITOR_MIN)))
+                        .min_size(move || px(width.get().min(dock::EDITOR_MIN)))
                         .child(editor_pane()),
                 )
                 .child(side_panel(RightTop, false)),
@@ -448,7 +432,10 @@ pub(super) fn work_area() -> impl IntoElement {
         .min_w(px(0.))
         .min_h(px(0.))
         .flex_row()
-        .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
+        .on_layout(move |b: &Bounds<Points>| {
+            height.set(b.size.height);
+            dock::set_viewport_height(b.size.height.0);
+        })
         .child(when(
             || !store::distraction_free_layout(),
             move || stripe(true),
@@ -462,7 +449,10 @@ pub(super) fn work_area() -> impl IntoElement {
                             .visible(|| {
                                 store::distraction_free_layout() || !store::bottom_panel_maximized()
                             })
-                            .min_size(move || px((height.get().0 * 0.46).min(165.)))
+                            .min_size(move || {
+                                let h = height.get().0;
+                                px(h - dock::bottom_bounds(h).max)
+                            })
                             .child(main_row(refs)),
                     )
                     .child(
@@ -472,15 +462,16 @@ pub(super) fn work_area() -> impl IntoElement {
                                 !store::distraction_free_layout() && store::show_bottom_panel()
                             })
                             .size(move || {
-                                px(dock::size(bottom)
-                                    .unwrap_or_else(|| (height.get().0 * 0.36).clamp(180., 340.)))
+                                px(dock::size(bottom).unwrap_or_else(|| {
+                                    dock::preferred_bottom_height(height.get().0)
+                                }))
                             })
                             .on_resize(move |v: &Points| {
                                 if !store::bottom_panel_maximized() {
                                     dock::resize(bottom, v.0);
                                 }
                             })
-                            .min_size(move || px((height.get().0 * 0.45).min(140.)))
+                            .min_size(move || px(dock::bottom_bounds(height.get().0).min))
                             .child(edge(bottom, refs).test_id("workspace-dock")),
                     ),
             ),
@@ -777,6 +768,85 @@ mod tests {
             app.screen().input_text("id:tab-select-origin")?,
             Some("abc")
         );
+        Ok(())
+    }
+
+    #[component]
+    fn ResizeShortcutHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        let mut keys = open_deveco_core::KeymapSettings::default();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("window.resize_left".into(), "ctrl+alt+9".into());
+        crate::workbench::apply_keymap(keys);
+        crate::workbench::bind(false);
+        let origin = element_ref();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "tool={} resized={}",
+                        store::dock::active_tool().map_or("none", |tool| tool.key()),
+                        store::dock::size(store::dock::Slot::RightTop).is_some(),
+                    )
+                })
+                .test_id("resize-key-state"),
+            )
+            .child(workspace_shell())
+            .child(
+                crate::controls::text_field_with_ref(origin)
+                    .test_id("resize-origin")
+                    .auto_focus(true),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("resize-focus")
+                    .on_press(move || origin.focus())
+                    .child(text("Focus origin")),
+            )
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn active_tool_resize_shortcut_keeps_input_and_palette_cancel_restores_focus()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ResizeShortcutHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("resize shortcut workspace");
+        app.wait_for("tool=none resized=false")?;
+        app.wait_for("id:stripe.more")?;
+
+        app.press("Previewer")?;
+        app.wait_for("tool=tabs.previewer resized=false")?;
+        app.press("id:resize-focus")?;
+        app.press_key("a")?;
+        assert_eq!(app.screen().input_text("id:resize-origin")?, Some("a"));
+
+        app.press_key("ctrl+alt+9")?;
+        app.wait_for("tool=tabs.previewer resized=true")?;
+        app.press("id:resize-focus")?;
+        app.press_key("b")?;
+        assert_eq!(app.screen().input_text("id:resize-origin")?, Some("ab"));
+
+        app.press_key("cmd+shift+p")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Stretch to Left")?;
+        app.wait_for("id:workbench.result-0")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("tool=tabs.previewer resized=true")?;
+        app.press_key("c")?;
+        assert_eq!(app.screen().input_text("id:resize-origin")?, Some("abc"));
         Ok(())
     }
 

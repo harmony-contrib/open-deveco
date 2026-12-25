@@ -6,6 +6,108 @@ use crate::icons::Lucide;
 pub(crate) use open_deveco_core::{DockMode as Mode, DockSlot as Slot};
 use open_deveco_core::{ToolPlacement, WorkspaceDock};
 
+/// Workspace metrics used to keep keyboard and menu resizing inside the same
+/// bounds as the splitter layout.
+pub(crate) const EDITOR_MIN: f32 = 260.;
+pub(crate) const LEFT_MIN: f32 = 210.;
+pub(crate) const RIGHT_MIN: f32 = 220.;
+/// Below this main-row width the splitter layout keeps compact panes and does
+/// not persist side-panel sizes.
+pub(crate) const WORKSPACE_COMPACT_WIDTH: f32 = 710.;
+/// One stretch step, matching the tool window's horizontal and vertical
+/// character-based scroll increments.
+pub(crate) const RESIZE_STEP: f32 = 48.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl ResizeDirection {
+    pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Up, Self::Down];
+
+    pub(crate) fn is_horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub(crate) fn action_key(self) -> &'static str {
+        match self {
+            Self::Left => "window.resize_left",
+            Self::Right => "window.resize_right",
+            Self::Up => "window.resize_up",
+            Self::Down => "window.resize_down",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeAvailability {
+    Enabled,
+    Inactive,
+    Floating,
+    WrongEdge,
+    InsufficientSpace,
+}
+
+impl ResizeAvailability {
+    pub(crate) fn enabled(self) -> bool {
+        self == Self::Enabled
+    }
+
+    pub(crate) fn detail_key(self) -> Option<&'static str> {
+        match self {
+            Self::Enabled => None,
+            Self::Inactive => Some("window.resize_unavailable_inactive"),
+            Self::Floating => Some("window.resize_unavailable_floating"),
+            Self::WrongEdge => Some("window.resize_unavailable_edge"),
+            Self::InsufficientSpace => Some("window.resize_unavailable_space"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResizeState {
+    pub left: ResizeAvailability,
+    pub right: ResizeAvailability,
+    pub up: ResizeAvailability,
+    pub down: ResizeAvailability,
+}
+
+impl ResizeState {
+    const fn uniform(availability: ResizeAvailability) -> Self {
+        Self {
+            left: availability,
+            right: availability,
+            up: availability,
+            down: availability,
+        }
+    }
+
+    pub(crate) fn get(self, direction: ResizeDirection) -> ResizeAvailability {
+        match direction {
+            ResizeDirection::Left => self.left,
+            ResizeDirection::Right => self.right,
+            ResizeDirection::Up => self.up,
+            ResizeDirection::Down => self.down,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SizeBounds {
+    pub min: f32,
+    pub max: f32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tool {
     Left(LeftToolTab),
@@ -253,6 +355,7 @@ pub(crate) enum CloseAction {
 pub(crate) struct MenuState {
     pub active: Option<Tool>,
     pub mode: Option<Mode>,
+    pub resize: ResizeState,
     pub can_group: bool,
     pub grouped: bool,
     pub can_close_active: bool,
@@ -465,6 +568,7 @@ pub(crate) fn menu_state() -> MenuState {
     MenuState {
         active,
         mode: active.map(Tool::mode),
+        resize: resize_state(),
         can_group: active.is_some_and(can_group_tabs),
         grouped: active.is_some_and(tabs_grouped),
         can_close_active: tabs.iter().any(|tab| tab.selected && tab.closable),
@@ -1085,6 +1189,243 @@ pub(crate) fn set_split(slot: Slot, value: f32) {
     }
 }
 
+fn viewport_signal() -> Signal<Viewport> {
+    crate::projects::local::<Viewport>()
+}
+
+fn viewport() -> Viewport {
+    viewport_signal().with(|v| *v)
+}
+
+/// The workspace layout reports its main-row width so menu enablement and
+/// resizing share the splitter's compact/expanded decision.
+pub(crate) fn set_viewport_width(width: f32) {
+    if !width.is_finite() || width <= 0. {
+        return;
+    }
+    let signal = viewport_signal();
+    if signal.with_untracked(|v| v.width != width) {
+        signal.update(|v| v.width = width);
+    }
+}
+
+/// The workspace layout reports its work-area height for bottom tool windows.
+pub(crate) fn set_viewport_height(height: f32) {
+    if !height.is_finite() || height <= 0. {
+        return;
+    }
+    let signal = viewport_signal();
+    if signal.with_untracked(|v| v.height != height) {
+        signal.update(|v| v.height = height);
+    }
+}
+
+pub(crate) fn preferred_bottom_height(height: f32) -> f32 {
+    (height * 0.36).clamp(180., 340.)
+}
+
+pub(crate) fn bottom_bounds(height: f32) -> SizeBounds {
+    let min = (height * 0.45).min(140.);
+    let main_min = (height * 0.46).min(165.);
+    SizeBounds {
+        min,
+        max: (height - main_min).max(min),
+    }
+}
+
+pub(crate) fn preferred_width(slot: Slot, width: f32) -> f32 {
+    size(slot).unwrap_or_else(|| match at(slot) {
+        Some(Tool::Right(RightPanelTab::Database)) => 510.,
+        Some(Tool::Right(RightPanelTab::Kits | RightPanelTab::QuickStart)) => 464.,
+        Some(Tool::Right(
+            RightPanelTab::Assistant | RightPanelTab::ApplicationAgent | RightPanelTab::AppAnalyzer,
+        )) => 440.,
+        Some(Tool::Right(RightPanelTab::GraphicsProfiler | RightPanelTab::Simulator)) => 460.,
+        Some(Tool::Right(RightPanelTab::Documentation)) => 430.,
+        Some(Tool::Ohpm) => 860.,
+        _ => (width * 0.35).clamp(if slot == Slot::LeftTop { 252. } else { 268. }, 462.),
+    })
+}
+
+/// The same minimum and maximum width the outer splitter applies to each
+/// side edge. `left_shown`/`right_shown` reflect the visible panes.
+pub(crate) fn side_bounds(
+    slot: Slot,
+    width: f32,
+    left_shown: bool,
+    right_shown: bool,
+    left_preferred: f32,
+) -> SizeBounds {
+    let left = matches!(side(slot), Some(CompactPane::Left));
+    let min = if left { LEFT_MIN } else { RIGHT_MIN };
+    let available = width - EDITOR_MIN - 2.;
+    let left_max = (available - RIGHT_MIN).max(LEFT_MIN);
+    let max = if left {
+        if right_shown {
+            left_max
+        } else {
+            width - EDITOR_MIN - 1.
+        }
+    } else if left_shown {
+        (available - left_preferred.clamp(LEFT_MIN, left_max)).max(RIGHT_MIN)
+    } else {
+        width - EDITOR_MIN - 1.
+    };
+    SizeBounds {
+        min,
+        max: max.max(min),
+    }
+}
+
+fn edge_anchor(slot: Slot) -> Slot {
+    match side(slot) {
+        Some(CompactPane::Left) => Slot::LeftTop,
+        Some(CompactPane::Right) => Slot::RightTop,
+        _ => Slot::BottomLeft,
+    }
+}
+
+fn side_delta(edge: CompactPane, direction: ResizeDirection) -> Option<f32> {
+    Some(match (edge, direction) {
+        (CompactPane::Left, ResizeDirection::Left) => -RESIZE_STEP,
+        (CompactPane::Left, ResizeDirection::Right) => RESIZE_STEP,
+        (CompactPane::Right, ResizeDirection::Left) => RESIZE_STEP,
+        (CompactPane::Right, ResizeDirection::Right) => -RESIZE_STEP,
+        _ => return None,
+    })
+}
+
+fn resized_size(current: f32, delta: f32, bounds: SizeBounds) -> Option<f32> {
+    if !current.is_finite()
+        || !delta.is_finite()
+        || !bounds.min.is_finite()
+        || !bounds.max.is_finite()
+        || bounds.min > bounds.max
+    {
+        return None;
+    }
+    let current = current.clamp(bounds.min, bounds.max);
+    let target = (current + delta).clamp(bounds.min, bounds.max);
+    (target != current).then_some(target)
+}
+
+fn side_resize_target(slot: Slot, direction: ResizeDirection, viewport: Viewport) -> Option<f32> {
+    let edge = side(slot)?;
+    if !direction.is_horizontal()
+        || !viewport.width.is_finite()
+        || viewport.width < WORKSPACE_COMPACT_WIDTH
+    {
+        return None;
+    }
+    let anchor = edge_anchor(slot);
+    let left_preferred = preferred_width(Slot::LeftTop, viewport.width);
+    let bounds = side_bounds(
+        anchor,
+        viewport.width,
+        show_left_sidebar(),
+        show_right_panel(),
+        left_preferred,
+    );
+    let delta = side_delta(edge, direction)?;
+    resized_size(preferred_width(anchor, viewport.width), delta, bounds)
+}
+
+fn bottom_resize_target(direction: ResizeDirection, viewport: Viewport) -> Option<f32> {
+    if direction.is_horizontal() || !viewport.height.is_finite() || viewport.height <= 0. {
+        return None;
+    }
+    let bounds = bottom_bounds(viewport.height);
+    let current =
+        size(Slot::BottomLeft).unwrap_or_else(|| preferred_bottom_height(viewport.height));
+    let delta = if direction == ResizeDirection::Up {
+        RESIZE_STEP
+    } else {
+        -RESIZE_STEP
+    };
+    resized_size(current, delta, bounds)
+}
+
+fn resize_availability(
+    active: Option<Tool>,
+    viewport: Viewport,
+    bottom_maximized: bool,
+    direction: ResizeDirection,
+) -> ResizeAvailability {
+    let Some(tool) = active else {
+        return ResizeAvailability::Inactive;
+    };
+    if tool.mode() != Mode::Dock {
+        return ResizeAvailability::Floating;
+    }
+    let slot = tool.slot();
+    let side_edge = side(slot);
+    if direction.is_horizontal() != side_edge.is_some() {
+        return ResizeAvailability::WrongEdge;
+    }
+    if bottom_maximized {
+        return ResizeAvailability::InsufficientSpace;
+    }
+    let target = if direction.is_horizontal() {
+        side_resize_target(slot, direction, viewport)
+    } else {
+        bottom_resize_target(direction, viewport)
+    };
+    if target.is_some() {
+        ResizeAvailability::Enabled
+    } else {
+        ResizeAvailability::InsufficientSpace
+    }
+}
+
+fn resize_availability_for(direction: ResizeDirection) -> ResizeAvailability {
+    resize_availability(
+        active_tool(),
+        viewport(),
+        bottom_panel_maximized(),
+        direction,
+    )
+}
+
+pub(crate) fn resize_state() -> ResizeState {
+    let active = active_tool();
+    if active.is_none() {
+        return ResizeState::uniform(ResizeAvailability::Inactive);
+    }
+    let viewport = viewport();
+    let bottom_maximized = bottom_panel_maximized();
+    ResizeState {
+        left: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Left),
+        right: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Right),
+        up: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Up),
+        down: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Down),
+    }
+}
+
+pub(crate) fn can_resize_active(direction: ResizeDirection) -> bool {
+    resize_availability_for(direction).enabled()
+}
+
+pub(crate) fn resize_active(direction: ResizeDirection) {
+    let availability = resize_availability_for(direction);
+    if !availability.enabled() {
+        return;
+    }
+    let Some(tool) = active_tool() else { return };
+    let slot = tool.slot();
+    let viewport = viewport();
+    if direction.is_horizontal() {
+        let Some(target) = side_resize_target(slot, direction, viewport) else {
+            return;
+        };
+        resize(edge_anchor(slot), target);
+    } else {
+        let Some(target) = bottom_resize_target(direction, viewport) else {
+            return;
+        };
+        resize(Slot::BottomLeft, target);
+    }
+}
+
 pub fn show_left_sidebar() -> bool {
     leading(Slot::LeftTop).is_some()
 }
@@ -1234,5 +1575,106 @@ mod tests {
         assert_eq!(next_tab_index(None, 3, -1), Some(2));
         assert_eq!(next_tab_index(Some(7), 3, 1), Some(0));
         assert_eq!(next_tab_index(Some(0), 0, 1), None);
+    }
+
+    #[test]
+    fn resize_bounds_match_layout_limits_for_each_edge() {
+        assert_eq!(
+            side_bounds(Slot::LeftTop, 1080., true, true, 378.),
+            SizeBounds {
+                min: 210.,
+                max: 598.
+            }
+        );
+        assert_eq!(
+            side_bounds(Slot::LeftBottom, 1080., true, true, 378.),
+            SizeBounds {
+                min: 210.,
+                max: 598.
+            }
+        );
+        assert_eq!(
+            side_bounds(Slot::LeftTop, 1080., true, false, 378.),
+            SizeBounds {
+                min: 210.,
+                max: 819.
+            }
+        );
+        assert_eq!(
+            side_bounds(Slot::RightTop, 1080., true, true, 378.),
+            SizeBounds {
+                min: 220.,
+                max: 440.
+            }
+        );
+        assert_eq!(
+            side_bounds(Slot::RightTop, 1080., false, true, 378.),
+            SizeBounds {
+                min: 220.,
+                max: 819.
+            }
+        );
+        assert_eq!(
+            side_bounds(Slot::RightTop, 900., true, true, 500.),
+            SizeBounds {
+                min: 220.,
+                max: 220.
+            }
+        );
+        assert_eq!(
+            bottom_bounds(660.),
+            SizeBounds {
+                min: 140.,
+                max: 495.
+            }
+        );
+        assert!((preferred_bottom_height(660.) - 237.6).abs() < 0.01);
+        assert_eq!(preferred_bottom_height(100.), 180.);
+        assert_eq!(preferred_bottom_height(1200.), 340.);
+    }
+
+    #[test]
+    fn resize_steps_move_along_screen_direction_and_clamp_to_bounds() {
+        assert_eq!(
+            side_delta(CompactPane::Left, ResizeDirection::Left),
+            Some(-RESIZE_STEP)
+        );
+        assert_eq!(
+            side_delta(CompactPane::Left, ResizeDirection::Right),
+            Some(RESIZE_STEP)
+        );
+        assert_eq!(
+            side_delta(CompactPane::Right, ResizeDirection::Left),
+            Some(RESIZE_STEP)
+        );
+        assert_eq!(
+            side_delta(CompactPane::Right, ResizeDirection::Right),
+            Some(-RESIZE_STEP)
+        );
+        assert_eq!(side_delta(CompactPane::Left, ResizeDirection::Up), None);
+
+        let bounds = SizeBounds {
+            min: 210.,
+            max: 598.,
+        };
+        assert_eq!(resized_size(210., -RESIZE_STEP, bounds), None);
+        assert_eq!(resized_size(210., RESIZE_STEP, bounds), Some(258.));
+        assert_eq!(resized_size(598., RESIZE_STEP, bounds), None);
+        assert_eq!(resized_size(598., -RESIZE_STEP, bounds), Some(550.));
+        assert_eq!(resized_size(580., RESIZE_STEP, bounds), Some(598.));
+        // A restored size outside the current window starts from the clamp.
+        assert_eq!(resized_size(3000., -RESIZE_STEP, bounds), Some(550.));
+        assert_eq!(resized_size(3000., RESIZE_STEP, bounds), None);
+        assert_eq!(
+            resized_size(
+                300.,
+                RESIZE_STEP,
+                SizeBounds {
+                    min: 210.,
+                    max: 210.
+                }
+            ),
+            None
+        );
     }
 }
