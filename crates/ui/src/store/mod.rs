@@ -495,6 +495,10 @@ pub(super) struct IdeState {
     resource_revision: u64,
     outline: Vec<OutlineSymbol>,
     toolchain: ToolchainSettings,
+    /// Baseline used to separate local toolchain edits from saved changes.
+    toolchain_base: ToolchainSettings,
+    /// Last toolchain contents read from or written to durable storage.
+    toolchain_persisted: ToolchainSettings,
     preferences: IdePreferences,
     pref_draft: IdePreferences,
     preference_error: Option<SharedString>,
@@ -748,10 +752,11 @@ impl Default for IdeState {
                 Err(error) => log::warn!("Loading legacy SDK proxy: {error}"),
             }
         }
-        let mut toolchain = services
+        let toolchain_persisted = services
             .project
             .load_toolchain_settings()
             .unwrap_or_default();
+        let mut toolchain = toolchain_persisted.clone();
         if (toolchain.sdk_path.is_none()
             || toolchain.arkdown_path.is_none()
             || toolchain.ohpm_path.is_none()
@@ -843,7 +848,9 @@ impl Default for IdeState {
             pref_draft: preferences.clone(),
             preferences,
             preference_error: None,
+            toolchain_base: toolchain.clone(),
             toolchain_draft: toolchain.clone(),
+            toolchain_persisted,
             toolchain,
             show_settings_modal: false,
             settings_page: SettingsPage::Appearance,
