@@ -47,6 +47,25 @@ pub(crate) enum Trace {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RequestorNotice {
+    FunctionReset { missing: String, target: String },
+    FunctionMissing { missing: String },
+}
+
+impl RequestorNotice {
+    pub fn message(&self) -> String {
+        match self {
+            Self::FunctionReset { missing, target } => {
+                nsh_core::t!("cloud.function_reset", name = missing, target = target)
+            }
+            Self::FunctionMissing { missing } => {
+                nsh_core::t!("cloud.function_missing", name = missing)
+            }
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct State {
     pub files: Inventory,
@@ -58,6 +77,8 @@ pub(crate) struct State {
     pub function: String,
     pub body: String,
     pub response: String,
+    pub requestor_notice: Option<RequestorNotice>,
+    pub requestor_error: Option<String>,
     pub account: Option<String>,
     pub apps: Vec<App>,
     pub app: Option<App>,
@@ -259,12 +280,27 @@ impl State {
         self.status = nsh_core::t!("cloud.missing");
         notices::post(notices::Level::Warning, self.status.clone(), None);
     }
-    fn update_inventory(&mut self, files: Inventory, first: Option<&PathBuf>) {
-        self.selected = files
+    pub(crate) fn has_functions(&self) -> bool {
+        self.files
             .resources
             .iter()
-            .find(|r| first.is_some_and(|p| p == &r.path || p.parent() == Some(&r.path)))
-            .cloned()
+            .any(|r| r.kind == Kind::Function)
+    }
+
+    fn update_inventory(
+        &mut self,
+        files: Inventory,
+        first: Option<&PathBuf>,
+    ) -> Option<RequestorNotice> {
+        let created = first.and_then(|p| {
+            files
+                .resources
+                .iter()
+                .find(|r| p == &r.path || p.parent() == Some(&r.path))
+                .cloned()
+        });
+        self.selected = created
+            .clone()
             .or_else(|| self.selected.take().filter(|r| files.resources.contains(r)));
         if self
             .mapping
@@ -279,24 +315,56 @@ impl State {
         if first.is_some() {
             self.draft = None;
         }
-        if let Some(r) = self.selected.as_ref().filter(|r| r.kind == Kind::Function) {
-            self.function.clone_from(&r.name);
-        } else if !files
-            .resources
-            .iter()
-            .any(|r| r.kind == Kind::Function && r.name == self.function)
-        {
-            self.function = files
-                .resources
-                .iter()
-                .find(|r| r.kind == Kind::Function)
-                .map(|r| r.name.clone())
-                .unwrap_or_default();
+        let mut notice = None;
+        if let Some(created_fn) = created.as_ref().filter(|r| r.kind == Kind::Function) {
+            if self.function != created_fn.name {
+                self.function.clone_from(&created_fn.name);
+                self.response.clear();
+                self.requestor_error = None;
+            }
+            self.requestor_notice = None;
+        } else {
+            let exists = !self.function.is_empty()
+                && files
+                    .resources
+                    .iter()
+                    .any(|r| r.kind == Kind::Function && r.name == self.function);
+            if !exists {
+                let fallback = self
+                    .selected
+                    .as_ref()
+                    .filter(|r| r.kind == Kind::Function)
+                    .map(|r| r.name.clone())
+                    .or_else(|| {
+                        files
+                            .resources
+                            .iter()
+                            .find(|r| r.kind == Kind::Function)
+                            .map(|r| r.name.clone())
+                    })
+                    .unwrap_or_default();
+                let previous = std::mem::replace(&mut self.function, fallback);
+                self.response.clear();
+                self.requestor_error = None;
+                if !previous.is_empty() {
+                    let next_notice = if self.function.is_empty() {
+                        RequestorNotice::FunctionMissing { missing: previous }
+                    } else {
+                        RequestorNotice::FunctionReset {
+                            missing: previous,
+                            target: self.function.clone(),
+                        }
+                    };
+                    self.requestor_notice = Some(next_notice.clone());
+                    notice = Some(next_notice);
+                }
+            }
         }
         if self.body.is_empty() {
             self.body = "{}".into()
         }
         self.files = files;
+        notice
     }
     pub fn showing_metrics(&self) -> bool {
         self.category == 4
@@ -477,6 +545,7 @@ pub(super) fn poll() {
         return;
     }
     let mut open = None;
+    let mut notice = None;
     let bundle = state().with(configurations::active_bundle);
     state().update(|s| {
         if let Some(sid) = s.cloud.session_id.take()
@@ -515,18 +584,21 @@ pub(super) fn poll() {
                 c.select_app(None);
             }
             Event::Published(files) => {
-                c.update_inventory(files, None);
+                notice = c.update_inventory(files, None);
                 c.status = nsh_core::t!("cloud.done");
             }
             Event::Files(files, created) => {
                 open = created.into_iter().next();
-                c.update_inventory(files, open.as_ref());
+                notice = c.update_inventory(files, open.as_ref());
             }
             Event::Response(function, result) => {
                 if c.function == function {
                     match result {
-                        Ok(value) => c.response = value,
-                        Err(message) => c.status = message,
+                        Ok(value) => {
+                            c.response = value;
+                            c.requestor_error = None;
+                        }
+                        Err(message) => c.requestor_error = Some(message),
                     }
                 }
             }
@@ -547,6 +619,9 @@ pub(super) fn poll() {
             Event::Debug(_) => unreachable!(),
         }
     });
+    if let Some(notice) = notice {
+        notices::post(notices::Level::Warning, notice.message(), None);
+    }
     if let Some(file) = open {
         refresh_workspace_tree();
         open_diagnostic_location(file, 1, 1);
@@ -737,9 +812,11 @@ fn scan(request: Option<Scaffold>) {
     });
 }
 fn select_function(s: &mut IdeState, function: String) {
+    s.cloud.requestor_notice = None;
     if s.cloud.function != function {
         s.cloud.function = function;
         s.cloud.response.clear();
+        s.cloud.requestor_error = None;
     }
     s.open_tool(BottomTab::Requestor);
 }
@@ -781,11 +858,23 @@ pub(crate) fn invoke(debug: bool) {
         return;
     }
     let function = get(|s| s.function.clone());
-    let folder = current_project_root()
+    if function.is_empty() {
+        return;
+    }
+    let default_folder = current_project_root()
         .join("CloudProgram/cloudfunctions")
-        .join(function);
-    if has_dirty_path(|p| p.starts_with(&folder)) {
-        edit(|s| s.status = nsh_core::t!("cloud.save"));
+        .join(&function);
+    let resource_folder = get(|s| {
+        s.files
+            .resources
+            .iter()
+            .find(|r| r.kind == Kind::Function && r.name == function)
+            .map(|r| r.path.clone())
+    });
+    if has_dirty_path(|p| {
+        p.starts_with(&default_folder) || resource_folder.as_ref().is_some_and(|f| p.starts_with(f))
+    }) {
+        edit(|s| s.requestor_error = Some(nsh_core::t!("cloud.save")));
         return;
     }
     let (inv, config) = state().with(|s| {
@@ -807,7 +896,11 @@ pub(crate) fn invoke(debug: bool) {
             },
         )
     });
-    edit(|s| s.response.clear());
+    edit(|s| {
+        s.response.clear();
+        s.requestor_error = None;
+        s.requestor_notice = None;
+    });
     let kind = if debug { Job::Debug } else { Job::Local };
     let missing = nsh_core::t!("failures.snapshot");
     let closed = nsh_core::t!("failures.workspace_closed");

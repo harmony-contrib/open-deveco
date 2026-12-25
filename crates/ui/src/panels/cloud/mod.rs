@@ -5,8 +5,9 @@ mod schema;
 use super::console::selection::Selection;
 use crate::{
     controls::{
-        button, icon_button, icon_menu_action, item_background, lucide_icon, menu_action,
-        option_checkbox, popup_menu, primary_button, secondary_button, text_field,
+        button, hint_tooltip, icon_button, icon_menu_action, icon_menu_radio_action,
+        item_background, lucide_icon, menu_action, option_checkbox, popup_menu, primary_button,
+        secondary_button, spinner_icon, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -16,7 +17,7 @@ use crate::{
     },
 };
 use nsh_base::{h_resizable, resizable_panel, theme};
-use nsh_core::prelude::*;
+use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::cloud::{Resource, *};
 pub(crate) use operation::analyzer;
 use std::path::Path;
@@ -42,31 +43,39 @@ fn code_output(id: &'static str, value: impl Fn() -> String + 'static) -> View {
     let content = computed(value);
     let selection = Selection::new();
     selection
-        .area(col().w_full())
+        .area(col().w_full().min_w(px(0.)))
         .test_id(id)
         .on_context_menu(selection.menu("build_view.copy", move || content.get()))
         .child(
             text(move || content.get())
+                .w_full()
+                .min_w(px(0.))
                 .font_family("monospace")
-                .text_size(px(12.5)),
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
         )
 }
 fn trigger(value: impl IntoReactive<SharedString>) -> View {
     row()
         .accessible(true)
         .focusable(true)
+        .cursor_pointer()
         .h(px(26.))
         .px_2()
         .rounded(px(4.))
+        .bg(|| theme().background)
         .border_1()
         .border_color(|| theme().border)
         .hover(|s| {
             s.bg(|| theme().accent)
                 .border_color(|| theme().ring.opacity(0.65))
         })
+        .disabled_style(|s| s.opacity(0.45))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(value)
+                .min_w(px(0.))
+                .flex_shrink(1.)
                 .text_size(px(12.5))
                 .truncate()
                 .text_color(|| theme().foreground),
@@ -87,16 +96,19 @@ fn entry(resource: Resource, selected: bool) -> impl IntoElement {
             .unwrap_or_else(|| resource.name.clone())
     };
     let icon_name = SharedString::from(name.clone());
+    let tooltip_name = icon_name.clone();
     let expanded = folder.then(|| computed(move || resource.kind == Kind::Program));
     let icon = crate::plugins::file_icon(move || icon_name.clone(), None, expanded);
     view()
         .role(AccessibilityRole::TreeItem)
         .focusable(true)
+        .cursor_pointer()
         .accessibility_state(move || AccessibilityState {
             selected,
             ..Default::default()
         })
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .tooltip(hint_tooltip(tooltip_name))
         .test_id(&format!(
             "{}.{}",
             resource_key(resource.kind),
@@ -118,22 +130,40 @@ fn entry(resource: Resource, selected: bool) -> impl IntoElement {
         .child(icon)
         .child(
             text(name)
+                .flex_1()
+                .min_w(px(0.))
                 .truncate()
                 .text_size(px(13.))
-                .text_color(|| theme().foreground),
+                .text_color(move || {
+                    if selected {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
         )
 }
 fn status() -> impl IntoElement {
     col()
+        .w_full()
+        .min_w(px(0.))
         .gap_1()
         .child(when(busy, || {
             row()
+                .flex_wrap()
+                .child(spinner_icon(12., || color(theme().ring)))
                 .child(caption("signing.working"))
                 .child(secondary_button(tr("modals.cancel"), cloud::cancel))
         }))
         .child(when(
             || get(|s| !s.status.is_empty()),
-            || label(|| get(|s| SharedString::from(s.status.clone()))),
+            || {
+                text(|| get(|s| SharedString::from(s.status.clone())))
+                    .w_full()
+                    .min_w(px(0.))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground)
+            },
         ))
 }
 fn setup() -> View {
@@ -201,8 +231,9 @@ fn apps() -> impl IntoElement {
                 })
             })
             .test_id("cloud.apps")
-            .disabled(|| get(|s| !s.can_choose_app()))
-            .disabled_style(|s| s.opacity(0.45)),
+            .role(AccessibilityRole::Combobox)
+            .tooltip(hint_tooltip(tr("cloud.select_app")))
+            .disabled(|| get(|s| !s.can_choose_app())),
         );
         for app in get(|s| s.apps.clone()) {
             menu = menu.child(menu_action(
@@ -231,7 +262,11 @@ fn draft(kind: Kind) {
     }
 }
 fn new_menu() -> impl IntoElement {
-    let mut menu = popup_menu().trigger(trigger(tr("cloud.new")).test_id("cloud.new"));
+    let mut menu = popup_menu().trigger(
+        trigger(tr("cloud.new"))
+            .test_id("cloud.new")
+            .tooltip(hint_tooltip(tr("cloud.new"))),
+    );
     for (kind, icon) in [
         (Kind::Program, Lucide::Folder),
         (Kind::Function, Lucide::Zap),
@@ -358,7 +393,9 @@ fn mappings() -> impl IntoElement {
                         .unwrap_or_else(tr("cloud.raw"))
                 })
             })
-            .test_id("cloud.mapping-menu"),
+            .test_id("cloud.mapping-menu")
+            .role(AccessibilityRole::Combobox)
+            .tooltip(hint_tooltip(tr("cloud.mapping"))),
         );
         menu = menu.child(menu_action(tr("cloud.raw"), || {
             edit(|s| s.select_mapping(None))
@@ -374,24 +411,33 @@ fn mappings() -> impl IntoElement {
 fn confirm() -> View {
     col()
         .w_full()
+        .min_w(px(0.))
         .flex_shrink_0()
         .p_2()
         .gap_2()
         .bg(|| theme().background)
-        .child(label(|| {
-            get(|s| {
-                let name = s.app.as_ref().map_or("", |a| a.name.as_str());
-                let Some(action) = &s.pending else {
-                    return SharedString::default();
-                };
-                let (key, target) = match action {
-                    Action::Deploy(r) => ("cloud.deploy", r.name.clone()),
-                    Action::Sync => ("cloud.sync", "CloudDB".into()),
-                    Action::Mapping(p) => ("cloud.send", mapping_name(p)),
-                };
-                format!("{} · {target} → {name}", tr(key)()).into()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(
+            text(|| {
+                get(|s| {
+                    let name = s.app.as_ref().map_or("", |a| a.name.as_str());
+                    let Some(action) = &s.pending else {
+                        return SharedString::default();
+                    };
+                    let (key, target) = match action {
+                        Action::Deploy(r) => ("cloud.deploy", r.name.clone()),
+                        Action::Sync => ("cloud.sync", "CloudDB".into()),
+                        Action::Mapping(p) => ("cloud.send", mapping_name(p)),
+                    };
+                    format!("{} · {target} → {name}", tr(key)()).into()
+                })
             })
-        }))
+            .w_full()
+            .min_w(px(0.))
+            .text_size(px(12.5))
+            .text_color(|| theme().foreground),
+        )
         .child(caption("cloud.confirm"))
         .child(
             row()
@@ -519,31 +565,90 @@ pub(crate) fn sidebar() -> View {
         ))
 }
 fn functions() -> impl IntoElement {
-    dynamic(|| {
-        let mut menu = popup_menu().trigger(trigger(|| {
-            get(|s| {
-                if s.function.is_empty() {
-                    tr("cloud.function")()
-                } else {
-                    s.function.clone().into()
-                }
+    popup_menu()
+        .trigger(
+            trigger(|| {
+                get(|s| {
+                    if s.function.is_empty() {
+                        tr("cloud.function")()
+                    } else {
+                        s.function.clone().into()
+                    }
+                })
             })
-        }));
-        for resource in get(|s| s.files.resources.clone())
-            .into_iter()
-            .filter(|r| r.kind == Kind::Function)
-        {
-            menu = menu.child(menu_action(resource.name.clone(), move || {
-                if !busy() {
-                    cloud::request(resource.name.clone())
-                }
-            }))
-        }
-        menu
-    })
+            .test_id("cloud.functions")
+            .role(AccessibilityRole::Combobox)
+            .max_w(px(240.))
+            .tooltip(hint_tooltip(tr("cloud.select_function")))
+            .disabled(|| busy() || get(|s| !s.has_functions())),
+        )
+        .child(dynamic(|| {
+            get(|s| s.files.resources.clone())
+                .into_iter()
+                .filter(|r| r.kind == Kind::Function)
+                .map(|resource| {
+                    let name = resource.name.clone();
+                    let selected = name.clone();
+                    icon_menu_radio_action(
+                        move || get(|s| s.function == selected),
+                        name.clone(),
+                        move || {
+                            if !busy() {
+                                cloud::request(name.clone())
+                            }
+                        },
+                    )
+                    .test_id(&format!("cloud.requestor.function.{}", resource.name))
+                    .into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
 }
 fn unavailable() -> bool {
     busy() || get(|s| s.function.is_empty())
+}
+fn requestor_notice_banner() -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .p_2()
+        .rounded(move || theme().radius)
+        .bg(move || crate::theme::warning().opacity(0.12))
+        .border_1()
+        .border_color(crate::theme::warning)
+        .flex_row()
+        .items_start()
+        .gap_1p5()
+        .test_id("cloud.requestor-notice")
+        .child(lucide_icon(Lucide::TriangleExclamationPoint, 13., || {
+            color(crate::theme::warning())
+        }))
+        .child(
+            text(|| {
+                get(|s| {
+                    s.requestor_notice
+                        .as_ref()
+                        .map(|n| SharedString::from(n.message()))
+                        .unwrap_or_default()
+                })
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .text_size(px(12.))
+            .line_height(LineHeight::Normal)
+            .text_color(|| theme().foreground),
+        )
+        .child(
+            icon_button(
+                Lucide::X,
+                tr("modals.close"),
+                || false,
+                || edit(|s| s.requestor_notice = None),
+            )
+            .test_id("cloud.dismiss-requestor-notice")
+            .w(px(20.))
+            .h(px(20.)),
+        )
 }
 pub(crate) fn requestor() -> View {
     col()
@@ -581,47 +686,101 @@ pub(crate) fn requestor() -> View {
                 .child(super::hide_tool()),
         )
         .child(
-            col().flex_1().w_full().p_2().child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel().min_size(px(140.)).child(
-                            col()
-                                .size_full()
-                                .pr_1()
-                                .gap_1()
-                                .child(caption("cloud.body"))
-                                .child(
-                                    text_field()
-                                        .flex_1()
-                                        .w_full()
-                                        .multiline(true)
-                                        .font_family("monospace")
-                                        .test_id("cloud.body")
-                                        .value(|| get(|s| s.body.clone()))
-                                        .on_change(|v: &str| edit(|s| s.body = v.into())),
-                                ),
+            col()
+                .flex_1()
+                .w_full()
+                .p_2()
+                .bg(|| theme().background)
+                .child(
+                    h_resizable()
+                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                        .child(
+                            resizable_panel().min_size(px(140.)).child(
+                                col()
+                                    .size_full()
+                                    .pr_1()
+                                    .gap_1()
+                                    .child(caption("cloud.body"))
+                                    .child(
+                                        text_field()
+                                            .flex_1()
+                                            .w_full()
+                                            .multiline(true)
+                                            .font_family("monospace")
+                                            .placeholder("{}")
+                                            .test_id("cloud.body")
+                                            .value(|| get(|s| s.body.clone()))
+                                            .on_change(|v: &str| edit(|s| s.body = v.into())),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            resizable_panel().min_size(px(140.)).child(
+                                col()
+                                    .size_full()
+                                    .pl_1()
+                                    .gap_1()
+                                    .test_id("cloud.response-pane")
+                                    .child(caption("cloud.response"))
+                                    .child(when(
+                                        || get(|s| s.requestor_notice.is_some()),
+                                        requestor_notice_banner,
+                                    ))
+                                    .child(when(
+                                        || get(|s| s.requestor_error.is_some()),
+                                        || {
+                                            view()
+                                                .w_full()
+                                                .min_w(px(0.))
+                                                .test_id("cloud.requestor-error")
+                                                .child(super::error_banner(|| {
+                                                    get(|s| {
+                                                        SharedString::from(
+                                                            s.requestor_error
+                                                                .clone()
+                                                                .unwrap_or_default(),
+                                                        )
+                                                    })
+                                                }))
+                                        },
+                                    ))
+                                    .child(
+                                        scroll().flex_1().min_h(px(0.)).child(
+                                            col()
+                                                .w_full()
+                                                .min_w(px(0.))
+                                                .gap_1()
+                                                .child(when(
+                                                    || {
+                                                        get(|s| {
+                                                            s.response.is_empty()
+                                                                && s.requestor_error.is_none()
+                                                                && s.requestor_notice.is_none()
+                                                        }) && !busy()
+                                                    },
+                                                    || {
+                                                        text(|| {
+                                                            if get(|s| !s.has_functions()) {
+                                                                tr("cloud.no_functions")()
+                                                            } else {
+                                                                tr("cloud.response_empty")()
+                                                            }
+                                                        })
+                                                        .w_full()
+                                                        .min_w(px(0.))
+                                                        .text_size(px(12.))
+                                                        .text_color(|| theme().muted_foreground)
+                                                        .test_id("cloud.response-empty")
+                                                    },
+                                                ))
+                                                .child(code_output("cloud.response", || {
+                                                    get(|s| s.response.clone())
+                                                })),
+                                        ),
+                                    )
+                                    .child(status()),
+                            ),
                         ),
-                    )
-                    .child(
-                        resizable_panel().min_size(px(140.)).child(
-                            col()
-                                .size_full()
-                                .pl_1()
-                                .gap_1()
-                                .test_id("cloud.response-pane")
-                                .child(caption("cloud.response"))
-                                .child(
-                                    scroll()
-                                        .flex_1()
-                                        .min_h(px(0.))
-                                        .child(code_output("cloud.response", || {
-                                            get(|s| s.response.clone())
-                                        })),
-                                )
-                                .child(status()),
-                        ),
-                    ),
-            ),
+                ),
         )
 }

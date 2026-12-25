@@ -25,6 +25,8 @@ struct Mock {
     traces: Mutex<Vec<String>>,
     trace_archives: Mutex<Vec<PathBuf>>,
     fail_trace: AtomicBool,
+    fail_invoke: AtomicBool,
+    invocations: Mutex<Vec<String>>,
     queries: Mutex<Vec<(String, u16, &'static str)>>,
 }
 
@@ -121,7 +123,14 @@ impl CloudRuntime for Mock {
         _: Arc<AtomicBool>,
         _: &mut dyn FnMut(Inspector) -> CoreResult<()>,
     ) -> CoreResult<String> {
+        self.invocations
+            .lock()
+            .unwrap()
+            .push(request.function.clone());
         self.pause_after(Step::Invocation);
+        if self.fail_invoke.swap(false, Ordering::AcqRel) {
+            return Err(CoreError::ProcessFailed("Invocation failed".into()));
+        }
         Ok(format!("{} replied {}", request.function, request.body))
     }
 }
@@ -1072,4 +1081,463 @@ fn revoking_upload_preserves_other_cloud_work() {
     };
     state.allow_upload(false);
     assert!(!cancel.load(Ordering::Acquire));
+}
+
+fn fn_resource(name: &str) -> Resource {
+    Resource {
+        kind: Kind::Function,
+        name: name.into(),
+        path: format!("workspace/CloudProgram/cloudfunctions/{name}").into(),
+    }
+}
+
+fn program_resource() -> Resource {
+    Resource {
+        kind: Kind::Program,
+        name: "CloudProgram".into(),
+        path: "workspace/CloudProgram".into(),
+    }
+}
+
+fn object_resource(name: &str) -> Resource {
+    Resource {
+        kind: Kind::ObjectType,
+        name: name.into(),
+        path: format!("workspace/CloudProgram/clouddb/objecttypes/{name}.json").into(),
+    }
+}
+
+struct RequestorProject {
+    inventory: Mutex<Inventory>,
+    pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl CloudProject for RequestorProject {
+    fn inventory(&self, _: &Path) -> CoreResult<Inventory> {
+        if let Some((entered, resume)) = self.pause.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        Ok(self.inventory.lock().unwrap().clone())
+    }
+    fn create(&self, _: &Path, _: &Scaffold) -> CoreResult<Vec<PathBuf>> {
+        unreachable!()
+    }
+}
+
+impl open_deveco_core::ProjectService for RequestorProject {
+    fn cloud_project(&self) -> Option<&dyn CloudProject> {
+        Some(self)
+    }
+    fn name(&self) -> &'static str {
+        "cloud-requestor-test"
+    }
+    fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+        Ok(ProjectInfo {
+            arkui_x: None,
+            name: "open-deveco".into(),
+            root: root.to_path_buf(),
+            bundle_name: Some("com.opendeveco.sample".into()),
+            modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        })
+    }
+    fn list_recent_projects(&self) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(&self, _: &Path) -> CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(&self, _: &Path) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(
+        &self,
+        _: &Path,
+        _: &str,
+    ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn save_toolchain_settings(&self, _: &open_deveco_core::ToolchainSettings) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+}
+
+#[component]
+fn RequestorHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    let initial = app_services()
+        .project
+        .cloud_project()
+        .unwrap()
+        .inventory(Path::new("workspace"))
+        .unwrap();
+    state().update(|s| {
+        s.project.root = "workspace".into();
+        s.project.bundle_name = Some("org.demo".into());
+        s.cloud = State {
+            loaded: true,
+            fault_range: 1,
+            ..Default::default()
+        };
+        s.cloud.update_inventory(initial, None);
+        s.open_tool(BottomTab::Requestor);
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll);
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(|| {
+            let selected = get(|s| {
+                s.selected
+                    .as_ref()
+                    .map_or_else(String::new, |r| r.name.clone())
+            });
+            SharedString::from(format!("TreeSelected {selected}"))
+        }))
+        .child(text(|| {
+            let last = notices::history()
+                .into_iter()
+                .next()
+                .map(|n| format!("{:?}:{}", n.level, n.message))
+                .unwrap_or_default();
+            SharedString::from(format!("LastNotice {last}"))
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_row()
+                .child(view().w(px(314.)).flex_col().child(panel::sidebar()))
+                .child(view().flex_1().min_w(px(0.)).child(panel::requestor())),
+        )
+        .child(crate::controls::floating_context_menu_layer())
+}
+
+fn start_with_inventory(
+    resources: Vec<Resource>,
+) -> (Restore, Arc<Mock>, Arc<RequestorProject>, Headless) {
+    start_with_inventory_scheme(resources, nsh_core::platform::ColorScheme::Light)
+}
+
+fn start_with_inventory_scheme(
+    resources: Vec<Resource>,
+    scheme: nsh_core::platform::ColorScheme,
+) -> (Restore, Arc<Mock>, Arc<RequestorProject>, Headless) {
+    let original = app_services();
+    let restore = Restore(original.clone());
+    let build = Arc::new(Mock::default());
+    let project = Arc::new(RequestorProject {
+        inventory: Mutex::new(Inventory {
+            resources,
+            ..Default::default()
+        }),
+        pause: Mutex::new(None),
+    });
+    set_app_services(AppServices {
+        build: build.clone(),
+        profiler: build.clone(),
+        project: project.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RequestorHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.environment.color_scheme = scheme;
+    cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:cloud.requestor").unwrap();
+    (restore, build, project, ui)
+}
+
+fn pause_inventory(project: &RequestorProject) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (entered, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *project.pause.lock().unwrap() = Some((entered, resume));
+    (waiting, release)
+}
+
+#[test]
+fn refreshing_inventory_preserves_requestor_target_and_response_when_tree_is_on_another_function() {
+    let hello = fn_resource("hello");
+    let world = fn_resource("world");
+    let files = Inventory {
+        resources: vec![
+            program_resource(),
+            hello.clone(),
+            world,
+            object_resource("Book"),
+        ],
+        ..Default::default()
+    };
+    let mut s = State {
+        selected: Some(hello.clone()),
+        function: "world".into(),
+        response: "world replied {}".into(),
+        ..Default::default()
+    };
+    let notice = s.update_inventory(files, None);
+    assert!(notice.is_none());
+    assert!(s.requestor_notice.is_none());
+    assert_eq!(s.selected, Some(hello));
+    assert_eq!(s.function, "world");
+    assert_eq!(s.response, "world replied {}");
+}
+
+#[test]
+fn refreshing_after_deleting_active_function_resets_target_clears_response_and_notifies() {
+    let alpha = fn_resource("alpha");
+    let hello = fn_resource("hello");
+    let world = fn_resource("world");
+    let mut s = State {
+        selected: Some(hello.clone()),
+        function: "world".into(),
+        response: "world replied {}".into(),
+        requestor_error: Some("stale error".into()),
+        ..Default::default()
+    };
+    let notice = s.update_inventory(
+        Inventory {
+            resources: vec![
+                program_resource(),
+                alpha,
+                hello.clone(),
+                object_resource("Book"),
+            ],
+            ..Default::default()
+        },
+        None,
+    );
+    let expected = Some(RequestorNotice::FunctionReset {
+        missing: "world".into(),
+        target: "hello".into(),
+    });
+    assert_eq!(notice, expected);
+    assert_eq!(s.requestor_notice, expected);
+    assert_eq!(s.selected, Some(hello));
+    assert_eq!(s.function, "hello");
+    assert!(s.response.is_empty());
+    assert!(s.requestor_error.is_none());
+
+    // Removing the last remaining function clears the Requestor target.
+    s.response = "hello replied {}".into();
+    let notice = s.update_inventory(
+        Inventory {
+            resources: vec![program_resource(), object_resource("Book")],
+            ..Default::default()
+        },
+        None,
+    );
+    let expected_missing = Some(RequestorNotice::FunctionMissing {
+        missing: "hello".into(),
+    });
+    assert_eq!(notice, expected_missing);
+    assert_eq!(s.requestor_notice, expected_missing);
+    assert!(s.selected.is_none());
+    assert!(s.function.is_empty());
+    assert!(s.response.is_empty());
+
+    // Creating a new function switches Requestor to it without emitting a missing notice.
+    let gamma = fn_resource("gamma");
+    let created_path = gamma.path.join("index.js");
+    s.function = "world".into();
+    s.response = "world replied {}".into();
+    let notice = s.update_inventory(
+        Inventory {
+            resources: vec![program_resource(), world, gamma.clone()],
+            ..Default::default()
+        },
+        Some(&created_path),
+    );
+    assert!(notice.is_none());
+    assert!(s.requestor_notice.is_none());
+    assert_eq!(s.selected, Some(gamma));
+    assert_eq!(s.function, "gamma");
+    assert!(s.response.is_empty());
+}
+
+#[test]
+fn refreshing_cloud_resources_preserves_dropdown_function_and_resets_when_deleted()
+-> Result<(), String> {
+    let hello = fn_resource("hello");
+    let world = fn_resource("world");
+    let book = object_resource("Book");
+    let (_restore, backend, project, mut ui) = start_with_inventory(vec![
+        program_resource(),
+        hello.clone(),
+        world.clone(),
+        book.clone(),
+    ]);
+
+    ui.wait_for("id:cloud.function.hello")?;
+    ui.press("id:cloud.function.hello")?;
+    ui.wait_for("id:cloud.functions >> hello")?;
+    ui.wait_for("TreeSelected hello")?;
+
+    ui.press("id:cloud.functions")?;
+    ui.press("id:cloud.requestor.function.world")?;
+    ui.wait_for("id:cloud.functions >> world")?;
+    ui.wait_for("TreeSelected hello")?;
+
+    ui.press("id:cloud.run")?;
+    ui.wait_for("world replied {}")?;
+    assert_eq!(*backend.invocations.lock().unwrap(), ["world"]);
+
+    let (waiting, release) = pause_inventory(&project);
+    ui.press("id:cloud.refresh-files")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
+    ui.wait_for("id:cloud.functions >> world")?;
+    ui.wait_for("world replied {}")?;
+    assert_eq!(ui.screen().count("id:cloud.requestor-notice")?, 0);
+
+    ui.press("id:cloud.run")?;
+    ui.wait_for("world replied {}")?;
+    assert_eq!(*backend.invocations.lock().unwrap(), ["world", "world"]);
+
+    // Delete B (world) on disk, keep A (hello), and refresh resources.
+    *project.inventory.lock().unwrap() = Inventory {
+        resources: vec![program_resource(), hello, book],
+        ..Default::default()
+    };
+    let (waiting, release) = pause_inventory(&project);
+    ui.press("id:cloud.refresh-files")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    ui.wait_for("id:cloud.requestor-notice")?;
+    ui.wait_for("id:cloud.functions >> hello")?;
+    ui.wait_for("Cloud function 'world' no longer exists. Requestor switched to 'hello'.")?;
+    ui.wait_for(
+        "LastNotice Warning:Cloud function 'world' no longer exists. Requestor switched to 'hello'.",
+    )?;
+    assert_eq!(ui.screen().count("world replied {}")?, 0);
+
+    ui.press("id:cloud.dismiss-requestor-notice")?;
+    ui.wait_for_gone("id:cloud.requestor-notice", Duration::from_secs(1))?;
+    ui.press("id:cloud.run")?;
+    ui.wait_for("hello replied {}")?;
+    assert_eq!(
+        *backend.invocations.lock().unwrap(),
+        ["world", "world", "hello"]
+    );
+    Ok(())
+}
+
+#[test]
+fn requestor_clears_target_and_disables_controls_when_last_function_is_deleted()
+-> Result<(), String> {
+    let hello = fn_resource("hello");
+    let (_restore, _backend, project, mut ui) =
+        start_with_inventory(vec![program_resource(), hello]);
+
+    ui.wait_for("id:cloud.functions >> hello")?;
+    ui.press("id:cloud.run")?;
+    ui.wait_for("hello replied {}")?;
+
+    *project.inventory.lock().unwrap() = Inventory {
+        resources: vec![program_resource()],
+        ..Default::default()
+    };
+    let (waiting, release) = pause_inventory(&project);
+    ui.press("id:cloud.refresh-files")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    ui.wait_for("id:cloud.requestor-notice")?;
+    ui.wait_for("Cloud function 'hello' no longer exists. Requestor target was cleared.")?;
+    assert_eq!(ui.screen().count("hello replied {}")?, 0);
+    assert!(!ui.screen().enabled("id:cloud.functions")?);
+    assert!(!ui.screen().enabled("id:cloud.run")?);
+    assert!(!ui.screen().enabled("id:cloud.debug")?);
+
+    ui.press("id:cloud.dismiss-requestor-notice")?;
+    ui.wait_for("id:cloud.response-empty")?;
+    ui.wait_for("No Cloud Functions found in this workspace.")
+}
+
+#[test]
+fn requestor_error_banner_and_hover_feedback_work_in_light_and_dark_themes() -> Result<(), String> {
+    for scheme in [
+        nsh_core::platform::ColorScheme::Light,
+        nsh_core::platform::ColorScheme::Dark,
+    ] {
+        let hello = fn_resource("hello");
+        let world = fn_resource("world");
+        let (_restore, backend, _project, mut ui) =
+            start_with_inventory_scheme(vec![program_resource(), hello, world], scheme);
+
+        ui.wait_for("id:cloud.functions >> hello")?;
+        let idle = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .unwrap()
+            .background_color;
+        ui.hover("id:cloud.functions")?;
+        let hovered = ui
+            .screen()
+            .view_style("id:cloud.functions")?
+            .unwrap()
+            .background_color;
+        assert_ne!(idle, hovered);
+
+        backend.fail_invoke.store(true, Ordering::Release);
+        ui.press("id:cloud.run")?;
+        ui.wait_for("id:cloud.requestor-error")?;
+        ui.wait_for("process failed: Invocation failed")?;
+
+        ui.press("id:cloud.functions")?;
+        ui.press("id:cloud.requestor.function.world")?;
+        ui.wait_for_gone("id:cloud.requestor-error", Duration::from_secs(1))?;
+        assert_eq!(ui.screen().count("process failed: Invocation failed")?, 0);
+    }
+    Ok(())
 }
