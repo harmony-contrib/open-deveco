@@ -1,9 +1,9 @@
 //! Docked CodeScanner tool window: configuration, scan execution and results.
 use crate::{
     controls::{
-        button, icon_button, icon_menu, labeled_checkbox, lucide_icon, menu_action, modal_shell,
-        popup, primary_button, scope_chip, secondary_button, spinner_icon, state_checkbox,
-        text_field,
+        button, hint_tooltip, icon_button, icon_menu, labeled_checkbox, lucide_icon, menu_action,
+        modal_shell, popup, primary_button, scope_chip, secondary_button, spinner_icon,
+        state_checkbox, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -18,12 +18,76 @@ use open_deveco_core::{
     TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 use std::{
+    cmp::Ordering as CmpOrdering,
     collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum ScannerSortField {
+    #[default]
+    Severity,
+    File,
+    Rule,
+}
+
+impl ScannerSortField {
+    const ALL: [Self; 3] = [Self::Severity, Self::File, Self::Rule];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Severity => "severity",
+            Self::File => "file",
+            Self::Rule => "rule",
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Severity => "codescanner.severity",
+            Self::File => "codescanner.sort_file",
+            Self::Rule => "codescanner.sort_rule",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Severity => 0,
+            Self::File => 1,
+            Self::Rule => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum SortDirection {
+    Ascending,
+    #[default]
+    Descending,
+}
+
+impl SortDirection {
+    fn toggled(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
+
+    fn is_ascending(self) -> bool {
+        self == Self::Ascending
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Ascending => "codescanner.sort_ascending",
+            Self::Descending => "codescanner.sort_descending",
+        }
+    }
+}
 
 #[derive(Clone)]
 struct State {
@@ -44,6 +108,9 @@ struct State {
     /// `Some(empty)` shows none; stale scenes are pruned on report changes.
     scene: Option<BTreeSet<String>>,
     scene_open: bool,
+    sort_field: ScannerSortField,
+    sort_direction: SortDirection,
+    sort_open: bool,
     collapsed: BTreeSet<CodeScanRisk>,
 }
 
@@ -66,6 +133,9 @@ impl Default for State {
             severity: None,
             scene: None,
             scene_open: false,
+            sort_field: ScannerSortField::default(),
+            sort_direction: SortDirection::default(),
+            sort_open: false,
             collapsed: BTreeSet::new(),
         }
     }
@@ -176,6 +246,7 @@ fn install_report(state: &mut State, report: CodeScannerReport) {
     state.report = Some(Arc::new(report));
     state.selected = None;
     state.scene_open = false;
+    state.sort_open = false;
     normalize_scene_selection(state);
     clear_hidden_selection(state);
 }
@@ -189,6 +260,123 @@ fn matches_filters(
     category.is_none_or(|category| finding.category == category)
         && severity.is_none_or(|severity| finding.risk.severity() == severity)
         && scenes.is_none_or(|scenes| scenes.contains(scene_of(finding)))
+}
+
+fn severity_rank(risk: CodeScanRisk) -> u8 {
+    match risk {
+        CodeScanRisk::Critical => 4,
+        CodeScanRisk::High => 3,
+        CodeScanRisk::Medium => 2,
+        CodeScanRisk::Low => 1,
+    }
+}
+
+/// DevEco orders files by their file name first, then by the full path.
+fn file_name_cmp(a: &CodeScannerFinding, b: &CodeScannerFinding) -> CmpOrdering {
+    let a_name = a
+        .file
+        .file_name()
+        .unwrap_or(a.file.as_os_str())
+        .to_string_lossy();
+    let b_name = b
+        .file
+        .file_name()
+        .unwrap_or(b.file.as_os_str())
+        .to_string_lossy();
+    a_name.cmp(&b_name).then_with(|| a.file.cmp(&b.file))
+}
+
+/// Compares two findings for the active sort. The direction only reverses the
+/// primary key; tie-breakers remain ascending and deterministic so equal keys
+/// keep a stable order across direction changes.
+fn compare_findings(
+    a_index: usize,
+    a: &CodeScannerFinding,
+    b_index: usize,
+    b: &CodeScannerFinding,
+    field: ScannerSortField,
+    direction: SortDirection,
+) -> CmpOrdering {
+    let primary = match field {
+        ScannerSortField::Severity => severity_rank(a.risk).cmp(&severity_rank(b.risk)),
+        ScannerSortField::File => file_name_cmp(a, b),
+        ScannerSortField::Rule => a.rule.cmp(&b.rule),
+    };
+    let directed = match direction {
+        SortDirection::Ascending => primary,
+        SortDirection::Descending => primary.reverse(),
+    };
+    if directed != CmpOrdering::Equal {
+        return directed;
+    }
+    let tie = match field {
+        ScannerSortField::File => a
+            .line
+            .cmp(&b.line)
+            .then_with(|| a.column.cmp(&b.column))
+            .then_with(|| severity_rank(b.risk).cmp(&severity_rank(a.risk)))
+            .then_with(|| a.rule.cmp(&b.rule)),
+        ScannerSortField::Severity | ScannerSortField::Rule => file_name_cmp(a, b)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.column.cmp(&b.column))
+            .then_with(|| severity_rank(b.risk).cmp(&severity_rank(a.risk)))
+            .then_with(|| a.rule.cmp(&b.rule)),
+    };
+    tie.then_with(|| a_index.cmp(&b_index))
+}
+
+fn visible_indices(
+    report: &CodeScannerReport,
+    category: Option<CodeScannerCategory>,
+    severity: Option<CodeScannerSeverity>,
+    scenes: Option<&BTreeSet<String>>,
+) -> Vec<usize> {
+    report
+        .findings
+        .iter()
+        .enumerate()
+        .filter(|(_, finding)| matches_filters(finding, category, severity, scenes))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn sort_indices(
+    report: &CodeScannerReport,
+    indices: &mut [usize],
+    field: ScannerSortField,
+    direction: SortDirection,
+) {
+    indices.sort_by(|&a, &b| {
+        compare_findings(
+            a,
+            &report.findings[a],
+            b,
+            &report.findings[b],
+            field,
+            direction,
+        )
+    });
+}
+
+fn sorted_visible_indices(
+    report: &CodeScannerReport,
+    category: Option<CodeScannerCategory>,
+    severity: Option<CodeScannerSeverity>,
+    scenes: Option<&BTreeSet<String>>,
+    field: ScannerSortField,
+    direction: SortDirection,
+) -> Vec<usize> {
+    let mut indices = visible_indices(report, category, severity, scenes);
+    sort_indices(report, &mut indices, field, direction);
+    indices
+}
+
+fn risk_group_order(direction: SortDirection) -> Vec<CodeScanRisk> {
+    let mut risks = CodeScanRisk::ALL.to_vec();
+    if direction.is_ascending() {
+        risks.reverse();
+    }
+    risks
 }
 
 /// Filtering must not leave the detail pane pointing at a hidden finding.
@@ -234,8 +422,43 @@ fn set_severity(severity: Option<CodeScannerSeverity>) {
 
 fn set_scene_open(open: bool) {
     if state().with_untracked(|s| s.scene_open) != open {
-        state().update(|s| s.scene_open = open);
+        state().update(|s| {
+            s.scene_open = open;
+            if open {
+                s.sort_open = false;
+            }
+        });
     }
+}
+
+fn set_sort_open(open: bool) {
+    if state().with_untracked(|s| s.sort_open) != open {
+        state().update(|s| {
+            s.sort_open = open;
+            if open {
+                s.scene_open = false;
+            }
+        });
+    }
+}
+
+fn set_sort_field(field: ScannerSortField) {
+    state().update(|s| {
+        s.sort_field = field;
+        s.sort_open = false;
+    });
+}
+
+fn toggle_sort_direction() {
+    state().update(|s| s.sort_direction = s.sort_direction.toggled());
+}
+
+fn sort_field_label() -> SharedString {
+    tr(state().with(|s| s.sort_field.label_key()))()
+}
+
+fn sort_direction_label() -> SharedString {
+    tr(state().with(|s| s.sort_direction.label_key()))()
 }
 
 fn scene_filter_active() -> bool {
@@ -328,6 +551,7 @@ pub(crate) fn open_config() {
         s.exclude_text = s.draft.exclude.join("\n");
         s.config_open = true;
         s.scene_open = false;
+        s.sort_open = false;
         s.error = None;
     });
 }
@@ -415,6 +639,7 @@ pub(crate) fn scan() {
         s.status = None;
         s.selected = None;
         s.scene_open = false;
+        s.sort_open = false;
         s.cancel = Some(token.clone());
     });
     let services = app_services();
@@ -880,7 +1105,9 @@ fn filters() -> View {
                     ..Default::default()
                 },
                 move |_| {
-                    if crate::modals::is_open() || state().with_untracked(|s| s.scene_open) {
+                    if crate::modals::is_open()
+                        || state().with_untracked(|s| s.scene_open || s.sort_open)
+                    {
                         return;
                     }
                     if reset_severity() {
@@ -939,6 +1166,7 @@ fn filters() -> View {
         .child(severity_bar)
         .child(category_bar)
         .child(scene_filter())
+        .child(sort_bar())
 }
 
 fn scene_summary() -> SharedString {
@@ -1136,6 +1364,195 @@ fn scene_filter() -> View {
         .child(scene_dropdown())
 }
 
+fn move_sort_focus(cursor: Signal<usize>, refs: [ElementRef; 3], delta: isize) {
+    let len = refs.len() as isize;
+    let index = (cursor.get_untracked() as isize + delta).rem_euclid(len) as usize;
+    focus_sort_option(cursor, refs, index);
+}
+
+fn focus_sort_option(cursor: Signal<usize>, refs: [ElementRef; 3], index: usize) {
+    cursor.set(index);
+    refs[index].focus();
+}
+
+fn sort_menu_content(
+    trigger: ElementRef,
+    option_refs: [ElementRef; 3],
+    cursor: Signal<usize>,
+) -> View {
+    crate::controls::popup_key("down", move || move_sort_focus(cursor, option_refs, 1));
+    crate::controls::popup_key("up", move || move_sort_focus(cursor, option_refs, -1));
+    crate::controls::popup_key("home", move || focus_sort_option(cursor, option_refs, 0));
+    crate::controls::popup_key("end", move || {
+        focus_sort_option(cursor, option_refs, option_refs.len() - 1);
+    });
+    let mut list = view()
+        .test_id("codescanner.sort.menu")
+        .w(px(160.))
+        .flex_col()
+        .gap_0p5()
+        .p_1();
+    for (index, field) in ScannerSortField::ALL.into_iter().enumerate() {
+        let active = move || state().with(|s| s.sort_field == field);
+        list = list.child(
+            button()
+                .element_ref(&option_refs[index])
+                .test_id(&format!("codescanner.sort.{}", field.id()))
+                .w_full()
+                .h(px(28.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .rounded(px(4.))
+                .selected(active)
+                .style_when(active, |style| style.bg(|| theme().sidebar_accent))
+                .hover(|style| style.bg(|| theme().accent))
+                .focusable(true)
+                .focus_visible(|style| style.outline(px(2.)).outline_color(|| theme().ring))
+                .accessibility_label(tr(field.label_key()))
+                .on_press(move || {
+                    set_sort_field(field);
+                    nsh_core::element::after_render(move || trigger.focus());
+                })
+                .child(
+                    view()
+                        .w(px(14.))
+                        .h(px(14.))
+                        .items_center()
+                        .justify_center()
+                        .child(when(active, move || {
+                            lucide_icon(Lucide::Check, 13., || color(theme().ring))
+                        })),
+                )
+                .child(
+                    text(tr(field.label_key()))
+                        .text_size(px(13.))
+                        .text_color(|| theme().foreground),
+                ),
+        );
+    }
+    list
+}
+
+fn sort_field_dropdown() -> impl IntoElement {
+    let trigger_ref = element_ref();
+    let option_refs = [element_ref(), element_ref(), element_ref()];
+    let cursor = signal(0usize);
+    for (index, option_ref) in option_refs.iter().enumerate() {
+        option_ref.on_focus_in(move || cursor.set(index));
+    }
+    let trigger_focused = signal(false);
+    trigger_ref.on_focus_in(move || trigger_focused.set(true));
+    trigger_ref.on_focus_out(move || trigger_focused.set(false));
+    effect(move || {
+        if trigger_focused.get() {
+            for key in ["down", "up"] {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| set_sort_open(true),
+                );
+            }
+        }
+    });
+    let trigger = button()
+        .element_ref(&trigger_ref)
+        .test_id("codescanner.sort")
+        .accessibility_label(move || {
+            SharedString::from(format!(
+                "{} {}",
+                tr("codescanner.sort")(),
+                sort_field_label()
+            ))
+        })
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .h(px(24.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            text(sort_field_label)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }));
+    popup(Placement::Bottom)
+        .align(Align::Start)
+        .open(move || Some(state().with(|s| s.sort_open)))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = event {
+                set_sort_open(*open);
+            }
+        })
+        .on_open(move || {
+            let index = state().with_untracked(|s| s.sort_field.index());
+            cursor.set(index);
+            option_refs[index].focus();
+        })
+        .trigger(trigger)
+        .child(when(
+            move || state().with(|s| s.sort_open),
+            move || sort_menu_content(trigger_ref, option_refs, cursor),
+        ))
+}
+
+fn sort_direction_button() -> impl IntoElement {
+    button()
+        .test_id("codescanner.sort.direction")
+        .accessibility_label(sort_direction_label)
+        .tooltip(hint_tooltip(sort_direction_label))
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .h(px(24.))
+        .w(px(26.))
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .hover(|s| s.bg(|| theme().accent))
+        .cursor_pointer()
+        .on_press(toggle_sort_direction)
+        .child(lucide_icon(
+            move || {
+                if state().with(|s| s.sort_direction.is_ascending()) {
+                    Lucide::ArrowUp
+                } else {
+                    Lucide::ArrowDown
+                }
+            },
+            13.,
+            || color(theme().foreground),
+        ))
+}
+
+fn sort_bar() -> View {
+    row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(filter_label("codescanner.sort"))
+        .child(sort_field_dropdown())
+        .child(sort_direction_button())
+}
+
 fn risk_header(risk: CodeScanRisk, count: usize, collapsed: bool) -> impl IntoElement {
     button()
         .w_full()
@@ -1242,32 +1659,49 @@ fn results_body() -> impl IntoElement {
         let Some(report) = state().with(|s| s.report.clone()) else {
             return view().p_3().child(hint("codescanner.idle")).into_element();
         };
-        let (filter, severity, selected_scenes) =
-            state().with(|s| (s.filter, s.severity, s.scene.clone()));
+        let (filter, severity, selected_scenes, sort_field, sort_direction) = state().with(|s| {
+            (
+                s.filter,
+                s.severity,
+                s.scene.clone(),
+                s.sort_field,
+                s.sort_direction,
+            )
+        });
         let scenes = effective_scene_filter(&report, &selected_scenes);
+        let indices = sorted_visible_indices(
+            &report,
+            filter,
+            severity,
+            scenes.as_ref(),
+            sort_field,
+            sort_direction,
+        );
         let mut body = view().w_full().flex_col().gap_1();
         let mut any = false;
-        for risk in CodeScanRisk::ALL {
-            let indices: Vec<usize> = report
-                .findings
-                .iter()
-                .enumerate()
-                .filter(|(_, finding)| {
-                    finding.risk == risk
-                        && matches_filters(finding, filter, severity, scenes.as_ref())
-                })
-                .map(|(index, _)| index)
-                .collect();
-            if indices.is_empty() {
-                continue;
-            }
-            any = true;
-            let collapsed = state().with(|s| s.collapsed.contains(&risk));
-            body = body.child(risk_header(risk, indices.len(), collapsed));
-            if !collapsed {
-                for index in indices {
-                    body = body.child(finding_row(&report, index));
+        if sort_field == ScannerSortField::Severity {
+            for risk in risk_group_order(sort_direction) {
+                let group: Vec<usize> = indices
+                    .iter()
+                    .copied()
+                    .filter(|&index| report.findings[index].risk == risk)
+                    .collect();
+                if group.is_empty() {
+                    continue;
                 }
+                any = true;
+                let collapsed = state().with(|s| s.collapsed.contains(&risk));
+                body = body.child(risk_header(risk, group.len(), collapsed));
+                if !collapsed {
+                    for index in group {
+                        body = body.child(finding_row(&report, index));
+                    }
+                }
+            }
+        } else {
+            for &index in &indices {
+                any = true;
+                body = body.child(finding_row(&report, index));
             }
         }
         if !any {
@@ -2291,6 +2725,490 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone(
             "id:codescanner.scene.all",
+            std::time::Duration::from_secs(1),
+        )
+    }
+
+    fn sortable_finding(
+        index: usize,
+        rule: &str,
+        category: CodeScannerCategory,
+        risk: CodeScanRisk,
+        file: &str,
+        line: usize,
+        column: usize,
+    ) -> CodeScannerFinding {
+        CodeScannerFinding {
+            rule: rule.into(),
+            category,
+            risk,
+            title: format!("Finding {index}"),
+            message: format!("Message {index}"),
+            file: PathBuf::from(file),
+            line,
+            column,
+            end_line: line,
+            end_column: column + 1,
+            module: Some("entry".into()),
+            snippet: String::new(),
+            fix: None,
+            reference: None,
+        }
+    }
+
+    fn sortable_report() -> CodeScannerReport {
+        CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: 2,
+            duration_ms: 4,
+            config: CodeScannerConfig::default(),
+            findings: vec![
+                sortable_finding(
+                    0,
+                    "security/z-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "/tmp/b.ets",
+                    5,
+                    1,
+                ),
+                sortable_finding(
+                    1,
+                    "security/a-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::Low,
+                    "/tmp/a.ets",
+                    9,
+                    1,
+                ),
+                sortable_finding(
+                    2,
+                    "security/a-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "/tmp/a.ets",
+                    2,
+                    1,
+                ),
+                sortable_finding(
+                    3,
+                    "api/x-rule",
+                    CodeScannerCategory::ApiCompliance,
+                    CodeScanRisk::Medium,
+                    "/tmp/a.ets",
+                    2,
+                    1,
+                ),
+                sortable_finding(
+                    4,
+                    "security/a-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "/tmp/a.ets",
+                    1,
+                    1,
+                ),
+            ],
+            warnings: Vec::new(),
+        }
+    }
+
+    fn sorted_order(
+        report: &CodeScannerReport,
+        field: ScannerSortField,
+        direction: SortDirection,
+    ) -> Vec<usize> {
+        let mut indices: Vec<usize> = (0..report.findings.len()).collect();
+        sort_indices(report, &mut indices, field, direction);
+        indices
+    }
+
+    #[test]
+    fn sorting_orders_findings_with_stable_tie_breakers_and_filters() {
+        let report = sortable_report();
+        assert_eq!(
+            sorted_order(
+                &report,
+                ScannerSortField::Severity,
+                SortDirection::Descending
+            ),
+            vec![4, 2, 0, 3, 1]
+        );
+        assert_eq!(
+            sorted_order(
+                &report,
+                ScannerSortField::Severity,
+                SortDirection::Ascending
+            ),
+            vec![1, 3, 4, 2, 0]
+        );
+        assert_eq!(
+            sorted_order(&report, ScannerSortField::File, SortDirection::Ascending),
+            vec![4, 2, 3, 1, 0]
+        );
+        assert_eq!(
+            sorted_order(&report, ScannerSortField::File, SortDirection::Descending),
+            vec![0, 4, 2, 3, 1]
+        );
+        assert_eq!(
+            sorted_order(&report, ScannerSortField::Rule, SortDirection::Ascending),
+            vec![3, 4, 2, 1, 0]
+        );
+        assert_eq!(
+            sorted_order(&report, ScannerSortField::Rule, SortDirection::Descending),
+            vec![0, 4, 2, 1, 3]
+        );
+
+        // The direction only reverses the primary key; equal keys keep their
+        // deterministic file/position/rule/original-index tie-breakers.
+        let duplicate = CodeScannerReport {
+            findings: vec![
+                sortable_finding(
+                    0,
+                    "security/a-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "/tmp/a.ets",
+                    1,
+                    1,
+                ),
+                sortable_finding(
+                    1,
+                    "security/a-rule",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "/tmp/a.ets",
+                    1,
+                    1,
+                ),
+            ],
+            ..sortable_report()
+        };
+        for field in ScannerSortField::ALL {
+            for direction in [SortDirection::Ascending, SortDirection::Descending] {
+                assert_eq!(sorted_order(&duplicate, field, direction), vec![0, 1]);
+            }
+        }
+
+        let security_scene: BTreeSet<String> = ["security".to_owned()].into();
+        assert_eq!(
+            sorted_visible_indices(
+                &report,
+                Some(CodeScannerCategory::Security),
+                Some(CodeScannerSeverity::Error),
+                Some(&security_scene),
+                ScannerSortField::File,
+                SortDirection::Descending,
+            ),
+            vec![0, 4, 2]
+        );
+        assert_eq!(
+            sorted_visible_indices(
+                &report,
+                Some(CodeScannerCategory::Security),
+                Some(CodeScannerSeverity::Error),
+                Some(&security_scene),
+                ScannerSortField::File,
+                SortDirection::Ascending,
+            ),
+            vec![4, 2, 0]
+        );
+        assert_eq!(
+            sorted_visible_indices(
+                &report,
+                Some(CodeScannerCategory::Security),
+                None,
+                None,
+                ScannerSortField::Rule,
+                SortDirection::Ascending,
+            ),
+            vec![4, 2, 1, 0]
+        );
+        assert_eq!(
+            sorted_visible_indices(
+                &report,
+                None,
+                None,
+                Some(&security_scene),
+                ScannerSortField::Rule,
+                SortDirection::Ascending,
+            ),
+            vec![4, 2, 1, 0]
+        );
+        assert_eq!(
+            risk_group_order(SortDirection::Descending),
+            CodeScanRisk::ALL.to_vec()
+        );
+        assert_eq!(
+            risk_group_order(SortDirection::Ascending),
+            CodeScanRisk::ALL.iter().copied().rev().collect::<Vec<_>>()
+        );
+    }
+
+    #[component]
+    fn SortResultsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-codescanner"));
+        state().set(State {
+            report: Some(Arc::new(sortable_report())),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("codescanner.before"))
+            .child(filters())
+            .child(
+                row()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(
+                        scroll()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .min_h(px(0.))
+                            .child(results_body()),
+                    )
+                    .child(
+                        view()
+                            .w(px(280.))
+                            .flex_shrink_0()
+                            .h_full()
+                            .child(scroll().size_full().child(detail_pane())),
+                    ),
+            )
+    }
+
+    fn finding_order(screen: &nsh_testing::Screen, expected: &[usize]) -> bool {
+        let mut previous = f32::NEG_INFINITY;
+        for index in expected {
+            let selector = format!("id:codescanner.finding.{index}");
+            let Ok(Some(layout)) = screen.layout(&selector) else {
+                return false;
+            };
+            let y = layout.bounds.origin.y.0;
+            if y <= previous {
+                return false;
+            }
+            previous = y;
+        }
+        true
+    }
+
+    fn wait_finding_order(app: &mut Headless, expected: &[usize]) -> Result<(), String> {
+        let what = format!("finding order {expected:?}");
+        app.wait_until(&what, std::time::Duration::from_secs(1), |screen| {
+            finding_order(screen, expected)
+        })
+    }
+
+    fn wait_control_label(
+        app: &mut Headless,
+        selector: &str,
+        expected: &str,
+    ) -> Result<(), String> {
+        let expected = expected.to_owned();
+        let what = format!("{selector} label {expected}");
+        app.wait_until(&what, std::time::Duration::from_secs(1), |screen| {
+            screen
+                .accessibility(Some(selector))
+                .ok()
+                .flatten()
+                .and_then(|node| node.label)
+                .as_deref()
+                == Some(expected.as_str())
+        })
+    }
+
+    #[test]
+    fn sort_controls_reorder_results_and_keep_selection_detail_and_filters() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SortResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.direction")?;
+        app.wait_for("id:codescanner.risk.high")?;
+        app.wait_for("id:codescanner.risk.medium")?;
+        app.wait_for("id:codescanner.risk.low")?;
+        wait_finding_order(&mut app, &[4, 2, 0, 3, 1])?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: Severity")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Descending")?;
+
+        app.press("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.details")?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+
+        // Keep a filter active while reordering: the detail pane and selected
+        // finding must stay with the original finding.
+        app.press("id:codescanner.filter.security")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.3",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+
+        // Choosing Rule from the menu switches the flat order and closes the menu.
+        app.press("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.wait_for("id:codescanner.sort.severity")?;
+        app.wait_for("id:codescanner.sort.file")?;
+        app.wait_for("id:codescanner.sort.rule")?;
+        assert!(app.screen().selected("id:codescanner.sort.severity")?);
+        app.press("id:codescanner.sort.rule")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: Rule")?;
+        wait_finding_order(&mut app, &[0, 4, 2, 1])?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+
+        // Direction toggles in place without touching filters or selection.
+        app.press("id:codescanner.sort.direction")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Ascending")?;
+        wait_finding_order(&mut app, &[4, 2, 1, 0])?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+
+        app.press("id:codescanner.sort.direction")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Descending")?;
+        wait_finding_order(&mut app, &[0, 4, 2, 1])?;
+        app.wait_for("Message 2")?;
+
+        // File sorting uses each file's name, then position; switching back to
+        // Severity restores the risk groups, now in ascending order.
+        app.press("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.file")?;
+        app.press("id:codescanner.sort.file")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: File")?;
+        wait_finding_order(&mut app, &[0, 4, 2, 1])?;
+        app.press("id:codescanner.sort.direction")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Ascending")?;
+        wait_finding_order(&mut app, &[4, 2, 1, 0])?;
+
+        app.press("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.severity")?;
+        app.press("id:codescanner.sort.severity")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_finding_order(&mut app, &[1, 4, 2, 0])?;
+        app.wait_for("id:codescanner.risk.low")?;
+        app.wait_for("id:codescanner.risk.high")?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+        Ok(())
+    }
+
+    #[component]
+    fn SortKeyboardHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-codescanner"));
+        state().set(State {
+            report: Some(Arc::new(sortable_report())),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("codescanner.before"))
+            .child(sort_bar())
+            .child(results_body())
+    }
+
+    #[test]
+    fn sort_controls_support_keyboard_open_select_cancel_and_focus_return() -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SortKeyboardHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(900.), px(520.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.direction")?;
+        wait_finding_order(&mut app, &[4, 2, 0, 3, 1])?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: Severity")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Descending")?;
+        app.type_text("id:codescanner.before", "x")?;
+
+        // Tab reaches the sort trigger; Return opens the menu on Severity.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.wait_for("id:codescanner.sort.file")?;
+        app.press_key("down")?;
+        app.press_key("return")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: File")?;
+        wait_finding_order(&mut app, &[0, 4, 2, 3, 1])?;
+
+        // Opening again focuses the selected File option; Up/Escape cancels
+        // the change and returns focus to the trigger.
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.press_key("up")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: File")?;
+        wait_finding_order(&mut app, &[0, 4, 2, 3, 1])?;
+
+        // Focus returned to the trigger, so Tab advances to the direction
+        // toggle and Return flips the direction in place.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Ascending")?;
+        wait_finding_order(&mut app, &[4, 2, 3, 1, 0])?;
+
+        // Shift+Tab goes back to the trigger; Down opens the popup as well.
+        app.press_key("shift+tab")?;
+        app.press_key("down")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.wait_for("id:codescanner.sort.rule")?;
+        app.press_key("down")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        wait_control_label(&mut app, "id:codescanner.sort", "Sort: File")?;
+        wait_finding_order(&mut app, &[4, 2, 3, 1, 0])?;
+
+        // Escape returned focus to the trigger once more.
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
             std::time::Duration::from_secs(1),
         )
     }
