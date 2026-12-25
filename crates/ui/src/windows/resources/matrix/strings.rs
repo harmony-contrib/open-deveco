@@ -451,6 +451,10 @@ pub(super) fn editable_value(
         .h(px(26.))
         .rounded(px(3.))
         .px_1()
+        .style_when(
+            move || selected.with(|s| s.0.as_ref() == Some(&current)),
+            |s| s.bg(|| theme().ring.opacity(0.15)),
+        )
         .hover(move |s| {
             let is_selected = is_selected.clone();
             s.bg(move || {
@@ -461,10 +465,6 @@ pub(super) fn editable_value(
                 }
             })
         })
-        .style_when(
-            move || selected.with(|s| s.0.as_ref() == Some(&current)),
-            |s| s.bg(|| theme().ring.opacity(0.15)),
-        )
         .justify_center()
         .element_ref(&anchor)
         .test_id(&id)

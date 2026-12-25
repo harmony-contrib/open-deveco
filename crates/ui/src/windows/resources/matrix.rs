@@ -2480,15 +2480,15 @@ mod headless_tests {
         Arc::new(Mutex::new(map))
     }
 
-    fn build_mock(
-        files: Arc<Mutex<BTreeMap<PathBuf, String>>>,
-    ) -> (
-        Arc<MockProject>,
-        Arc<Mutex<Vec<ResourceEdit>>>,
-        Arc<Mutex<Vec<ResourceDelete>>>,
-        Arc<Mutex<Vec<(PathBuf, String)>>>,
-        Arc<Mutex<Vec<usize>>>,
-    ) {
+    struct MockHarness {
+        mock: Arc<MockProject>,
+        writes: Arc<Mutex<Vec<ResourceEdit>>>,
+        deletes: Arc<Mutex<Vec<ResourceDelete>>>,
+        lsp_changes: Arc<Mutex<Vec<(PathBuf, String)>>>,
+        resource_index_updates: Arc<Mutex<Vec<usize>>>,
+    }
+
+    fn build_mock(files: Arc<Mutex<BTreeMap<PathBuf, String>>>) -> MockHarness {
         let writes = Arc::new(Mutex::new(Vec::new()));
         let deletes = Arc::new(Mutex::new(Vec::new()));
         let lsp_changes = Arc::new(Mutex::new(Vec::new()));
@@ -2537,7 +2537,13 @@ mod headless_tests {
                 cells: color_cells,
             }],
         });
-        (mock, writes, deletes, lsp_changes, resource_index_updates)
+        MockHarness {
+            mock,
+            writes,
+            deletes,
+            lsp_changes,
+            resource_index_updates,
+        }
     }
 
     fn install_mock(prev: &AppServices, mock: Arc<MockProject>) {
@@ -2570,7 +2576,12 @@ mod headless_tests {
         let prev = app_services();
         let _restore = Restore(prev.clone());
         let files = seed_mock_files();
-        let (mock, writes, deletes, _, _) = build_mock(files.clone());
+        let MockHarness {
+            mock,
+            writes,
+            deletes,
+            ..
+        } = build_mock(files.clone());
         install_mock(&prev, mock);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
@@ -2601,7 +2612,9 @@ mod headless_tests {
         assert_ne!(confirm_idle, confirm_hover);
         app.press("id:resource-table.confirm-delete")?;
         app.wait_for("id:resource-table.conflict-banner")?;
-        app.wait_for("base/element/string.json")?;
+        app.wait_for(
+            "Unsaved editor changes in base/element/string.json. Save or discard the editor buffer before applying matrix changes.",
+        )?;
         assert!(deletes.lock().unwrap().is_empty());
         assert_eq!(app.screen().count("id:resource-table.confirm-delete")?, 1);
         app.press_key("escape")?;
@@ -2675,7 +2688,13 @@ mod headless_tests {
         let prev = app_services();
         let _restore = Restore(prev.clone());
         let files = seed_mock_files();
-        let (mock, writes, _, lsp_changes, resource_index_updates) = build_mock(files);
+        let MockHarness {
+            mock,
+            writes,
+            lsp_changes,
+            resource_index_updates,
+            ..
+        } = build_mock(files);
         install_mock(&prev, mock);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
@@ -2738,7 +2757,7 @@ mod headless_tests {
         let prev = app_services();
         let _restore = Restore(prev.clone());
         let files = seed_mock_files();
-        let (mock, writes, _, _, _) = build_mock(files);
+        let MockHarness { mock, writes, .. } = build_mock(files);
         install_mock(&prev, mock);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
