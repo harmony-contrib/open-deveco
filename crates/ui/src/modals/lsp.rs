@@ -317,6 +317,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
         tr("modals.workspace_symbol_title"),
         140,
         modal_shell(680.0)
+            .test_id("workspace-symbol-modal")
             .child(
                 text(tr("modals.workspace_symbol_title"))
                     .text_size(px(14.0))
@@ -326,7 +327,9 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
             )
             .child(
                 text_field()
+                    .test_id("workspace-symbol-query")
                     .auto_focus(true)
+                    .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
                     .on_submit(|_: &str| store::jump_to_workspace_symbol(0))
                     .w_full()
                     .h(px(32.0))
@@ -346,12 +349,19 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
             .child(scroll().max_h(px(354.0)).w_full().child(
                 view().w_full().flex_col().gap_0p5().child(each(
                     move || {
+                        let root = store::current_project_root();
+                        let modules = store::project_modules();
                         store::workspace_symbol_results()
                             .into_iter()
                             .enumerate()
+                            .map(|(idx, symbol)| {
+                                let location =
+                                    store::workspace_symbol_location(&symbol, &root, &modules);
+                                (idx, symbol, location)
+                            })
                             .collect::<Vec<_>>()
                     },
-                    |(idx, symbol)| {
+                    |(idx, symbol, location)| {
                         (
                             *idx,
                             symbol.file.clone(),
@@ -359,22 +369,60 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             symbol.range.start.column,
                             symbol.name.clone(),
                             symbol.kind,
+                            symbol.container.clone(),
+                            location.full.clone(),
                         )
                     },
                     |item, _| {
-                        let (idx, symbol) = item.get_untracked();
-                        let file_name = symbol
-                            .file
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("file")
-                            .to_owned();
-                        let location = format!("{}:{}", file_name, symbol.range.start.line + 1);
+                        let (idx, symbol, location) = item.get_untracked();
+                        let container = symbol
+                            .container
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|c| !c.is_empty() && *c != symbol.name)
+                            .map(str::to_owned);
+                        let a11y_label = match &container {
+                            Some(c) => format!("{} ({c}) — {}", symbol.name, location.full),
+                            None => format!("{} — {}", symbol.name, location.full),
+                        };
+                        let prefix = location.prefix;
+                        let file_line = location.file_line;
+                        let mut loc = view()
+                            .max_w(relative(0.58))
+                            .min_w(px(0.))
+                            .flex_shrink(1.)
+                            .flex_row()
+                            .items_center();
+                        if !prefix.is_empty() {
+                            loc = loc.child(
+                                text(prefix)
+                                    .min_w(px(0.))
+                                    .flex_shrink(1.)
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(|| theme().muted_foreground),
+                            );
+                        }
+                        loc = loc.child(
+                            text(file_line)
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .line_height(LineHeight::Normal)
+                                .text_color(|| theme().muted_foreground),
+                        );
                         crate::controls::button()
+                            .test_id(&format!("workspace-symbol-row-{idx}"))
+                            .accessibility_label(SharedString::from(a11y_label))
+                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                location.full,
+                            )))
+                            .cursor_pointer()
                             .flex_row()
                             .items_center()
                             .gap_2()
                             .w_full()
+                            .min_w(px(0.))
                             .justify_start()
                             .px_2()
                             .py_1p5()
@@ -386,28 +434,266 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                 15.,
                             ))
                             .child(
-                                text(symbol.name)
+                                view()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .text_left()
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().foreground),
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        text(symbol.name)
+                                            .min_w(px(0.))
+                                            .flex_shrink(1.)
+                                            .truncate()
+                                            .text_left()
+                                            .text_size(px(12.5))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || theme().popover_foreground),
+                                    )
+                                    .when_some(container, |v, c| {
+                                        v.child(
+                                            text(format!("({c})"))
+                                                .min_w(px(0.))
+                                                .flex_shrink(1.)
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                    }),
                             )
-                            .child(
-                                text(location)
-                                    .max_w(relative(0.5))
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(|| theme().muted_foreground),
-                            )
+                            .child(loc)
                     },
                 )),
             ))
-            .child(view().flex_row().justify_end().child(secondary_button(
-                tr("modals.cancel"),
-                store::close_workspace_symbol_modal,
-            ))),
+            .child(
+                view().flex_row().justify_end().child(
+                    secondary_button(tr("modals.cancel"), store::close_workspace_symbol_modal)
+                        .test_id("workspace-symbol-cancel"),
+                ),
+            ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{LanguageOption, init_i18n};
+    use crate::services::{app_services, set_app_services};
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, CompletionKind, CoreResult, Diagnostic, LanguageId, LspService, ModuleInfo,
+        ModuleKind, TextPosition, TextRange, WorkspaceSymbol,
+    };
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    struct SymbolProvider {
+        symbols: Vec<WorkspaceSymbol>,
+    }
+
+    impl LspService for SymbolProvider {
+        fn name(&self) -> &'static str {
+            "symbol-provider"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.to_owned())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+            let needle = query.trim().to_ascii_lowercase();
+            Ok(self
+                .symbols
+                .iter()
+                .filter(|s| needle.is_empty() || s.name.to_ascii_lowercase().contains(&needle))
+                .cloned()
+                .collect())
+        }
+    }
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    fn project_root() -> PathBuf {
+        PathBuf::from("/workspace/demo")
+    }
+
+    fn file_a() -> PathBuf {
+        project_root()
+            .join("moduleA")
+            .join("src")
+            .join("main")
+            .join("ets")
+            .join("pages")
+            .join("Index.ets")
+    }
+
+    fn file_b() -> PathBuf {
+        project_root()
+            .join("moduleB")
+            .join("src")
+            .join("main")
+            .join("ets")
+            .join("pages")
+            .join("Index.ets")
+    }
+
+    fn install_symbol_provider() -> RestoreServices {
+        let old = app_services();
+        let range = TextRange {
+            start: TextPosition { line: 9, column: 2 },
+            end: TextPosition {
+                line: 9,
+                column: 10,
+            },
+        };
+        let provider = SymbolProvider {
+            symbols: vec![
+                WorkspaceSymbol {
+                    name: "HomePage".into(),
+                    kind: CompletionKind::Struct,
+                    container: Some("EntryStage".into()),
+                    file: file_a(),
+                    range,
+                },
+                WorkspaceSymbol {
+                    name: "HomePage".into(),
+                    kind: CompletionKind::Struct,
+                    container: Some("FeatureStage".into()),
+                    file: file_b(),
+                    range,
+                },
+            ],
+        };
+        set_app_services(AppServices {
+            lsp: Arc::new(provider),
+            ..old.clone()
+        });
+        RestoreServices(old)
+    }
+
+    #[component]
+    fn WorkspaceSymbolHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            let root = project_root();
+            store::seed_workspace_symbol_fixture(
+                root.clone(),
+                vec![
+                    ModuleInfo {
+                        name: "moduleA".into(),
+                        kind: ModuleKind::Entry,
+                        root: root.join("moduleA"),
+                        targets: Vec::new(),
+                        abilities: Vec::new(),
+                        device_types: Vec::new(),
+                    },
+                    ModuleInfo {
+                        name: "moduleB".into(),
+                        kind: ModuleKind::Feature,
+                        root: root.join("moduleB"),
+                        targets: Vec::new(),
+                        abilities: Vec::new(),
+                        device_types: Vec::new(),
+                    },
+                ],
+                vec![file_a(), file_b()],
+            );
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button(
+                "Open Symbols",
+                store::open_workspace_symbol_modal,
+            ))
+            .child(text(|| {
+                let path = store::active_file_path()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| "none".into());
+                format!("Active {path}")
+            }))
+            .child(when(
+                store::show_workspace_symbol_modal,
+                workspace_symbol_modal,
+            ))
+    }
+
+    #[test]
+    fn duplicate_symbols_on_same_line_across_modules_show_distinct_paths_and_navigate()
+    -> Result<(), String> {
+        let _guard = install_symbol_provider();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<WorkspaceSymbolHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(900.), px(640.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("Open Symbols")?;
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-query")?;
+        app.type_text("id:workspace-symbol-query", "HomePage")?;
+
+        app.wait_for("moduleA/src/main/ets/pages/")?;
+        app.wait_for("moduleB/src/main/ets/pages/")?;
+        app.wait_for("(EntryStage)")?;
+        app.wait_for("(FeatureStage)")?;
+        app.wait_for("text:Index.ets:10")?;
+
+        let row_bg = |app: &Headless| {
+            app.screen()
+                .view_style("id:workspace-symbol-row-0")
+                .ok()
+                .flatten()
+                .and_then(|s| s.background_color)
+        };
+        let idle_bg = row_bg(&app);
+        app.hover("id:workspace-symbol-row-0")?;
+        let hover_bg = row_bg(&app);
+        assert_ne!(idle_bg, hover_bg);
+
+        let row0 = app
+            .screen()
+            .accessibility(Some("id:workspace-symbol-row-0"))?
+            .ok_or_else(|| "missing workspace-symbol-row-0".to_string())?;
+        let row0 = row0.label.filter(|s| !s.is_empty()).unwrap_or(row0.name);
+        let row1 = app
+            .screen()
+            .accessibility(Some("id:workspace-symbol-row-1"))?
+            .ok_or_else(|| "missing workspace-symbol-row-1".to_string())?;
+        let row1 = row1.label.filter(|s| !s.is_empty()).unwrap_or(row1.name);
+        assert_ne!(row0, row1);
+        assert!(row0.contains("moduleA/src/main/ets/pages/Index.ets:10"));
+        assert!(row1.contains("moduleB/src/main/ets/pages/Index.ets:10"));
+
+        app.press("id:workspace-symbol-row-0")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleA/src/main/ets/pages/Index.ets")?;
+
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-query")?;
+        app.clear("id:workspace-symbol-query")?;
+        app.type_text("id:workspace-symbol-query", "HomePage")?;
+        app.wait_for("id:workspace-symbol-row-1")?;
+        app.press("id:workspace-symbol-row-1")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleB/src/main/ets/pages/Index.ets")?;
+
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-modal")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)
+    }
 }
