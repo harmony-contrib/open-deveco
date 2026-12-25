@@ -1536,7 +1536,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
         .trigger(toolbar_pill_trigger(
             "toolbar.device",
             max_width,
-            store::device_summary,
+            store::device_summary_tooltip,
             view()
                 .flex_row()
                 .items_center()
@@ -1573,6 +1573,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
 
                         let mut items = Vec::new();
                         let platforms = store::device_platforms();
+                        let versions = store::device_versions();
+                        let unknown_version = nsh_core::t!("inline.version_unknown");
                         let (openharmony_devs, harmonyos_devs, unknown_devs) =
                             store::group_online_devices(&online_devs, &platforms);
                         let empty_row = |key: &'static str| -> AnyElement {
@@ -1600,9 +1602,16 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                             } else {
                                 device.name.clone()
                             };
-                            let subtitle = (title != id).then_some(id.clone());
+                            let version_text =
+                                store::format_device_version(versions.get(&id), &unknown_version);
+                            let subtitle =
+                                store::format_device_subtitle(&id, &title, &version_text);
+                            let full_label = format!("{title} · {subtitle}");
                             let icon = device_form_icon(&device.name, &device.id, None);
+                            let tooltip_label: SharedString = full_label.clone().into();
                             nsh_base::button()
+                                .accessibility_label(full_label)
+                                .tooltip(hint_tooltip(move || tooltip_label.clone()))
                                 .on_press(move || {
                                     menu.dispatch(|| store::select_device(id.clone()))
                                 })
@@ -1637,15 +1646,13 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(|| theme().popover_foreground),
                                         )
-                                        .when_some(subtitle, |v, sub| {
-                                            v.child(
-                                                text(sub)
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(11.))
-                                                    .text_color(|| theme().muted_foreground),
-                                            )
-                                        }),
+                                        .child(
+                                            text(subtitle)
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(|| theme().muted_foreground),
+                                        ),
                                 )
                                 .child(badge_pill(
                                     tr("panels.device_online"),

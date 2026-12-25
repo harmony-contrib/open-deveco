@@ -4098,6 +4098,7 @@ inline:
   unknown_platform_devices: "Unknown Platform"
   no_openharmony_device: "No OpenHarmony devices connected"
   no_harmonyos_device: "No HarmonyOS devices connected"
+  version_unknown: "Unknown version"
   unavailable: "Unavailable Devices"
   emulators: "Local Emulators"
   available_devices: "Available Devices"

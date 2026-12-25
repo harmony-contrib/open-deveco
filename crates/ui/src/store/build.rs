@@ -26,7 +26,36 @@ pub fn device_summary() -> SharedString {
         s.devices
             .iter()
             .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())
-            .map(|dev| device_label(&dev.name, &dev.id))
+            .map(|dev| {
+                let label = device_label(&dev.name, &dev.id);
+                if let Some(meta) = s.device_versions.get(&dev.id) {
+                    let unknown = nsh_core::t!("inline.version_unknown");
+                    let ver = device::format_device_version(Some(meta), &unknown);
+                    format!("{label} · {ver}").into()
+                } else {
+                    label
+                }
+            })
+            .unwrap_or_else(|| nsh_core::t!("status.no_device").into())
+    })
+}
+
+pub fn device_summary_tooltip() -> SharedString {
+    state().with(|s| {
+        if let Some(targets) = &s.run_devices
+            && targets.len() > 1
+        {
+            return format!("{} ({})", nsh_core::t!("debugger.devices"), targets.len()).into();
+        }
+        s.devices
+            .iter()
+            .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())
+            .map(|dev| {
+                let label = device_label(&dev.name, &dev.id);
+                let unknown = nsh_core::t!("inline.version_unknown");
+                let ver = device::format_device_version(s.device_versions.get(&dev.id), &unknown);
+                format!("{label} · {ver}").into()
+            })
             .unwrap_or_else(|| nsh_core::t!("status.no_device").into())
     })
 }
