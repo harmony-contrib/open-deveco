@@ -6225,6 +6225,7 @@ codescanner:
   sort_rule: "Rule"
   sort_ascending: "Ascending"
   sort_descending: "Descending"
+  by_rule: "By Rule"
   group_critical: "Critical"
   group_high: "High"
   group_medium: "Medium"

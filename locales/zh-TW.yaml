@@ -6225,6 +6225,7 @@ codescanner:
   sort_rule: "規則"
   sort_ascending: "遞增"
   sort_descending: "遞減"
+  by_rule: "依規則"
   group_critical: "嚴重"
   group_high: "高危"
   group_medium: "中危"
