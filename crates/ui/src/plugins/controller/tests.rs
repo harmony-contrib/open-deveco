@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 
 use nsh_base::{
     button, editor,
@@ -22,6 +22,8 @@ use super::*;
 struct FakeHost(Mutex<Catalog>);
 
 static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static SOURCE_STATUS_OVERRIDE: Mutex<Option<open_deveco_core::plugin::PluginSourceStatus>> =
+    Mutex::new(None);
 
 fn record_call(call: impl Into<String>) {
     CALLS.lock().unwrap().push(call.into());
@@ -32,6 +34,17 @@ fn calls() -> Vec<String> {
 }
 
 impl PluginService for FakeHost {
+    fn source_status(&self) -> open_deveco_core::plugin::PluginSourceStatus {
+        SOURCE_STATUS_OVERRIDE
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| open_deveco_core::plugin::PluginSourceStatus {
+                available: true,
+                ..Default::default()
+            })
+    }
+
     fn catalog(&self) -> Arc<Catalog> {
         Arc::new(self.0.lock().unwrap().clone())
     }
@@ -463,6 +476,7 @@ fn setup(enabled: bool, workspace_active: bool) {
 
 fn setup_with(enabled: bool, workspace_active: bool, configure: impl FnOnce(&mut Catalog)) {
     CALLS.lock().unwrap().clear();
+    *SOURCE_STATUS_OVERRIDE.lock().unwrap() = None;
     let mut catalog = Catalog {
         workspace_active,
         plugins: vec![PluginInfo {
@@ -1650,6 +1664,13 @@ struct SetupMarket {
 }
 
 impl PluginService for SetupMarket {
+    fn source_status(&self) -> open_deveco_core::plugin::PluginSourceStatus {
+        open_deveco_core::plugin::PluginSourceStatus {
+            available: true,
+            ..Default::default()
+        }
+    }
+
     fn marketplace_settings(&self) -> MarketplaceSettings {
         self.settings.lock().unwrap().clone()
     }
@@ -1758,6 +1779,13 @@ fn marketplace_setup_requires_fresh_trust_before_the_first_refresh() -> Result<(
 struct UpdateMarket(Mutex<Vec<String>>);
 
 impl PluginService for UpdateMarket {
+    fn source_status(&self) -> open_deveco_core::plugin::PluginSourceStatus {
+        open_deveco_core::plugin::PluginSourceStatus {
+            available: true,
+            ..Default::default()
+        }
+    }
+
     fn marketplace(&self, _: &MarketplaceQuery) -> MarketplaceCatalog {
         let done = self.0.lock().unwrap();
         let mut result = MarketplaceCatalog {
@@ -2336,4 +2364,42 @@ fn chord_keybindings_dispatch_plugin_actions() -> Result<(), String> {
     ui.press_key("ctrl+alt+k")?;
     ui.press_key("ctrl+u")?;
     ui.wait_for("Status example.tools · chord")
+}
+
+#[component]
+fn SourceDiagnosticsHarness() -> impl IntoElement {
+    setup_with(false, true, |_| {
+        *SOURCE_STATUS_OVERRIDE.lock().unwrap() =
+            Some(open_deveco_core::plugin::PluginSourceStatus {
+                available: true,
+                config_path: Some(PathBuf::from("/tmp/plugin-sources.toml")),
+                configured: true,
+                valid_sources: 0,
+                issues: vec![open_deveco_core::plugin::PluginSourceIssue {
+                    entry: 1,
+                    source: Some("team".into()),
+                    message: "missing field `public_key`".into(),
+                }],
+                ..Default::default()
+            });
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(plugins::settings_plugins())
+}
+
+#[test]
+fn invalid_offline_source_config_shows_diagnostics_and_keeps_management_actions()
+-> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.0), px(760.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<SourceDiagnosticsHarness>())
+    })
+    .unwrap();
+    ui.wait_for("id:plugin-source-diagnostics")?;
+    ui.wait_for("text:/Configuration file: .*plugin-sources\\.toml/")?;
+    ui.wait_for("text:/team: missing field/")?;
+    ui.wait_for("Install from Folder")?;
+    Ok(())
 }

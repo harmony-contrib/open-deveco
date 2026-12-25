@@ -34,6 +34,7 @@ pub use tools::{NoTools, ToolAction, ToolRequest, ToolResult, ToolService};
 mod catalog;
 mod protocol;
 mod service;
+mod source;
 
 pub use catalog::{Catalog, MenuEntry};
 pub use condition::{
@@ -46,3 +47,4 @@ pub use protocol::{
     SCHEMA_VERSION, Setting, SettingFormat, SettingScope, SettingType, Theme,
 };
 pub use service::{NoPlugins, PluginDiagnostic, PluginService};
+pub use source::{PluginSourceIssue, PluginSourceStatus};

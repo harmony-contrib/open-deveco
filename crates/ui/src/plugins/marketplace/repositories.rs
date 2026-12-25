@@ -140,7 +140,7 @@ pub(super) fn add_form() -> impl IntoElement {
         )
 }
 
-pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
+pub(super) fn editor(page: Signal<Page>) -> AnyElement {
     let list = dynamic(move || {
         let sources = settings().sources;
         sources
@@ -181,55 +181,60 @@ pub(super) fn editor(page: Signal<Page>) -> impl IntoElement {
             })
             .collect::<Vec<_>>()
     });
-    scroll().flex_1().w_full().min_h(px(0.)).child(
-        view()
-            .w_full()
-            .flex_col()
-            .gap_3()
-            .child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(heading(tr("marketplace.repositories")))
-                    .child(secondary_button(tr("plugins.done"), move || {
-                        page.set(Page::Market)
-                    })),
-            )
-            .child(state_checkbox(
-                tr("marketplace.auto"),
-                || {
-                    if settings().automatic {
-                        nsh_core::Checked::True
-                    } else {
-                        nsh_core::Checked::False
-                    }
-                },
-                busy,
-                |flag| {
-                    let mut s = settings();
-                    s.automatic = flag;
-                    configure(s)
-                },
-            ))
-            .child(state_checkbox(
-                tr("marketplace.offline"),
-                || {
-                    if settings().offline {
-                        nsh_core::Checked::True
-                    } else {
-                        nsh_core::Checked::False
-                    }
-                },
-                busy,
-                |flag| {
-                    let mut s = settings();
-                    s.offline = flag;
-                    configure(s)
-                },
-            ))
-            .child(list)
-            .child(add_form()),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_3()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(heading(tr("marketplace.repositories")))
+                        .child(secondary_button(tr("plugins.done"), move || {
+                            page.set(Page::Market)
+                        })),
+                )
+                .child(state_checkbox(
+                    tr("marketplace.auto"),
+                    || {
+                        if settings().automatic {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }
+                    },
+                    busy,
+                    |flag| {
+                        let mut s = settings();
+                        s.automatic = flag;
+                        configure(s)
+                    },
+                ))
+                .child(state_checkbox(
+                    tr("marketplace.offline"),
+                    || {
+                        if settings().offline {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }
+                    },
+                    busy,
+                    |flag| {
+                        let mut s = settings();
+                        s.offline = flag;
+                        configure(s)
+                    },
+                ))
+                .child(list)
+                .child(add_form()),
+        )
+        .into_element()
 }

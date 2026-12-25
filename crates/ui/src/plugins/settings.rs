@@ -25,6 +25,9 @@ pub(super) fn busy() -> bool {
 }
 
 pub(super) fn install() {
+    if !super::controller::source_status().available {
+        return;
+    }
     let title = nsh_core::t!("plugins.install");
     spawn(async move {
         match pick_paths(OpenDialog::folders().title(title)).await {
@@ -944,11 +947,94 @@ pub(super) fn operation_status() -> impl IntoElement {
     })
 }
 
+/// Actionable diagnostics for invalid entries in `plugin-sources.toml`.
+pub(super) fn source_diagnostics() -> impl IntoElement {
+    dynamic(move || {
+        let status = super::controller::source_status();
+        if !status.available || !status.has_errors() {
+            return Vec::new();
+        }
+        let path = status
+            .config_path
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "plugin-sources.toml".into());
+        let mut card = view()
+            .w_full()
+            .min_w(px(0.))
+            .test_id("plugin-source-diagnostics")
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded(|| theme().radius)
+            .border_1()
+            .border_color(|| crate::theme::warning().opacity(0.45))
+            .bg(|| crate::theme::warning().opacity(0.08))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(lucide_icon(Lucide::TriangleExclamationPoint, 15., || {
+                        color(crate::theme::warning())
+                    }))
+                    .child(
+                        text(tr("plugin_sources.title"))
+                            .min_w(px(0.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().foreground),
+                    ),
+            )
+            .child(note(SharedString::from(nsh_core::t!(
+                "plugin_sources.path",
+                path = path.as_str()
+            ))));
+        if let Some(error) = &status.file_error {
+            card = card.child(
+                text(SharedString::from(error.clone()))
+                    .min_w(px(0.))
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+            );
+        }
+        for issue in &status.issues {
+            let line = match &issue.source {
+                Some(source) => nsh_core::t!(
+                    "plugin_sources.source_issue",
+                    source = source.as_str(),
+                    message = issue.message.as_str()
+                ),
+                None => nsh_core::t!(
+                    "plugin_sources.entry_issue",
+                    entry = issue.entry,
+                    message = issue.message.as_str()
+                ),
+            };
+            card = card.child(
+                text(SharedString::from(line))
+                    .min_w(px(0.))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            );
+        }
+        if status.valid_sources == 0 {
+            card = card.child(note(tr("plugin_sources.none")));
+        }
+        card = card.child(note(SharedString::from(nsh_core::t!(
+            "plugin_sources.fix",
+            path = path.as_str()
+        ))));
+        vec![card.into_element()]
+    })
+}
+
 pub(crate) fn settings_plugins() -> impl IntoElement {
     super::marketplace::tabs()
 }
 
-pub(super) fn installed(drafts: Drafts) -> impl IntoElement {
+pub(super) fn installed(drafts: Drafts) -> AnyElement {
     let query = signal(String::new());
     let expanded = signal(None::<String>);
     let selected = signal(String::new());
@@ -1096,6 +1182,7 @@ pub(super) fn installed(drafts: Drafts) -> impl IntoElement {
             }
             cards
         }))
+        .into_element()
 }
 
 /// A tiny editor swatch uses the actual theme tokens. Missing colors inherit
@@ -1221,7 +1308,7 @@ pub(crate) fn settings_themes() -> impl IntoElement {
 /// Only read user-configured sources on explicit request. This task outlives
 /// the tab if the user navigates elsewhere before verification completes.
 fn scan_sources() {
-    if busy() {
+    if busy() || !super::controller::source_status().available {
         return;
     }
     let generation = catalog().generation;
@@ -1266,7 +1353,13 @@ fn releases(query: Signal<String>) -> impl IntoElement {
                 .into_element(),
         ];
         if candidates.is_empty() {
-            cards.push(note(tr("plugin_tools.no_updates")).into_element());
+            let status = super::controller::source_status();
+            let key = if status.valid_sources == 0 && status.has_errors() {
+                "plugin_tools.no_valid_sources"
+            } else {
+                "plugin_tools.no_updates"
+            };
+            cards.push(note(tr(key)).into_element());
             return cards;
         }
         for release in candidates {

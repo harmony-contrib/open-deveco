@@ -1,5 +1,6 @@
 use super::host::PluginUiEvent;
 use super::marketplace::*;
+use super::source::PluginSourceStatus;
 use super::{Catalog, ContextValue, Release, Request, Response};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -50,6 +51,11 @@ pub trait PluginService: Send + Sync {
     /// Host-only marketplace management. Settings and queries are in-memory reads.
     fn marketplace_settings(&self) -> MarketplaceSettings {
         MarketplaceSettings::default()
+    }
+    /// Offline plugin source configuration state and host availability.
+    /// In-memory read; safe to call on the UI thread.
+    fn source_status(&self) -> PluginSourceStatus {
+        PluginSourceStatus::default()
     }
     /// Check a new repository against the current settings without I/O or changes.
     /// The host must repeat validation when saving the entire settings object.
@@ -173,4 +179,25 @@ pub struct PluginDiagnostic {
     pub timeouts: u64,
     pub traps: u64,
     pub recent_error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_service_reports_unavailable_host_and_sources() {
+        let service = NoPlugins;
+        let status = service.source_status();
+        assert!(!status.available);
+        assert!(!status.configured);
+        assert_eq!(status.valid_sources, 0);
+        assert!(!status.has_errors());
+        assert!(status.config_path.is_none());
+        assert_eq!(
+            service.marketplace_settings(),
+            MarketplaceSettings::default()
+        );
+        assert!(!service.marketplace(&MarketplaceQuery::default()).available);
+    }
 }

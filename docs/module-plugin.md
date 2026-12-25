@@ -335,6 +335,8 @@ test_debug = { runner = "wasm:example.demo-tools.tests", suite = "Demo syntax", 
 
 用户配置 `open-deveco/plugin-sources.toml` 后，可在插件页主动检查离线目录并选择安装或升级。`PluginHost::open_with_sources` 接收可信配置，按插件 ID、绝对目录和 Ed25519 公钥校验 `extension.sig`。安装时再次核对版本与摘要。详见[离线签名分发](../crates/plugin-sdk/README.md#离线签名分发)和[发布测试](../crates/plugin/tests/releases.rs)。
 
+离线源配置按条目隔离：无效的 `[[sources]]` 项、缺失字段或保留 ID 不会禁用整个插件宿主，也不影响其他有效源、本地磁盘安装或插件管理。宿主通过 `PluginService::source_status` 返回 `PluginSourceStatus`（配置路径、文件级错误与逐条 `PluginSourceIssue`），市场页面据此显示可操作诊断并继续提供添加源和从磁盘安装。
+
 新增一类能力应先用有版本的扩展点定义配置、输入和输出，再实现宿主调用与结果校验，并测试授权、停用、失效响应与错误隔离。涉及其他后端必须通过 core 契约和 desktop 编排。不得仅凭清单中的名字认定一项平台能力已实现。
 
 ## 开发者工具链

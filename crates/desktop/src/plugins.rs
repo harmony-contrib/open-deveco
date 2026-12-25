@@ -82,11 +82,20 @@ fn open_host(profile: PathBuf) -> Result<PluginHost, String> {
     let path = open_deveco_core::AppPaths::discover()
         .config_dir
         .join("plugin-sources.toml");
-    match std::fs::read(&path) {
-        Ok(bytes) => PluginHost::open_with_sources(profile, &bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PluginHost::open(profile),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+    let host = PluginHost::open_with_source_file(profile, &path)?;
+    let status = host.source_status();
+    if let Some(error) = &status.file_error {
+        log::warn!("Plugin sources {}: {error}", path.display());
     }
+    for issue in &status.issues {
+        log::warn!(
+            "Ignoring plugin source entry {} ({}): {}",
+            issue.entry,
+            issue.source.as_deref().unwrap_or("unnamed"),
+            issue.message
+        );
+    }
+    Ok(host)
 }
 
 pub(super) fn assemble(

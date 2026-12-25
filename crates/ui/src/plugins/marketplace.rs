@@ -34,6 +34,9 @@ fn proxy() -> String {
 }
 
 fn configure(options: MarketplaceSettings) {
+    if !service().source_status().available {
+        return;
+    }
     let proxy = proxy();
     mutate(move |host| {
         let refresh = !options.offline && !options.sources.is_empty();
@@ -47,7 +50,11 @@ fn configure(options: MarketplaceSettings) {
 
 fn refresh() {
     let options = service().marketplace_settings();
-    if options.offline || options.sources.is_empty() || ui_state().with_untracked(|s| s.busy) {
+    if !service().source_status().available
+        || options.offline
+        || options.sources.is_empty()
+        || ui_state().with_untracked(|s| s.busy)
+    {
         return;
     }
     let proxy = proxy();
@@ -210,6 +217,7 @@ pub(super) fn tabs() -> impl IntoElement {
                 ),
         )
         .child(settings::operation_status())
+        .child(settings::source_diagnostics())
         .child(when(
             move || page.get() == Page::Market,
             move || browser::browse(page),
