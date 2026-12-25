@@ -253,3 +253,38 @@ fn ui_generation_request_carries_explicit_knowledge_and_prompt_templates_round_t
     assert!(ai.configure(invalid, String::new()).is_err());
     assert!(ai.configure(settings, String::new()).is_ok());
 }
+
+#[test]
+fn task_messages_omit_file_and_sdk_when_context_is_empty() {
+    for task in [Task::Explain, Task::Fix, Task::Tests] {
+        let empty = AiRequest {
+            task,
+            prompt: "Review this".into(),
+            ..Default::default()
+        };
+        let body = messages(&empty, &AiSettings::default())
+            .unwrap()
+            .to_string();
+        assert!(!body.contains("File:\\n"));
+        assert!(!body.contains("Code:\\n"));
+        assert!(!body.contains("SDK:\\n"));
+
+        let scoped = AiRequest {
+            task,
+            prompt: "Review this".into(),
+            context: AiContext {
+                sdk: "5.0.0(12)".into(),
+                file_name: "entry/src/main/ets/Index.ets".into(),
+                code: "selectedOnly()".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let scoped_body = messages(&scoped, &AiSettings::default())
+            .unwrap()
+            .to_string();
+        assert!(scoped_body.contains("SDK:\\n5.0.0(12)"));
+        assert!(scoped_body.contains("File:\\nentry/src/main/ets/Index.ets"));
+        assert!(scoped_body.contains("Code:\\nselectedOnly()"));
+    }
+}

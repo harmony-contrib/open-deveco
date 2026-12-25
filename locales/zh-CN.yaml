@@ -3739,6 +3739,7 @@ ai:
   tests: "生成 Hypium 测试"
   inline: "行内补全"
   no_source: "请先打开源文件并选择要附加的代码。"
+  context_required: "发送前请先选择文件、代码选区或 @ 附件作为上下文。"
   stale: "目标文件或选区已改变，请重新选择并发送。"
   stopped: "助手任务已中断。"
   enable: "启用 AI 助手"

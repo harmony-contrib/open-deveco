@@ -14,6 +14,20 @@ const ITEMS: [(Lucide, &str, Option<Context>); 5] = [
 pub(super) fn menu(open: Signal<bool>, input: ElementRef) -> impl IntoElement {
     let trigger = element_ref();
     let title = || chat().with(|s| tr(context_key(s.context))());
+    let active_scope = || chat().with(|s| s.context != Context::None);
+    let hint = || {
+        chat().with(|s| {
+            let base = tr(context_key(s.context))();
+            if s.context == Context::None {
+                return base;
+            }
+            let file = ai::active_file_name();
+            match file {
+                Some(name) if !name.is_empty() => format!("{base}: {name}").into(),
+                _ => base,
+            }
+        })
+    };
     popup(Placement::Top)
         .align(Align::Start)
         .open(move || Some(open.get()))
@@ -31,12 +45,28 @@ pub(super) fn menu(open: Signal<bool>, input: ElementRef) -> impl IntoElement {
                 .element_ref(&trigger)
                 .accessible(true)
                 .label(title)
+                .tooltip(crate::controls::hint_tooltip(hint))
                 .focusable(true)
+                .cursor_pointer()
                 .h(px(24.))
                 .px_1p5()
                 .gap_1()
                 .rounded(px(4.))
-                .bg(|| theme().muted)
+                .border_1()
+                .border_color(move || {
+                    if active_scope() {
+                        theme().ring.opacity(0.45)
+                    } else {
+                        theme().border.opacity(0.0)
+                    }
+                })
+                .bg(move || {
+                    if active_scope() {
+                        theme().secondary
+                    } else {
+                        theme().muted
+                    }
+                })
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .child(lucide_icon(Lucide::AtSign, 13., || {
@@ -61,6 +91,7 @@ fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
         if let Some(context) = ITEMS[i].2 {
             chat().update(|s| {
                 s.context = context;
+                s.error.clear();
                 if context == Context::None {
                     s.diagnostic = None;
                     s.tool_result.clear();

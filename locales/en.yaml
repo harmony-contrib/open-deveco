@@ -3739,6 +3739,7 @@ ai:
   tests: "Generate Hypium tests"
   inline: "Inline completion"
   no_source: "Open a source file and select the code to include."
+  context_required: "Choose a file, code selection, or @ attachment before sending."
   stale: "The target changed. Select the code again and send a new request."
   stopped: "The assistant worker stopped."
   enable: "Enable AI Assistant"
