@@ -166,48 +166,58 @@ impl Service for Host {
         let server = self
             .server(project, settings.clone(), bridge.clone())
             .map_err(CoreError::InvalidInput)?;
-        let secret = token().map_err(CoreError::Internal)?;
-        let failed = |e: std::io::Error| CoreError::Internal(e.to_string());
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, settings.port))
-            .map_err(failed)?;
-        listener.set_nonblocking(true).map_err(failed)?;
-        let port = listener.local_addr().map_err(failed)?.port();
-        let router = http::router(server, &secret, port);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(failed)?;
-        let listener = {
-            let _enter = rt.enter();
-            tokio::net::TcpListener::from_std(listener).map_err(failed)?
-        };
-        let (shutdown, stop) = tokio::sync::oneshot::channel();
-        let stopped = bridge.clone();
-        let thread = std::thread::Builder::new()
-            .name("mcp-loopback".into())
-            .spawn(move || {
-                rt.block_on(async {
-                    tokio::select! {
-                        _ = stop => {},
-                        result = axum::serve(listener, router) => {
-                            if let Err(e)=result {log::error!("MCP listener: {e}")}
-                        }
-                    }
-                });
-                stopped.stop();
-                rt.shutdown_background();
-            })
-            .map_err(failed)?;
-        Ok(Arc::new(Live {
-            bridge,
-            secret,
-            root,
-            port,
-            settings,
-            shutdown: Mutex::new(Some(shutdown)),
-            thread: Mutex::new(Some(thread)),
-        }))
+        start_server(root, server, bridge, settings)
     }
+}
+
+fn start_server(
+    root: PathBuf,
+    server: Arc<Server>,
+    bridge: Arc<Bridge>,
+    mut settings: Settings,
+) -> CoreResult<Arc<dyn Session>> {
+    let secret = token().map_err(CoreError::Internal)?;
+    let failed = |e: std::io::Error| CoreError::Internal(e.to_string());
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, settings.port))
+        .map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let port = listener.local_addr().map_err(failed)?.port();
+    settings.port = port;
+    let router = http::router(server, &secret, port);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(failed)?;
+    let listener = {
+        let _enter = rt.enter();
+        tokio::net::TcpListener::from_std(listener).map_err(failed)?
+    };
+    let (shutdown, stop) = tokio::sync::oneshot::channel();
+    let stopped = bridge.clone();
+    let thread = std::thread::Builder::new()
+        .name("mcp-loopback".into())
+        .spawn(move || {
+            rt.block_on(async {
+                tokio::select! {
+                    _ = stop => {},
+                    result = axum::serve(listener, router) => {
+                        if let Err(e)=result {log::error!("MCP listener: {e}")}
+                    }
+                }
+            });
+            stopped.stop();
+            rt.shutdown_background();
+        })
+        .map_err(failed)?;
+    Ok(Arc::new(Live {
+        bridge,
+        secret,
+        root,
+        port,
+        settings,
+        shutdown: Mutex::new(Some(shutdown)),
+        thread: Mutex::new(Some(thread)),
+    }))
 }
 
 struct Live {
@@ -291,3 +301,128 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use crate::protocol::{Backend, VERSION};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+
+    struct DummyBackend;
+    impl Backend for DummyBackend {
+        fn invoke(&self, _: &str, _: &Value, _: &AtomicBool) -> Result<Value, String> {
+            Ok(json!({}))
+        }
+    }
+
+    fn make_server(settings: Settings) -> (Arc<Server>, Arc<Bridge>) {
+        let bridge = Arc::new(Bridge::interactive());
+        let server = Arc::new(Server {
+            settings,
+            backend: Arc::new(DummyBackend),
+            bridge: bridge.clone(),
+            action: Mutex::default(),
+        });
+        (server, bridge)
+    }
+
+    fn http_initialize(session: &dyn Session) -> std::io::Result<String> {
+        let port = session.port();
+        let snippet: Value =
+            serde_json::from_str(&session.snippet("", Transport::Http).unwrap()).unwrap();
+        let auth = snippet["mcpServers"]["open-deveco"]["headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": VERSION,
+                "clientInfo": {"name": "test", "version": "1"},
+                "capabilities": {}
+            }
+        })
+        .to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        stream.write_all(request.as_bytes())?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response)
+    }
+
+    #[test]
+    fn switching_to_occupied_port_fails_without_disrupting_active_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let occupied = blocker.local_addr().unwrap().port();
+
+        let s1_settings = Settings {
+            enabled: true,
+            port: 0,
+            ..Settings::default()
+        };
+        let (server1, bridge1) = make_server(s1_settings.clone());
+        let session1 = start_server(dir.path().to_path_buf(), server1, bridge1, s1_settings)
+            .expect("initial listener should bind");
+        let port1 = session1.port();
+        assert!(
+            http_initialize(&*session1)
+                .unwrap()
+                .starts_with("HTTP/1.1 200")
+        );
+
+        let s2_settings = Settings {
+            enabled: true,
+            port: occupied,
+            ..Settings::default()
+        };
+        let (server2, bridge2) = make_server(s2_settings.clone());
+        let failed = start_server(dir.path().to_path_buf(), server2, bridge2, s2_settings);
+        assert!(
+            matches!(failed, Err(CoreError::Internal(_))),
+            "binding occupied port should fail cleanly"
+        );
+        assert!(
+            http_initialize(&*session1)
+                .unwrap()
+                .starts_with("HTTP/1.1 200"),
+            "existing listener must stay reachable after failed port bind"
+        );
+
+        let s3_settings = Settings {
+            enabled: true,
+            port: 0,
+            ..Settings::default()
+        };
+        let (server3, bridge3) = make_server(s3_settings.clone());
+        let session2 = start_server(dir.path().to_path_buf(), server3, bridge3, s3_settings)
+            .expect("free port should bind while old session is still open");
+        let port2 = session2.port();
+        assert_ne!(port2, port1);
+        assert!(
+            http_initialize(&*session2)
+                .unwrap()
+                .starts_with("HTTP/1.1 200")
+        );
+
+        session1.stop();
+        assert!(
+            TcpStream::connect(("127.0.0.1", port1)).is_err(),
+            "old port must stop listening after replacement is active"
+        );
+        assert!(
+            http_initialize(&*session2)
+                .unwrap()
+                .starts_with("HTTP/1.1 200")
+        );
+        session2.stop();
+    }
+}

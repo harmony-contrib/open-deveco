@@ -22,23 +22,37 @@ fn row() -> nsh_core::prelude::View {
 fn note(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     text(label)
         .text_size(px(12.5))
+        .whitespace_normal()
         .text_color(|| theme().muted_foreground)
 }
 fn enabled() -> bool {
     model::draft(|s| s.enabled)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyTarget {
+    Client(&'static str),
+    Stdio,
+    Http,
+}
 fn copy_button(
     key: &'static str,
     client: &'static str,
     mode: Transport,
-    copied: Signal<bool>,
-) -> impl IntoElement {
-    secondary_button(tr(key), move || copied.set(model::copy(client, mode)))
-        .disabled(|| model::active_port().is_none() || model::changed())
-        .style_when(
-            || model::active_port().is_none() || model::changed(),
-            |s| s.opacity(0.5),
-        )
+    target: CopyTarget,
+    copied: Signal<Option<(u64, CopyTarget)>>,
+) -> nsh_base::ButtonElement {
+    secondary_button(tr(key), move || {
+        if model::copy(client, mode) {
+            copied.set(model::session_id().map(|id| (id, target)));
+        } else {
+            copied.set(None);
+        }
+    })
+    .disabled(|| model::active_port().is_none() || model::changed())
+    .style_when(
+        || model::active_port().is_none() || model::changed(),
+        |s| s.opacity(0.5),
+    )
 }
 
 pub(super) fn tools() -> impl IntoElement {
@@ -52,7 +66,7 @@ pub(super) fn tools() -> impl IntoElement {
 }
 
 pub(super) fn settings() -> impl IntoElement {
-    let copied = signal(false);
+    let copied = signal(None::<(u64, CopyTarget)>);
     let clients = model::service().map(|s| s.clients()).unwrap_or_default();
     let list = clients
         .iter()
@@ -92,8 +106,34 @@ pub(super) fn settings() -> impl IntoElement {
                 };
                 detected = detected.child(
                     row()
-                        .child(text(client).flex_1().text_size(px(13.)))
-                        .child(copy_button("mcp.copy", client, format, copied)),
+                        .child(
+                            text(client)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(when(
+                            move || {
+                                copied.get()
+                                    == model::session_id()
+                                        .map(|id| (id, CopyTarget::Client(client)))
+                                    && !model::changed()
+                            },
+                            || {
+                                text(tr("mcp.copied"))
+                                    .text_size(px(12.5))
+                                    .text_color(|| theme().muted_foreground)
+                                    .flex_shrink_0()
+                            },
+                        ))
+                        .child(copy_button(
+                            "mcp.copy",
+                            client,
+                            format,
+                            CopyTarget::Client(client),
+                            copied,
+                        )),
                 );
             }
             if clients.is_empty() {
@@ -122,23 +162,57 @@ pub(super) fn settings() -> impl IntoElement {
                     ));
                 }
             }
+            let port_error = || model::port_invalid() || model::error().is_some();
             col()
                 .gap_3()
                 .child(
-                    row()
-                        .child(text(tr("mcp.port")).text_size(px(13.)))
+                    col()
+                        .gap_1()
                         .child(
-                            text_field()
-                                .w(px(92.))
-                                .value(model::port)
-                                .on_change(model::set_port)
-                                .test_id("mcp-port"),
+                            row()
+                                .child(
+                                    text(tr("mcp.port"))
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().foreground),
+                                )
+                                .child(
+                                    text_field()
+                                        .w(px(92.))
+                                        .value(model::port)
+                                        .on_change(model::set_port)
+                                        .hover(move |s| {
+                                            s.border_color(move || {
+                                                if port_error() {
+                                                    theme().destructive
+                                                } else {
+                                                    theme().ring.opacity(0.65)
+                                                }
+                                            })
+                                        })
+                                        .style_when(port_error, |s| {
+                                            s.border_color(|| theme().destructive)
+                                        })
+                                        .test_id("mcp-port"),
+                                )
+                                .child(view().flex_1().min_w(px(0.)).child(note(|| {
+                                    model::active_port().map_or_else(
+                                        || nsh_core::t!("mcp.apply_hint"),
+                                        |port| format!("http://127.0.0.1:{port}/mcp"),
+                                    )
+                                }))),
                         )
-                        .child(note(|| {
-                            model::active_port().map_or_else(
-                                || nsh_core::t!("mcp.apply_hint"),
-                                |port| format!("http://127.0.0.1:{port}/mcp"),
-                            )
+                        .child(when(port_error, || {
+                            text(|| {
+                                if model::port_invalid() {
+                                    nsh_core::t!("mcp.port_error").into()
+                                } else {
+                                    model::error().unwrap_or_default()
+                                }
+                            })
+                            .test_id("mcp-error")
+                            .text_size(px(12.))
+                            .whitespace_normal()
+                            .text_color(|| theme().destructive)
                         })),
                 )
                 .child(group("mcp.clients", detected))
@@ -147,11 +221,40 @@ pub(super) fn settings() -> impl IntoElement {
                     col().child(note(tr("mcp.copy_hint"))).child(
                         row()
                             .flex_wrap()
-                            .child(copy_button("mcp.stdio", "", Transport::Stdio, copied))
-                            .child(copy_button("mcp.http", "", Transport::Http, copied))
+                            .child(
+                                copy_button(
+                                    "mcp.stdio",
+                                    "",
+                                    Transport::Stdio,
+                                    CopyTarget::Stdio,
+                                    copied,
+                                )
+                                .test_id("mcp-copy-stdio"),
+                            )
+                            .child(
+                                copy_button(
+                                    "mcp.http",
+                                    "",
+                                    Transport::Http,
+                                    CopyTarget::Http,
+                                    copied,
+                                )
+                                .test_id("mcp-copy-http"),
+                            )
                             .child(when(
-                                move || copied.get() && !model::changed(),
-                                || note(tr("mcp.copied")),
+                                move || {
+                                    matches!(
+                                        copied.get(),
+                                        Some((id, CopyTarget::Stdio | CopyTarget::Http))
+                                            if model::session_id() == Some(id)
+                                    ) && !model::changed()
+                                },
+                                || {
+                                    text(tr("mcp.copied"))
+                                        .text_size(px(12.5))
+                                        .text_color(|| theme().muted_foreground)
+                                        .flex_shrink_0()
+                                },
                             )),
                     ),
                 ))
@@ -214,22 +317,31 @@ fn toggle(tools: &[Tool], expose: bool) {
 
 pub(super) fn exposed() -> impl IntoElement {
     let list = model::service().map(|h| h.tools()).unwrap_or_default();
-    let mut table = col()
-        .gap_1()
-        .style_when(|| !enabled(), |s| s.opacity(0.56))
-        .child(
-            row()
-                .child(text(tr("mcp.name")).w(px(260.)).text_size(px(13.)))
-                .child(text(tr("mcp.description")).text_size(px(13.))),
-        );
+    let mut table = col().gap_1().child(
+        row()
+            .child(
+                text(tr("mcp.name"))
+                    .w(px(260.))
+                    .text_size(px(13.))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(tr("mcp.description"))
+                    .text_size(px(13.))
+                    .text_color(|| theme().foreground),
+            ),
+    );
     for tools in list.chunk_by(|a, b| a.group == b.group) {
         let group = tools[0].group;
         let checked = tools.to_vec();
         let selected = checked.clone();
         let expanded = signal(true);
         let heading = row()
-            .h(px(27.))
-            .bg(|| theme().sidebar)
+            .min_h(px(27.))
+            .py_0p5()
+            .px_1()
+            .rounded(px(4.))
+            .bg(|| theme().muted)
             .child(
                 button()
                     .size(px(18.))
@@ -275,9 +387,15 @@ pub(super) fn exposed() -> impl IntoElement {
                                 || !enabled(),
                                 move |v| toggle(&[tool], v),
                             )))
-                            .child(view().flex_1().min_w(px(0.)).child(note(move || {
-                                nsh_core::t!(format!("mcp.tool_{name}").as_str())
-                            }))),
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .style_when(|| !enabled(), |s| s.opacity(0.56))
+                                    .child(note(move || {
+                                        nsh_core::t!(format!("mcp.tool_{name}").as_str())
+                                    })),
+                            ),
                     );
                 }
                 body
@@ -331,17 +449,20 @@ pub(crate) fn approval_window() -> impl IntoElement {
                                 .child(
                                     text(title)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(15.)),
+                                        .text_size(px(15.))
+                                        .text_color(|| theme().foreground),
                                 )
                                 .child(note(store::current_project_root().display().to_string()))
                                 .child(note(tr("mcp.warning"))),
                         )
                         .child(
-                            scroll()
-                                .w_full()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .child(text(details).px_4().text_size(px(13.))),
+                            scroll().w_full().flex_1().min_h(px(0.)).child(
+                                text(details)
+                                    .px_4()
+                                    .text_size(px(13.))
+                                    .whitespace_normal()
+                                    .text_color(|| theme().foreground),
+                            ),
                         )
                         .child(
                             row()
@@ -379,4 +500,159 @@ fn mcp_toolset_distinguishes_partial_visibility_from_hidden() {
     assert_eq!(exposure(&tools, &settings), Checked::Mixed);
     settings.hidden.insert(tools[1].name.into());
     assert_eq!(exposure(&tools, &settings), Checked::False);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[component]
+    fn McpSettingsFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        model::test_support::prepare_test_workspace(std::path::PathBuf::from("/samples/Mercury"));
+        store::open_preferences();
+        store::select_settings_page(SettingsPage::Mcp);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .child(
+                        secondary_button("Reopen MCP", || {
+                            store::open_preferences();
+                            store::select_settings_page(SettingsPage::Mcp);
+                        })
+                        .test_id("reopen-mcp"),
+                    )
+                    .child(
+                        secondary_button("Stop MCP", || {
+                            model::test_support::stop_server();
+                        })
+                        .test_id("stop-mcp"),
+                    )
+                    .child(text(|| {
+                        format!(
+                            "modal={} enabled={} port={} active={:?}",
+                            store::show_settings_modal(),
+                            model::draft(|s| s.enabled),
+                            model::port(),
+                            model::active_port()
+                        )
+                    })),
+            )
+            .child(view().flex_1().min_h(px(0.0)).w_full().child(when(
+                store::show_settings_modal,
+                super::settings_window_content,
+            )))
+    }
+
+    #[test]
+    fn occupied_port_failure_and_cancel_preserve_working_server_in_settings_ui()
+    -> Result<(), String> {
+        let blocker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let occupied = blocker.local_addr().unwrap().port();
+        let p1 = model::test_support::free_loopback_port();
+        let mut p2 = model::test_support::free_loopback_port();
+        while p2 == p1 || p2 == occupied {
+            p2 = model::test_support::free_loopback_port();
+        }
+
+        let _guard = model::test_support::install_test_service(Arc::new(
+            model::test_support::MockLoopbackService::default(),
+        ));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<McpSettingsFixture>());
+        config.viewport = Size::new(px(1080.), px(760.));
+        let mut app = Headless::start(config).expect("mcp settings fixture");
+
+        app.wait_for("Enable MCP Server")?;
+        app.press("Enable MCP Server")?;
+        app.wait_for("id:mcp-port")?;
+        app.wait_for("Apply changes before copying a configuration.")?;
+        assert!(!app.screen().enabled("id:mcp-copy-http")?);
+
+        app.clear("id:mcp-port")?;
+        app.type_text("id:mcp-port", &p1.to_string())?;
+        app.press("id:settings-apply")?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
+        app.wait_for(&format!(
+            "modal=true enabled=true port={p1} active=Some({p1})"
+        ))?;
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok());
+        assert!(app.screen().enabled("id:mcp-copy-http")?);
+
+        // Copy config on the active session.
+        app.press("id:mcp-copy-http")?;
+        app.wait_for("Copied")?;
+
+        // Switching to an occupied port fails without stopping the active listener.
+        app.clear("id:mcp-port")?;
+        app.type_text("id:mcp-port", &occupied.to_string())?;
+        app.wait_for_gone("Copied", Duration::from_secs(1))?;
+        assert!(!app.screen().enabled("id:mcp-copy-http")?);
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
+
+        app.press("id:settings-apply")?;
+        app.wait_for("id:mcp-error")?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
+        app.wait_for(&format!(
+            "modal=true enabled=true port={occupied} active=Some({p1})"
+        ))?;
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok(),
+            "old MCP server must remain reachable when Apply fails on an occupied port"
+        );
+
+        // Cancel restores saved enabled state and real port, keeping old server alive.
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:mcp-port", Duration::from_secs(1))?;
+        app.wait_for(&format!(
+            "modal=false enabled=true port={p1} active=Some({p1})"
+        ))?;
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+        app.press("id:reopen-mcp")?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
+        let p1_text = p1.to_string();
+        assert_eq!(
+            app.screen().input_text("id:mcp-port")?,
+            Some(p1_text.as_str())
+        );
+        assert_eq!(app.screen().count("id:mcp-error")?, 0);
+        assert!(app.screen().enabled("id:mcp-copy-http")?);
+
+        // Copy again, validate invalid port feedback, then cleanly switch to free port p2.
+        app.press("id:mcp-copy-http")?;
+        app.wait_for("Copied")?;
+        app.clear("id:mcp-port")?;
+        app.type_text("id:mcp-port", "0")?;
+        app.wait_for("Enter a port from 1 to 65535.")?;
+
+        app.clear("id:mcp-port")?;
+        app.type_text("id:mcp-port", &p2.to_string())?;
+        app.wait_for_gone("id:mcp-error", Duration::from_secs(1))?;
+        app.press("id:settings-apply")?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p2}/mcp"))?;
+        app.wait_for(&format!(
+            "modal=true enabled=true port={p2} active=Some({p2})"
+        ))?;
+        assert!(
+            app.screen().texts().iter().all(|t| *t != "Copied"),
+            "stale Copied status must not reappear after restarting on a new port"
+        );
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p2)).is_ok());
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_err());
+
+        app.press("id:mcp-copy-http")?;
+        app.wait_for("Copied")?;
+
+        app.press("id:stop-mcp")?;
+        drop(blocker);
+        Ok(())
+    }
 }

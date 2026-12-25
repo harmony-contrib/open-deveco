@@ -4552,6 +4552,7 @@ mcp:
   manual: "Manual Client Configuration"
   port: "Port"
   port_error: "Enter a port from 1 to 65535."
+  start_error: "Could not start MCP Server on port %{port}: %{reason}"
   apply_hint: "Apply changes before copying a configuration."
   no_clients: "No supported clients detected. Use manual setup below."
   copy: "Copy Configuration"

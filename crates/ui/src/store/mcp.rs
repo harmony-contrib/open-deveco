@@ -8,11 +8,21 @@ use std::sync::{Arc, OnceLock};
 
 type Factory = fn(AppServices) -> Arc<dyn Service>;
 static FACTORY: OnceLock<Factory> = OnceLock::new();
+#[cfg(test)]
+static TEST_SERVICE: std::sync::RwLock<Option<Arc<dyn Service>>> = std::sync::RwLock::new(None);
 
 pub fn set_mcp_factory(factory: Factory) {
     FACTORY.set(factory).expect("MCP factory already installed");
 }
 pub(crate) fn service() -> Option<Arc<dyn Service>> {
+    #[cfg(test)]
+    if let Some(service) = TEST_SERVICE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return Some(service);
+    }
     FACTORY.get().map(|factory| factory(app_services()))
 }
 
@@ -22,6 +32,8 @@ pub(super) struct ServerState {
     draft: Option<Settings>,
     port: Option<String>,
     live: Option<Arc<dyn Session>>,
+    generation: u64,
+    error: Option<SharedString>,
     audit: Vec<Audit>,
     pending: Option<Approval>,
 }
@@ -45,6 +57,7 @@ impl ServerState {
 pub(super) fn discard(s: &mut IdeState) {
     s.mcp.draft = None;
     s.mcp.port = None;
+    s.mcp.error = None;
 }
 pub(crate) fn changed() -> bool {
     state().with(|s| {
@@ -65,6 +78,7 @@ pub(crate) fn draft<T>(get: impl FnOnce(&Settings) -> T) -> T {
 pub(crate) fn edit(f: impl FnOnce(&mut Settings)) {
     state().update(|s| {
         s.preference_error = None;
+        s.mcp.error = None;
         f(s.mcp.draft.get_or_insert_with(|| s.mcp.settings.clone()))
     })
 }
@@ -79,8 +93,27 @@ pub(crate) fn port() -> String {
 pub(crate) fn set_port(value: &str) {
     state().update(|s| {
         s.preference_error = None;
+        s.mcp.error = None;
         s.mcp.port = Some(value.to_string());
     })
+}
+pub(crate) fn port_invalid() -> bool {
+    state().with(|s| {
+        let enabled = s.mcp.draft.as_ref().unwrap_or(&s.mcp.settings).enabled;
+        if !enabled {
+            return false;
+        }
+        s.mcp
+            .port
+            .as_deref()
+            .is_some_and(|port| port.parse::<u16>().ok().filter(|p| *p > 0).is_none())
+    })
+}
+pub(crate) fn error() -> Option<SharedString> {
+    state().with(|s| s.mcp.error.clone())
+}
+pub(crate) fn session_id() -> Option<u64> {
+    state().with(|s| s.mcp.live.as_ref().map(|_| s.mcp.generation))
 }
 pub(crate) fn active_port() -> Option<u16> {
     state().with(|s| s.mcp.live.as_ref().map(|l| l.port()))
@@ -108,7 +141,13 @@ pub(super) fn stop() {
     if let Some(old) = live() {
         old.stop();
     }
-    state().update(|s| s.mcp = ServerState::default());
+    state().update(|s| {
+        let generation = s.mcp.generation.wrapping_add(1);
+        s.mcp = ServerState {
+            generation,
+            ..ServerState::default()
+        };
+    });
 }
 // Validate the listener draft before the settings dialog writes any page.
 // Constructing a service must not stop the running project listener.
@@ -133,25 +172,90 @@ pub(super) fn prepare() -> CoreResult<Option<Prepared>> {
     Ok(Some(Prepared { config, host }))
 }
 
+fn format_start_error(port: u16, err: &CoreError) -> SharedString {
+    let owned;
+    let reason = match err {
+        CoreError::InvalidInput(msg) | CoreError::ProcessFailed(msg) | CoreError::Internal(msg) => {
+            msg.as_str()
+        }
+        _ => {
+            owned = err.to_string();
+            owned.as_str()
+        }
+    };
+    let port_text = port.to_string();
+    nsh_core::t!(
+        "mcp.start_error",
+        port = port_text.as_str(),
+        reason = reason
+    )
+    .into()
+}
+
 pub(super) fn apply(prepared: Option<Prepared>) -> CoreResult<()> {
     let Some(Prepared { config, host }) = prepared else {
         return Ok(());
     };
+    let project = state().with(|s| s.project.clone());
+    let (old, old_settings) = state().with(|s| (s.mcp.live.clone(), s.mcp.settings.clone()));
+    let mut config = config;
     let next = if let Some(host) = host {
-        let project = state().with(|s| s.project.clone());
-        if let Some(old) = live() {
-            old.stop();
-            state().update(|s| {
-                s.mcp.live = None;
-                s.mcp.pending = None;
-                s.mcp.settings.enabled = false;
-                s.mcp.draft = Some(config.clone());
-            });
+        match old {
+            Some(old) if old.port() == config.port => {
+                // Reconfiguring on the same loopback port must release the old
+                // listener before binding the replacement. If starting fails,
+                // restore the previous listener so an active session stays live.
+                old.stop();
+                match host.start(project.clone(), config.clone()) {
+                    Ok(next) => {
+                        config.port = next.port();
+                        Some(next)
+                    }
+                    Err(err) => {
+                        let message = format_start_error(config.port, &err);
+                        let restored = old_settings
+                            .enabled
+                            .then(|| host.start(project, old_settings.clone()).ok())
+                            .flatten();
+                        state().update(|s| {
+                            s.mcp.pending = None;
+                            s.mcp.error = Some(message);
+                            s.mcp.generation = s.mcp.generation.wrapping_add(1);
+                            if let Some(session) = restored {
+                                s.mcp.settings = old_settings;
+                                s.mcp.live = Some(session);
+                            } else {
+                                s.mcp.live = None;
+                                s.mcp.settings.enabled = false;
+                                s.mcp.draft = Some(config.clone());
+                            }
+                        });
+                        return Err(err);
+                    }
+                }
+            }
+            old => {
+                // Bind and start the new listener BEFORE stopping any active
+                // session so failures (e.g. an already-in-use port) leave the
+                // running server, enabled state, and real port untouched.
+                let next = match host.start(project, config.clone()) {
+                    Ok(next) => next,
+                    Err(err) => {
+                        let message = format_start_error(config.port, &err);
+                        state().update(|s| s.mcp.error = Some(message));
+                        return Err(err);
+                    }
+                };
+                config.port = next.port();
+                if let Some(old) = old {
+                    old.stop();
+                }
+                Some(next)
+            }
         }
-        Some(host.start(project, config.clone())?)
     } else {
-        if let Some(old) = live() {
-            old.stop()
+        if let Some(old) = old {
+            old.stop();
         }
         None
     };
@@ -160,6 +264,7 @@ pub(super) fn apply(prepared: Option<Prepared>) -> CoreResult<()> {
         s.mcp.settings = config;
         s.mcp.live = next;
         s.mcp.pending = None;
+        s.mcp.generation = s.mcp.generation.wrapping_add(1);
     });
     Ok(())
 }
@@ -386,6 +491,272 @@ mod tests {
             app.press(button)?;
             assert_eq!(DECISION.lock().unwrap().take(), Some((73, permit)));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) struct TestServiceGuard;
+    impl Drop for TestServiceGuard {
+        fn drop(&mut self) {
+            *TEST_SERVICE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    pub(crate) fn install_test_service(service: Arc<dyn Service>) -> TestServiceGuard {
+        *TEST_SERVICE.write().unwrap_or_else(|e| e.into_inner()) = Some(service);
+        TestServiceGuard
+    }
+
+    pub(crate) fn prepare_test_workspace(root: PathBuf) {
+        state().update(|s| {
+            s.project.root = root;
+            s.screen = AppScreen::Workspace;
+        });
+    }
+
+    pub(crate) fn stop_server() {
+        stop();
+    }
+
+    pub(crate) fn free_loopback_port() -> u16 {
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    pub(crate) struct LoopbackSession {
+        port: u16,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+        thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    }
+
+    impl LoopbackSession {
+        fn bind(port: u16) -> CoreResult<Self> {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            let bound_port = listener
+                .local_addr()
+                .map_err(|e| CoreError::Internal(e.to_string()))?
+                .port();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let flag = stopped.clone();
+            let thread = std::thread::spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    if let Ok((stream, _)) = listener.accept() {
+                        drop(stream);
+                    }
+                }
+            });
+            Ok(Self {
+                port: bound_port,
+                stopped,
+                thread: Mutex::new(Some(thread)),
+            })
+        }
+    }
+
+    impl Session for LoopbackSession {
+        fn port(&self) -> u16 {
+            self.port
+        }
+        fn snippet(&self, client: &str, transport: Transport) -> CoreResult<String> {
+            Ok(format!(
+                "{client}:{transport:?}:http://127.0.0.1:{}/mcp",
+                self.port
+            ))
+        }
+        fn poll(&self, _: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>) {
+            (None, Vec::new())
+        }
+        fn decide(&self, _: u64, _: bool) {}
+        fn stop(&self) {
+            if !self.stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port));
+            }
+            if let Some(thread) = self.thread.lock().unwrap().take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl Drop for LoopbackSession {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    pub(crate) struct MockLoopbackService {
+        pub clients: Vec<&'static str>,
+        pub tools: Vec<open_deveco_core::mcp::Tool>,
+        pub fail_allow: Mutex<Option<String>>,
+    }
+
+    impl Default for MockLoopbackService {
+        fn default() -> Self {
+            Self {
+                clients: vec!["VSCode"],
+                tools: vec![open_deveco_core::mcp::Tool {
+                    group: "AnalysisToolset",
+                    name: "build_project",
+                    requires_approval: true,
+                }],
+                fail_allow: Mutex::new(None),
+            }
+        }
+    }
+
+    impl Service for MockLoopbackService {
+        fn clients(&self) -> Vec<&'static str> {
+            self.clients.clone()
+        }
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            self.tools.clone()
+        }
+        fn start(&self, _: ProjectInfo, settings: Settings) -> CoreResult<Arc<dyn Session>> {
+            if !settings.enabled {
+                return Err(CoreError::InvalidInput("MCP is disabled".into()));
+            }
+            if let Some(blocked) = self.fail_allow.lock().unwrap().as_deref()
+                && settings.allow.contains(blocked)
+            {
+                return Err(CoreError::Internal("rejected permission change".into()));
+            }
+            Ok(Arc::new(LoopbackSession::bind(settings.port)?))
+        }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::test_support::*;
+    use super::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[test]
+    fn switching_to_occupied_port_preserves_session_and_cancel_keeps_enabled_state()
+    -> Result<(), String> {
+        let _guard = install_test_service(Arc::new(MockLoopbackService::default()));
+
+        #[component]
+        fn Runner() -> impl IntoElement {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            prepare_test_workspace(PathBuf::from("/samples/Mercury"));
+            let blocker = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let occupied = blocker.local_addr().unwrap().port();
+            let p1 = free_loopback_port();
+            let mut p2 = free_loopback_port();
+            while p2 == p1 || p2 == occupied {
+                p2 = free_loopback_port();
+            }
+
+            // 1. Start initial server on p1.
+            edit(|s| s.enabled = true);
+            set_port(&p1.to_string());
+            apply(prepare().unwrap()).unwrap();
+            let gen1 = session_id().unwrap();
+            assert_eq!(active_port(), Some(p1));
+            assert!(draft(|s| s.enabled));
+            assert!(!changed());
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+            // 2. Attempt switching to an already-bound port.
+            set_port(&occupied.to_string());
+            assert!(changed());
+            let err = apply(prepare().unwrap()).unwrap_err();
+            assert!(matches!(err, CoreError::Internal(_)));
+            assert!(error().is_some());
+            assert_eq!(active_port(), Some(p1));
+            assert_eq!(session_id(), Some(gen1));
+            assert!(
+                std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok(),
+                "old listener must remain reachable when switching ports fails"
+            );
+
+            // 3. Cancel discards draft without stopping old listener or flipping enabled=false.
+            state().update(discard);
+            assert!(!changed());
+            assert!(error().is_none());
+            assert!(draft(|s| s.enabled));
+            assert_eq!(port(), p1.to_string());
+            assert_eq!(active_port(), Some(p1));
+            assert_eq!(session_id(), Some(gen1));
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+            // 4. Clean port switch to free port p2 stops p1 only after p2 is bound.
+            set_port(&p2.to_string());
+            apply(prepare().unwrap()).unwrap();
+            assert!(!changed());
+            assert!(error().is_none());
+            assert!(draft(|s| s.enabled));
+            assert_eq!(port(), p2.to_string());
+            assert_eq!(active_port(), Some(p2));
+            assert_ne!(session_id(), Some(gen1));
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p2)).is_ok());
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_err());
+
+            stop();
+            drop(blocker);
+            view().size_full().test_id("switch-ok")
+        }
+
+        let mut app =
+            Headless::start(EngineConfig::new(Root::of::<Runner>())).expect("switch harness");
+        app.wait_for("id:switch-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn same_port_reconfigure_failure_restores_previous_session() -> Result<(), String> {
+        let mock = Arc::new(MockLoopbackService::default());
+        *mock.fail_allow.lock().unwrap() = Some("build_project".into());
+        let _guard = install_test_service(mock);
+
+        #[component]
+        fn RestoreHarness() -> impl IntoElement {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            prepare_test_workspace(PathBuf::from("/samples/Mercury"));
+            let p1 = free_loopback_port();
+
+            edit(|s| s.enabled = true);
+            set_port(&p1.to_string());
+            apply(prepare().unwrap()).unwrap();
+            let gen1 = session_id().unwrap();
+            assert_eq!(active_port(), Some(p1));
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+            edit(|s| {
+                s.allow.insert("build_project".into());
+            });
+            let err = apply(prepare().unwrap()).unwrap_err();
+            assert!(matches!(err, CoreError::Internal(_)));
+            assert!(error().is_some());
+            assert_eq!(active_port(), Some(p1));
+            assert_ne!(session_id(), Some(gen1));
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+            state().update(discard);
+            assert!(draft(|s| s.enabled));
+            assert!(draft(|s| s.allow.is_empty()));
+            assert_eq!(active_port(), Some(p1));
+            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_ok());
+
+            stop();
+            view().size_full().test_id("restore-ok")
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<RestoreHarness>()))
+            .expect("restore harness");
+        app.wait_for("id:restore-ok")?;
         Ok(())
     }
 }
