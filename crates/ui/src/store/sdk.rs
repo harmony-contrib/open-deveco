@@ -1480,7 +1480,7 @@ mod tests {
             }
         }
 
-        let sdk_root = PathBuf::from("/tmp/atomic-sdk");
+        let sdk_root = std::env::temp_dir().join("atomic-sdk");
         let api14 = SdkInstalledVersion {
             api_version: "API14".into(),
             root: sdk_root.join("API14"),
@@ -1495,7 +1495,14 @@ mod tests {
         };
         let api14_persisted = ToolchainSettings {
             sdk_path: Some(sdk_root.display().to_string()),
-            hdc_path: Some(sdk_root.join("API14/toolchains/hdc").display().to_string()),
+            hdc_path: Some(
+                sdk_root
+                    .join("API14")
+                    .join("toolchains")
+                    .join("hdc")
+                    .display()
+                    .to_string(),
+            ),
             ..Default::default()
         };
 
@@ -1535,10 +1542,23 @@ mod tests {
         fn AtomicScenarioRunner() -> impl IntoElement {
             crate::i18n::init_i18n(crate::LanguageOption::En);
             let services = PHASE_MOCK.lock().unwrap().clone().unwrap();
-            let root = PathBuf::from("/tmp/atomic-sdk");
+            let root = std::env::temp_dir().join("atomic-sdk");
+            let ws_root = std::env::temp_dir().join("atomic-ws");
+            let api14_hdc = root
+                .join("API14")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
+            let api15_hdc = root
+                .join("API15")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
             let api14_persisted = ToolchainSettings {
                 sdk_path: Some(root.display().to_string()),
-                hdc_path: Some(root.join("API14/toolchains/hdc").display().to_string()),
+                hdc_path: Some(api14_hdc),
                 ..Default::default()
             };
             let api14_runtime = ToolchainSettings {
@@ -1554,7 +1574,7 @@ mod tests {
                 m.message = None;
             });
             state().update(|s| {
-                s.project.root = PathBuf::from("/tmp/atomic-ws");
+                s.project.root = ws_root.clone();
                 s.sdk_installed = installed;
                 s.sdk_active_version = Some("API14".into());
                 s.toolchain_persisted = api14_persisted.clone();
@@ -1600,10 +1620,7 @@ mod tests {
             {
                 let calls = services.save_toolchain_calls.lock().unwrap();
                 assert_eq!(calls.len(), 2);
-                assert_eq!(
-                    calls[0].hdc_path.as_deref(),
-                    Some("/tmp/atomic-sdk/API15/toolchains/hdc")
-                );
+                assert_eq!(calls[0].hdc_path.as_deref(), Some(api15_hdc.as_str()));
                 assert_eq!(calls[1], api14_persisted);
             }
             assert_eq!(
@@ -1669,26 +1686,17 @@ mod tests {
                 Some("API15")
             );
             let reloaded_tools = app_services().project.load_toolchain_settings().unwrap();
-            assert_eq!(
-                reloaded_tools.hdc_path.as_deref(),
-                Some("/tmp/atomic-sdk/API15/toolchains/hdc")
-            );
+            assert_eq!(reloaded_tools.hdc_path.as_deref(), Some(api15_hdc.as_str()));
             state().with_untracked(|s| {
-                assert_eq!(
-                    s.toolchain.hdc_path.as_deref(),
-                    Some("/tmp/atomic-sdk/API15/toolchains/hdc")
-                );
+                assert_eq!(s.toolchain.hdc_path.as_deref(), Some(api15_hdc.as_str()));
                 assert_eq!(
                     s.toolchain_persisted.hdc_path.as_deref(),
-                    Some("/tmp/atomic-sdk/API15/toolchains/hdc")
+                    Some(api15_hdc.as_str())
                 );
             });
             assert_eq!(services.device_calls.lock().unwrap().len(), 1);
             assert_eq!(services.lsp_calls.lock().unwrap().len(), 1);
-            assert_eq!(
-                services.lsp_calls.lock().unwrap()[0].0,
-                PathBuf::from("/tmp/atomic-ws")
-            );
+            assert_eq!(services.lsp_calls.lock().unwrap()[0].0, ws_root);
             text("Atomic Scenarios Passed")
         }
 

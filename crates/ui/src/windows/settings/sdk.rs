@@ -1282,8 +1282,19 @@ mod tests {
             nsh_core::platform::ColorScheme::Light,
             nsh_core::platform::ColorScheme::Dark,
         ] {
-            let sdk_root = PathBuf::from("/tmp/ui-sdk-root");
-            let api14_hdc = sdk_root.join("API14/toolchains/hdc").display().to_string();
+            let sdk_root = std::env::temp_dir().join("ui-sdk-root");
+            let api14_hdc = sdk_root
+                .join("API14")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
+            let api15_hdc = sdk_root
+                .join("API15")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
             let api14_persisted = ToolchainSettings {
                 sdk_path: Some(sdk_root.display().to_string()),
                 hdc_path: Some(api14_hdc.clone()),
@@ -1333,10 +1344,16 @@ mod tests {
                 crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
                 crate::plugins::initialize();
                 super::store::open_sdk_manager();
-                let root = PathBuf::from("/tmp/ui-sdk-root");
+                let root = std::env::temp_dir().join("ui-sdk-root");
                 let persisted = ToolchainSettings {
                     sdk_path: Some(root.display().to_string()),
-                    hdc_path: Some(root.join("API14/toolchains/hdc").display().to_string()),
+                    hdc_path: Some(
+                        root.join("API14")
+                            .join("toolchains")
+                            .join("hdc")
+                            .display()
+                            .to_string(),
+                    ),
                     ..Default::default()
                 };
                 super::store::sync_test_sdk_toolchain(persisted);
@@ -1426,7 +1443,7 @@ mod tests {
             );
             assert_eq!(
                 mock.persisted_toolchain.lock().unwrap().hdc_path.as_deref(),
-                Some("/tmp/ui-sdk-root/API15/toolchains/hdc")
+                Some(api15_hdc.as_str())
             );
             assert_eq!(mock.device_calls.lock().unwrap().len(), 1);
             assert_eq!(mock.lsp_calls.lock().unwrap().len(), 1);
