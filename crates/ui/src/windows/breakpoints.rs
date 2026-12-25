@@ -1047,7 +1047,7 @@ fn options(project: Owner) -> impl IntoElement {
                                     .child(
                                         text(tr("debugger.missing_file"))
                                             .text_size(px(12.))
-                                            .text_color(|| crate::theme::warning())
+                                            .text_color(crate::theme::warning)
                                             .min_w(px(0.))
                                             .truncate(),
                                     ),
@@ -1129,6 +1129,7 @@ fn options(project: Owner) -> impl IntoElement {
                             })
                         },
                     )
+                    .test_id("debugger.exception_caught")
                     .disabled(|| !can_change_caught()),
                 )
                 .child(when(
@@ -1773,35 +1774,68 @@ mod tests {
                     ))
                     .child(secondary_button("View Breakpoints", open)),
             )
-            .child(text(|| {
-                let bps = store::all_breakpoints();
-                let summary: Vec<String> = bps
-                    .iter()
-                    .map(|p| {
+            .child(
+                view()
+                    .flex_col()
+                    .child(text(|| {
                         format!(
-                            "{}:{}:{}:cond={:?}:hits={:?}:log={:?}:after={}",
-                            p.file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                            p.line,
-                            p.enabled,
-                            p.condition,
-                            p.hit_condition,
-                            p.log_message,
-                            p.after.is_some(),
+                            "proj={} count={}",
+                            store::current_project_root()
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(""),
+                            store::all_breakpoints().len(),
                         )
-                    })
-                    .collect();
-                format!(
-                    "proj={} count={} exc={:?} native={:?} bps=[{}]",
-                    store::current_project_root()
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(""),
-                    bps.len(),
-                    store::exceptions(),
-                    store::native_exceptions(),
-                    summary.join("; ")
-                )
-            }))
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "proj={} count={} exc={:?} native={:?}",
+                            store::current_project_root()
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(""),
+                            store::all_breakpoints().len(),
+                            store::exceptions(),
+                            store::native_exceptions(),
+                        )
+                    }))
+                    .child(text(|| {
+                        store::all_breakpoints()
+                            .first()
+                            .map(|p| {
+                                format!(
+                                    "cond={:?}:hits={:?}:log={:?}",
+                                    p.condition, p.hit_condition, p.log_message
+                                )
+                            })
+                            .unwrap_or_else(|| "bp0=none".to_string())
+                    }))
+                    .child(text(|| {
+                        store::all_breakpoints()
+                            .first()
+                            .map(|p| {
+                                format!(
+                                    "{}:after={}",
+                                    p.file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                                    p.after.is_some()
+                                )
+                            })
+                            .unwrap_or_else(|| "after=none".to_string())
+                    }))
+                    .child(text(|| {
+                        store::all_breakpoints()
+                            .get(1)
+                            .map(|p| {
+                                format!(
+                                    "{}:{}:{}",
+                                    p.file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                                    p.line,
+                                    p.enabled
+                                )
+                            })
+                            .unwrap_or_else(|| "bp1=none".to_string())
+                    })),
+            )
             .child(window())
     }
 
@@ -1867,7 +1901,7 @@ mod tests {
         ui.press("id:debugger.exceptions_row")?;
         ui.wait_for("id:debugger.exception_toggle")?;
         ui.press("id:debugger.exception_toggle")?;
-        ui.press("Also break on caught exceptions")?;
+        ui.press("id:debugger.exception_caught")?;
         ui.press("id:breakpoint_policy.native_row")?;
         ui.wait_for("id:breakpoint_policy.native_enabled")?;
         ui.press("id:breakpoint_policy.native_enabled")?;
@@ -1893,7 +1927,7 @@ mod tests {
         ui.press("Open A")?;
         ui.wait_for("proj=project_a count=2 exc=All native=(true, false)")?;
         ui.wait_for("cond=Some(\"count > 5\"):hits=Some(\"3\"):log=Some(\"hit {count}\")")?;
-        ui.wait_for("Index.ets:3:false:")?;
+        ui.wait_for("Index.ets:3:false")?;
 
         // 4. Cancel after Remove must NOT delete; Done after Remove MUST permanently delete!
         ui.press("View Breakpoints")?;
@@ -1933,7 +1967,10 @@ mod tests {
 
         ui.press("Open A")?;
         ui.wait_for("proj=project_a count=1")?;
-        ui.wait_for("after=false")?;
+        ui.wait_for("Index.ets:after=false")?;
+        let cleaned_a = project_svc.load_breakpoints(&root_a).unwrap();
+        assert_eq!(cleaned_a.breakpoints.len(), 1);
+        assert!(cleaned_a.breakpoints[0].after.is_none());
         // Re-creating the file later must not resurrect the pruned breakpoint!
         std::fs::write(&deleted_file, "new content\n").unwrap();
         ui.press("Back Welcome")?;
