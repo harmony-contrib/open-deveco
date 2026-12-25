@@ -274,7 +274,7 @@ JSON5 支持 `mock-config.json5` 和 `oh-package-lock.json5` 的结构校验。�
 
 ## 安全合规扫描与 WhiteScan
 
-- **CodeScanner**：`LspService::code_scanner_status` 报告内置静态引擎、HarmonyOS SDK 与可选外部工具可用性。`LspService::scan_code` 按 `CodeScannerConfig` 选择的模块、类别和排除路径分析工程；类别包括隐私合规（剪贴板、位置、通讯录、相机、麦克风、媒体、设备标识等敏感 API 与权限审计）、安全漏洞（硬编码密钥、明文 HTTP、不安全加密算法、WebView 桥接、调试与 TLS 校验绕过、动态执行）和 API 合规（废弃 API、权限声明与原因）。发现项包含风险等级、位置、代码片段、可选建议修复及参考编号；`LspService::export_code_scan` 仅输出工程相对路径的 JSON、SARIF 2.1.0、HTML 或 Markdown 报告。
+- **CodeScanner**：`LspService::code_scanner_status` 报告内置静态引擎、HarmonyOS SDK 与可选外部工具可用性。`LspService::scan_code` 按 `CodeScannerConfig` 选择的模块、类别和排除路径分析工程；类别包括隐私合规（剪贴板、位置、通讯录、相机、麦克风、媒体、设备标识等敏感 API 与权限审计）、安全漏洞（硬编码密钥、明文 HTTP、不安全加密算法、WebView 桥接、调试与 TLS 校验绕过、动态执行）和 API 合规（废弃 API、权限声明与原因）。发现项包含风险等级、位置、代码片段、可选建议修复、参考编号及可选的引擎上报执行轨迹；引擎不推断不存在的调用链，内置静态规则未上报轨迹时该字段为空。`LspService::export_code_scan` 仅输出工程相对路径的 JSON、SARIF 2.1.0、HTML 或 Markdown 报告，SARIF 导出的轨迹映射为 `codeFlows/threadFlows/locations`。
 - **外部工具边界**：核心静态规则不依赖外部工具。可选的 SDK/专有扫描 CLI 通过 `open_deveco_core::ExternalCodeScanner` 与状态字段隔离，缺少 SDK 或外部工具时保持内置规则并返回明确状态，不执行未配置的外部进程。
 - **WhiteScan**：`LspService::scan_whitescan` 按模块发现 `build-profile.json5`、`module.json5`、`router_map.json`、`oh-package.json5` 与源码，生成带模块、位置、原因、指令（`-keep-property-name` / `-keep-file-name` / `-keep-global-name` / `-keep`）的分类信任条目和无法静态解析的人工确认项；`LspService::merge_whitescan_rules` 与核心 `merge_whitescan_rules` 在保留注释、已有指令和其他内容的基础上维护单一受管块，支持幂等更新和 CRLF。
 

@@ -116,6 +116,39 @@ pub struct CodeScannerFix {
     pub automatic: bool,
 }
 
+/// One location on an engine-reported execution path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeScannerTraceStep {
+    /// Human-readable step description. Empty when the engine omitted one.
+    pub message: String,
+    /// Absolute or project-relative path reported by the engine.
+    pub file: PathBuf,
+    /// One-based line and column of the trace step.
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Execution path reported by the scanner engine for a finding.
+///
+/// Steps stay in the order the engine reported them. An absent trace or one
+/// without steps means no path was reported; hosts must not synthesize a
+/// trace from the finding location alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeScannerTrace {
+    /// Optional summary for the flow, matching SARIF `codeFlows[].message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Ordered code-flow locations reported by the engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<CodeScannerTraceStep>,
+}
+
+impl CodeScannerTrace {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeScannerFinding {
     /// Stable rule identifier such as `privacy/clipboard-access`.
@@ -134,6 +167,19 @@ pub struct CodeScannerFinding {
     pub snippet: String,
     pub fix: Option<CodeScannerFix>,
     pub reference: Option<String>,
+    /// Execution path reported by the engine. `None` or empty steps mean the
+    /// engine did not report a trace for this finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_trace: Option<CodeScannerTrace>,
+}
+
+impl CodeScannerFinding {
+    /// The engine-reported execution trace, only when it contains steps.
+    pub fn reported_trace(&self) -> Option<&CodeScannerTrace> {
+        self.execution_trace
+            .as_ref()
+            .filter(|trace| !trace.steps.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +243,11 @@ pub trait ExternalCodeScanner: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeScanRisk, CodeScannerSeverity};
+    use super::{
+        CodeScanRisk, CodeScannerCategory, CodeScannerFinding, CodeScannerSeverity,
+        CodeScannerTrace, CodeScannerTraceStep,
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn risk_maps_to_deveco_severity_buckets() {
@@ -212,5 +262,63 @@ mod tests {
             CodeScannerSeverity::ALL.map(CodeScannerSeverity::id),
             ["fatal", "error", "warn"]
         );
+    }
+
+    fn finding(trace: Option<CodeScannerTrace>) -> CodeScannerFinding {
+        CodeScannerFinding {
+            rule: "security/plaintext-http".into(),
+            category: CodeScannerCategory::Security,
+            risk: CodeScanRisk::High,
+            title: "Plaintext HTTP endpoint".into(),
+            message: "Use HTTPS".into(),
+            file: PathBuf::from("entry/src/main/ets/pages/Index.ets"),
+            line: 4,
+            column: 1,
+            end_line: 4,
+            end_column: 8,
+            module: None,
+            snippet: String::new(),
+            fix: None,
+            reference: None,
+            execution_trace: trace,
+        }
+    }
+
+    #[test]
+    fn execution_trace_serializes_and_only_counts_reported_steps() {
+        let step = CodeScannerTraceStep {
+            message: "Sink".into(),
+            file: PathBuf::from("entry/src/main/ets/pages/Index.ets"),
+            line: 4,
+            column: 1,
+        };
+        let trace = CodeScannerTrace {
+            message: Some("Reported call chain".into()),
+            steps: vec![step.clone()],
+        };
+        assert!(!trace.is_empty());
+        let with_trace = finding(Some(trace.clone()));
+        assert_eq!(with_trace.reported_trace(), Some(&trace));
+        let json = serde_json::to_string(&with_trace).unwrap();
+        assert!(json.contains("execution_trace"));
+        let restored: CodeScannerFinding = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.execution_trace, Some(trace));
+
+        let without_trace: CodeScannerFinding =
+            serde_json::from_str(&serde_json::to_string(&finding(None)).unwrap()).unwrap();
+        assert!(without_trace.execution_trace.is_none());
+        assert!(without_trace.reported_trace().is_none());
+
+        let empty = CodeScannerTrace {
+            message: Some("No locations".into()),
+            steps: Vec::new(),
+        };
+        assert!(empty.is_empty());
+        assert_eq!(finding(Some(empty)).reported_trace(), None);
+
+        // Reports written before execution traces existed still deserialize.
+        let legacy = "{\"rule\":\"api/x\",\"category\":\"ApiCompliance\",\"risk\":\"Low\",\"title\":\"t\",\"message\":\"m\",\"file\":\"a.ets\",\"line\":1,\"column\":1,\"end_line\":1,\"end_column\":2,\"module\":null,\"snippet\":\"\",\"fix\":null,\"reference\":null}";
+        let legacy: CodeScannerFinding = serde_json::from_str(legacy).unwrap();
+        assert!(legacy.execution_trace.is_none());
     }
 }

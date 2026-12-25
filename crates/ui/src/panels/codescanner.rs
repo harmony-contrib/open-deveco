@@ -11,15 +11,18 @@ use crate::{
     store::{self, BottomTab},
 };
 use nsh_base::{ButtonElement, theme};
-use nsh_core::{file_dialog::SaveDialog, prelude::*};
+use nsh_core::{RevealOptions, ScrollAlignment, file_dialog::SaveDialog, prelude::*};
 use open_deveco_core::{
     CodeScanRequest, CodeScanRisk, CodeScannerAvailability, CodeScannerCategory, CodeScannerConfig,
-    CodeScannerFinding, CodeScannerFormat, CodeScannerReport, CodeScannerSeverity, FileEdit,
-    TextEdit, TextPosition, TextRange, WorkspaceEdit,
+    CodeScannerFinding, CodeScannerFormat, CodeScannerReport, CodeScannerSeverity,
+    CodeScannerTrace, CodeScannerTraceStep, FileEdit, TextEdit, TextPosition, TextRange,
+    WorkspaceEdit,
 };
 use std::{
+    cell::RefCell,
     cmp::Ordering as CmpOrdering,
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -156,6 +159,124 @@ struct FocusRule(Option<String>);
 
 fn focus_rule() -> Signal<FocusRule> {
     crate::projects::local::<FocusRule>()
+}
+
+#[derive(Default)]
+struct FindingAnchors(RefCell<BTreeMap<usize, ElementRef>>);
+
+#[derive(Default)]
+struct TraceAnchors(RefCell<BTreeMap<usize, ElementRef>>);
+
+fn finding_anchors() -> Signal<FindingAnchors> {
+    crate::projects::local::<FindingAnchors>()
+}
+
+fn trace_anchors() -> Signal<TraceAnchors> {
+    crate::projects::local::<TraceAnchors>()
+}
+
+thread_local! {
+    static TRACE_FOCUS_REQUEST: std::cell::RefCell<Option<usize>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn request_trace_focus(index: usize) {
+    TRACE_FOCUS_REQUEST.with(|focus| *focus.borrow_mut() = Some(index));
+}
+
+fn take_trace_focus_request(index: usize) -> bool {
+    TRACE_FOCUS_REQUEST.with(|focus| {
+        let mut focus = focus.borrow_mut();
+        if *focus == Some(index) {
+            *focus = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn register_finding_anchor(index: usize, anchor: ElementRef) {
+    finding_anchors().with_untracked(|anchors| {
+        anchors.0.borrow_mut().insert(index, anchor);
+    });
+}
+
+fn clear_finding_anchors() {
+    finding_anchors().with_untracked(|anchors| anchors.0.borrow_mut().clear());
+}
+
+fn focus_finding_anchor(index: usize) {
+    finding_anchors().with_untracked(|anchors| {
+        if let Some(anchor) = anchors.0.borrow().get(&index).copied() {
+            anchor.focus();
+        }
+    });
+}
+
+fn clear_trace_anchors() {
+    trace_anchors().with_untracked(|anchors| anchors.0.borrow_mut().clear());
+}
+
+fn focus_trace_step(index: usize) {
+    trace_anchors().with_untracked(|anchors| {
+        if let Some(anchor) = anchors.0.borrow().get(&index).copied() {
+            anchor.focus();
+        }
+    });
+}
+
+fn select_finding(index: usize) {
+    state().update(|s| s.selected = Some(index));
+    crate::projects::after_render(move || focus_finding_anchor(index));
+}
+
+fn move_finding_selection(index: usize) {
+    select_finding(index);
+}
+
+fn enter_trace_from_finding(index: usize) {
+    request_trace_focus(0);
+    state().update(|s| s.selected = Some(index));
+    crate::projects::after_render(|| focus_trace_step(0));
+}
+
+fn focus_selected_finding() {
+    if let Some(index) = state().with_untracked(|s| s.selected) {
+        focus_finding_anchor(index);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TraceLocation {
+    file: PathBuf,
+    display: String,
+}
+
+/// Resolves an engine-reported trace path against the report root (falling
+/// back to the project root) and keeps the displayed path accurate for files
+/// both inside and outside the project.
+fn trace_location(report_root: &Path, project_root: &Path, reported: &Path) -> TraceLocation {
+    let root = if report_root.as_os_str().is_empty() {
+        project_root
+    } else {
+        report_root
+    };
+    let file = if reported.is_absolute() || root.as_os_str().is_empty() {
+        reported.to_path_buf()
+    } else {
+        root.join(reported)
+    };
+    let display = if root.as_os_str().is_empty() {
+        reported.to_string_lossy().replace('\\', "/")
+    } else {
+        file.strip_prefix(root)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"))
+    };
+    TraceLocation { file, display }
 }
 
 fn row() -> View {
@@ -772,11 +893,42 @@ fn stop() {
     });
 }
 
+fn open_trace_location(
+    scanner: Signal<State>,
+    owner: Option<Owner>,
+    file: PathBuf,
+    line: usize,
+    column: usize,
+    label: String,
+) -> bool {
+    let line = u32::try_from(line.max(1)).unwrap_or(u32::MAX);
+    let column = u32::try_from(column.max(1)).unwrap_or(u32::MAX);
+    let open = || store::try_open_diagnostic_location(file.clone(), line, column);
+    let opened = match owner {
+        Some(owner) if owner.is_live() => owner.run(open),
+        Some(_) => false,
+        None => open(),
+    };
+    if opened {
+        if scanner.with_untracked(|s| s.error.is_some()) {
+            scanner.update(|s| s.error = None);
+        }
+        true
+    } else {
+        let message = nsh_core::t!("codescanner.open_location_failed", path = label);
+        scanner.update(|s| s.error = Some(message));
+        false
+    }
+}
+
 fn go_to(finding: &CodeScannerFinding) {
-    store::open_diagnostic_location(
+    let _ = open_trace_location(
+        state(),
+        None,
         finding.file.clone(),
-        finding.line as u32,
-        finding.column as u32,
+        finding.line,
+        finding.column,
+        finding.file.display().to_string(),
     );
 }
 
@@ -1765,9 +1917,87 @@ fn rule_header(
         )
 }
 
-fn finding_row(report: &CodeScannerReport, index: usize) -> impl IntoElement {
+#[derive(Clone, Copy, Debug, Default)]
+struct FindingNav {
+    prev: Option<usize>,
+    next: Option<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+fn finding_navigation(display_order: &[usize]) -> BTreeMap<usize, FindingNav> {
+    let first = display_order.first().copied();
+    let last = display_order.last().copied();
+    display_order
+        .iter()
+        .enumerate()
+        .map(|(position, &index)| {
+            (
+                index,
+                FindingNav {
+                    prev: position
+                        .checked_sub(1)
+                        .and_then(|previous| display_order.get(previous).copied()),
+                    next: display_order.get(position + 1).copied(),
+                    first,
+                    last,
+                },
+            )
+        })
+        .collect()
+}
+
+fn finding_row(report: &CodeScannerReport, index: usize, nav: FindingNav) -> impl IntoElement {
     let finding = report.findings[index].clone();
     let risk = finding.risk;
+    let has_trace = finding.reported_trace().is_some();
+    let anchor = element_ref();
+    register_finding_anchor(index, anchor);
+    let focused = signal(false);
+    anchor.on_focus_in(move || {
+        focused.set(true);
+        anchor.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+    });
+    anchor.on_focus_out(move || {
+        focused.set(false);
+    });
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        let opts = nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            for_focus: true,
+            repeat: true,
+            ..Default::default()
+        };
+        for (key, target) in [
+            ("up", nav.prev),
+            ("down", nav.next),
+            ("home", nav.first),
+            ("end", nav.last),
+        ] {
+            let Some(target) = target else {
+                continue;
+            };
+            nsh_core::element::on_key_with(key, opts, move |_| move_finding_selection(target));
+        }
+        nsh_core::element::on_key_with(
+            "right",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                for_focus: true,
+                ..Default::default()
+            },
+            move |_| {
+                if has_trace {
+                    enter_trace_from_finding(index);
+                } else {
+                    select_finding(index);
+                }
+            },
+        );
+    });
     let selected = move || state().with(|s| s.selected == Some(index));
     let file = finding
         .file
@@ -1776,6 +2006,7 @@ fn finding_row(report: &CodeScannerReport, index: usize) -> impl IntoElement {
         .unwrap_or_else(|| finding.file.display().to_string());
     let location = format!("{file}:{}:{}", finding.line, finding.column);
     button()
+        .element_ref(&anchor)
         .w_full()
         .min_w(px(0.))
         .h(px(26.))
@@ -1787,7 +2018,10 @@ fn finding_row(report: &CodeScannerReport, index: usize) -> impl IntoElement {
         .selected(selected)
         .style_when(selected, |style| style.bg(|| theme().sidebar_accent))
         .hover(|style| style.bg(|| theme().accent))
-        .on_press(move || state().update(|s| s.selected = Some(index)))
+        .focusable(true)
+        .focus_visible(|style| style.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press_down(move || anchor.focus())
+        .on_press(move || select_finding(index))
         .test_id(&format!("codescanner.finding.{index}"))
         .accessibility_label(SharedString::from(format!(
             "{} · {location}",
@@ -1827,6 +2061,7 @@ fn finding_row(report: &CodeScannerReport, index: usize) -> impl IntoElement {
 fn results_body() -> impl IntoElement {
     dynamic(|| {
         let Some(report) = state().with(|s| s.report.clone()) else {
+            clear_finding_anchors();
             return view().p_3().child(hint("codescanner.idle")).into_element();
         };
         let (
@@ -1859,17 +2094,45 @@ fn results_body() -> impl IntoElement {
             sort_field,
             sort_direction,
         );
+        let groups = by_rule.then(|| rule_groups(&report, &indices, sort_direction));
+        let display_order: Vec<usize> = if let Some(groups) = &groups {
+            groups
+                .iter()
+                .filter(|(rule, _)| !collapsed_rules.contains(rule))
+                .flat_map(|(_, group)| group.iter().copied())
+                .collect()
+        } else if sort_field == ScannerSortField::Severity {
+            risk_group_order(sort_direction)
+                .into_iter()
+                .filter(|risk| !collapsed_risks.contains(risk))
+                .flat_map(|risk| {
+                    let report = Arc::clone(&report);
+                    indices
+                        .iter()
+                        .copied()
+                        .filter(move |&index| report.findings[index].risk == risk)
+                })
+                .collect()
+        } else {
+            indices.clone()
+        };
+        let navigation = finding_navigation(&display_order);
+        clear_finding_anchors();
         let mut body = view().w_full().flex_col().gap_1();
         let mut any = false;
-        if by_rule {
-            for (rule, group) in rule_groups(&report, &indices, sort_direction) {
+        if let Some(groups) = groups {
+            for (rule, group) in groups {
                 any = true;
                 let risk = highest_group_risk(&report, &group);
                 let collapsed = collapsed_rules.contains(&rule);
                 body = body.child(rule_header(&rule, risk.severity(), group.len(), collapsed));
                 if !collapsed {
                     for index in group {
-                        body = body.child(finding_row(&report, index));
+                        body = body.child(finding_row(
+                            &report,
+                            index,
+                            navigation.get(&index).copied().unwrap_or_default(),
+                        ));
                     }
                 }
             }
@@ -1888,14 +2151,22 @@ fn results_body() -> impl IntoElement {
                 body = body.child(risk_header(risk, group.len(), collapsed));
                 if !collapsed {
                     for index in group {
-                        body = body.child(finding_row(&report, index));
+                        body = body.child(finding_row(
+                            &report,
+                            index,
+                            navigation.get(&index).copied().unwrap_or_default(),
+                        ));
                     }
                 }
             }
         } else {
             for &index in &indices {
                 any = true;
-                body = body.child(finding_row(&report, index));
+                body = body.child(finding_row(
+                    &report,
+                    index,
+                    navigation.get(&index).copied().unwrap_or_default(),
+                ));
             }
         }
         if !any {
@@ -1914,6 +2185,244 @@ fn results_list() -> View {
         .child(results_body())
 }
 
+fn trace_header(count: Option<usize>) -> View {
+    let mut header = row()
+        .w_full()
+        .items_center()
+        .gap_1p5()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .test_id("codescanner.trace.header");
+    header = header
+        .child(lucide_icon(Lucide::Waypoints, 14., || color(theme().ring)))
+        .child(
+            text(tr("codescanner.trace_title"))
+                .flex_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        );
+    if let Some(count) = count {
+        header = header.child(
+            view()
+                .test_id("codescanner.trace.count")
+                .accessible(true)
+                .label(SharedString::from(count.to_string()))
+                .min_w(px(18.))
+                .h(px(16.))
+                .px_1()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(|| theme().ring.opacity(0.14))
+                .child(
+                    text(SharedString::from(count.to_string()))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(|| theme().ring),
+                ),
+        );
+    }
+    header
+}
+
+fn trace_section(
+    report: &CodeScannerReport,
+    project_root: &Path,
+    trace: Option<&CodeScannerTrace>,
+) -> View {
+    clear_trace_anchors();
+    let Some(trace) = trace else {
+        return view().w_full().test_id("codescanner.trace.missing").child(
+            text(tr("codescanner.trace_missing"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    };
+    let mut section = view().w_full().flex_col().gap_1p5();
+    if let Some(message) = trace
+        .message
+        .as_deref()
+        .filter(|message| !message.trim().is_empty())
+    {
+        section = section.child(
+            text(SharedString::from(message.to_owned()))
+                .test_id("codescanner.trace.message")
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    let total = trace.steps.len();
+    let mut steps = view()
+        .w_full()
+        .flex_col()
+        .gap_0p5()
+        .test_id("codescanner.trace.steps");
+    for (index, step) in trace.steps.iter().enumerate() {
+        steps = steps.child(trace_step_row(report, project_root, index, step, total));
+    }
+    section.child(steps)
+}
+
+fn trace_step_row(
+    report: &CodeScannerReport,
+    project_root: &Path,
+    index: usize,
+    step: &CodeScannerTraceStep,
+    total: usize,
+) -> impl IntoElement {
+    let anchor = element_ref();
+    trace_anchors().with_untracked(|anchors| {
+        anchors.0.borrow_mut().insert(index, anchor);
+    });
+    if take_trace_focus_request(index) {
+        crate::projects::after_render(move || anchor.focus());
+    }
+    let scanner = state();
+    let owner = crate::projects::owner();
+    let location = trace_location(&report.root, project_root, &step.file);
+    let message = if step.message.trim().is_empty() {
+        nsh_core::t!("codescanner.trace_step", index = index + 1)
+    } else {
+        step.message.clone()
+    };
+    let label = format!(
+        "[{file}][{line}, {column}]",
+        file = location.display,
+        line = step.line,
+        column = step.column
+    );
+    let full = format!("{}:{}:{}", location.file.display(), step.line, step.column);
+    let accessibility = format!("{message} {label}");
+    let display_label = location.display.clone();
+    let nav_file = location.file;
+    let line = step.line;
+    let column = step.column;
+    let focused = signal(false);
+    anchor.on_focus_in(move || {
+        focused.set(true);
+        anchor.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+    });
+    anchor.on_focus_out(move || {
+        focused.set(false);
+    });
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        let opts = nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            for_focus: true,
+            ..Default::default()
+        };
+        let up = index.saturating_sub(1);
+        let down = (index + 1).min(total.saturating_sub(1));
+        let last = total.saturating_sub(1);
+        for (key, target, repeat) in [
+            ("up", up, true),
+            ("down", down, true),
+            ("home", 0, false),
+            ("end", last, false),
+        ] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions { repeat, ..opts },
+                move |_| focus_trace_step(target),
+            );
+        }
+        nsh_core::element::on_key_with("escape", opts, move |_| focus_selected_finding());
+        nsh_core::element::on_key_with("left", opts, move |_| focus_selected_finding());
+    });
+    button()
+        .element_ref(&anchor)
+        .test_id(&format!("codescanner.trace.step.{index}"))
+        .accessibility_label(SharedString::from(accessibility))
+        .focusable(true)
+        .focus_visible(|style| style.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press_down(move || anchor.focus())
+        .on_press(move || {
+            if !open_trace_location(
+                scanner,
+                owner,
+                nav_file.clone(),
+                line,
+                column,
+                display_label.clone(),
+            ) {
+                crate::projects::after_render(move || focus_trace_step(index));
+            }
+        })
+        .w_full()
+        .min_w(px(0.))
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(4.))
+        .hover(|style| style.bg(|| theme().accent))
+        .tooltip(hint_tooltip(SharedString::from(full)))
+        .child(
+            view()
+                .w(px(6.))
+                .h(px(6.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(|| theme().ring),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    text(SharedString::from(message))
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(SharedString::from(label))
+                        .test_id(&format!("codescanner.trace.location.{index}"))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+}
+
+fn empty_detail_pane() -> View {
+    clear_trace_anchors();
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(trace_header(None))
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .px_3()
+                .pt(px(36.))
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(tr("codescanner.trace_select_finding"))
+                        .test_id("codescanner.trace.empty")
+                        .text_size(px(12.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(tr("codescanner.select_finding"))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+}
+
 fn detail_pane() -> impl IntoElement {
     dynamic(|| {
         let selected = state().with(|s| {
@@ -1922,24 +2431,22 @@ fn detail_pane() -> impl IntoElement {
             let finding = report.findings.get(index)?.clone();
             let scenes = effective_scene_filter(report, &s.scene);
             matches_filters(&finding, s.filter, s.severity, scenes.as_ref())
-                .then_some((index, finding))
+                .then(|| (Arc::clone(report), index, finding))
         });
-        let Some((index, finding)) = selected else {
-            return view()
-                .p_3()
-                .w_full()
-                .child(hint("codescanner.select_finding"))
-                .into_element();
+        let Some((report, index, finding)) = selected else {
+            return empty_detail_pane().into_element();
         };
-        let root = store::current_project_root();
+        let project_root = store::current_project_root_untracked();
+        let trace = finding.reported_trace();
         let relative = finding
             .file
-            .strip_prefix(&root)
+            .strip_prefix(&report.root)
+            .or_else(|_| finding.file.strip_prefix(&project_root))
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|_| finding.file.display().to_string());
         let location = format!("{relative}:{}:{}", finding.line, finding.column);
         let finding_for_source = finding.clone();
-        let mut body = view()
+        let mut content = view()
             .w_full()
             .p_3()
             .flex_col()
@@ -1960,6 +2467,8 @@ fn detail_pane() -> impl IntoElement {
                 .text_size(px(11.5))
                 .text_color(|| theme().muted_foreground),
             )
+            .child(trace_section(&report, &project_root, trace))
+            .child(view().w_full().h(px(1.)).bg(|| theme().border))
             .child(
                 text(SharedString::from(finding.message.clone()))
                     .test_id("codescanner.details")
@@ -1972,7 +2481,7 @@ fn detail_pane() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground),
             );
         if let Some(module) = &finding.module {
-            body = body.child(
+            content = content.child(
                 text(SharedString::from(nsh_core::t!(
                     "codescanner.module",
                     name = module
@@ -1982,14 +2491,14 @@ fn detail_pane() -> impl IntoElement {
             );
         }
         if !finding.snippet.is_empty() {
-            body = body.child(
+            content = content.child(
                 text(SharedString::from(finding.snippet.clone()))
                     .text_size(px(11.5))
                     .text_color(|| theme().muted_foreground),
             );
         }
         if let Some(reference) = &finding.reference {
-            body = body.child(
+            content = content.child(
                 text(SharedString::from(format!(
                     "{}: {reference}",
                     nsh_core::t!("codescanner.reference")
@@ -2010,7 +2519,7 @@ fn detail_pane() -> impl IntoElement {
                 primary_button(tr("codescanner.apply_fix"), move || apply_fix(index))
                     .test_id("codescanner.fix"),
             );
-            body = body.child(
+            content = content.child(
                 text(SharedString::from(format!(
                     "{}: {fix_title}",
                     nsh_core::t!("codescanner.fix")
@@ -2019,7 +2528,14 @@ fn detail_pane() -> impl IntoElement {
                 .text_color(|| theme().muted_foreground),
             );
         }
-        body.child(actions).into_element()
+        content = content.child(actions);
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(trace_header(trace.map(|trace| trace.steps.len())))
+            .child(content)
+            .into_element()
     })
 }
 
@@ -2054,7 +2570,7 @@ pub(crate) fn panel() -> View {
                 )
                 .child(
                     view()
-                        .w(px(280.))
+                        .w(px(320.))
                         .flex_shrink_0()
                         .h_full()
                         .border_l_1()
@@ -2076,10 +2592,10 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use open_deveco_core::{
-        CodeScannerFinding, CodeScannerFix, CoreError, CoreResult, Diagnostic, LanguageId,
-        LspService,
+        CodeScannerFinding, CodeScannerFix, CodeScannerTrace, CodeScannerTraceStep, CoreError,
+        CoreResult, Diagnostic, LanguageId, LspService,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn mock_report() -> CodeScannerReport {
         CodeScannerReport {
@@ -2112,6 +2628,7 @@ mod tests {
                         automatic: true,
                     }),
                     reference: Some("CWE-319".into()),
+                    execution_trace: None,
                 },
                 CodeScannerFinding {
                     rule: "privacy/clipboard-access".into(),
@@ -2128,6 +2645,7 @@ mod tests {
                     snippet: "pb.getData()".into(),
                     fix: None,
                     reference: Some("CWE-200".into()),
+                    execution_trace: None,
                 },
             ],
             warnings: Vec::new(),
@@ -2423,6 +2941,7 @@ mod tests {
                     snippet: String::new(),
                     fix: None,
                     reference: None,
+                    execution_trace: None,
                 })
                 .collect(),
             warnings: Vec::new(),
@@ -2947,6 +3466,7 @@ mod tests {
             snippet: String::new(),
             fix: None,
             reference: None,
+            execution_trace: None,
         }
     }
 
@@ -3786,5 +4306,515 @@ mod tests {
             Some(nsh_core::Checked::False)
         );
         Ok(())
+    }
+
+    fn trace_step(file: &str, line: usize, column: usize, message: &str) -> CodeScannerTraceStep {
+        CodeScannerTraceStep {
+            message: message.into(),
+            file: PathBuf::from(file),
+            line,
+            column,
+        }
+    }
+
+    fn trace_finding(
+        index: usize,
+        rule: &str,
+        category: CodeScannerCategory,
+        risk: CodeScanRisk,
+        file: &str,
+        line: usize,
+        execution_trace: Option<CodeScannerTrace>,
+    ) -> CodeScannerFinding {
+        CodeScannerFinding {
+            rule: rule.into(),
+            category,
+            risk,
+            title: format!("Finding {index}"),
+            message: format!("Message {index}"),
+            file: PathBuf::from(file),
+            line,
+            column: 1,
+            end_line: line,
+            end_column: 2,
+            module: Some("entry".into()),
+            snippet: format!("snippet {index}"),
+            fix: None,
+            reference: None,
+            execution_trace,
+        }
+    }
+
+    fn trace_report() -> CodeScannerReport {
+        CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: 4,
+            duration_ms: 5,
+            config: CodeScannerConfig::default(),
+            findings: vec![
+                trace_finding(
+                    0,
+                    "security/plaintext-http",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "entry/src/main/ets/pages/Index.ets",
+                    42,
+                    Some(CodeScannerTrace {
+                        message: Some("Reported call chain".into()),
+                        steps: vec![
+                            trace_step(
+                                "entry/src/main/ets/entryability/EntryAbility.ets",
+                                12,
+                                3,
+                                "Page created",
+                            ),
+                            trace_step("entry/src/main/ets/pages/Index.ets", 42, 5, "HTTP request"),
+                        ],
+                    }),
+                ),
+                trace_finding(
+                    1,
+                    "privacy/clipboard-access",
+                    CodeScannerCategory::PrivacyCompliance,
+                    CodeScanRisk::Medium,
+                    "entry/src/main/ets/pages/Other.ets",
+                    7,
+                    None,
+                ),
+                trace_finding(
+                    2,
+                    "security/insecure-crypto",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "entry/src/main/ets/pages/Crypto.ets",
+                    9,
+                    Some(CodeScannerTrace {
+                        message: None,
+                        steps: vec![trace_step(
+                            "entry/src/main/ets/pages/Crypto.ets",
+                            9,
+                            2,
+                            "Cipher creation",
+                        )],
+                    }),
+                ),
+                trace_finding(
+                    3,
+                    "api/deprecated-api",
+                    CodeScannerCategory::ApiCompliance,
+                    CodeScanRisk::Low,
+                    "entry/src/main/ets/pages/Legacy.ets",
+                    3,
+                    Some(CodeScannerTrace {
+                        message: Some("Engine supplied no locations".into()),
+                        steps: Vec::new(),
+                    }),
+                ),
+            ],
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn trace_location_resolves_relative_cross_file_and_external_paths() {
+        let project = Path::new("/work/app");
+        let local = trace_location(
+            Path::new("/work/app"),
+            project,
+            Path::new("entry/src/main/ets/EntryAbility.ets"),
+        );
+        assert_eq!(
+            local.file,
+            PathBuf::from("/work/app/entry/src/main/ets/EntryAbility.ets")
+        );
+        assert_eq!(local.display, "entry/src/main/ets/EntryAbility.ets");
+
+        let inside = trace_location(
+            Path::new("/work/app"),
+            project,
+            Path::new("/work/app/entry/src/main/ets/Index.ets"),
+        );
+        assert_eq!(
+            inside.file,
+            PathBuf::from("/work/app/entry/src/main/ets/Index.ets")
+        );
+        assert_eq!(inside.display, "entry/src/main/ets/Index.ets");
+
+        let external = trace_location(
+            Path::new("/work/app"),
+            project,
+            Path::new("/opt/shared/Lib.ets"),
+        );
+        assert_eq!(external.file, PathBuf::from("/opt/shared/Lib.ets"));
+        assert_eq!(external.display, "/opt/shared/Lib.ets");
+
+        let fallback = trace_location(Path::new(""), project, Path::new("common/B.ets"));
+        assert_eq!(fallback.file, PathBuf::from("/work/app/common/B.ets"));
+        assert_eq!(fallback.display, "common/B.ets");
+
+        let relative_only = trace_location(Path::new(""), Path::new(""), Path::new("entry/C.ets"));
+        assert_eq!(relative_only.file, PathBuf::from("entry/C.ets"));
+        assert_eq!(relative_only.display, "entry/C.ets");
+    }
+
+    #[test]
+    fn finding_navigation_follows_displayed_order() {
+        let navigation = finding_navigation(&[2, 0, 1]);
+        let second = navigation.get(&2).unwrap();
+        assert_eq!(second.first, Some(2));
+        assert_eq!(second.prev, None);
+        assert_eq!(second.next, Some(0));
+        let middle = navigation.get(&0).unwrap();
+        assert_eq!(middle.prev, Some(2));
+        assert_eq!(middle.next, Some(1));
+        let last = navigation.get(&1).unwrap();
+        assert_eq!(last.last, Some(1));
+        assert_eq!(last.prev, Some(0));
+        assert_eq!(last.next, None);
+        assert!(finding_navigation(&[]).is_empty());
+    }
+
+    #[component]
+    fn TracePanelHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::new());
+        state().set(State {
+            report: Some(Arc::new(trace_report())),
+            sort_field: ScannerSortField::File,
+            sort_direction: SortDirection::Ascending,
+            ..Default::default()
+        });
+        view().size_full().flex_col().child(panel())
+    }
+
+    #[test]
+    fn trace_detail_shows_reported_paths_and_clears_stale_selection() -> Result<(), String> {
+        let _restore = install(true);
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TracePanelHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1200.), px(760.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.panel")?;
+        app.wait_for("id:codescanner.trace.header")?;
+        app.wait_for("id:codescanner.trace.empty")?;
+        app.wait_for("Select a finding to inspect its details.")?;
+        app.wait_for("Select a finding to view its execution trace.")?;
+        assert_eq!(app.screen().count("id:codescanner.trace.count")?, 0);
+
+        app.press("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.trace.steps")?;
+        app.wait_for("Reported call chain")?;
+        wait_control_label(&mut app, "id:codescanner.trace.count", "2")?;
+        wait_control_label(
+            &mut app,
+            "id:codescanner.trace.step.0",
+            "Page created [entry/src/main/ets/entryability/EntryAbility.ets][12, 3]",
+        )?;
+        wait_control_label(
+            &mut app,
+            "id:codescanner.trace.step.1",
+            "HTTP request [entry/src/main/ets/pages/Index.ets][42, 5]",
+        )?;
+        app.wait_for("Message 0")?;
+
+        // Selecting a finding without a trace clears both old steps and badge.
+        app.press("id:codescanner.finding.1")?;
+        app.wait_for("id:codescanner.trace.missing")?;
+        app.wait_for("No execution trace was reported for this finding.")?;
+        app.wait_for_gone(
+            "id:codescanner.trace.step.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "id:codescanner.trace.steps",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(app.screen().count("id:codescanner.trace.count")?, 0);
+        app.wait_for("Message 1")?;
+
+        // A new trace replaces the previous path; an empty engine trace is
+        // reported as missing instead of inventing a location.
+        app.press("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.trace.steps")?;
+        wait_control_label(&mut app, "id:codescanner.trace.count", "1")?;
+        wait_control_label(
+            &mut app,
+            "id:codescanner.trace.step.0",
+            "Cipher creation [entry/src/main/ets/pages/Crypto.ets][9, 2]",
+        )?;
+        app.wait_for_gone(
+            "id:codescanner.trace.missing",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.finding.3")?;
+        app.wait_for("id:codescanner.trace.missing")?;
+        app.wait_for_gone(
+            "id:codescanner.trace.step.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("Message 3")
+    }
+
+    #[test]
+    fn trace_detail_tracks_sort_group_and_filters_without_stale_paths() -> Result<(), String> {
+        let _restore = install(true);
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TracePanelHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1200.), px(800.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.panel")?;
+        app.press("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.trace.step.1")?;
+        assert!(app.screen().selected("id:codescanner.finding.0")?);
+
+        // Changing sort direction keeps the selected finding, trace and details.
+        app.press("id:codescanner.sort.direction")?;
+        wait_control_label(&mut app, "id:codescanner.sort.direction", "Descending")?;
+        app.wait_for("Message 0")?;
+        app.wait_for("id:codescanner.trace.step.1")?;
+        assert!(app.screen().selected("id:codescanner.finding.0")?);
+
+        // Grouping and collapsing rebuilds rows but keeps the selected trace.
+        app.press("id:codescanner.by_rule")?;
+        app.wait_for("id:codescanner.rule.security/plaintext-http")?;
+        app.wait_for("id:codescanner.trace.step.0")?;
+        app.press("id:codescanner.rule.security/plaintext-http")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.trace.step.0")?;
+        app.wait_for("Message 0")?;
+        app.press("id:codescanner.rule.security/plaintext-http")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        assert!(app.screen().selected("id:codescanner.finding.0")?);
+        app.wait_for("id:codescanner.trace.step.1")?;
+
+        // A category filter that hides the finding clears the detail and trace.
+        app.press("id:codescanner.filter.privacy")?;
+        app.wait_for_gone(
+            "id:codescanner.trace.steps",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.trace.empty")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(app.screen().count("id:codescanner.trace.count")?, 0);
+        assert!(app.screen().selected("id:codescanner.filter.privacy")?);
+
+        // Re-showing the row does not revive the stale selection; selecting the
+        // other traced finding shows only its path.
+        app.press("id:codescanner.filter.all")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.trace.empty")?;
+        app.press("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.trace.step.0")?;
+        wait_control_label(
+            &mut app,
+            "id:codescanner.trace.step.0",
+            "Cipher creation [entry/src/main/ets/pages/Crypto.ets][9, 2]",
+        )?;
+        app.wait_for("Message 2")
+    }
+
+    #[component]
+    fn TraceKeyboardHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::new());
+        let report = CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: 2,
+            duration_ms: 1,
+            config: CodeScannerConfig::default(),
+            findings: vec![
+                trace_finding(
+                    0,
+                    "security/plaintext-http",
+                    CodeScannerCategory::Security,
+                    CodeScanRisk::High,
+                    "active.ets",
+                    4,
+                    Some(CodeScannerTrace {
+                        message: Some("Reported path".into()),
+                        steps: vec![
+                            trace_step("inactive.rs", 20, 4, "First step"),
+                            trace_step("active.ets", 4, 1, "Second step"),
+                        ],
+                    }),
+                ),
+                trace_finding(
+                    1,
+                    "privacy/clipboard-access",
+                    CodeScannerCategory::PrivacyCompliance,
+                    CodeScanRisk::Medium,
+                    "zzz.ets",
+                    2,
+                    None,
+                ),
+            ],
+            warnings: Vec::new(),
+        };
+        state().set(State {
+            report: Some(Arc::new(report)),
+            sort_field: ScannerSortField::File,
+            sort_direction: SortDirection::Ascending,
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text_field().auto_focus(true).test_id("codescanner.before"))
+            .child(text(|| {
+                format!("active {:?}", crate::store::active_file_path())
+            }))
+            .child(
+                row()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(
+                        scroll()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .min_h(px(0.))
+                            .child(results_body()),
+                    )
+                    .child(
+                        view()
+                            .w(px(320.))
+                            .flex_shrink_0()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(|| theme().border)
+                            .child(scroll().size_full().child(detail_pane())),
+                    ),
+            )
+    }
+
+    #[test]
+    fn trace_keyboard_enters_navigates_actions_and_escape_returns_to_finding() -> Result<(), String>
+    {
+        let _restore = install(true);
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TraceKeyboardHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1100.), px(680.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.before")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.1")?;
+        app.type_text("id:codescanner.before", "x")?;
+
+        // Tab reaches the first finding row; Right selects it and focuses the
+        // first reported trace step.
+        app.press_key("tab")?;
+        app.press_key("right")?;
+        app.wait_for("id:codescanner.trace.step.1")?;
+        assert!(app.screen().selected("id:codescanner.finding.0")?);
+
+        // Down/Up move between trace steps; Return opens the focused step.
+        app.press_key("down")?;
+        app.press_key("up")?;
+        app.press_key("return")?;
+        app.wait_for("active Some(\"inactive.rs\")")?;
+
+        app.press_key("down")?;
+        app.press_key("return")?;
+        app.wait_for("active Some(\"active.ets\")")?;
+
+        // Escape leaves the trace and returns focus to the selected finding;
+        // Down then moves selection to the next finding and clears the trace.
+        app.press_key("escape")?;
+        app.press_key("down")?;
+        app.wait_until(
+            "selection moves to second finding",
+            std::time::Duration::from_secs(1),
+            |screen| screen.selected("id:codescanner.finding.1").unwrap_or(false),
+        )?;
+        app.wait_for("id:codescanner.trace.missing")?;
+        Ok(())
+    }
+
+    #[component]
+    fn TraceOpenHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::seed_project_root(PathBuf::new());
+        let report = CodeScannerReport {
+            root: PathBuf::new(),
+            engine: "mock".into(),
+            scanned_files: 1,
+            duration_ms: 1,
+            config: CodeScannerConfig::default(),
+            findings: vec![trace_finding(
+                0,
+                "security/plaintext-http",
+                CodeScannerCategory::Security,
+                CodeScanRisk::High,
+                "active.ets",
+                4,
+                Some(CodeScannerTrace {
+                    message: None,
+                    steps: vec![
+                        trace_step("missing/NotThere.ets", 8, 2, "Missing step"),
+                        trace_step("inactive.rs", 11, 1, "Indexed step"),
+                    ],
+                }),
+            )],
+            warnings: Vec::new(),
+        };
+        state().set(State {
+            report: Some(Arc::new(report)),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("active {:?}", crate::store::active_file_path())
+            }))
+            .child(panel())
+    }
+
+    #[test]
+    fn trace_step_reports_unopenable_source_and_clears_error_after_success() -> Result<(), String> {
+        let _restore = install(true);
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TraceOpenHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1100.), px(680.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.panel")?;
+        app.press("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.trace.step.1")?;
+
+        app.press("id:codescanner.trace.step.0")?;
+        app.wait_for("Could not open source location: missing/NotThere.ets")?;
+        app.wait_for("active Some(\"active.ets\")")?;
+
+        app.press("id:codescanner.trace.step.1")?;
+        app.wait_for("active Some(\"inactive.rs\")")?;
+        app.wait_for_gone(
+            "Could not open source location: missing/NotThere.ets",
+            std::time::Duration::from_secs(1),
+        )
     }
 }

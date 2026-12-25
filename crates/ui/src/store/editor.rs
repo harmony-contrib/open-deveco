@@ -2065,6 +2065,12 @@ pub(crate) fn reload_clean_path(path: &Path) {
 }
 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
+    let _ = try_open_diagnostic_location(file, line, column);
+}
+
+/// Opens a source location and reports whether an editor tab now shows it.
+/// Missing or unreadable files return `false` so callers can show feedback.
+pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bool {
     // Use the normal open path for indexed files as well. This registers
     // the formerly unopened buffer with the LSP and reloads clean stale tabs.
     let existing = indexed_file(&file);
@@ -2078,9 +2084,10 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                     StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
             }
         });
-        return;
+        return true;
     }
     let services = app_services();
+    let mut opened = false;
     state().update(|s| {
         let media = open_deveco_core::MediaKind::from_path(&file).is_some();
         let raster = open_deveco_core::MediaKind::from_path(&file)
@@ -2123,8 +2130,10 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             }
             s.status_message =
                 StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
+            opened = true;
         }
     });
+    opened
 }
 
 /// 返回当前激活文件对应的诊断信息（供编辑器内联波浪线高亮）。

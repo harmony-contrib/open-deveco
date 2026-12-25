@@ -1083,6 +1083,7 @@ pub(crate) fn scan(
             snippet: draft.snippet,
             fix: draft.fix,
             reference: draft.reference,
+            execution_trace: None,
         })
         .collect();
     findings.sort_by(|a, b| {
@@ -1113,6 +1114,13 @@ pub(crate) fn render_report(
     for finding in &mut portable.findings {
         if let Ok(relative) = finding.file.strip_prefix(root) {
             finding.file = relative.to_path_buf();
+        }
+        if let Some(trace) = finding.execution_trace.as_mut() {
+            for step in &mut trace.steps {
+                if let Ok(relative) = step.file.strip_prefix(root) {
+                    step.file = relative.to_path_buf();
+                }
+            }
         }
     }
     match format {
@@ -1149,7 +1157,7 @@ fn render_sarif(report: &CodeScannerReport) -> CoreResult<String> {
         .findings
         .iter()
         .map(|finding| {
-            serde_json::json!({
+            let mut result = serde_json::json!({
                 "ruleId": finding.rule,
                 "level": risk_level(finding.risk),
                 "message": { "text": format!("{}: {}", finding.title, finding.message) },
@@ -1172,7 +1180,43 @@ fn render_sarif(report: &CodeScannerReport) -> CoreResult<String> {
                     "snippet": finding.snippet,
                     "recommendedFix": finding.fix.as_ref().map(|fix| fix.title.clone())
                 }
-            })
+            });
+            if let Some(trace) = finding.reported_trace() {
+                let locations: Vec<_> = trace
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        serde_json::json!({
+                            "location": {
+                                "physicalLocation": {
+                                    "artifactLocation": { "uri": path_text(&step.file) },
+                                    "region": {
+                                        "startLine": step.line.max(1),
+                                        "startColumn": step.column.max(1),
+                                        "message": { "text": step.message }
+                                    }
+                                },
+                                "message": { "text": step.message }
+                            }
+                        })
+                    })
+                    .collect();
+                let mut flow = serde_json::Map::new();
+                if let Some(message) = trace.message.as_deref().filter(|text| !text.is_empty()) {
+                    flow.insert("message".into(), serde_json::json!({ "text": message }));
+                }
+                flow.insert(
+                    "threadFlows".into(),
+                    serde_json::json!([{ "locations": locations }]),
+                );
+                if let Some(object) = result.as_object_mut() {
+                    object.insert(
+                        "codeFlows".into(),
+                        serde_json::json!([serde_json::Value::Object(flow)]),
+                    );
+                }
+            }
+            result
         })
         .collect();
     serde_json::to_string_pretty(&serde_json::json!({
@@ -1433,6 +1477,70 @@ function copy() {
                 assert_eq!(value["version"], "2.1.0");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exports_engine_trace_steps_as_sarif_code_flows() -> CoreResult<()> {
+        let (_dir, root) = fixture();
+        let lsp = LspManager::in_process();
+        let mut report = lsp.scan_code(
+            &CodeScanRequest {
+                root: root.clone(),
+                config: CodeScannerConfig::default(),
+            },
+            &AtomicBool::new(false),
+        )?;
+        let index = report
+            .findings
+            .iter()
+            .position(|finding| finding.rule == "security/plaintext-http")
+            .expect("plaintext HTTP finding");
+        let sink_file = report.findings[index].file.clone();
+        let sink_line = report.findings[index].line;
+        let sink_column = report.findings[index].column;
+        report.findings[index].execution_trace = Some(open_deveco_core::CodeScannerTrace {
+            message: Some("Reported call chain".into()),
+            steps: vec![
+                open_deveco_core::CodeScannerTraceStep {
+                    message: "Source".into(),
+                    file: root.join("entry/src/main/ets/pages/Source.ets"),
+                    line: 12,
+                    column: 3,
+                },
+                open_deveco_core::CodeScannerTraceStep {
+                    message: "Sink".into(),
+                    file: sink_file,
+                    line: sink_line,
+                    column: sink_column,
+                },
+            ],
+        });
+        let text = lsp.export_code_scan(&root, &report, CodeScannerFormat::Sarif)?;
+        assert!(!text.contains(root.to_string_lossy().as_ref()));
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let result = value["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|result| result["ruleId"] == "security/plaintext-http")
+            .unwrap();
+        assert_eq!(
+            result["codeFlows"][0]["message"]["text"],
+            "Reported call chain"
+        );
+        let locations = result["codeFlows"][0]["threadFlows"][0]["locations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(locations.len(), 2);
+        assert_eq!(
+            locations[0]["location"]["physicalLocation"]["artifactLocation"]["uri"],
+            "entry/src/main/ets/pages/Source.ets"
+        );
+        assert_eq!(
+            locations[1]["location"]["physicalLocation"]["region"]["message"]["text"],
+            "Sink"
+        );
         Ok(())
     }
 
