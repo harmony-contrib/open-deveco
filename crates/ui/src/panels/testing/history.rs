@@ -326,15 +326,17 @@ fn entry(
     current: &Run,
     baseline: Option<&Run>,
 ) -> View {
-    let file_suffix = (!pair.id.file.as_os_str().is_empty())
-        .then(|| {
-            pair.id
-                .file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| pair.id.file.display().to_string())
-        })
-        .map_or_else(String::new, |file| format!(" ({file})"));
+    let file_suffix = if !pair.id.file.as_os_str().is_empty() {
+        let file = pair
+            .id
+            .file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| pair.id.file.display().to_string());
+        format!(" ({file})")
+    } else {
+        String::new()
+    };
     let context = format!(
         "{} · {} › {}{}",
         pair.id.module,

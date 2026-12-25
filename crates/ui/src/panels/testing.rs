@@ -418,9 +418,11 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                 let collapsed = folded.with(|set| set.contains(&id));
                 let file = suite.file.clone();
                 let line = suite.line;
-                let occ_suffix = (suite_occ > 0)
-                    .then(|| format!(".{suite_occ}"))
-                    .unwrap_or_default();
+                let occ_suffix = if suite_occ > 0 {
+                    format!(".{suite_occ}")
+                } else {
+                    String::new()
+                };
                 let collapse_id = format!(
                     "hypium.collapse.suite.{}.{}{occ_suffix}",
                     suite.module, parent.suite
@@ -512,15 +514,13 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                         .or_insert(0);
                     let duplicate_case_in_suite =
                         case_counts.get(case.name.as_str()).copied().unwrap_or(1) > 1;
-                    let case_suffix = (suite_occ > 0 || case_occ > 0)
-                        .then(|| {
-                            if case_occ > 0 {
-                                format!(".{suite_occ}.{case_occ}")
-                            } else {
-                                format!(".{suite_occ}")
-                            }
-                        })
-                        .unwrap_or_default();
+                    let case_suffix = if case_occ > 0 {
+                        format!(".{suite_occ}.{case_occ}")
+                    } else if suite_occ > 0 {
+                        format!(".{suite_occ}")
+                    } else {
+                        String::new()
+                    };
                     let case_btn_id = format!(
                         "hypium.case.{}.{}.{}{case_suffix}",
                         id.module, id.suite, case.name

@@ -186,6 +186,9 @@ impl Selection<'_> {
     /// Prefer an exactly named source case over the base of a generated row.
     /// Some reporters output only the innermost describe's name.
     pub(super) fn correlate(&self, item: &mut TestResult) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct MatchRank(u8, u8, u8, std::cmp::Reverse<u32>);
+
         let Some(name) = item.id.case.as_deref() else {
             return !self.constrained;
         };
@@ -198,7 +201,7 @@ impl Selection<'_> {
             .id
             .line
             .or_else(|| item.location.as_ref().map(|(_, line, _)| *line));
-        let mut best: Option<((u8, u8, u8, std::cmp::Reverse<u32>), &Row<'_>)> = None;
+        let mut best: Option<(MatchRank, &Row<'_>)> = None;
         let mut ambiguous = false;
         for row in &self.rows {
             if row.path != item.id.suite && row.suite.name != item.id.suite {
@@ -217,7 +220,7 @@ impl Selection<'_> {
             let dist = item_line
                 .and_then(|line| line.checked_sub(row.case.line))
                 .unwrap_or(u32::MAX);
-            let rank = (
+            let rank = MatchRank(
                 u8::from(row.case.name == name),
                 u8::from(row.path == item.id.suite),
                 u8::from(item_line == Some(row.case.line)),
