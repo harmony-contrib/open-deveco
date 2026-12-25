@@ -765,8 +765,60 @@ pub fn ohpm_prev_page() {
     }
 }
 
+/// Active repository URL used for manual dependency additions and current searches.
+pub(crate) fn ohpm_active_registry_source() -> String {
+    state()
+        .with(registry)
+        .unwrap_or_else(|| DEFAULT_OHPM_REGISTRY.to_owned())
+}
+
+pub(crate) fn effective_result_source(
+    requested_source: Option<&str>,
+    resolved_source: Option<&str>,
+) -> String {
+    resolved_source
+        .or(requested_source)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(DEFAULT_OHPM_REGISTRY)
+        .to_owned()
+}
+
+fn resolve_result_install_source(
+    requested_source: Option<String>,
+    resolved_source: Option<String>,
+) -> Option<String> {
+    let resolved = resolved_source
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
+    match requested_source
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+    {
+        // A scope-specific .ohpmrc registry overrides the general host. Do not enroll
+        // a different host in the project when the search resolved to another registry.
+        Some(requested) => resolved
+            .as_deref()
+            .is_none_or(|active| same_registry(active, &requested))
+            .then_some(requested),
+        // Default-origin cards still show the official registry even after the active
+        // registry changes; pass it explicitly unless .ohpmrc redirected that search.
+        None => match resolved {
+            Some(active) if !is_default_registry(&active) => None,
+            _ => Some(DEFAULT_OHPM_REGISTRY.to_owned()),
+        },
+    }
+}
+
+/// Manually add or update a dependency using the user's currently selected
+/// repository, never matching historical search results by package name.
 pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
-    install_package(scope, pkg_name, version_input, state().with(registry));
+    install_package(
+        scope,
+        pkg_name,
+        version_input,
+        Some(ohpm_active_registry_source()),
+    );
 }
 pub(crate) fn ohpm_install_result(
     scope: OhpmDepScope,
@@ -775,13 +827,7 @@ pub(crate) fn ohpm_install_result(
     requested_source: Option<String>,
     resolved_source: Option<String>,
 ) {
-    // A scope-specific registry overrides the general host. Do not enroll
-    // a different host in the project when the result came from .ohpmrc.
-    let host = requested_source.filter(|requested| {
-        resolved_source
-            .as_deref()
-            .is_none_or(|active| same_registry(active, requested))
-    });
+    let host = resolve_result_install_source(requested_source, resolved_source);
     install_package(scope, pkg_name, version_input, host);
 }
 fn install_package(
@@ -1128,8 +1174,32 @@ pub(super) struct Confirmation {
     host: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingRegistry {
+    pub package: String,
+    pub source: String,
+    pub scope: Option<OhpmDepScope>,
+}
+
 pub(crate) fn pending_registry() -> Option<String> {
     state().with(|s| s.ohpm_confirmation.as_ref().map(|p| p.source.clone()))
+}
+
+pub(crate) fn pending_registry_details() -> Option<PendingRegistry> {
+    state().with(|s| {
+        s.ohpm_confirmation.as_ref().map(|p| {
+            let (package, scope) = match &p.op {
+                OhpmOperation::Add { name, scope, .. } => (name.clone(), Some(*scope)),
+                OhpmOperation::Remove { name } => (name.clone(), None),
+                _ => (String::new(), None),
+            };
+            PendingRegistry {
+                package,
+                source: p.source.clone(),
+                scope,
+            }
+        })
+    })
 }
 
 pub(crate) fn confirm_registry(add: bool) {
@@ -1204,6 +1274,9 @@ fn run_package(
         state().update(|s| {
             s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_task_busy").into());
         });
+        return;
+    }
+    if !confirm && state().with(|s| s.ohpm_confirmation.is_some()) {
         return;
     }
     let (dir, manifest, label) = if let Some((conflict, _)) = &pin {
@@ -2182,6 +2255,375 @@ mod tests {
         app.wait_for(
             "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/ url=https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_result_install_source_preserves_origin_and_respects_ohpmrc_override() {
+        assert_eq!(
+            resolve_result_install_source(
+                Some("https://repo-a.example.test/ohpm/".into()),
+                Some("https://repo-a.example.test/ohpm".into()),
+            ),
+            Some("https://repo-a.example.test/ohpm/".into())
+        );
+        assert_eq!(
+            resolve_result_install_source(None, Some("https://ohpm.openharmony.cn/ohpm/".into()),),
+            Some(DEFAULT_OHPM_REGISTRY.into())
+        );
+        assert_eq!(
+            resolve_result_install_source(None, None),
+            Some(DEFAULT_OHPM_REGISTRY.into())
+        );
+        // Scoped or mirror .ohpmrc overrides leave host unset instead of enrolling a mismatched host.
+        assert_eq!(
+            resolve_result_install_source(
+                Some("https://repo-a.example.test/ohpm/".into()),
+                Some("https://mirror.example.test/ohpm/".into()),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_result_install_source(None, Some("https://mirror.example.test/ohpm/".into())),
+            None
+        );
+    }
+
+    type RepoCheckCalls = Vec<(String, bool)>;
+    type OhpmBuildCalls = Vec<(OhpmOperation, Option<String>)>;
+
+    #[derive(Clone, Default)]
+    struct ConfirmationHarnessServices {
+        repos: std::sync::Arc<std::sync::Mutex<RepoCheckCalls>>,
+        enrolled: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        builds: std::sync::Arc<std::sync::Mutex<OhpmBuildCalls>>,
+        runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    struct RestoreStoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreStoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct ConfirmProjectStub(ConfirmationHarnessServices);
+    impl open_deveco_core::ProjectService for ConfirmProjectStub {
+        fn name(&self) -> &'static str {
+            "ohpm-confirm-project-stub"
+        }
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "OHPM Confirm".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn ohpm_repository(
+            &self,
+            _: &Path,
+            registry: &str,
+            confirm: bool,
+        ) -> open_deveco_core::CoreResult<bool> {
+            self.0
+                .repos
+                .lock()
+                .unwrap()
+                .push((registry.to_owned(), confirm));
+            let mut enrolled = self.0.enrolled.lock().unwrap();
+            if enrolled
+                .iter()
+                .any(|existing| same_registry(existing, registry))
+            {
+                return Ok(true);
+            }
+            if confirm {
+                enrolled.push(registry.to_owned());
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        fn list_ohpm_modules(&self, _: &Path) -> open_deveco_core::CoreResult<Vec<OhpmModuleDeps>> {
+            let root = PathBuf::from(".");
+            let dir = root.join("entry");
+            Ok(vec![OhpmModuleDeps {
+                module_name: "entry".into(),
+                oh_package_path: dir.join("oh-package.json5"),
+                package_dir: dir,
+                ..Default::default()
+            }])
+        }
+    }
+
+    struct ConfirmBuildStub(ConfirmationHarnessServices);
+    impl open_deveco_core::BuildService for ConfirmBuildStub {
+        fn name(&self) -> &'static str {
+            "ohpm-confirm-build-stub"
+        }
+        fn sync_project(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn run_ohpm_with_proxy(
+            &self,
+            _: &Path,
+            operation: &OhpmOperation,
+            registry: Option<&str>,
+            _: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            self.0
+                .builds
+                .lock()
+                .unwrap()
+                .push((operation.clone(), registry.map(ToOwned::to_owned)));
+            self.0
+                .runs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(open_deveco_core::BuildReport::default())
+        }
+    }
+
+    static MANUAL_CARD_RUNS: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>> =
+        std::sync::OnceLock::new();
+
+    #[component]
+    fn ManualVsCardInstallState() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_ohpm_window(false);
+            state().update(|s| {
+                s.ohpm_use_custom_host = true;
+                s.ohpm_custom_host = "https://repo-b.example.test/ohpm/".into();
+                s.ohpm_result_source = Some("https://repo-a.example.test/ohpm/".into());
+                s.ohpm_resolved_source = Some("https://repo-a.example.test/ohpm/".into());
+                s.ohpm_results = vec![OhpmResultEntry::new(
+                    package("@ohos/shared"),
+                    Some("https://repo-a.example.test/ohpm/".into()),
+                    Some("https://repo-a.example.test/ohpm/".into()),
+                )];
+            });
+        });
+        let _poll = set_interval(std::time::Duration::from_millis(15), poll_runtime_streams);
+        let run_count = MANUAL_CARD_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let pending = pending_registry_details()
+                    .map(|p| format!("{}:{}", p.package, p.source))
+                    .unwrap_or_else(|| "none".into());
+                format!(
+                    "runs={} active={} pending={pending} busy={}",
+                    run_count.load(std::sync::atomic::Ordering::SeqCst),
+                    ohpm_active_registry_source(),
+                    ohpm_busy()
+                )
+            }))
+            .child(primary_button("Manual Shared", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "@ohos/shared".into(),
+                    "1.0.0".into(),
+                );
+            }))
+            .child(primary_button("Card Shared", || {
+                if let Some(entry) = ohpm_result_entries().first() {
+                    ohpm_install_result(
+                        OhpmDepScope::Dependencies,
+                        entry.package.name.clone(),
+                        "1.0.0".into(),
+                        entry.requested_source.clone(),
+                        Some(entry.resolved_source.clone()),
+                    );
+                }
+            }))
+            .child(primary_button("Approve Pending", || confirm_registry(true)))
+    }
+
+    #[test]
+    fn manual_add_uses_active_registry_ignoring_same_named_search_result() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreStoreServices(original.clone());
+        let runs = MANUAL_CARD_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        let stub = ConfirmationHarnessServices {
+            runs,
+            ..Default::default()
+        };
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(ConfirmProjectStub(stub.clone())),
+            build: std::sync::Arc::new(ConfirmBuildStub(stub.clone())),
+            ..original
+        });
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ManualVsCardInstallState,
+        >()))
+        .unwrap();
+        app.wait_for("runs=0 active=https://repo-b.example.test/ohpm/ pending=none busy=false")?;
+
+        app.press("Manual Shared")?;
+        app.wait_for(
+            "runs=0 active=https://repo-b.example.test/ohpm/ pending=@ohos/shared:https://repo-b.example.test/ohpm/ busy=false",
+        )?;
+        assert!(stub.builds.lock().unwrap().is_empty());
+
+        app.press("Approve Pending")?;
+        app.wait_for("runs=1 active=https://repo-b.example.test/ohpm/ pending=none busy=false")?;
+
+        app.press("Card Shared")?;
+        app.wait_for(
+            "runs=1 active=https://repo-b.example.test/ohpm/ pending=@ohos/shared:https://repo-a.example.test/ohpm/ busy=false",
+        )?;
+        app.press("Approve Pending")?;
+        app.wait_for("runs=2 active=https://repo-b.example.test/ohpm/ pending=none busy=false")?;
+
+        let builds = stub.builds.lock().unwrap().clone();
+        assert_eq!(
+            builds,
+            vec![
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "@ohos/shared".into(),
+                        version: "^1.0.0".into(),
+                    },
+                    Some("https://repo-b.example.test/ohpm/".into()),
+                ),
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "@ohos/shared".into(),
+                        version: "^1.0.0".into(),
+                    },
+                    Some("https://repo-a.example.test/ohpm/".into()),
+                ),
+            ]
+        );
+        let repos = stub.repos.lock().unwrap().clone();
+        assert_eq!(
+            repos,
+            vec![
+                ("https://repo-b.example.test/ohpm/".into(), false),
+                ("https://repo-b.example.test/ohpm/".into(), true),
+                ("https://repo-a.example.test/ohpm/".into(), false),
+                ("https://repo-a.example.test/ohpm/".into(), true),
+            ]
+        );
         Ok(())
     }
 }
