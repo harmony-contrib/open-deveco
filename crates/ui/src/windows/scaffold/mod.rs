@@ -581,6 +581,11 @@ impl Draft {
     }
 
     fn field_invalid(&self, key: &'static str) -> bool {
+        if matches!(key, "scaffold.directory" | "scaffold.parent")
+            && open_deveco_core::validate_scaffold_directory(&self.directory).is_err()
+        {
+            return true;
+        }
         let Some(err) = self.error_key() else {
             return false;
         };
@@ -641,7 +646,12 @@ impl Draft {
                 }
                 _ => false,
             },
-            "scaffold.invalid_dir" => matches!(key, "scaffold.directory" | "scaffold.parent"),
+            "scaffold.invalid_dir"
+            | "scaffold.invalid_dir_hidden"
+            | "scaffold.invalid_dir_whitespace"
+            | "scaffold.invalid_dir_chars" => {
+                matches!(key, "scaffold.directory" | "scaffold.parent")
+            }
             "project_wizard.invalid_dependencies" => key == "project_wizard.dependencies",
             "scaffold.invalid_params" => match key {
                 "scaffold.inputs" => params(&self.inputs).is_none(),
@@ -703,6 +713,9 @@ impl Draft {
                 return Some("scaffold.invalid_params");
             }
         }
+        if let Err(err) = open_deveco_core::validate_scaffold_directory(&self.directory) {
+            return Some(directory_error_key(err));
+        }
         if matches!(
             self.kind,
             Kind::Page
@@ -745,12 +758,6 @@ impl Draft {
         }
         if self.kind == Kind::Module && self.duplicate() {
             return Some("scaffold.duplicate");
-        }
-        if Path::new(&self.directory)
-            .components()
-            .any(|p| !matches!(p, std::path::Component::Normal(_)))
-        {
-            return Some("scaffold.invalid_dir");
         }
         if self.kind == Kind::Module {
             match open_deveco_core::validate_module_target(self.target.trim()) {
@@ -919,6 +926,16 @@ fn identifier_error_key(err: open_deveco_core::ScaffoldIdentifierError) -> &'sta
     }
 }
 
+fn directory_error_key(err: open_deveco_core::ScaffoldDirectoryError) -> &'static str {
+    match err {
+        open_deveco_core::ScaffoldDirectoryError::NonRelative => "scaffold.invalid_dir",
+        open_deveco_core::ScaffoldDirectoryError::HiddenSegment => "scaffold.invalid_dir_hidden",
+        open_deveco_core::ScaffoldDirectoryError::Whitespace => "scaffold.invalid_dir_whitespace",
+        open_deveco_core::ScaffoldDirectoryError::DisallowedCharacters
+        | open_deveco_core::ScaffoldDirectoryError::InvalidFormat => "scaffold.invalid_dir_chars",
+    }
+}
+
 fn params(source: &str) -> Option<Vec<serde_json::Value>> {
     serde_json::from_str::<Vec<serde_json::Value>>(source)
         .ok()
@@ -1042,7 +1059,11 @@ fn content(kind: Kind) -> impl IntoElement {
                 && d.name.is_empty()
                 && !d.module.is_empty()
             {
-                return String::new();
+                return open_deveco_core::validate_scaffold_directory(&d.directory)
+                    .err()
+                    .map(directory_error_key)
+                    .map(|key| tr_string(key)())
+                    .unwrap_or_default();
             }
             d.error_key()
                 .map(|key| tr_string(key)())

@@ -1325,3 +1325,67 @@ fn module_creation_rejects_ohos_test_target_and_accepts_custom_target() {
     assert!(created.file.is_file());
     assert_eq!(created.project.modules[0].targets[0].name, "lite");
 }
+
+#[test]
+fn refuses_hidden_whitespace_quoted_directories_and_allows_multilevel_paths() {
+    let tmp = fixture();
+    let root = tmp.path();
+    add_module(root, &config("entry", ModuleTemplate::EmptyAbility)).unwrap();
+
+    for bad_dir in [
+        ".private",
+        "pages/.tmp",
+        " pages",
+        "pages ",
+        "pages /sub",
+        "\"pages\"",
+        "'pages'",
+        "pages:sub",
+        "../outside",
+    ] {
+        let page = NewPageConfig {
+            name: "Cart".into(),
+            module: "entry".into(),
+            kind: PageKind::Page,
+            directory: bad_dir.into(),
+        };
+        assert!(
+            add_page(root, &page).is_err(),
+            "expected page scaffold failure for directory {bad_dir:?}"
+        );
+        let mut module_cfg = config("libmod", ModuleTemplate::StaticLibrary);
+        module_cfg.directory = bad_dir.into();
+        module_cfg.target = "default".into();
+        assert!(
+            add_module(root, &module_cfg).is_err(),
+            "expected module scaffold failure for directory {bad_dir:?}"
+        );
+    }
+
+    assert!(!root.join("modules/entry/src/main/ets/.private").exists());
+    assert!(!root.join("modules/entry/src/main/ets/pages/.tmp").exists());
+    assert!(!root.join(".private").exists());
+
+    let valid_page = NewPageConfig {
+        name: "Checkout".into(),
+        module: "entry".into(),
+        kind: PageKind::Page,
+        directory: "pages/shop/checkout".into(),
+    };
+    let page_result = add_page(root, &valid_page).unwrap();
+    assert!(page_result.file.is_file());
+    assert_eq!(
+        read(root.join("modules/entry/src/main/resources/base/profile/main_pages.json"))["src"],
+        json!(["pages/Index", "pages/shop/checkout/Checkout"])
+    );
+
+    let mut valid_module = config("feature_sub", ModuleTemplate::StaticLibrary);
+    valid_module.directory = "modules/features".into();
+    valid_module.target = "default".into();
+    let module_result = add_module(root, &valid_module).unwrap();
+    assert!(module_result.file.is_file());
+    assert!(
+        root.join("modules/features/feature_sub/src/main/module.json5")
+            .is_file()
+    );
+}
