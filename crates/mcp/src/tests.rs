@@ -467,3 +467,119 @@ fn editor_payloads_and_device_filters_are_bounded() {
         assert!(!logs.valid(&args));
     }
 }
+
+#[test]
+fn get_all_open_file_paths_deduplicates_split_panes_and_tracks_focused_active() {
+    struct SnapshotBackend {
+        root: PathBuf,
+        bridge: Arc<Bridge>,
+    }
+
+    impl Backend for SnapshotBackend {
+        fn invoke(&self, name: &str, _: &Value, cancel: &AtomicBool) -> Result<Value, String> {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Request cancelled".into());
+            }
+            match name {
+                "get_all_open_file_paths" => Ok(crate::workspace::open_file_paths(
+                    &self.root,
+                    self.bridge.snapshot()?,
+                )),
+                _ => Err("unexpected tool".into()),
+            }
+        }
+    }
+
+    let root = PathBuf::from("/samples/SplitApp");
+    let a = root.join("entry/src/main/ets/A.ets");
+    let b = root.join("entry/src/main/ets/B.ets");
+    let c = root.join("entry/src/main/ets/C.ets");
+    let bridge = Arc::new(Bridge::interactive());
+    let server = Server {
+        settings: Settings::default(),
+        backend: Arc::new(SnapshotBackend {
+            root: root.clone(),
+            bridge: bridge.clone(),
+        }),
+        bridge: bridge.clone(),
+        action: Mutex::default(),
+    };
+    let client = connected(&server);
+
+    let cases = vec![
+        // Same document displayed in split panes must only appear once.
+        (
+            vec![a.clone(), a.clone()],
+            Some(a.clone()),
+            json!(["entry/src/main/ets/A.ets"]),
+            json!("entry/src/main/ets/A.ets"),
+        ),
+        // Different documents duplicated in snapshot keep stable first-seen order and exact active.
+        (
+            vec![a.clone(), b.clone(), b.clone(), a.clone()],
+            Some(a.clone()),
+            json!(["entry/src/main/ets/A.ets", "entry/src/main/ets/B.ets"]),
+            json!("entry/src/main/ets/A.ets"),
+        ),
+        // Swapping focus to B updates active without adding or reordering files.
+        (
+            vec![a.clone(), b.clone(), a.clone()],
+            Some(b.clone()),
+            json!(["entry/src/main/ets/A.ets", "entry/src/main/ets/B.ets"]),
+            json!("entry/src/main/ets/B.ets"),
+        ),
+        // Secondary-pane active document omitted from editors is included once without hiding others.
+        (
+            vec![a.clone(), b.clone()],
+            Some(c.clone()),
+            json!([
+                "entry/src/main/ets/A.ets",
+                "entry/src/main/ets/B.ets",
+                "entry/src/main/ets/C.ets"
+            ]),
+            json!("entry/src/main/ets/C.ets"),
+        ),
+        // Blocked or external paths are stripped safely from both files and active.
+        (
+            vec![
+                a.clone(),
+                root.join(".env"),
+                PathBuf::from("/outside/X.ets"),
+            ],
+            Some(root.join("../escape.ets")),
+            json!(["entry/src/main/ets/A.ets"]),
+            Value::Null,
+        ),
+    ];
+
+    for (editors, active, expected_files, expected_active) in cases {
+        let view = View {
+            editors,
+            active,
+            ..View::default()
+        };
+        std::thread::scope(|scope| {
+            let reply = scope
+                .spawn(|| client.dispatch(&server, &call("get_all_open_file_paths", json!({}))));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut served = false;
+            while !reply.is_finished() {
+                if !served {
+                    bridge.poll(|| {
+                        served = true;
+                        View {
+                            editors: view.editors.clone(),
+                            active: view.active.clone(),
+                            ..View::default()
+                        }
+                    });
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let payload = &reply.join().unwrap().unwrap()["result"]["structuredContent"];
+            assert_eq!(payload["files"], expected_files);
+            assert_eq!(payload["active"], expected_active);
+        });
+    }
+}
