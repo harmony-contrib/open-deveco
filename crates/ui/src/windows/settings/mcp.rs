@@ -538,7 +538,7 @@ mod tests {
                     )
                     .child(text(|| {
                         format!(
-                            "state:modal={},enabled={},port={},active={:?}",
+                            "modal={} enabled={} port={} active={:?}",
                             store::show_settings_modal(),
                             model::draft(|s| s.enabled),
                             model::port(),
@@ -579,9 +579,9 @@ mod tests {
         app.clear("id:mcp-port")?;
         app.type_text("id:mcp-port", &p1.to_string())?;
         app.press("id:settings-apply")?;
-        app.wait_for(&format!("http://127.0.0.1:{p1}/mcp"))?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
         app.wait_for(&format!(
-            "state:modal=true,enabled=true,port={p1},active=Some({p1})"
+            "modal=true enabled=true port={p1} active=Some({p1})"
         ))?;
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok());
         assert!(app.screen().enabled("id:mcp-copy-http")?);
@@ -593,15 +593,15 @@ mod tests {
         // Switching to an occupied port fails without stopping the active listener.
         app.clear("id:mcp-port")?;
         app.type_text("id:mcp-port", &occupied.to_string())?;
-        assert!(!app.screen().enabled("id:mcp-copy-http")?);
         app.wait_for_gone("Copied", Duration::from_secs(1))?;
-        app.wait_for(&format!("http://127.0.0.1:{p1}/mcp"))?;
+        assert!(!app.screen().enabled("id:mcp-copy-http")?);
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
 
         app.press("id:settings-apply")?;
         app.wait_for("id:mcp-error")?;
-        app.wait_for(&format!("http://127.0.0.1:{p1}/mcp"))?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
         app.wait_for(&format!(
-            "state:modal=true,enabled=true,port={occupied},active=Some({p1})"
+            "modal=true enabled=true port={occupied} active=Some({p1})"
         ))?;
         assert!(
             TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok(),
@@ -612,12 +612,12 @@ mod tests {
         app.press("id:settings-cancel")?;
         app.wait_for_gone("id:mcp-port", Duration::from_secs(1))?;
         app.wait_for(&format!(
-            "state:modal=false,enabled=true,port={p1},active=Some({p1})"
+            "modal=false enabled=true port={p1} active=Some({p1})"
         ))?;
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_ok());
 
         app.press("id:reopen-mcp")?;
-        app.wait_for(&format!("http://127.0.0.1:{p1}/mcp"))?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
         let p1_text = p1.to_string();
         assert_eq!(
             app.screen().input_text("id:mcp-port")?,
@@ -637,9 +637,9 @@ mod tests {
         app.type_text("id:mcp-port", &p2.to_string())?;
         app.wait_for_gone("id:mcp-error", Duration::from_secs(1))?;
         app.press("id:settings-apply")?;
-        app.wait_for(&format!("http://127.0.0.1:{p2}/mcp"))?;
+        app.wait_for(&format!("text:http://127.0.0.1:{p2}/mcp"))?;
         app.wait_for(&format!(
-            "state:modal=true,enabled=true,port={p2},active=Some({p2})"
+            "modal=true enabled=true port={p2} active=Some({p2})"
         ))?;
         assert!(
             app.screen().texts().iter().all(|t| *t != "Copied"),
