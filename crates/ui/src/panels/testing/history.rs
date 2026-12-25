@@ -326,15 +326,25 @@ fn entry(
     current: &Run,
     baseline: Option<&Run>,
 ) -> View {
+    let file_suffix = (!pair.id.file.as_os_str().is_empty())
+        .then(|| {
+            pair.id
+                .file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| pair.id.file.display().to_string())
+        })
+        .map_or_else(String::new, |file| format!(" ({file})"));
     let context = format!(
-        "{} · {} › {}",
+        "{} · {} › {}{}",
         pair.id.module,
         nsh_core::t!(if pair.id.kind == TestKind::LocalTest {
             "testing.local"
         } else {
             "testing.instrument"
         }),
-        pair.id.suite
+        pair.id.suite,
+        file_suffix
     );
     let mut title = pair
         .id
@@ -542,6 +552,7 @@ mod tests {
                 kind: TestKind::LocalTest,
                 suite: "Math".into(),
                 case: Some("adds".into()),
+                ..Default::default()
             },
             status: if failed {
                 TestStatus::Failed

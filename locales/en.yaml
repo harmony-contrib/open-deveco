@@ -3388,6 +3388,8 @@ testing:
   history_expected: "Expected"
   history_actual: "Actual"
   history_diff: "Show Assertion Diff"
+  ambiguous_target: "Filtered run cannot isolate \"%{target}\" because %{files} declare the same Hypium name. Run the group instead or rename one declaration."
+  ambiguous_badge: "Duplicate Hypium filter across files"
 
 lookup:
   stale_line: "The original matching line is no longer available. Search again before copying."

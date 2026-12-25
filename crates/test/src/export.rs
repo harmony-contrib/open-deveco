@@ -30,13 +30,37 @@ fn render(results: &[TestResult], format: TestReportFormat) -> String {
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Hypium</title><style>body{font:15px system-ui}td,th{padding:8px;border-bottom:1px solid #888;text-align:left}pre{white-space:pre-wrap}</style><h1>Hypium</h1><table><tr><th>Suite<th>Case<th>Status<th>Seconds<th>Message</tr>\n".into()
     };
     for r in results {
-        let class = escape(&format!("{}.{:?}.{}", r.id.module, r.id.kind, r.id.suite));
+        let (file, line) = if !r.id.file.as_os_str().is_empty() {
+            (
+                Some(r.id.file.display().to_string()),
+                r.id.line
+                    .or_else(|| r.location.as_ref().map(|(_, line, _)| *line)),
+            )
+        } else {
+            (
+                r.location
+                    .as_ref()
+                    .map(|(path, _, _)| path.display().to_string()),
+                r.id.line
+                    .or_else(|| r.location.as_ref().map(|(_, line, _)| *line)),
+            )
+        };
+        let qualified_suite = match &file {
+            Some(path) => format!("{}.{:?}.{path}.{}", r.id.module, r.id.kind, r.id.suite),
+            None => format!("{}.{:?}.{}", r.id.module, r.id.kind, r.id.suite),
+        };
+        let class = escape(&qualified_suite);
         let case = escape(r.id.case.as_deref().unwrap_or(&r.id.suite));
         let time = format!("{:.3}", r.duration_ms.unwrap_or_default() as f64 / 1000.);
         let msg = escape(&r.message);
         if xml {
+            let file_attr = file
+                .as_deref()
+                .map(|path| format!(" file=\"{}\"", escape(path)))
+                .unwrap_or_default();
+            let line_attr = line.map(|n| format!(" line=\"{n}\"")).unwrap_or_default();
             text.push_str(&format!(
-                "  <testcase classname=\"{class}\" name=\"{case}\" time=\"{time}\">"
+                "  <testcase classname=\"{class}\" name=\"{case}\"{file_attr}{line_attr} time=\"{time}\">"
             ));
             let tag = match r.status {
                 TestStatus::Failed => "failure",

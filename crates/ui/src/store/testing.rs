@@ -5,8 +5,8 @@ use super::{Activity, BottomTab, StatusText, app_services, execution, state};
 use nsh_base::editor::EditorDecoration;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, TestEvent, TestId, TestKind,
-    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
+    CoreResult, FileCoverage, GutterTestKind, GutterTestMarker, TestCase, TestEvent, TestId,
+    TestKind, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite,
 };
 use std::{
     cell::RefCell,
@@ -442,6 +442,38 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     crate::projects::on_project(move || start_in_project(group, targets, mode))
 }
 
+fn format_ambiguity_warning(
+    target: &TestId,
+    conflicts: &[(&TestSuite, Option<&TestCase>)],
+) -> String {
+    let filter = target.filter_label();
+    let files = TestSuite::conflict_locations(conflicts);
+    nsh_core::t!(
+        "testing.ambiguous_target",
+        target = filter.as_str(),
+        files = files.as_str()
+    )
+}
+
+pub(crate) fn ambiguity_warning(suites: &[TestSuite], target: &TestId) -> Option<String> {
+    let conflicts = TestSuite::filter_conflicts(suites, target);
+    (!conflicts.is_empty()).then(|| format_ambiguity_warning(target, &conflicts))
+}
+
+fn ambiguous_target_message(suites: &[TestSuite], targets: &[TestId]) -> Option<String> {
+    let resolved: Vec<_> = targets
+        .iter()
+        .filter_map(|target| TestSuite::resolve_id(suites, target))
+        .collect();
+    for target in targets {
+        let conflicts = TestSuite::uncovered_filter_conflicts(suites, target, &resolved);
+        if !conflicts.is_empty() {
+            return Some(format_ambiguity_warning(target, &conflicts));
+        }
+    }
+    None
+}
+
 fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
     if crate::companion::needs_node() {
         return;
@@ -457,6 +489,22 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
     }
     if state().with_untracked(|s| s.files.iter().any(|f| f.dirty)) {
         tree().update(|t| t.error = nsh_core::t!("testing.save"));
+        return;
+    }
+    if let Some(warning) = tree().with_untracked(|t| ambiguous_target_message(&t.suites, &targets))
+    {
+        tree().update(|t| {
+            t.error = warning.clone();
+            t.show_coverage = false;
+            t.history.close();
+        });
+        let label = nsh_core::t!("testing.failed");
+        state().update(|s| s.status_message = StatusText::Key("testing.failed"));
+        super::notices::job(
+            false,
+            false,
+            SharedString::from(format!("{label} · {warning}")),
+        );
         return;
     }
     tree().update(|t| {
@@ -534,10 +582,25 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
             }
             !req.targets.is_empty()
                 && !req.targets.iter().any(|target| {
-                    target.module == id.module
-                        && target.kind == id.kind
-                        && target.suite == id.suite
-                        && (target.case.is_none() || target.case == id.case)
+                    if target.module != id.module || target.kind != id.kind {
+                        return false;
+                    }
+                    if !target.file.as_os_str().is_empty()
+                        && !id.file.as_os_str().is_empty()
+                        && target.file != id.file
+                    {
+                        return false;
+                    }
+                    if target.case.is_some() {
+                        target.suite == id.suite
+                            && target.case == id.case
+                            && (target.line.is_none()
+                                || id.line.is_none()
+                                || target.line == id.line)
+                    } else {
+                        target.suite == id.suite
+                            || id.suite.starts_with(&format!("{}.", target.suite))
+                    }
                 })
         });
     });
@@ -663,26 +726,16 @@ pub(super) fn poll() {
                 s.generation += 1;
                 match result {
                     Ok(suites) => {
-                        let sources = suites
-                            .iter()
-                            .map(|suite| (suite.id(None), suite))
-                            .collect::<BTreeMap<_, _>>();
-                        let valid = |id: &TestId| {
-                            sources
-                                .get(&TestId {
-                                    case: None,
-                                    ..id.clone()
-                                })
-                                .is_some_and(|s| {
-                                    id.case
-                                        .as_ref()
-                                        .is_none_or(|n| s.cases.iter().any(|c| c.matches_name(n)))
-                                })
-                        };
+                        let valid = |id: &TestId| TestSuite::resolve_id(&suites, id).is_some();
                         s.results.retain(|id, _| valid(id));
                         s.run_results.retain(|id, _| valid(id));
-                        if s.selected.as_ref().is_some_and(|id| !valid(id)) {
-                            s.selected = None;
+                        if let Some(selected) = s.selected.as_mut() {
+                            if let Some((suite, case)) = TestSuite::resolve_id(&suites, selected) {
+                                selected.file.clone_from(&suite.file);
+                                selected.line = Some(case.map_or(suite.line, |c| c.line));
+                            } else {
+                                s.selected = None;
+                            }
                         }
                         s.suites = suites;
                     }
@@ -816,28 +869,42 @@ pub(crate) fn decorations(split: impl Into<super::GroupId>) -> Memo<Vec<EditorDe
     })
 }
 
-fn same_test_file(suite_file: &std::path::Path, full: &std::path::Path) -> bool {
-    suite_file == full
-        || full.ends_with(suite_file)
-        || suite_file
-            .file_name()
-            .is_some_and(|name| full.file_name() == Some(name))
+fn matching_suite_for_file<'a>(
+    suites: &'a [TestSuite],
+    full: &std::path::Path,
+) -> Option<&'a TestSuite> {
+    suites
+        .iter()
+        .find(|suite| suite.file == full || full.ends_with(&suite.file))
+        .or_else(|| {
+            suites.iter().find(|suite| {
+                suite
+                    .file
+                    .file_name()
+                    .is_some_and(|name| full.file_name() == Some(name))
+            })
+        })
 }
 
 /// Map a live buffer marker onto the canonical Hypium/TestId namespace.
 pub(crate) fn gutter_target(full_path: &std::path::Path, marker: &GutterTestMarker) -> TestId {
     let suites = tree().with_untracked(|t| t.suites.clone());
-    let matched = suites
-        .iter()
-        .find(|suite| same_test_file(&suite.file, full_path));
-    let module = state().with_untracked(|s| {
-        s.project
+    let matched = matching_suite_for_file(&suites, full_path);
+    let (module, fallback_file) = state().with_untracked(|s| {
+        let module = s
+            .project
             .modules
             .iter()
             .filter(|m| full_path.starts_with(&m.root))
             .max_by_key(|m| m.root.components().count())
-            .map(|m| m.name.clone())
+            .map(|m| m.name.clone());
+        let file = full_path
+            .strip_prefix(&s.project.root)
+            .unwrap_or(full_path)
+            .to_path_buf();
+        (module, file)
     });
+    let file = matched.map(|s| s.file.clone()).unwrap_or(fallback_file);
     let module = module
         .or_else(|| matched.map(|s| s.module.clone()))
         .unwrap_or_else(|| "entry".into());
@@ -852,24 +919,30 @@ pub(crate) fn gutter_target(full_path: &std::path::Path, marker: &GutterTestMark
         GutterTestKind::Suite => TestId {
             module,
             kind,
+            file,
             suite: marker.suite.clone(),
             case: None,
+            line: Some(marker.line),
         },
         GutterTestKind::Case => TestId {
             module,
             kind,
+            file,
             suite: marker.suite.clone(),
             case: Some(marker.name.clone()),
+            line: Some(marker.line),
         },
         GutterTestKind::Function => TestId {
             module,
             kind,
+            file,
             suite: if marker.suite.is_empty() {
                 marker.name.clone()
             } else {
                 format!("{}::{}", marker.suite, marker.name)
             },
             case: None,
+            line: Some(marker.line),
         },
     }
 }
@@ -880,8 +953,33 @@ pub(crate) fn gutter_status(id: &TestId) -> Option<TestStatus> {
         if let Some(exact) = t.results.get(id) {
             return Some(exact.status);
         }
+        let matching_suites = t
+            .suites
+            .iter()
+            .filter(|s| {
+                s.module == id.module && s.kind == id.kind && s.qualified_name() == id.suite
+            })
+            .count();
+        let same_file = |row_file: &std::path::Path| {
+            if !id.file.as_os_str().is_empty() && !row_file.as_os_str().is_empty() {
+                row_file == id.file
+            } else {
+                matching_suites <= 1
+            }
+        };
         if id.case.is_some() {
-            return None;
+            return t
+                .results
+                .values()
+                .filter(|row| {
+                    row.id.module == id.module
+                        && row.id.kind == id.kind
+                        && row.id.suite == id.suite
+                        && row.id.case == id.case
+                        && same_file(&row.id.file)
+                })
+                .max_by_key(|row| u8::from(row.id.line == id.line && id.line.is_some()))
+                .map(|row| row.status);
         }
         let prefix = format!("{}.", id.suite);
         let rank = |status: TestStatus| match status {
@@ -894,6 +992,7 @@ pub(crate) fn gutter_status(id: &TestId) -> Option<TestStatus> {
         for row in t.results.values() {
             if row.id.module == id.module
                 && row.id.kind == id.kind
+                && same_file(&row.id.file)
                 && (row.id.suite == id.suite || row.id.suite.starts_with(&prefix))
                 && best.is_none_or(|current| rank(row.status) > rank(current))
             {
@@ -1186,12 +1285,14 @@ mod tests {
             kind: TestKind::LocalTest,
             suite: "Math".into(),
             case: Some("fails".into()),
+            ..Default::default()
         };
         let pass_b = TestId {
             module: "entry".into(),
             kind: TestKind::LocalTest,
             suite: "Math".into(),
             case: Some("adds".into()),
+            ..Default::default()
         };
         let fail_res = TestResult {
             id: fail_a.clone(),
@@ -1345,8 +1446,10 @@ mod tests {
                     let id = TestId {
                         module: "entry".into(),
                         kind: TestKind::LocalTest,
+                        file: "entry/src/test/Math.test.ets".into(),
                         suite: "Math".into(),
                         case: Some("adds".into()),
+                        line: Some(4),
                     };
                     emit(TestEvent::Case(TestResult {
                         id,
@@ -1361,8 +1464,10 @@ mod tests {
                     let id = TestId {
                         module: "entry".into(),
                         kind: TestKind::LocalTest,
+                        file: "entry/src/test/Math.test.ets".into(),
                         suite: "Math".into(),
                         case: Some("adds".into()),
+                        line: Some(4),
                     };
                     let row = TestResult {
                         id,
@@ -1654,6 +1759,251 @@ mod tests {
             ui.wait_for_gone("text:adds", Duration::from_secs(1))?;
             ui.press_key("escape")?;
             ui.wait_for("text:adds")?;
+        }
+        Ok(())
+    }
+
+    struct DuplicateFilesRunner {
+        exported: Arc<std::sync::Mutex<Vec<TestResult>>>,
+        requests: Arc<std::sync::Mutex<Vec<TestRunRequest>>>,
+    }
+
+    impl TestService for DuplicateFilesRunner {
+        fn name(&self) -> &'static str {
+            "duplicate-files-fixture"
+        }
+
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok(vec![
+                TestSuite {
+                    kind: TestKind::LocalTest,
+                    module: "entry".into(),
+                    name: "SharedSuite".into(),
+                    file: "entry/src/test/A.test.ets".into(),
+                    line: 1,
+                    parents: vec![],
+                    skipped: false,
+                    cases: vec![
+                        TestCase {
+                            name: "sharedCase".into(),
+                            line: 2,
+                            ..Default::default()
+                        },
+                        TestCase {
+                            name: "onlyA".into(),
+                            line: 4,
+                            ..Default::default()
+                        },
+                    ],
+                },
+                TestSuite {
+                    kind: TestKind::LocalTest,
+                    module: "entry".into(),
+                    name: "SharedSuite".into(),
+                    file: "entry/src/test/B.test.ets".into(),
+                    line: 1,
+                    parents: vec![],
+                    skipped: false,
+                    cases: vec![
+                        TestCase {
+                            name: "sharedCase".into(),
+                            line: 2,
+                            ..Default::default()
+                        },
+                        TestCase {
+                            name: "onlyB".into(),
+                            line: 4,
+                            ..Default::default()
+                        },
+                    ],
+                },
+            ])
+        }
+
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            self.requests.lock().unwrap().push(req.clone());
+            let suites = self.discover(&req.project)?;
+            let mut report = TestRunReport::default();
+            for suite in suites {
+                for case in &suite.cases {
+                    let id = suite.id(Some(case));
+                    let targeted = req.targets.is_empty()
+                        || req.targets.contains(&id)
+                        || req.targets.contains(&suite.id(None));
+                    if !targeted {
+                        continue;
+                    }
+                    let is_b = suite.file.ends_with("B.test.ets");
+                    let failed = is_b && case.name == "sharedCase";
+                    let row = TestResult {
+                        id,
+                        status: if failed {
+                            TestStatus::Failed
+                        } else {
+                            TestStatus::Passed
+                        },
+                        duration_ms: Some(if is_b { 9 } else { 3 }),
+                        message: format!("{}:{}", suite.file.display(), case.name),
+                        location: Some((suite.file.clone(), case.line, 1)),
+                    };
+                    emit(TestEvent::Case(row.clone()));
+                    report.results.push(row);
+                }
+            }
+            Ok(report)
+        }
+
+        fn export_report(
+            &self,
+            project: &ProjectInfo,
+            results: &[TestResult],
+            _: open_deveco_core::TestReportFormat,
+        ) -> CoreResult<std::path::PathBuf> {
+            *self.exported.lock().unwrap() = results.to_vec();
+            Ok(project.root.join("build/reports/tests/Hypium-mock.xml"))
+        }
+    }
+
+    #[component]
+    fn DuplicateFilesHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        state().update(|s| {
+            s.project.name = "DuplicateFiles".into();
+            s.project.root = "workspace".into();
+            s.project.modules = vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: "workspace/entry".into(),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            }];
+            s.files[0].path = "entry/src/test/A.test.ets".into();
+            s.files[1].path = "entry/src/test/B.test.ets".into();
+            for file in &mut s.files {
+                file.dirty = false;
+                file.full_path = s.project.root.join(file.path.as_str());
+                file.content = Some("describe\nsharedCase\n\nonly\n".into());
+            }
+        });
+        open();
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| {
+                    let active = s
+                        .active_file_index
+                        .and_then(|i| s.files.get(i))
+                        .map(|f| f.path.as_str())
+                        .unwrap_or("");
+                    format!("ActiveFile: {active} Cursor: {:?}", s.pending_jump)
+                })
+            }))
+            .child(text(|| {
+                format!("TreeError: {}", tree().with(|t| t.error.clone()))
+            }))
+            .child(text(|| format!("CanExport: {}", can_export())))
+            .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn same_named_suites_in_two_files_collapse_select_jump_warn_run_and_export_independently()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let exported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        set_app_services(AppServices {
+            tests: Arc::new(DuplicateFilesRunner {
+                exported: exported.clone(),
+                requests: requests.clone(),
+            }),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            exported.lock().unwrap().clear();
+            requests.lock().unwrap().clear();
+            let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                DuplicateFilesHarness,
+            >());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1150.), px(640.));
+            let mut ui = Headless::start(cfg).unwrap();
+
+            ui.wait_for("text:onlyA")?;
+            ui.wait_for("text:onlyB")?;
+            ui.wait_for("A.test.ets:1")?;
+            ui.wait_for("B.test.ets:1")?;
+
+            // Collapse the second suite independently without collapsing the first suite.
+            ui.press("id:hypium.collapse.suite.entry.SharedSuite.1")?;
+            ui.wait_for_gone("text:onlyB", Duration::from_secs(1))?;
+            assert!(ui.screen().shows("onlyA"));
+            assert!(
+                ui.screen()
+                    .matches("id:hypium.case.entry.SharedSuite.onlyA")?
+            );
+            assert!(!ui.screen().shows("onlyB"));
+            ui.press("id:hypium.collapse.suite.entry.SharedSuite.1")?;
+            ui.wait_for("text:onlyB")?;
+
+            // Select case in B.test.ets, verify detail ambiguity hint and jump to B.test.ets.
+            ui.press("id:hypium.case.entry.SharedSuite.sharedCase.1")?;
+            ui.wait_for("entry/src/test/B.test.ets:2:1")?;
+            ui.wait_for("id:hypium.details.ambiguous")?;
+            ui.press("id:hypium.source")?;
+            ui.wait_for("ActiveFile: entry/src/test/B.test.ets Cursor: Some((1, 0))")?;
+
+            // Attempting filtered run on duplicate case surfaces clear ambiguity warning without spawning runner.
+            ui.press("id:hypium.run.case.entry.SharedSuite.sharedCase.1")?;
+            ui.wait_for("TreeError: Filtered run cannot isolate \"SharedSuite#sharedCase\" because entry/src/test/A.test.ets:1, entry/src/test/B.test.ets:1 declare the same Hypium name. Run the group instead or rename one declaration.")?;
+            assert!(requests.lock().unwrap().is_empty());
+
+            // Group run executes both files; results for A and B stay separate and export cleanly.
+            ui.press("id:hypium.run.group.entry.local")?;
+            ui.wait_for("entry/src/test/B.test.ets:sharedCase")?;
+            ui.wait_for("CanExport: true")?;
+            ui.press("id:hypium.case.entry.SharedSuite.sharedCase")?;
+            ui.wait_for("entry/src/test/A.test.ets:sharedCase")?;
+
+            ui.press("id:hypium.export.xml")?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while exported.lock().unwrap().len() < 4 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let exported_ids = exported
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| (r.id.file.clone(), r.id.case.clone(), r.status))
+                .collect::<Vec<_>>();
+            assert!(exported_ids.contains(&(
+                std::path::PathBuf::from("entry/src/test/A.test.ets"),
+                Some("sharedCase".into()),
+                TestStatus::Passed
+            )));
+            assert!(exported_ids.contains(&(
+                std::path::PathBuf::from("entry/src/test/B.test.ets"),
+                Some("sharedCase".into()),
+                TestStatus::Failed
+            )));
         }
         Ok(())
     }

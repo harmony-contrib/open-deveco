@@ -314,6 +314,7 @@ mod tests {
                 module: "entry".into(),
                 suite: "math".into(),
                 case: Some("sum(1,2)".into()),
+                ..Default::default()
             },
             status,
             duration_ms: Some(8),

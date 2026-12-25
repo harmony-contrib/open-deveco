@@ -24,6 +24,28 @@ pub(super) fn clean(line: &str) -> String {
     out
 }
 
+fn resolve_file(root: &Path, module_root: &Path, raw: &str) -> Option<PathBuf> {
+    let file = raw.rsplit('|').next()?;
+    if file.contains("oh_modules/") {
+        return None;
+    }
+    if !matches!(Path::new(file).extension()?.to_str()?, "ets" | "ts" | "js") {
+        return None;
+    }
+    let path = [root, module_root]
+        .into_iter()
+        .map(|dir| dir.join(file))
+        .chain(
+            file.strip_suffix(".ts")
+                .into_iter()
+                .flat_map(|stem| [root, module_root].map(|dir| dir.join(format!("{stem}.ets")))),
+        )
+        .find(|path| path.is_file())?
+        .canonicalize()
+        .ok()?;
+    path.strip_prefix(root).ok().map(Path::to_path_buf)
+}
+
 fn frame(root: &Path, module_root: &Path, stack: &str) -> Option<(PathBuf, u32, u32)> {
     stack.lines().find_map(|line| {
         let raw = line.trim().trim_end_matches(')');
@@ -41,24 +63,10 @@ fn frame(root: &Path, module_root: &Path, stack: &str) -> Option<(PathBuf, u32, 
         } else {
             (left, n, 1)
         };
-        let file = file.rsplit('|').next()?;
-        if row == 0 || file.contains("oh_modules/") {
+        if row == 0 {
             return None;
         }
-        if !matches!(Path::new(file).extension()?.to_str()?, "ets" | "ts" | "js") {
-            return None;
-        }
-        let path =
-            [root, module_root]
-                .into_iter()
-                .map(|dir| dir.join(file))
-                .chain(file.strip_suffix(".ts").into_iter().flat_map(|stem| {
-                    [root, module_root].map(|dir| dir.join(format!("{stem}.ets")))
-                }))
-                .find(|path| path.is_file())?
-                .canonicalize()
-                .ok()?;
-        Some((path.strip_prefix(root).ok()?.into(), row, col.max(1)))
+        Some((resolve_file(root, module_root, file)?, row, col.max(1)))
     })
 }
 
@@ -68,6 +76,7 @@ pub(super) struct Parser<'a> {
     previous: Option<TestResult>,
     module: &'a str,
     kind: TestKind,
+    file: Option<PathBuf>,
     suite: String,
     test: String,
     message: String,
@@ -83,6 +92,7 @@ impl<'a> Parser<'a> {
             previous: None,
             module,
             kind,
+            file: None,
             suite: String::new(),
             test: String::new(),
             message: String::new(),
@@ -95,25 +105,34 @@ impl<'a> Parser<'a> {
         if self.test.is_empty() || self.suite.is_empty() {
             return None;
         }
+        let location = frame(self.root, self.module_root, &self.message);
+        let file = self
+            .file
+            .clone()
+            .or_else(|| location.as_ref().map(|(path, _, _)| path.clone()))
+            .unwrap_or_default();
         Some(TestResult {
             id: TestId {
                 kind: self.kind,
                 module: self.module.into(),
+                file,
                 suite: self.suite.clone(),
                 case: Some(self.test.clone()),
+                line: None,
             },
             status,
             duration_ms: self
                 .duration
                 .or_else(|| self.start.map(|t| t.elapsed().as_millis() as u64)),
             message: self.message.clone(),
-            location: frame(self.root, self.module_root, &self.message),
+            location,
         })
     }
 
     fn finish(&mut self, status: TestStatus) -> Option<TestResult> {
         let item = self.item(status);
         self.previous = item.clone();
+        self.file = None;
         self.message.clear();
         self.duration = None;
         self.start = None;
@@ -236,6 +255,11 @@ impl<'a> Parser<'a> {
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|s| s.is_finite() && *s >= 0.)
                 .map(|v| (v * 1000.).round() as u64);
+            let source_file = node
+                .attribute("file")
+                .or_else(|| node.parent()?.attribute("file"));
+            self.file =
+                source_file.and_then(|file| resolve_file(self.root, self.module_root, file));
             let mut status = TestStatus::Passed;
             for detail in node.children().filter(|n| n.is_element()) {
                 match detail.tag_name().name() {
@@ -249,10 +273,14 @@ impl<'a> Parser<'a> {
             }
             if let Some(mut item) = self.finish(status) {
                 if item.location.is_none()
-                    && let (Some(file), Some(line)) =
-                        (node.attribute("file"), node.attribute("line"))
+                    && let (Some(file), Some(line)) = (source_file, node.attribute("line"))
                 {
                     item.location = frame(self.root, self.module_root, &format!("{file}:{line}:1"));
+                }
+                if item.id.file.as_os_str().is_empty()
+                    && let Some((path, _, _)) = &item.location
+                {
+                    item.id.file.clone_from(path);
                 }
                 rows.push(item);
             }

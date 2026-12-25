@@ -3388,6 +3388,8 @@ testing:
   history_expected: "預期值"
   history_actual: "實際值"
   history_diff: "顯示斷言差異"
+  ambiguous_target: "無法依篩選單獨執行 \"%{target}\"，因為 %{files} 中存在同名的 Hypium 測試。請改為執行整個群組或重新命名其中一處宣告。"
+  ambiguous_badge: "存在跨檔案同名篩選衝突"
 
 lookup:
   stale_line: "找不到原本相符的行。請重新搜尋後再複製。"

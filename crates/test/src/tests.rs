@@ -1326,3 +1326,105 @@ echo test > "$d/ui-signed.hap""#,
         }
     }
 }
+
+#[test]
+fn same_named_suites_across_files_keep_distinct_ids_results_exports_and_detect_ambiguous_filters() {
+    let (_dir, mut req) = fixture();
+    let local_dir = req.project.modules[0].root.join("src/test");
+    fs::write(
+        local_dir.join("A.test.ets"),
+        "describe('SameSuite', () => {\n  it('shared', 0, () => {});\n  it('onlyA', 0, () => {});\n});\n",
+    )
+    .unwrap();
+    fs::write(
+        local_dir.join("B.test.ets"),
+        "describe('SameSuite', () => {\n  it('shared', 0, () => {});\n  it('onlyB', 0, () => {});\n});\n",
+    )
+    .unwrap();
+
+    let suites = discover::discover(&req.project).unwrap();
+    let a = suites
+        .iter()
+        .find(|s| s.file.ends_with("A.test.ets"))
+        .unwrap();
+    let b = suites
+        .iter()
+        .find(|s| s.file.ends_with("B.test.ets"))
+        .unwrap();
+    let a_shared = a.id(Some(&a.cases[0]));
+    let b_shared = b.id(Some(&b.cases[0]));
+    let b_only = b.id(Some(&b.cases[1]));
+    assert_ne!(a.id(None), b.id(None));
+    assert_ne!(a_shared, b_shared);
+    assert_eq!(
+        TestSuite::resolve_id(&suites, &b_shared).unwrap().0.file,
+        b.file
+    );
+
+    // Ambiguous suite/case filters reject running B when A shares the same Hypium scope.
+    req.targets = vec![b.id(None)];
+    assert!(plan(&req, &suites).is_err());
+    req.targets = vec![b_shared.clone()];
+    assert!(plan(&req, &suites).is_err());
+
+    // A unique case inside a duplicated suite name can still target B cleanly.
+    req.targets = vec![b_only.clone()];
+    let unique_plans = plan(&req, &suites).unwrap();
+    assert_eq!(unique_plans.len(), 1);
+    assert_eq!(unique_plans[0].filter.as_deref(), Some("SameSuite#onlyB"));
+
+    // Selecting both A and B coalesces into one plan covering both files without overwriting IDs.
+    req.targets = vec![a_shared.clone(), b_shared.clone()];
+    let both_plans = plan(&req, &suites).unwrap();
+    assert_eq!(both_plans.len(), 1);
+
+    // Located JUnit / stack results resolve to their own files and export without colliding.
+    let xml = format!(
+        r#"<testsuite name="SameSuite">
+            <testcase classname="SameSuite" name="shared" file="{}" line="2" time="0.010"/>
+            <testcase classname="SameSuite" name="shared" file="{}" line="2" time="0.020"><failure message="boom"/></testcase>
+        </testsuite>"#,
+        a.file.display(),
+        b.file.display()
+    );
+    let mut parser = output::Parser::new(&req.project.root, "entry", TestKind::LocalTest);
+    let mut parsed = parser.junit(&xml).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert!(both_plans[0].selection.correlate(&mut parsed[0]));
+    assert!(both_plans[0].selection.correlate(&mut parsed[1]));
+    assert_eq!(parsed[0].id, a_shared);
+    assert_eq!(parsed[1].id, b_shared);
+    assert_eq!(parsed[0].status, TestStatus::Passed);
+    assert_eq!(parsed[1].status, TestStatus::Failed);
+
+    let xml_report = fs::read_to_string(
+        export::write(
+            &req.project,
+            &parsed,
+            open_deveco_core::TestReportFormat::JunitXml,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let doc = roxmltree::Document::parse(&xml_report).unwrap();
+    let exported_files = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("testcase"))
+        .filter_map(|n| n.attribute("file"))
+        .collect::<Vec<_>>();
+    assert_eq!(exported_files.len(), 2);
+    assert!(exported_files.iter().any(|f| f.ends_with("A.test.ets")));
+    assert!(exported_files.iter().any(|f| f.ends_with("B.test.ets")));
+
+    let html_report = fs::read_to_string(
+        export::write(
+            &req.project,
+            &parsed,
+            open_deveco_core::TestReportFormat::Html,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(html_report.contains("A.test.ets"));
+    assert!(html_report.contains("B.test.ets"));
+}

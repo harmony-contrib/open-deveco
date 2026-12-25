@@ -14,7 +14,7 @@ use crate::{
 use nsh_base::{editor::EditorBlock, h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::{
-    TestId, TestKind, TestStatus,
+    TestId, TestKind, TestStatus, TestSuite,
     plugin::{CoverageCount, CoverageSummary},
 };
 use std::{collections::BTreeSet, path::PathBuf};
@@ -33,7 +33,7 @@ fn pane() -> View {
 fn disabled() -> bool {
     !testing::can_run()
 }
-fn actions(id: TestId, skipped: bool) -> View {
+fn actions(id: TestId, skipped: bool, suffix: &str, ambiguous: bool) -> View {
     let disabled = move || skipped || !testing::can_run();
     let mut actions = row();
     {
@@ -59,13 +59,23 @@ fn actions(id: TestId, skipped: bool) -> View {
         );
     }
     let run_id = match id.case.as_deref() {
-        Some(case) => format!("hypium.run.case.{}.{}.{}", id.module, id.suite, case),
-        None => format!("hypium.run.suite.{}.{}", id.module, id.suite),
+        Some(case) => format!("hypium.run.case.{}.{}.{case}{suffix}", id.module, id.suite),
+        None => format!("hypium.run.suite.{}.{}{suffix}", id.module, id.suite),
+    };
+    let tooltip: SharedString = if ambiguous {
+        format!(
+            "{} · {}",
+            nsh_core::t!("plugin_tools.run_case"),
+            nsh_core::t!("testing.ambiguous_badge")
+        )
+        .into()
+    } else {
+        nsh_core::t!("plugin_tools.run_case").into()
     };
     actions.child(
         icon_button(
             Lucide::Play,
-            tr("plugin_tools.run_case"),
+            tooltip,
             || false,
             move || testing::run(id.clone()),
         )
@@ -314,14 +324,35 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
             let mut list = view().flex_col().w_full().p_1();
             let mut shown = 0;
             let mut last = None;
+            let mut suite_totals =
+                std::collections::BTreeMap::<(&str, TestKind, String), usize>::new();
             for suite in &t.suites {
+                *suite_totals
+                    .entry((&suite.module, suite.kind, suite.qualified_name()))
+                    .or_default() += 1;
+            }
+            let mut suite_occurrences =
+                std::collections::BTreeMap::<(&str, TestKind, String), usize>::new();
+            for (suite_index, suite) in t.suites.iter().enumerate() {
                 let parent = suite.id(None);
+                let suite_key = (suite.module.as_str(), suite.kind, parent.suite.clone());
+                let duplicate_suites = suite_totals.get(&suite_key).copied().unwrap_or(1) > 1;
+                let suite_occ = *suite_occurrences
+                    .entry(suite_key)
+                    .and_modify(|n| *n += 1)
+                    .or_insert(0);
                 if folded.with(|rows| {
                     (1..=suite.parents.len()).any(|n| {
-                        rows.contains(&TestId {
-                            suite: suite.parents[..n].join("."),
-                            ..parent.clone()
-                        })
+                        let prefix = suite.parents[..n].join(".");
+                        t.suites[..suite_index]
+                            .iter()
+                            .rposition(|s| {
+                                s.module == suite.module
+                                    && s.kind == suite.kind
+                                    && s.file == suite.file
+                                    && s.qualified_name() == prefix
+                            })
+                            .is_some_and(|idx| rows.contains(&t.suites[idx].id(None)))
                     })
                 }) {
                     continue;
@@ -387,59 +418,117 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                 let collapsed = folded.with(|set| set.contains(&id));
                 let file = suite.file.clone();
                 let line = suite.line;
+                let occ_suffix = (suite_occ > 0)
+                    .then(|| format!(".{suite_occ}"))
+                    .unwrap_or_default();
+                let collapse_id = format!(
+                    "hypium.collapse.suite.{}.{}{occ_suffix}",
+                    suite.module, parent.suite
+                );
+                let file_badge = duplicate_suites.then(|| {
+                    let short = suite
+                        .file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| suite.file.display().to_string());
+                    let label = format!("{short}:{}", suite.line);
+                    let full = format!("{}:{}", suite.file.display(), suite.line);
+                    text(SharedString::from(label))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground)
+                        .truncate()
+                        .tooltip(hint_tooltip(SharedString::from(full)))
+                });
+                let suite_ambiguous = !TestSuite::filter_conflicts(&t.suites, &id).is_empty();
+                let mut suite_btn = button()
+                    .test_id(&collapse_id)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex_row()
+                    .gap_1()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().secondary))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .on_press(move || {
+                        folded.update(|set| {
+                            if !set.remove(&toggle) {
+                                set.insert(toggle.clone());
+                            }
+                        })
+                    })
+                    .child(lucide_icon(
+                        if collapsed {
+                            Lucide::ChevronRight
+                        } else {
+                            Lucide::ChevronDown
+                        },
+                        14.,
+                        || color(theme().muted_foreground),
+                    ))
+                    .child(
+                        text(SharedString::from(suite.name.clone()))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    );
+                if let Some(badge) = file_badge {
+                    suite_btn = suite_btn.child(badge);
+                }
                 list = list.child(
                     row()
                         .w_full()
                         .pl(px(indent))
                         .h(px(26.))
+                        .child(suite_btn)
                         .child(
-                            button()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .h_full()
-                                .flex_row()
-                                .gap_1()
-                                .items_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(|| theme().secondary))
-                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                                .on_press(move || {
-                                    folded.update(|set| {
-                                        if !set.remove(&toggle) {
-                                            set.insert(toggle.clone());
-                                        }
-                                    })
-                                })
-                                .child(lucide_icon(
-                                    if collapsed {
-                                        Lucide::ChevronRight
-                                    } else {
-                                        Lucide::ChevronDown
-                                    },
-                                    14.,
-                                    || color(theme().muted_foreground),
-                                ))
-                                .child(
-                                    text(SharedString::from(suite.name.clone()))
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate(),
-                                ),
+                            icon_button(
+                                Lucide::Crosshair,
+                                tr("testing.source"),
+                                || false,
+                                move || source(file.clone(), line, 1),
+                            )
+                            .test_id(&format!(
+                                "hypium.source.suite.{}.{}{occ_suffix}",
+                                suite.module, parent.suite
+                            )),
                         )
-                        .child(icon_button(
-                            Lucide::Crosshair,
-                            tr("testing.source"),
-                            || false,
-                            move || source(file.clone(), line, 1),
-                        ))
-                        .child(actions(id, suite.skipped)),
+                        .child(actions(id, suite.skipped, &occ_suffix, suite_ambiguous)),
                 );
                 if collapsed {
                     continue;
                 }
+                let mut case_counts = std::collections::BTreeMap::<&str, usize>::new();
+                for (case, _) in &cases {
+                    *case_counts.entry(case.name.as_str()).or_default() += 1;
+                }
+                let mut case_occurrences = std::collections::BTreeMap::<&str, usize>::new();
                 for (case, id) in cases {
+                    let case_occ = *case_occurrences
+                        .entry(case.name.as_str())
+                        .and_modify(|n| *n += 1)
+                        .or_insert(0);
+                    let duplicate_case_in_suite =
+                        case_counts.get(case.name.as_str()).copied().unwrap_or(1) > 1;
+                    let case_suffix = (suite_occ > 0 || case_occ > 0)
+                        .then(|| {
+                            if case_occ > 0 {
+                                format!(".{suite_occ}.{case_occ}")
+                            } else {
+                                format!(".{suite_occ}")
+                            }
+                        })
+                        .unwrap_or_default();
+                    let case_btn_id = format!(
+                        "hypium.case.{}.{}.{}{case_suffix}",
+                        id.module, id.suite, case.name
+                    );
                     let reported = id.case.as_deref().unwrap_or(&case.name).to_owned();
+                    let action_id = suite.id(Some(case));
+                    let case_ambiguous =
+                        !TestSuite::filter_conflicts(&t.suites, &action_id).is_empty();
                     let select = id.clone();
                     let result = t.results.get(&id);
                     let retained = t.is_retained_result(&id);
@@ -455,6 +544,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                         None => Lucide::Circle,
                     };
                     let mut item = button()
+                        .test_id(&case_btn_id)
                         .min_w(px(0.))
                         .h_full()
                         .flex_1()
@@ -490,6 +580,13 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                                 .truncate()
                                 .flex_1(),
                         );
+                    if duplicate_case_in_suite {
+                        item = item.child(
+                            text(SharedString::from(format!(":{}", case.line)))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    }
                     if let Some(ms) = result.and_then(|r| r.duration_ms) {
                         item = item.child(
                             text(SharedString::from(format!("{ms} ms")))
@@ -503,7 +600,12 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                             .h(px(26.))
                             .w_full()
                             .child(item)
-                            .child(actions(suite.id(Some(case)), case.skipped || suite.skipped)),
+                            .child(actions(
+                                action_id,
+                                case.skipped || suite.skipped,
+                                &case_suffix,
+                                case_ambiguous,
+                            )),
                     );
                 }
             }
@@ -605,23 +707,10 @@ fn details_for(t: &testing::Tree) -> View {
         return view;
     }
     if let Some(id) = &t.selected
-        && let Some(suite) = t
-            .suites
-            .iter()
-            .find(|s| s.kind == id.kind && s.module == id.module && s.qualified_name() == id.suite)
+        && let Some((suite, matched_case)) = TestSuite::resolve_id(&t.suites, id)
     {
         let result = t.results.get(id);
-        let line = suite
-            .cases
-            .iter()
-            .find(|c| Some(&c.name) == id.case.as_ref())
-            .or_else(|| {
-                suite
-                    .cases
-                    .iter()
-                    .find(|c| id.case.as_ref().is_some_and(|n| c.matches_name(n)))
-            })
-            .map_or(suite.line, |c| c.line);
+        let line = matched_case.map_or(suite.line, |c| c.line);
         let (path, row, col) = result
             .and_then(|r| r.location.clone())
             .unwrap_or_else(|| (suite.file.clone(), line, 1));
@@ -667,6 +756,29 @@ fn details_for(t: &testing::Tree) -> View {
                             .underline(),
                     ),
             );
+        if let Some(warning) = testing::ambiguity_warning(&t.suites, id) {
+            view = view.child(
+                self::row()
+                    .test_id("hypium.details.ambiguous")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.))
+                    .bg(|| crate::theme::warning().opacity(0.10))
+                    .border_1()
+                    .border_color(|| crate::theme::warning().opacity(0.35))
+                    .child(lucide_icon(Lucide::TriangleExclamationPoint, 13., || {
+                        color(crate::theme::warning())
+                    }))
+                    .child(
+                        text(SharedString::from(warning))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(crate::theme::warning),
+                    ),
+            );
+        }
         if let Some(r) = result {
             let status = r.status;
             let retained = t.is_retained_result(id);

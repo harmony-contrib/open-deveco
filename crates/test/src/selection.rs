@@ -189,11 +189,24 @@ impl Selection<'_> {
         let Some(name) = item.id.case.as_deref() else {
             return !self.constrained;
         };
-        let mut best = None;
-        let mut score = 0;
+        let item_file = if !item.id.file.as_os_str().is_empty() {
+            Some(item.id.file.as_path())
+        } else {
+            item.location.as_ref().map(|(file, _, _)| file.as_path())
+        };
+        let item_line = item
+            .id
+            .line
+            .or_else(|| item.location.as_ref().map(|(_, line, _)| *line));
+        let mut best: Option<((u8, u8, u8, std::cmp::Reverse<u32>), &Row<'_>)> = None;
         let mut ambiguous = false;
         for row in &self.rows {
             if row.path != item.id.suite && row.suite.name != item.id.suite {
+                continue;
+            }
+            if let Some(file) = item_file
+                && row.suite.file != file
+            {
                 continue;
             }
             if !row.case.matches_name(name)
@@ -201,20 +214,32 @@ impl Selection<'_> {
             {
                 continue;
             }
-            let priority =
-                1 + 2 * u8::from(row.case.name == name) + u8::from(row.path == item.id.suite);
-            if priority > score {
-                score = priority;
-                best = Some(row);
-                ambiguous = false;
-            } else if priority == score {
-                ambiguous = true;
+            let dist = item_line
+                .and_then(|line| line.checked_sub(row.case.line))
+                .unwrap_or(u32::MAX);
+            let rank = (
+                u8::from(row.case.name == name),
+                u8::from(row.path == item.id.suite),
+                u8::from(item_line == Some(row.case.line)),
+                std::cmp::Reverse(dist),
+            );
+            match best.as_ref().map(|(best_rank, _)| rank.cmp(best_rank)) {
+                None | Some(std::cmp::Ordering::Greater) => {
+                    best = Some((rank, row));
+                    ambiguous = false;
+                }
+                Some(std::cmp::Ordering::Equal) => {
+                    ambiguous = true;
+                }
+                Some(std::cmp::Ordering::Less) => {}
             }
         }
-        let Some(row) = best.filter(|_| !ambiguous) else {
-            return !self.constrained;
+        let Some((_, row)) = best.filter(|_| !ambiguous) else {
+            return best.is_some() || !self.constrained;
         };
         item.id.suite.clone_from(&row.path);
+        item.id.file.clone_from(&row.suite.file);
+        item.id.line = Some(row.case.line);
         if item.location.is_none() {
             item.location = Some((row.suite.file.clone(), row.case.line, 1));
         }
@@ -237,10 +262,97 @@ fn nested_scope(
     Ok(())
 }
 
+type TargetRef<'a> = (&'a TestSuite, Option<&'a TestCase>);
+
 fn descendant(test: &TestSuite, outer: &TestSuite) -> bool {
-    test.file == outer.file
-        && test.parents.starts_with(&outer.parents)
-        && test.parents.get(outer.parents.len()) == Some(&outer.name)
+    test.is_descendant_of(outer)
+}
+
+fn resolve_target<'a>(
+    group: &[&'a TestSuite],
+    target: &TestId,
+) -> CoreResult<Option<TargetRef<'a>>> {
+    let candidates = group
+        .iter()
+        .copied()
+        .filter(|s| s.same_target_scope(target))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    if let Some(name) = target.case.as_deref() {
+        let mut matched = Vec::new();
+        for suite in &candidates {
+            let exact = suite.cases.iter().any(|c| c.name == name);
+            for case in &suite.cases {
+                let is_match = if exact {
+                    case.name == name
+                } else {
+                    case.matches_name(name)
+                };
+                if is_match {
+                    matched.push((*suite, case));
+                }
+            }
+        }
+        if matched.is_empty() {
+            return Ok(None);
+        }
+        if let Some(line) = target.line {
+            let at_line = matched
+                .iter()
+                .copied()
+                .filter(|(_, case)| case.line == line)
+                .collect::<Vec<_>>();
+            if at_line.len() == 1 {
+                return Ok(Some((at_line[0].0, Some(at_line[0].1))));
+            }
+        }
+        if matched.len() > 1 {
+            return Err(invalid("Ambiguous Hypium test name"));
+        }
+        return Ok(Some((matched[0].0, Some(matched[0].1))));
+    }
+    if let Some(line) = target.line {
+        let at_line = candidates
+            .iter()
+            .copied()
+            .filter(|suite| suite.line == line)
+            .collect::<Vec<_>>();
+        if at_line.len() == 1 {
+            return Ok(Some((at_line[0], None)));
+        }
+    }
+    if candidates.len() > 1 {
+        return Err(invalid("Ambiguous Hypium suite path"));
+    }
+    Ok(Some((candidates[0], None)))
+}
+
+fn ensure_filters_unambiguous(
+    suites: &[TestSuite],
+    selected: &BTreeMap<TestId, Option<TargetRef<'_>>>,
+) -> CoreResult<()> {
+    let selected_targets = selected.values().flatten().copied().collect::<Vec<_>>();
+    for &(suite, case) in &selected_targets {
+        let id = suite.id(case);
+        let conflicts = TestSuite::uncovered_filter_conflicts(suites, &id, &selected_targets);
+        if !conflicts.is_empty() {
+            let files = TestSuite::conflict_locations(&conflicts);
+            return Err(invalid(format!(
+                "Ambiguous Hypium test filter \"{}\" matches multiple declarations ({files})",
+                scope(&id)?
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn target_covered(suite: &TestSuite, case: &TestCase, selected: &[TargetRef<'_>]) -> bool {
+    selected.iter().any(|&(outer, one)| match one {
+        Some(target_case) => std::ptr::eq(target_case, case),
+        None => std::ptr::eq(suite, outer) || descendant(suite, outer),
+    })
 }
 
 pub(super) fn plan<'a>(
@@ -287,34 +399,8 @@ pub(super) fn plan<'a>(
             .iter()
             .filter(|t| &t.module == module_name && t.kind == kind)
         {
-            let mut matched = group
-                .iter()
-                .copied()
-                .filter(|s| s.qualified_name() == target.suite);
-            let Some(suite) = matched.next() else {
+            let Some((suite, case)) = resolve_target(&group, target)? else {
                 continue;
-            };
-            if matched.next().is_some() {
-                return Err(invalid("Ambiguous Hypium suite path"));
-            }
-            let case = if let Some(name) = &target.case {
-                let exact = suite.cases.iter().any(|c| c.name == *name);
-                let mut candidates = suite.cases.iter().filter(|c| {
-                    if exact {
-                        c.name == *name
-                    } else {
-                        c.matches_name(name)
-                    }
-                });
-                let Some(case) = candidates.next() else {
-                    continue;
-                };
-                if candidates.next().is_some() {
-                    return Err(invalid("Ambiguous Hypium test name"));
-                }
-                Some(case)
-            } else {
-                None
             };
             resolved.insert(target);
             selected.insert(suite.id(case), Some((suite, case)));
@@ -325,22 +411,52 @@ pub(super) fn plan<'a>(
                     module: module_name.clone(),
                     kind,
                     suite: String::new(),
-                    case: None,
+                    ..Default::default()
                 },
                 None,
             );
         }
-        for target in selected.values().copied() {
-            if let Some((suite, case)) = target
-                && selected.values().flatten().any(|(s, c)| {
-                    c.is_none()
-                        && (descendant(suite, s) || case.is_some() && std::ptr::eq(suite, *s))
-                })
-            {
-                continue;
+        ensure_filters_unambiguous(suites, &selected)?;
+
+        let active_targets = selected
+            .values()
+            .copied()
+            .filter(|&target| {
+                !matches!(target, Some((suite, case)) if selected.values().flatten().any(|&(s, c)| {
+                    c.is_none() && (descendant(suite, s) || case.is_some() && std::ptr::eq(suite, s))
+                }))
+            })
+            .collect::<Vec<_>>();
+        let mut filter_buckets: BTreeMap<Option<String>, Vec<Option<TargetRef<'_>>>> =
+            BTreeMap::new();
+        for target in active_targets {
+            let mut key_parts = BTreeSet::new();
+            if let Some((suite, case)) = target {
+                if options.filtered() {
+                    for &s in &group {
+                        for c in &s.cases {
+                            if options.includes(c)
+                                && !c.skipped
+                                && target_covered(s, c, &[(suite, case)])
+                            {
+                                nested_scope(s, Some(c), &mut key_parts)?;
+                            }
+                        }
+                    }
+                } else {
+                    nested_scope(suite, case, &mut key_parts)?;
+                }
             }
+            let key = (!key_parts.is_empty())
+                .then(|| key_parts.into_iter().collect::<Vec<_>>().join(","));
+            filter_buckets.entry(key).or_default().push(target);
+        }
+
+        for (_, targets) in filter_buckets {
+            let constrained = targets.iter().any(Option::is_some) || options.filtered();
+            let chosen: Vec<_> = targets.iter().flatten().copied().collect();
             let mut selection = Selection {
-                constrained: target.is_some() || options.filtered(),
+                constrained,
                 ..Default::default()
             };
             let mut parts = BTreeSet::new();
@@ -348,13 +464,7 @@ pub(super) fn plan<'a>(
                 let path = suite.qualified_name();
                 for case in &suite.cases {
                     let included = options.includes(case)
-                        && target.is_none_or(|(outer, one)| {
-                            if let Some(one) = one {
-                                std::ptr::eq(one, case)
-                            } else {
-                                std::ptr::eq(suite, outer) || descendant(suite, outer)
-                            }
-                        });
+                        && (chosen.is_empty() || target_covered(suite, case, &chosen));
                     if !included {
                         continue;
                     }
@@ -369,16 +479,15 @@ pub(super) fn plan<'a>(
                 }
             }
             if options.filtered() && selection.rows.is_empty() {
-                if target.is_some() {
+                if !chosen.is_empty() {
                     return Err(invalid("The selected test does not match the test filters"));
                 }
                 continue;
             }
-            if let Some((suite, case)) = target
-                && !options.filtered()
-                && !selection.skipped_only()
-            {
-                nested_scope(suite, case, &mut parts)?;
+            if !options.filtered() && !selection.skipped_only() {
+                for &(suite, case) in &chosen {
+                    nested_scope(suite, case, &mut parts)?;
+                }
             }
             let filter =
                 (!parts.is_empty()).then(|| parts.into_iter().collect::<Vec<_>>().join(","));
