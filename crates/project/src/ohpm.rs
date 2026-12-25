@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 mod registry;
 pub(super) use registry::{
-    fetch_ohpm_package_changelog, fetch_ohpm_package_detail, search_ohpm_registry,
+    fetch_ohpm_package_changelog, fetch_ohpm_package_detail, fetch_ohpm_package_readme,
+    search_ohpm_registry,
 };
 
 use open_deveco_core::path::canonicalize_clean;
@@ -298,16 +299,16 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Registry changelog URL variants; official responses publish Chinese and
+/// Registry document URL variants; official responses publish Chinese and
 /// English URLs separately and older/private servers may expose only one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct OhpmChangelogUrls {
+pub(super) struct OhpmLocalizedUrls {
     pub generic: Option<String>,
     pub en: Option<String>,
     pub cn: Option<String>,
 }
 
-impl OhpmChangelogUrls {
+impl OhpmLocalizedUrls {
     pub(super) fn select(&self, language: Option<&str>) -> Option<&str> {
         let prefer_cn =
             language.is_some_and(|language| language.trim().to_ascii_lowercase().starts_with("zh"));
@@ -328,19 +329,39 @@ impl OhpmChangelogUrls {
     }
 }
 
-fn parse_changelog_urls(body: &Value) -> OhpmChangelogUrls {
-    OhpmChangelogUrls {
-        generic: non_empty_str(
-            body.get("changelogUrl")
-                .or_else(|| body.get("changelog_url")),
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct OhpmDetailUrls {
+    pub changelog: OhpmLocalizedUrls,
+    pub readme: OhpmLocalizedUrls,
+}
+
+fn parse_localized_urls(
+    body: &Value,
+    generic: &[&str],
+    en: &[&str],
+    cn: &[&str],
+) -> OhpmLocalizedUrls {
+    let first = |keys: &[&str]| keys.iter().find_map(|key| non_empty_str(body.get(*key)));
+    OhpmLocalizedUrls {
+        generic: first(generic),
+        en: first(en),
+        cn: first(cn),
+    }
+}
+
+fn parse_detail_urls(body: &Value) -> OhpmDetailUrls {
+    OhpmDetailUrls {
+        changelog: parse_localized_urls(
+            body,
+            &["changelogUrl", "changelog_url"],
+            &["changelogEnUrl", "changelog_en_url"],
+            &["changelogCnUrl", "changelog_cn_url"],
         ),
-        en: non_empty_str(
-            body.get("changelogEnUrl")
-                .or_else(|| body.get("changelog_en_url")),
-        ),
-        cn: non_empty_str(
-            body.get("changelogCnUrl")
-                .or_else(|| body.get("changelog_cn_url")),
+        readme: parse_localized_urls(
+            body,
+            &["readmeUrl", "readme_url"],
+            &["readmeEnUrl", "readme_en_url"],
+            &["readmeCnUrl", "readme_cn_url"],
         ),
     }
 }
@@ -426,7 +447,7 @@ fn parse_versions(body: &Value) -> Vec<String> {
 
 fn parse_package_detail_metadata(
     raw_json: &str,
-) -> CoreResult<(OhpmPackageDetail, OhpmChangelogUrls)> {
+) -> CoreResult<(OhpmPackageDetail, OhpmDetailUrls)> {
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|err| CoreError::Internal(format!("invalid OHPM detail JSON: {err}")))?;
     let body = ["body", "data"]
@@ -458,7 +479,7 @@ fn parse_package_detail_metadata(
             repository,
             versions: parse_versions(body),
         },
-        parse_changelog_urls(body),
+        parse_detail_urls(body),
     ))
 }
 
@@ -733,6 +754,9 @@ mod tests {
                 "changelogUrl": "https://cdn.example.test/generic/CHANGELOG.md",
                 "changelogEnUrl": "https://cdn.example.test/en/CHANGELOG.md",
                 "changelogCnUrl": "https://cdn.example.test/cn/CHANGELOG.md",
+                "readmeUrl": "https://cdn.example.test/generic/README.md",
+                "readmeEnUrl": "https://cdn.example.test/en/README.md",
+                "readmeCnUrl": "https://cdn.example.test/cn/README.md",
                 "versions": {
                     "2.2.9": 1730000000000,
                     "2.2.15": 1760000000000,
@@ -747,16 +771,28 @@ mod tests {
         let (detail, urls) = parse_package_detail_metadata(raw).unwrap();
         assert_eq!(detail.versions, ["2.2.15", "2.2.13", "2.2.9"]);
         assert_eq!(
-            urls.select(Some("en")),
+            urls.changelog.select(Some("en")),
             Some("https://cdn.example.test/en/CHANGELOG.md")
         );
         assert_eq!(
-            urls.select(Some("zh-CN")),
+            urls.changelog.select(Some("zh-CN")),
             Some("https://cdn.example.test/cn/CHANGELOG.md")
         );
         assert_eq!(
-            urls.select(Some("ru")),
+            urls.changelog.select(Some("ru")),
             Some("https://cdn.example.test/en/CHANGELOG.md")
+        );
+        assert_eq!(
+            urls.readme.select(Some("en")),
+            Some("https://cdn.example.test/en/README.md")
+        );
+        assert_eq!(
+            urls.readme.select(Some("zh-CN")),
+            Some("https://cdn.example.test/cn/README.md")
+        );
+        assert_eq!(
+            urls.readme.select(Some("ru")),
+            Some("https://cdn.example.test/en/README.md")
         );
 
         let custom = r#"{
@@ -770,18 +806,23 @@ mod tests {
         }"#;
         let (detail, urls) = parse_package_detail_metadata(custom).unwrap();
         assert_eq!(detail.versions, ["1.3.0", "1.2.0", "1.0.0"]);
-        assert_eq!(urls.select(None), Some("https://cdn.example.test/kit.md"));
         assert_eq!(
-            urls.select(Some("zh-TW")),
+            urls.changelog.select(None),
             Some("https://cdn.example.test/kit.md")
         );
+        assert_eq!(
+            urls.changelog.select(Some("zh-TW")),
+            Some("https://cdn.example.test/kit.md")
+        );
+        assert_eq!(urls.readme.select(Some("en")), None);
 
         let (detail, urls) = parse_package_detail_metadata(
             r#"{"code":200,"body":{"name":"@ohos/plain","version":"1.0.0"}}"#,
         )
         .unwrap();
         assert_eq!(detail.versions, ["1.0.0"]);
-        assert_eq!(urls.select(Some("en")), None);
+        assert_eq!(urls.changelog.select(Some("en")), None);
+        assert_eq!(urls.readme.select(Some("en")), None);
     }
 
     #[test]

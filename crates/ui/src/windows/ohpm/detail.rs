@@ -331,6 +331,31 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
                 .test_id("ohpm.detail.registry"),
             ),
         )
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .gap_2()
+                .pt_1()
+                .child(
+                    text(tr("panels.ohpm_readme_title"))
+                        .test_id("ohpm.detail.readme.title")
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(dynamic(readme_section)),
+        )
+}
+
+fn readme_section() -> AnyElement {
+    crate::ohpm_readme::readme_panel(
+        "ohpm.detail.readme",
+        ohpm_detail::readme(),
+        ohpm_detail::readme_notice_dismissed(),
+        ohpm_detail::dismiss_readme_notice,
+        Some(ohpm_detail::retry_readme),
+    )
 }
 
 fn repository_actions(url: Option<String>) -> View {
@@ -646,6 +671,7 @@ fn modal_body(package: OhpmRegistryPackage, source: Option<String>) -> View {
         .child(tab_bar())
         .child(
             scroll()
+                .test_id("ohpm.detail.body")
                 .w_full()
                 .max_h(px(340.))
                 .child(view().w_full().p(px(2.)).child(content(package, source))),

@@ -15,6 +15,7 @@ mod maintenance;
 pub use maintenance::set_maintenance;
 mod modals;
 mod notices;
+mod ohpm_readme;
 mod panels;
 mod plugins;
 mod projects;

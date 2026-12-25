@@ -661,6 +661,17 @@ pub struct OhpmPackageChangelog {
     pub content: Option<String>,
 }
 
+/// OHPM 指定版本在注册表元数据中提供的 README 内容。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmPackageReadme {
+    pub name: String,
+    pub version: String,
+    /// 缺失 `None` 表示该版本未声明 README；`Some` 保留原始 Markdown。
+    pub content: Option<String>,
+    /// 获取 README 内容的源地址，用于限制远程图片的来源。
+    pub source_url: Option<String>,
+}
+
 /// OHPM 仓库分页搜索结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OhpmSearchResult {
