@@ -1302,11 +1302,16 @@ fn persist_toolchain(close: bool) {
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
             crate::store::notices::sync_preferences(&prefs.notifications);
+            let mut dropped_detail = None;
             state().update(|s| {
                 if let Some(url) = &changes.ohpm_registry {
+                    let previous = super::ohpm::registry(s);
                     s.ohpm_custom_host = url.trim().to_owned();
                     s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
                     s.ohpm_confirmation = None;
+                    if super::ohpm::registry(s) != previous {
+                        dropped_detail = super::ohpm::on_registry_changed(s);
+                    }
                 }
                 s.preferences = prefs;
                 if !memory_supported {
@@ -1333,13 +1338,24 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
+            if let Some(pkg) = dropped_detail {
+                super::ohpm::ohpm_detail::close_package(&pkg);
+            }
             if let Some(url) = changes.ohpm_registry {
                 crate::projects::other_windows(|| {
+                    let mut dropped = None;
                     state().update(|s| {
+                        let previous = super::ohpm::registry(s);
                         s.ohpm_custom_host = url.trim().to_owned();
                         s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
                         s.ohpm_confirmation = None;
+                        if super::ohpm::registry(s) != previous {
+                            dropped = super::ohpm::on_registry_changed(s);
+                        }
                     });
+                    if let Some(pkg) = dropped {
+                        super::ohpm::ohpm_detail::close_package(&pkg);
+                    }
                 });
             }
             crate::store::apply_editor_tabs();

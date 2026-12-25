@@ -16,6 +16,69 @@ use self::categories::{
     all_status, category_page, category_status, normalize_selection, select_all, toggle_category,
 };
 
+pub(crate) const DEFAULT_OHPM_REGISTRY: &str = "https://ohpm.openharmony.cn/ohpm/";
+const OFFICIAL_DETAIL_ORIGIN: &str = "https://ohpm.openharmony.cn";
+
+pub(crate) fn normalized_registry(source: &str) -> &str {
+    source.trim().trim_end_matches('/')
+}
+
+pub(crate) fn is_default_registry(source: &str) -> bool {
+    let base = normalized_registry(source);
+    base.is_empty()
+        || base.eq_ignore_ascii_case("https://ohpm.openharmony.cn/ohpm")
+        || base.eq_ignore_ascii_case(OFFICIAL_DETAIL_ORIGIN)
+}
+
+pub(crate) fn same_registry(a: &str, b: &str) -> bool {
+    normalized_registry(a) == normalized_registry(b)
+}
+
+pub(crate) fn compact_registry_label(source: &str) -> String {
+    let base = if is_default_registry(source) {
+        DEFAULT_OHPM_REGISTRY
+    } else {
+        source.trim()
+    };
+    base.strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"))
+        .unwrap_or(base)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Search result row paired with the registry origin that produced it so
+/// switching or editing the active registry cannot mix old IDs into another
+/// host's detail URL or metadata requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OhpmResultEntry {
+    pub(crate) package: OhpmRegistryPackage,
+    pub(crate) requested_source: Option<String>,
+    pub(crate) resolved_source: String,
+}
+
+impl OhpmResultEntry {
+    pub(crate) fn new(
+        package: OhpmRegistryPackage,
+        requested_source: Option<String>,
+        resolved_source: Option<String>,
+    ) -> Self {
+        let requested_source = requested_source
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty());
+        let resolved_source = resolved_source
+            .or_else(|| requested_source.clone())
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| DEFAULT_OHPM_REGISTRY.to_owned());
+        Self {
+            package,
+            requested_source,
+            resolved_source,
+        }
+    }
+}
+
 /// The result page a selected package belongs to. Selection is only valid on
 /// the page, query, categories and registry that produced it, so a
 /// pagination, filter or registry change cannot leave a stale row highlighted.
@@ -102,7 +165,7 @@ pub(crate) fn ohpm_selected_result() -> Option<String> {
 fn assign_selection(s: &mut IdeState, package_name: &str) -> Option<String> {
     if s.ohpm_results
         .iter()
-        .any(|package| package.name == package_name)
+        .any(|entry| entry.package.name == package_name)
     {
         s.ohpm_selected_result = Some(OhpmResultSelection {
             name: package_name.to_owned(),
@@ -569,6 +632,15 @@ pub fn ohpm_use_custom_host() -> bool {
     state().with(|s| s.ohpm_use_custom_host)
 }
 
+pub(super) fn on_registry_changed(s: &mut IdeState) -> Option<String> {
+    let dropped = s
+        .ohpm_selected_result
+        .take()
+        .map(|selection| selection.name);
+    reset_category_state(s);
+    dropped
+}
+
 pub fn toggle_ohpm_custom_host() {
     let next_host = state().with(|s| {
         if !s.ohpm_use_custom_host {
@@ -586,11 +658,7 @@ pub fn toggle_ohpm_custom_host() {
         s.ohpm_use_custom_host = !s.ohpm_use_custom_host;
         s.ohpm_confirmation = None;
         if registry(s) != previous {
-            dropped = s
-                .ohpm_selected_result
-                .take()
-                .map(|selection| selection.name);
-            reset_category_state(s);
+            dropped = on_registry_changed(s);
         }
     });
     close_detail_if(dropped);
@@ -611,11 +679,7 @@ pub fn set_ohpm_custom_host(host: String) {
         s.ohpm_custom_host = host;
         s.ohpm_confirmation = None;
         if registry(s) != previous {
-            dropped = s
-                .ohpm_selected_result
-                .take()
-                .map(|selection| selection.name);
-            reset_category_state(s);
+            dropped = on_registry_changed(s);
         }
     });
     close_detail_if(dropped);
@@ -704,15 +768,19 @@ pub fn ohpm_prev_page() {
 pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
     install_package(scope, pkg_name, version_input, state().with(registry));
 }
-pub(crate) fn ohpm_install_result(scope: OhpmDepScope, pkg_name: String, version_input: String) {
+pub(crate) fn ohpm_install_result(
+    scope: OhpmDepScope,
+    pkg_name: String,
+    version_input: String,
+    requested_source: Option<String>,
+    resolved_source: Option<String>,
+) {
     // A scope-specific registry overrides the general host. Do not enroll
     // a different host in the project when the result came from .ohpmrc.
-    let host = state().with(|s| {
-        s.ohpm_result_source.clone().filter(|requested| {
-            s.ohpm_resolved_source.as_ref().is_none_or(|active| {
-                active.trim_end_matches('/') == requested.trim_end_matches('/')
-            })
-        })
+    let host = requested_source.filter(|requested| {
+        resolved_source
+            .as_deref()
+            .is_none_or(|active| same_registry(active, requested))
     });
     install_package(scope, pkg_name, version_input, host);
 }
@@ -785,7 +853,81 @@ pub(super) fn sync_open_file_from_disk(path: &Path) {
 }
 
 pub fn ohpm_results() -> Vec<OhpmRegistryPackage> {
+    state().with(|s| {
+        s.ohpm_results
+            .iter()
+            .map(|entry| entry.package.clone())
+            .collect()
+    })
+}
+
+pub(crate) fn ohpm_result_entries() -> Vec<OhpmResultEntry> {
     state().with(|s| s.ohpm_results.clone())
+}
+
+pub(crate) fn ohpm_source_matches_active_registry(entry_source: &str) -> bool {
+    state().with(|s| match registry(s) {
+        None => is_default_registry(entry_source),
+        Some(active) => same_registry(&active, entry_source),
+    })
+}
+
+pub(crate) fn ohpm_results_match_active_registry() -> bool {
+    state().with(|s| {
+        if s.ohpm_results.is_empty() {
+            return true;
+        }
+        match (registry(s), s.ohpm_result_source.as_deref()) {
+            (None, None) => true,
+            (Some(active), Some(result)) => same_registry(&active, result),
+            (Some(active), None) => s
+                .ohpm_resolved_source
+                .as_deref()
+                .is_some_and(|resolved| same_registry(&active, resolved)),
+            (None, Some(result)) => {
+                is_default_registry(result)
+                    && s.ohpm_resolved_source
+                        .as_deref()
+                        .is_none_or(is_default_registry)
+            }
+        }
+    })
+}
+
+pub(crate) fn ohpm_stale_result_source() -> Option<String> {
+    if ohpm_results_match_active_registry() {
+        return None;
+    }
+    state().with(|s| {
+        s.ohpm_results
+            .first()
+            .map(|entry| entry.resolved_source.clone())
+            .or_else(|| s.ohpm_resolved_source.clone())
+            .or_else(|| s.ohpm_result_source.clone())
+            .or_else(|| Some(DEFAULT_OHPM_REGISTRY.to_owned()))
+    })
+}
+
+pub(crate) fn clear_ohpm_results() {
+    if ohpm_busy() {
+        return;
+    }
+    let mut dropped = None;
+    state().update(|s| {
+        s.ohpm_results.clear();
+        s.ohpm_page = 1;
+        s.ohpm_pages = 0;
+        s.ohpm_total = 0;
+        s.ohpm_result_query.clear();
+        s.ohpm_resolved_source = None;
+        s.ohpm_result_source = None;
+        s.ohpm_result_categories.clear();
+        dropped = s
+            .ohpm_selected_result
+            .take()
+            .map(|selection| selection.name);
+    });
+    close_detail_if(dropped);
 }
 
 /// Apply a completed search page (registry or local category filtering).
@@ -811,15 +953,24 @@ fn apply_ohpm_search_result(
     } else {
         None
     };
+    let resolved_source = result
+        .registry
+        .or_else(|| source.clone())
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
     s.ohpm_selected_result = kept;
     s.ohpm_page = result.page;
     s.ohpm_pages = result.pages;
     s.ohpm_total = result.total;
-    s.ohpm_resolved_source = result.registry.or_else(|| source.clone());
-    s.ohpm_result_source = source;
+    s.ohpm_resolved_source = resolved_source.clone();
+    s.ohpm_result_source = source.clone();
     s.ohpm_result_query = query.to_owned();
     s.ohpm_result_categories = categories;
-    s.ohpm_results = result.rows;
+    s.ohpm_results = result
+        .rows
+        .into_iter()
+        .map(|package| OhpmResultEntry::new(package, source.clone(), resolved_source.clone()))
+        .collect();
     let msg = format!(
         "{}{} ({}/{})",
         nsh_core::t!("status.ohpm_search_done"),
@@ -1167,11 +1318,11 @@ fn run_package(
     });
 }
 
-pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
-    let custom_host = state()
-        .with(|s| s.ohpm_resolved_source.clone())
-        .unwrap_or_default();
-    let use_custom = custom_host.trim_end_matches('/') != "https://ohpm.openharmony.cn/ohpm";
+pub(crate) fn detail_url_for_source(
+    pkg_name: &str,
+    pkg_id: Option<&str>,
+    source: Option<&str>,
+) -> String {
     let encoded: String = pkg_name
         .as_bytes()
         .iter()
@@ -1184,15 +1335,27 @@ pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
             }
         })
         .collect();
-    let url = if use_custom && !custom_host.trim().is_empty() {
-        let base = custom_host.trim().trim_end_matches('/');
-        match pkg_id {
-            Some(id) => format!("{base}/#/cn/detail/{encoded}?id={id}"),
-            None => format!("{base}/#/cn/detail/{encoded}"),
+    match source
+        .map(str::trim)
+        .filter(|host| !is_default_registry(host))
+    {
+        Some(custom_host) => {
+            let base = custom_host.trim_end_matches('/');
+            match pkg_id.map(str::trim).filter(|id| !id.is_empty()) {
+                Some(id) => format!("{base}/#/cn/detail/{encoded}?id={id}"),
+                None => format!("{base}/#/cn/detail/{encoded}"),
+            }
         }
-    } else {
-        format!("https://ohpm.openharmony.cn/#/cn/detail/{encoded}")
-    };
+        None => format!("{OFFICIAL_DETAIL_ORIGIN}/#/cn/detail/{encoded}"),
+    }
+}
+
+pub(crate) fn ohpm_open_detail_url(
+    pkg_name: String,
+    pkg_id: Option<String>,
+    source: Option<String>,
+) {
+    let url = detail_url_for_source(&pkg_name, pkg_id.as_deref(), source.as_deref());
     drop(nsh_core::element::open_url(url));
 }
 
@@ -1342,7 +1505,7 @@ pub(crate) fn seed_ohpm_window(busy: bool) {
         s.ohpm_page = 2;
         s.ohpm_pages = 3;
         s.ohpm_total = 25;
-        s.ohpm_results = vec![tests::package("demo")];
+        s.ohpm_results = vec![OhpmResultEntry::new(tests::package("demo"), None, None)];
         s.ohpm_selected_result = None;
     });
 }
@@ -1354,7 +1517,9 @@ pub(crate) fn seed_ohpm_results(page: u32) {
         s.ohpm_pages = 2;
         s.ohpm_total = 19;
         s.ohpm_results = (1..=if page == 1 { 10 } else { 9 })
-            .map(|i| tests::package(&format!("sample-{page}-{i}")))
+            .map(|i| {
+                OhpmResultEntry::new(tests::package(&format!("sample-{page}-{i}")), None, None)
+            })
             .collect();
         s.ohpm_selected_result = None;
     });
@@ -1404,7 +1569,11 @@ pub(crate) fn seed_ohpm_page(
         s.ohpm_page = page;
         s.ohpm_pages = pages;
         s.ohpm_total = packages.len();
-        s.ohpm_results = packages;
+        let req = source.map(ToOwned::to_owned);
+        s.ohpm_results = packages
+            .into_iter()
+            .map(|package| OhpmResultEntry::new(package, req.clone(), req.clone()))
+            .collect();
         s.ohpm_selected_result = None;
     });
 }
@@ -1470,7 +1639,10 @@ mod tests {
             s.ohpm_page = 1;
             s.ohpm_pages = 2;
             s.ohpm_total = 2;
-            s.ohpm_results = vec![package("alpha"), package("beta")];
+            s.ohpm_results = vec![
+                OhpmResultEntry::new(package("alpha"), None, None),
+                OhpmResultEntry::new(package("beta"), None, None),
+            ];
             s.ohpm_selected_result = Some(OhpmResultSelection {
                 name: "alpha".into(),
                 query: "demo".into(),
@@ -1642,7 +1814,7 @@ mod tests {
             s.ohpm_page = 2;
             s.ohpm_pages = 3;
             s.ohpm_total = 25;
-            s.ohpm_results = vec![package("second")];
+            s.ohpm_results = vec![OhpmResultEntry::new(package("second"), None, None)];
             s.ohpm_selected_result = None;
         });
         view()
@@ -1778,7 +1950,7 @@ mod tests {
             s.ohpm_page = 2;
             s.ohpm_pages = 3;
             s.ohpm_total = 25;
-            s.ohpm_results = vec![package("alpha")];
+            s.ohpm_results = vec![OhpmResultEntry::new(package("alpha"), None, None)];
             s.ohpm_selected_result = Some(OhpmResultSelection {
                 name: "alpha".into(),
                 query: String::new(),
@@ -1848,5 +2020,168 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.rows[0].name, "beta");
         assert_eq!(page.page, 1);
+    }
+
+    #[test]
+    fn detail_url_for_source_never_mixes_package_ids_across_registries() {
+        assert_eq!(
+            detail_url_for_source(
+                "@ohos/axios",
+                Some("default-id-1"),
+                Some("https://ohpm.openharmony.cn/ohpm/"),
+            ),
+            "https://ohpm.openharmony.cn/#/cn/detail/%40ohos%2Faxios"
+        );
+        assert_eq!(
+            detail_url_for_source("@ohos/axios", Some("default-id-1"), None),
+            "https://ohpm.openharmony.cn/#/cn/detail/%40ohos%2Faxios"
+        );
+        assert_eq!(
+            detail_url_for_source(
+                "@ohos/axios",
+                Some("a-42"),
+                Some("https://repo-a.example.test/ohpm/"),
+            ),
+            "https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Faxios?id=a-42"
+        );
+        assert_eq!(
+            detail_url_for_source(
+                "@ohos/axios",
+                Some("  "),
+                Some("https://repo-a.example.test")
+            ),
+            "https://repo-a.example.test/#/cn/detail/%40ohos%2Faxios"
+        );
+        assert!(same_registry(
+            "https://repo-a.example.test/ohpm/",
+            "https://repo-a.example.test/ohpm"
+        ));
+        assert_eq!(
+            compact_registry_label("https://ohpm.openharmony.cn/ohpm/"),
+            "ohpm.openharmony.cn/ohpm"
+        );
+        assert_eq!(
+            compact_registry_label("https://repo-a.example.test/ohpm/"),
+            "repo-a.example.test/ohpm"
+        );
+    }
+
+    #[component]
+    fn RegistryBindingState() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            state().update(|s| {
+                s.ohpm_use_custom_host = false;
+                s.ohpm_custom_host.clear();
+            });
+            let mut pkg = package("@ohos/shared");
+            pkg.id = Some("default-1".into());
+            finish_search(
+                "shared",
+                None,
+                Ok(OhpmSearchResult {
+                    page: 1,
+                    total: 1,
+                    pages: 1,
+                    registry: Some(DEFAULT_OHPM_REGISTRY.to_owned()),
+                    rows: vec![pkg],
+                }),
+            );
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let match_flag = ohpm_results_match_active_registry();
+                let entry_src = ohpm_result_entries()
+                    .first()
+                    .map(|e| e.resolved_source.clone())
+                    .unwrap_or_default();
+                let (detail_src, detail_url) = ohpm_detail::current_package()
+                    .map(|(_, pkg, _, src)| {
+                        let url =
+                            detail_url_for_source(&pkg.name, pkg.id.as_deref(), src.as_deref());
+                        (src.unwrap_or_default(), url)
+                    })
+                    .unwrap_or_default();
+                format!("match={match_flag} entry={entry_src} detail={detail_src} url={detail_url}")
+            }))
+            .child(primary_button("Switch to Custom B", || {
+                set_ohpm_custom_host("https://repo-b.example.test/ohpm/".into());
+                if !ohpm_use_custom_host() {
+                    toggle_ohpm_custom_host();
+                }
+            }))
+            .child(primary_button("Search Custom A", || {
+                ohpm_detail::close();
+                let mut pkg = package("@ohos/shared");
+                pkg.id = Some("custom-a-42".into());
+                set_ohpm_custom_host("https://repo-a.example.test/ohpm/".into());
+                if !ohpm_use_custom_host() {
+                    toggle_ohpm_custom_host();
+                }
+                finish_search(
+                    "shared",
+                    Some("https://repo-a.example.test/ohpm/"),
+                    Ok(OhpmSearchResult {
+                        page: 1,
+                        total: 1,
+                        pages: 1,
+                        registry: Some("https://repo-a.example.test/ohpm/".to_owned()),
+                        rows: vec![pkg],
+                    }),
+                );
+            }))
+            .child(primary_button("Switch to Default", || {
+                if ohpm_use_custom_host() {
+                    toggle_ohpm_custom_host();
+                }
+            }))
+            .child(primary_button("Open First Entry", || {
+                if let Some(entry) = ohpm_result_entries().first() {
+                    ohpm_detail::open_entry(entry, None);
+                }
+            }))
+    }
+
+    #[test]
+    fn stale_result_entries_stay_bound_to_their_origin_across_default_and_custom_switches()
+    -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            RegistryBindingState,
+        >()))
+        .unwrap();
+        app.wait_for("match=true entry=https://ohpm.openharmony.cn/ohpm/ detail= url=")?;
+
+        // Default -> Custom B without re-searching marks results stale and still opens Default detail.
+        app.press("Switch to Custom B")?;
+        app.wait_for("match=false entry=https://ohpm.openharmony.cn/ohpm/ detail= url=")?;
+        app.press("Open First Entry")?;
+        app.wait_for(
+            "match=false entry=https://ohpm.openharmony.cn/ohpm/ detail=https://ohpm.openharmony.cn/ohpm/ url=https://ohpm.openharmony.cn/#/cn/detail/%40ohos%2Fshared",
+        )?;
+
+        // Search Custom A -> switch to Custom B without re-searching -> still opens Custom A URL + ID.
+        app.press("Search Custom A")?;
+        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail= url=")?;
+        app.press("Switch to Custom B")?;
+        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail= url=")?;
+        app.press("Open First Entry")?;
+        app.wait_for(
+            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/ url=https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42",
+        )?;
+
+        // Custom A -> Default without re-searching still opens Custom A detail + ID.
+        app.press("Search Custom A")?;
+        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail= url=")?;
+        app.press("Switch to Default")?;
+        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail= url=")?;
+        app.press("Open First Entry")?;
+        app.wait_for(
+            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/ url=https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42",
+        )?;
+        Ok(())
     }
 }

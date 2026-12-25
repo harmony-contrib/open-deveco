@@ -50,6 +50,7 @@ pub(crate) enum ReadmeState {
 #[derive(Clone)]
 pub(crate) struct DetailView {
     pub package: OhpmRegistryPackage,
+    pub requested_source: Option<String>,
     pub source: Option<String>,
     pub tab: DetailTab,
     pub repository: RepositoryState,
@@ -96,11 +97,17 @@ pub(crate) fn visible() -> bool {
 /// Identity of the open package, tracked so an already-visible modal follows a
 /// selection change to another package without rebuilding for tab or version
 /// updates.
-pub(crate) fn current_package() -> Option<(u64, OhpmRegistryPackage, Option<String>)> {
+pub(crate) fn current_package() -> Option<(u64, OhpmRegistryPackage, Option<String>, Option<String>)>
+{
     detail().with(|s| {
-        s.view
-            .as_ref()
-            .map(|view| (s.generation, view.package.clone(), view.source.clone()))
+        s.view.as_ref().map(|view| {
+            (
+                s.generation,
+                view.package.clone(),
+                view.requested_source.clone(),
+                view.source.clone(),
+            )
+        })
     })
 }
 
@@ -435,10 +442,36 @@ fn start_readme_fetch(
     );
 }
 
+pub(crate) fn open_entry(entry: &super::OhpmResultEntry, anchor: Option<ElementRef>) {
+    open_with_source(
+        entry.package.clone(),
+        entry.requested_source.clone(),
+        Some(entry.resolved_source.clone()),
+        anchor,
+    );
+}
+
+#[cfg(test)]
 pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
+    let (requested, resolved) =
+        state().with(|s| (s.ohpm_result_source.clone(), s.ohpm_resolved_source.clone()));
+    open_with_source(package, requested, resolved, anchor);
+}
+
+fn open_with_source(
+    package: OhpmRegistryPackage,
+    requested_source: Option<String>,
+    source: Option<String>,
+    anchor: Option<ElementRef>,
+) {
     super::ohpm_link_detail_selection(&package.name);
     let dir = module_dir();
-    let source = state().with(|s| s.ohpm_resolved_source.clone());
+    let requested_source = requested_source
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
+    let source = source
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
     let selected_version = normalized_version(&package.latest_version);
     let mut generation = 0;
     let mut readme_generation = 0;
@@ -449,6 +482,7 @@ pub(crate) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
         readme_generation = s.readme_generation;
         s.view = Some(DetailView {
             package: package.clone(),
+            requested_source: requested_source.clone(),
             source: source.clone(),
             tab: DetailTab::Basic,
             repository: RepositoryState::Loading,
@@ -731,6 +765,7 @@ pub(crate) fn seed_changelog(
         s.readme_generation = s.readme_generation.wrapping_add(1);
         s.view = Some(DetailView {
             package,
+            requested_source: None,
             source: None,
             tab,
             repository,
@@ -758,6 +793,7 @@ pub(crate) fn seed_readme(
         s.readme_generation = s.readme_generation.wrapping_add(1);
         s.view = Some(DetailView {
             package,
+            requested_source: None,
             source: None,
             tab,
             repository,
@@ -796,6 +832,7 @@ mod tests {
             readme_generation: 9,
             view: Some(DetailView {
                 package: detail_package(),
+                requested_source: Some("https://registry.example.test".to_owned()),
                 source: Some("https://registry.example.test".to_owned()),
                 tab: DetailTab::Changelog,
                 repository: RepositoryState::Ready(None),

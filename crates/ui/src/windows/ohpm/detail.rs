@@ -8,8 +8,8 @@ use crate::controls::{
 };
 use crate::store::ohpm_detail::{self, ChangelogState, DetailTab, RepositoryState, RepositoryUrl};
 
-pub(super) fn open(package: OhpmRegistryPackage, anchor: Option<ElementRef>) {
-    ohpm_detail::open(package, anchor);
+pub(super) fn open_entry(entry: &store::OhpmResultEntry, anchor: Option<ElementRef>) {
+    ohpm_detail::open_entry(entry, anchor);
 }
 
 pub(super) fn reset() {
@@ -101,16 +101,24 @@ fn install_target_row() -> View {
         )
 }
 
-fn install_actions(package: OhpmRegistryPackage) -> View {
+fn install_actions(
+    package: OhpmRegistryPackage,
+    requested_source: Option<String>,
+    resolved_source: Option<String>,
+) -> View {
     let name = package.name;
     let version = package.latest_version;
     let install_check = name.clone();
     let install_name = name.clone();
     let install_version = version.clone();
+    let install_req = requested_source.clone();
+    let install_res = resolved_source.clone();
     let update_check = name.clone();
     let update_version = version.clone();
     let update_name = name.clone();
     let update_target = version.clone();
+    let update_req = requested_source;
+    let update_res = resolved_source;
     let installed_check = name.clone();
     let installed_name = name;
     let installed_version = version;
@@ -125,13 +133,26 @@ fn install_actions(package: OhpmRegistryPackage) -> View {
             {
                 let n = install_name;
                 let v = install_version;
+                let req = install_req;
+                let res = install_res;
                 move || {
                     let n2 = n.clone();
                     let v2 = v.clone();
+                    let req2 = req.clone();
+                    let res2 = res.clone();
                     primary_icon_button(Lucide::PackagePlus, tr("panels.ohpm_install"), move || {
-                        store::ohpm_install_result(selected_scope(), n2.clone(), v2.clone());
+                        store::ohpm_install_result(
+                            selected_scope(),
+                            n2.clone(),
+                            v2.clone(),
+                            req2.clone(),
+                            res2.clone(),
+                        );
                     })
                     .test_id("ohpm.detail.install")
+                    .tooltip(hint_tooltip(move || {
+                        package_action_hint("panels.ohpm_install")
+                    }))
                     .disabled(package_actions_disabled)
                 }
             },
@@ -144,13 +165,26 @@ fn install_actions(package: OhpmRegistryPackage) -> View {
             {
                 let n = update_name;
                 let v = update_target;
+                let req = update_req;
+                let res = update_res;
                 move || {
                     let n2 = n.clone();
                     let v2 = v.clone();
+                    let req2 = req.clone();
+                    let res2 = res.clone();
                     primary_icon_button(Lucide::ArrowUp, tr("panels.ohpm_update"), move || {
-                        store::ohpm_install_result(selected_scope(), n2.clone(), v2.clone());
+                        store::ohpm_install_result(
+                            selected_scope(),
+                            n2.clone(),
+                            v2.clone(),
+                            req2.clone(),
+                            res2.clone(),
+                        );
                     })
                     .test_id("ohpm.detail.update")
+                    .tooltip(hint_tooltip(move || {
+                        package_action_hint("panels.ohpm_update")
+                    }))
                     .disabled(package_actions_disabled)
                 }
             },
@@ -268,7 +302,11 @@ fn tab_bar() -> View {
         ))
 }
 
-fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
+fn basic_tab(
+    package: OhpmRegistryPackage,
+    requested_source: Option<String>,
+    source: Option<String>,
+) -> View {
     let action_package = package.clone();
     let description = package.description.trim().to_owned();
     let author = package.author_name.trim().to_owned();
@@ -288,7 +326,10 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
     let name = package.name;
     let id = package.id;
     let version = package.latest_version;
-    let registry = source.unwrap_or_else(|| "https://ohpm.openharmony.cn/ohpm/".to_owned());
+    let registry = source
+        .clone()
+        .unwrap_or_else(|| store::DEFAULT_OHPM_REGISTRY.to_owned());
+    let detail_url = store::detail_url_for_source(&name, id.as_deref(), source.as_deref());
     view()
         .w_full()
         .flex_col()
@@ -306,7 +347,11 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
         .child(version_row(version))
         .child(install_target_row())
         .child(info_row("panels.ohpm_detail_registry", registry).test_id("ohpm.detail.source"))
-        .child(install_actions(action_package))
+        .child(install_actions(
+            action_package,
+            requested_source,
+            source.clone(),
+        ))
         .when(!author.is_empty(), |v| {
             v.child(info_row("panels.ohpm_detail_author", author))
         })
@@ -325,10 +370,11 @@ fn basic_tab(package: OhpmRegistryPackage, source: Option<String>) -> View {
                     Lucide::ExternalLink,
                     tr("panels.ohpm_detail_registry_page"),
                     move || {
-                        store::ohpm_open_detail_url(name.clone(), id.clone());
+                        store::ohpm_open_detail_url(name.clone(), id.clone(), source.clone());
                     },
                 )
-                .test_id("ohpm.detail.registry"),
+                .test_id("ohpm.detail.registry")
+                .tooltip(hint_tooltip(SharedString::from(detail_url))),
             ),
         )
         .child(
@@ -541,6 +587,13 @@ fn version_selector() -> impl IntoElement {
                 .h(px(26.))
                 .max_w(relative(1.))
                 .label(tr("panels.ohpm_detail_version"))
+                .style_when(
+                    move || {
+                        ohpm_detail::versions().is_empty()
+                            && ohpm_detail::selected_version().is_none()
+                    },
+                    |s| s.opacity(0.45),
+                )
                 .child(
                     text(move || ohpm_detail::selected_version().unwrap_or_default())
                         .flex_1()
@@ -651,18 +704,28 @@ fn changelog_tab() -> View {
         .child(dynamic(changelog_panel))
 }
 
-fn content(package: OhpmRegistryPackage, source: Option<String>) -> View {
+fn content(
+    package: OhpmRegistryPackage,
+    requested_source: Option<String>,
+    source: Option<String>,
+) -> View {
     view()
         .w_full()
         .flex_col()
         .child(dynamic(move || match ohpm_detail::tab() {
-            DetailTab::Basic => basic_tab(package.clone(), source.clone()).into_element(),
+            DetailTab::Basic => {
+                basic_tab(package.clone(), requested_source.clone(), source.clone()).into_element()
+            }
             DetailTab::Changelog => changelog_tab().into_element(),
             DetailTab::Other => other_tab().into_element(),
         }))
 }
 
-fn modal_body(package: OhpmRegistryPackage, source: Option<String>) -> View {
+fn modal_body(
+    package: OhpmRegistryPackage,
+    requested_source: Option<String>,
+    source: Option<String>,
+) -> View {
     view()
         .w_full()
         .flex_col()
@@ -674,7 +737,12 @@ fn modal_body(package: OhpmRegistryPackage, source: Option<String>) -> View {
                 .test_id("ohpm.detail.body")
                 .w_full()
                 .max_h(px(340.))
-                .child(view().w_full().p(px(2.)).child(content(package, source))),
+                .child(
+                    view()
+                        .w_full()
+                        .p(px(2.))
+                        .child(content(package, requested_source, source)),
+                ),
         )
         .child(
             view().w_full().flex_row().justify_end().child(
@@ -692,10 +760,10 @@ pub(super) fn modal() -> View {
         modal_shell(560.)
             .test_id("ohpm.detail")
             .child(dynamic(move || {
-                let Some((_, package, source)) = identity.get() else {
+                let Some((_, package, requested_source, source)) = identity.get() else {
                     return view().into_element();
                 };
-                modal_body(package, source).into_element()
+                modal_body(package, requested_source, source).into_element()
             })),
     )
 }
