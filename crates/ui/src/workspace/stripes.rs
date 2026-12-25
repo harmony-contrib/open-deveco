@@ -377,7 +377,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
     }
 }
 
-fn chooser(popup: Chooser) -> View {
+fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
     let query = signal(String::new());
     let results = computed(move || search(&query.get()));
     let selected = popup_selection(move || results.with(Vec::len));
@@ -441,37 +441,35 @@ fn chooser(popup: Chooser) -> View {
                     }
                 }),
         )
-        .child(
-            scroll()
-                .max_h(px(398.))
-                .w_full()
-                .child(view().w_full().flex_col().child(dynamic(move || {
-                    let mut children = Vec::new();
-                    let mut group = None;
-                    for (index, entry) in results.get().into_iter().enumerate() {
-                        if group != Some(entry.group()) {
-                            group = Some(entry.group());
-                            children
-                                .push(project_menu_heading(GROUPS[entry.group()]).into_element());
-                        }
-                        children.push(result_row(entry, index, selected, popup).into_element());
+        .child(scroll().max_h(move || px(max_h())).w_full().child(
+            view().w_full().flex_col().child(dynamic(move || {
+                let mut children = Vec::new();
+                let mut group = None;
+                for (index, entry) in results.get().into_iter().enumerate() {
+                    if group != Some(entry.group()) {
+                        group = Some(entry.group());
+                        children.push(project_menu_heading(GROUPS[entry.group()]).into_element());
                     }
-                    if children.is_empty() {
-                        children.push(
-                            text(tr("stripe.empty"))
-                                .p_3()
-                                .text_size(px(13.))
-                                .text_color(|| theme().muted_foreground)
-                                .into_element(),
-                        );
-                    }
-                    children
-                }))),
-        )
+                    children.push(result_row(entry, index, selected, popup).into_element());
+                }
+                if children.is_empty() {
+                    children.push(
+                        text(tr("stripe.empty"))
+                            .p_3()
+                            .text_size(px(13.))
+                            .text_color(|| theme().muted_foreground)
+                            .into_element(),
+                    );
+                }
+                children
+            })),
+        ))
 }
 
-fn more_tools() -> impl IntoElement {
+fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
     let shown = signal(false);
+    let trigger_ref = element_ref();
+    trigger_ref.on_focus_in(move || trigger_ref.reveal(Default::default()));
     let controls = Chooser {
         owner: Owner::current(),
         shown,
@@ -480,12 +478,16 @@ fn more_tools() -> impl IntoElement {
         .align(Align::Start)
         .open(move || Some(shown.get()))
         .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(open, _) = event {
+            if let nsh_base::PopoverEvent::OpenChange(open, reason) = event {
                 shown.set(*open);
+                if !*open && *reason == nsh_base::OpenChangeReason::Cancel {
+                    crate::projects::after_render(move || trigger_ref.focus());
+                }
             }
         })
         .trigger(
             view()
+                .element_ref(&trigger_ref)
                 .test_id("stripe.more")
                 .accessible(true)
                 .focusable(true)
@@ -507,6 +509,7 @@ fn more_tools() -> impl IntoElement {
                         .justify_center()
                         .style_when(move || shown.get(), |s| s.bg(|| theme().sidebar_primary))
                         .hover(|s| s.bg(|| theme().accent))
+                        .active(|s| s.opacity(0.84))
                         .child(lucide_icon(Lucide::Ellipsis, 18., move || {
                             color(if shown.get() {
                                 theme().sidebar_primary_foreground
@@ -516,10 +519,23 @@ fn more_tools() -> impl IntoElement {
                         })),
                 ),
         )
-        .child(when(move || shown.get(), move || chooser(controls)))
+        .child(when(
+            move || shown.get(),
+            move || chooser(controls, max_chooser_height),
+        ))
 }
 
 fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
+    let row_ref = element_ref();
+    row_ref.on_focus_in(move || row_ref.reveal(Default::default()));
+    let was_visible = signal(untracked(|| entry.visible()));
+    effect(move || {
+        let visible = entry.visible();
+        if visible && !was_visible.get_untracked() {
+            crate::projects::after_render(move || row_ref.reveal(Default::default()));
+        }
+        was_visible.set(visible);
+    });
     let button = stripe_button(
         move || match entry {
             Entry::Panel(tool) if tool.mode() == Mode::Dock => dock_focus.is_some_and(|s| s.get()),
@@ -537,6 +553,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         button.into_element()
     };
     let row = view()
+        .element_ref(&row_ref)
         .test_id(&format!("stripe.tool.{}", entry.key()))
         .w_full()
         .h(px(40.))
@@ -694,16 +711,109 @@ fn divider() -> View {
         .bg(|| theme().border)
 }
 
+/// Allocate vertical budgets for top and bottom scrollable stripe groups
+/// within `available` height so neither overflowing section starves the other.
+fn allocate_stripe_budgets(available: f32, top_content: f32, bottom_content: f32) -> (f32, f32) {
+    let available = available.max(0.0);
+    let top_content = top_content.max(0.0);
+    let bottom_content = bottom_content.max(0.0);
+    if top_content + bottom_content <= available {
+        return (top_content, bottom_content);
+    }
+    let half = available * 0.5;
+    if top_content <= half {
+        (top_content, (available - top_content).max(0.0))
+    } else if bottom_content <= half {
+        ((available - bottom_content).max(0.0), bottom_content)
+    } else {
+        (half, half)
+    }
+}
+
+fn record_height(sig: Signal<Option<f32>>, height: Points) {
+    let measured = height.0;
+    if sig
+        .get_untracked()
+        .is_none_or(|prev| (prev - measured).abs() > 0.5)
+    {
+        sig.set(Some(measured));
+    }
+}
+
+fn scrollable_stripe_group(
+    id: &'static str,
+    content_height: Signal<Option<f32>>,
+    max_height: impl Fn() -> f32 + Copy + 'static,
+    overflowing: impl Fn() -> bool + Copy + 'static,
+    top_border: bool,
+    content: View,
+) -> impl IntoElement {
+    let body = content
+        .w_full()
+        .flex_col()
+        .items_center()
+        .on_layout(move |b: &Bounds<Points>| record_height(content_height, b.size.height));
+    let section = scroll()
+        .test_id(id)
+        .w_full()
+        .min_h(px(0.))
+        .flex_shrink(1.0)
+        .max_h(move || px(max_height()))
+        .child(body);
+    if top_border {
+        section.style_when(overflowing, |s| {
+            s.border_t_1().border_color(|| theme().border)
+        })
+    } else {
+        section.style_when(overflowing, |s| {
+            s.border_b_1().border_color(|| theme().border)
+        })
+    }
+}
+
 pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
     let drop_slot = signal(None::<Slot>);
+    let rail_height = signal(None::<f32>);
+    let top_content = signal(None::<f32>);
+    let bottom_content = signal(None::<f32>);
+    let fixed_height = if left { 40.0 } else { 0.0 };
+    let budgets = computed(move || {
+        let total = rail_height.get()?;
+        let top = top_content.get().unwrap_or(0.0);
+        let bottom = bottom_content.get().unwrap_or(0.0);
+        Some(allocate_stripe_budgets(
+            (total - fixed_height).max(0.0),
+            top,
+            bottom,
+        ))
+    });
+    let top_max = move || budgets.get().map_or(1_000_000.0, |(top, _)| top);
+    let bottom_max = move || budgets.get().map_or(1_000_000.0, |(_, bottom)| bottom);
+    let top_overflows = move || {
+        budgets
+            .get()
+            .zip(top_content.get())
+            .is_some_and(|((budget, _), content)| content > budget + 0.5)
+    };
+    let bottom_overflows = move || {
+        budgets
+            .get()
+            .zip(bottom_content.get())
+            .is_some_and(|((_, budget), content)| content > budget + 0.5)
+    };
+    let max_chooser_height =
+        move || (rail_height.get().unwrap_or(740.0) - 96.0).clamp(140.0, 398.0);
     let rail = view()
         .w(px(40.))
         .h_full()
+        .min_h(px(0.))
+        .overflow_hidden()
         .relative()
         .flex_col()
         .items_center()
         .bg(|| theme().sidebar)
         .border_color(|| theme().sidebar_border)
+        .on_layout(move |b: &Bounds<Points>| record_height(rail_height, b.size.height))
         .can_drop(|value: &DragValue| dock::dragged_tool(value).is_some())
         .on_drag_over(move |event: &DragEvent| drop_slot.set(Some(stripe_slot(left, event))))
         .on_drag_leave(move |_: &DragEvent| drop_slot.set(None))
@@ -727,39 +837,69 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
                     .bg(|| theme().ring)
             },
         ));
-    let gap = view().flex_1().min_h(px(20.));
+    let gap = view().flex_1().min_h(px(0.));
     if left {
         rail.test_id("stripe.left")
             .border_r_1()
-            .child(segment(Slot::LeftTop, focus))
-            .child(more_tools())
+            .child(scrollable_stripe_group(
+                "stripe.left.top",
+                top_content,
+                top_max,
+                top_overflows,
+                false,
+                view().child(segment(Slot::LeftTop, focus)),
+            ))
+            .child(more_tools(max_chooser_height))
             .child(gap)
-            .child(segment(Slot::LeftBottom, focus))
-            .child(segment(Slot::BottomLeft, focus))
+            .child(scrollable_stripe_group(
+                "stripe.left.bottom",
+                bottom_content,
+                bottom_max,
+                bottom_overflows,
+                true,
+                view()
+                    .child(segment(Slot::LeftBottom, focus))
+                    .child(segment(Slot::BottomLeft, focus)),
+            ))
     } else {
         rail.test_id("stripe.right")
             .border_l_1()
-            .child(segment(Slot::RightTop, focus))
-            .child(divider())
-            .children(
-                Entry::WINDOWS
-                    .map(move |entry| when(move || entry.in_stripe(), move || icon(entry, None))),
-            )
-            .child(icon(Entry::Feedback, None))
-            .child(gap)
-            .child(when(
-                || {
-                    dock::tools().any(|tool| {
-                        matches!(tool.slot(), Slot::RightBottom | Slot::BottomRight)
-                            && tool.in_stripe()
-                    })
-                },
-                divider,
+            .child(scrollable_stripe_group(
+                "stripe.right.top",
+                top_content,
+                top_max,
+                top_overflows,
+                false,
+                view()
+                    .child(segment(Slot::RightTop, focus))
+                    .child(divider())
+                    .children(Entry::WINDOWS.map(move |entry| {
+                        when(move || entry.in_stripe(), move || icon(entry, None))
+                    }))
+                    .child(icon(Entry::Feedback, None)),
             ))
-            .child(segment(Slot::RightBottom, focus))
-            .child(segment(Slot::BottomRight, focus))
-            .child(divider())
-            .child(icon(Entry::Survey, None))
+            .child(gap)
+            .child(scrollable_stripe_group(
+                "stripe.right.bottom",
+                bottom_content,
+                bottom_max,
+                bottom_overflows,
+                true,
+                view()
+                    .child(when(
+                        || {
+                            dock::tools().any(|tool| {
+                                matches!(tool.slot(), Slot::RightBottom | Slot::BottomRight)
+                                    && tool.in_stripe()
+                            })
+                        },
+                        divider,
+                    ))
+                    .child(segment(Slot::RightBottom, focus))
+                    .child(segment(Slot::BottomRight, focus))
+                    .child(divider())
+                    .child(icon(Entry::Survey, None)),
+            ))
     }
 }
 
@@ -1355,6 +1495,277 @@ mod tests {
         let after = app.screen().layout(button)?.unwrap().bounds;
         assert_eq!(after.origin.x, before.origin.x);
         assert!(after.origin.y > before.origin.y);
+        Ok(())
+    }
+
+    #[test]
+    fn allocate_stripe_budgets_balances_overflow_without_starving_short_sections() {
+        assert_eq!(allocate_stripe_budgets(600.0, 160.0, 200.0), (160.0, 200.0));
+        assert_eq!(allocate_stripe_budgets(400.0, 600.0, 80.0), (320.0, 80.0));
+        assert_eq!(allocate_stripe_budgets(400.0, 80.0, 600.0), (80.0, 320.0));
+        assert_eq!(allocate_stripe_budgets(400.0, 600.0, 600.0), (200.0, 200.0));
+        assert_eq!(allocate_stripe_budgets(0.0, 100.0, 100.0), (0.0, 0.0));
+    }
+
+    #[component]
+    fn OverflowHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        untracked(|| {
+            use RightPanelTab as R;
+            let left_top = [
+                Tool::Left(LeftToolTab::Project),
+                Tool::Left(LeftToolTab::ProgrammingAgent),
+                Tool::Left(LeftToolTab::OhpmIndex),
+                Tool::Left(LeftToolTab::Bookmarks),
+                Tool::Left(LeftToolTab::Resource),
+                Tool::Left(LeftToolTab::Structure),
+                Tool::Left(LeftToolTab::Search),
+                Tool::Bottom(BottomTab::Reports),
+                Tool::Bottom(BottomTab::References),
+                Tool::Bottom(BottomTab::Tests),
+                Tool::Bottom(BottomTab::Find),
+                Tool::Bottom(BottomTab::Todo),
+            ];
+            let bottom_left = [
+                Tool::Bottom(BottomTab::Problems),
+                Tool::Bottom(BottomTab::Terminal),
+                Tool::Bottom(BottomTab::BuildOutput),
+                Tool::Bottom(BottomTab::Run),
+                Tool::Bottom(BottomTab::Debug),
+                Tool::Bottom(BottomTab::Profiler),
+                Tool::Bottom(BottomTab::HiLog),
+                Tool::Bottom(BottomTab::CodeLinter),
+            ];
+            let right_top = [
+                Tool::Right(R::Previewer),
+                Tool::Right(R::QuickStart),
+                Tool::Right(R::Kits),
+                Tool::Right(R::Hvigor),
+                Tool::Right(R::Documentation),
+                Tool::Right(R::ApiReference),
+                Tool::Right(R::Hierarchy),
+                Tool::Right(R::IncludeHierarchy),
+                Tool::Right(R::AppAnalyzer),
+                Tool::Right(R::Notifications),
+            ];
+            let right_bottom = [
+                Tool::Right(R::Assistant),
+                Tool::Right(R::ApplicationAgent),
+                Tool::Right(R::Database),
+                Tool::Right(R::DeviceFiles),
+                Tool::Right(R::GraphicsProfiler),
+                Tool::Right(R::Simulator),
+                Tool::Bottom(BottomTab::Inspector),
+                Tool::Bottom(BottomTab::Operation),
+            ];
+            for (slot, list) in [
+                (Slot::LeftTop, left_top.as_slice()),
+                (Slot::BottomLeft, bottom_left.as_slice()),
+                (Slot::RightTop, right_top.as_slice()),
+                (Slot::RightBottom, right_bottom.as_slice()),
+            ] {
+                for &tool in list {
+                    tool.move_to(slot);
+                    if !store::stripe_tool_pinned(tool.key()) {
+                        store::toggle_stripe_pin(tool.key());
+                    }
+                }
+            }
+            for tool in dock::tools() {
+                if tool.visible() {
+                    tool.toggle();
+                }
+            }
+        });
+        workspace_shell()
+    }
+
+    fn wait_visible_in_container(
+        app: &mut Headless,
+        item: &str,
+        container: &str,
+    ) -> Result<(), String> {
+        app.wait_until(
+            &format!("{item} visible inside {container}"),
+            Duration::from_secs(2),
+            |screen| {
+                let Ok(Some(item_layout)) = screen.layout(item) else {
+                    return false;
+                };
+                let Ok(Some(box_layout)) = screen.layout(container) else {
+                    return false;
+                };
+                !item_layout.hidden
+                    && !item_layout.clipped
+                    && item_layout.bounds.top() >= box_layout.bounds.top() - px(1.)
+                    && item_layout.bounds.bottom() <= box_layout.bounds.bottom() + px(1.)
+            },
+        )
+    }
+
+    #[test]
+    fn overflowing_left_and_right_stripes_stay_scrollable_and_keep_more_tools_reachable()
+    -> Result<(), String> {
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<OverflowHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(440.));
+            let mut app = Headless::start(config).expect("overflowing stripes");
+            app.wait_for("id:stripe.more")?;
+
+            // Top-first icons and More Tools are unclipped and non-overlapping when overflowing.
+            wait_visible_in_container(&mut app, "id:stripe.more", "id:stripe.left")?;
+            wait_visible_in_container(
+                &mut app,
+                "id:stripe.tool.tabs.project",
+                "id:stripe.left.top",
+            )?;
+            wait_visible_in_container(
+                &mut app,
+                "id:stripe.tool.tabs.previewer",
+                "id:stripe.right.top",
+            )?;
+            let left_top = app.screen().layout("id:stripe.left.top")?.unwrap().bounds;
+            let left_bottom = app
+                .screen()
+                .layout("id:stripe.left.bottom")?
+                .unwrap()
+                .bounds;
+            let more = app.screen().layout("id:stripe.more")?.unwrap().bounds;
+            assert!(left_top.bottom() <= more.top() + px(1.));
+            assert!(more.bottom() <= left_bottom.top() + px(1.));
+
+            // More Tools opens cleanly on a short window without clipping its chooser popup.
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.search")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+
+            // Scroll each overflowing stripe section down to reach its final tool/item.
+            for (container, target) in [
+                ("id:stripe.left.top", "id:stripe.tool.todo.title"),
+                ("id:stripe.left.bottom", "id:stripe.tool.inspection.linter"),
+                ("id:stripe.right.top", "id:stripe.tool.maintenance.feedback"),
+                ("id:stripe.right.bottom", "id:stripe.tool.cloud.analyzer"),
+                (
+                    "id:stripe.right.bottom",
+                    "id:stripe.tool.maintenance.survey",
+                ),
+            ] {
+                assert!(
+                    app.screen().layout(target)?.is_some_and(|l| l.clipped),
+                    "expected {target} to start scrolled past {container} on 440px viewport"
+                );
+                app.scroll(container, px(1200.))?;
+                wait_visible_in_container(&mut app, target, container)?;
+            }
+
+            // More Tools remains visible and unclipped even after scrolling top & bottom groups.
+            wait_visible_in_container(&mut app, "id:stripe.more", "id:stripe.left")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stripe_keyboard_focus_zoom_and_height_restore_reveal_selected_item_without_overlap()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OverflowHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(420.));
+        let mut app = Headless::start(config).expect("stripe keyboard and resize");
+        app.wait_for("id:stripe.more")?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.tabs.project",
+            "id:stripe.left.top",
+        )?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.tool.todo.title")?
+                .is_some_and(|l| l.clipped)
+        );
+
+        // Selecting an off-screen tool from More Tools opens it and reveals its stripe icon.
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "todo")?;
+        app.wait_for("id:stripe.open.todo.title")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_for("id:todo.filter")?;
+        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+
+        // Scroll back to top, return focus to More Tools via Escape, then Shift+Tab into LeftTop's last item.
+        app.scroll("id:stripe.left.top", px(-1200.))?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.tabs.project",
+            "id:stripe.left.top",
+        )?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.tool.todo.title")?
+                .is_some_and(|l| l.clipped)
+        );
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.search")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.press_key("shift+tab")?;
+        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+
+        // Zoom interface scale up: top, More Tools, and bottom stay cleanly separated without overlap.
+        app.set_environment("zoom in", |env| env.ui_scale = 1.35)?;
+        wait_visible_in_container(&mut app, "id:stripe.more", "id:stripe.left")?;
+        let left_top = app.screen().layout("id:stripe.left.top")?.unwrap().bounds;
+        let left_bottom = app
+            .screen()
+            .layout("id:stripe.left.bottom")?
+            .unwrap()
+            .bounds;
+        let more = app.screen().layout("id:stripe.more")?.unwrap().bounds;
+        assert!(left_top.bottom() <= more.top() + px(1.));
+        assert!(more.bottom() <= left_bottom.top() + px(1.));
+        let right_top = app.screen().layout("id:stripe.right.top")?.unwrap().bounds;
+        let right_bottom = app
+            .screen()
+            .layout("id:stripe.right.bottom")?
+            .unwrap()
+            .bounds;
+        assert!(right_top.bottom() <= right_bottom.top() + px(1.));
+
+        // Restore zoom and tall window height: gap expands cleanly and all icons fit unclipped.
+        app.set_environment("restore zoom", |env| env.ui_scale = 1.0)?;
+        app.set_viewport(Size::new(px(1160.), px(960.)))?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.tabs.project",
+            "id:stripe.left.top",
+        )?;
+        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.inspection.linter",
+            "id:stripe.left.bottom",
+        )?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.maintenance.survey",
+            "id:stripe.right.bottom",
+        )?;
+        let left_bottom = app
+            .screen()
+            .layout("id:stripe.left.bottom")?
+            .unwrap()
+            .bounds;
+        let more = app.screen().layout("id:stripe.more")?.unwrap().bounds;
+        assert!(left_bottom.top() - more.bottom() > px(40.));
         Ok(())
     }
 }

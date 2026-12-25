@@ -418,12 +418,12 @@ pub(super) fn work_area() -> impl IntoElement {
     let focus = tracking.map(|p| p.1);
     let height = signal(px(660.));
     let stripe = move |left| {
-        scroll().w(px(40.)).flex_shrink_0().h_full().child(
-            view()
-                .w_full()
-                .min_h(move || height.get())
-                .child(stripes::stripe(left, focus)),
-        )
+        view()
+            .w(px(40.))
+            .h(move || height.get())
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(stripes::stripe(left, focus))
     };
     let bottom = Slot::BottomLeft;
     view()
