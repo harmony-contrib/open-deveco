@@ -17,7 +17,7 @@ use open_deveco_core::{
 };
 use plan::Plan;
 use serde_json::{Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn invalid(msg: impl Into<String>) -> CoreError {
     CoreError::InvalidInput(msg.into())
@@ -31,22 +31,12 @@ fn identifier(name: &str) -> CoreResult<()> {
 }
 
 fn relative(dir: &Path) -> CoreResult<String> {
-    let mut parts = vec![];
-    for component in dir.components() {
-        let Component::Normal(name) = component else {
-            return Err(invalid("Expected a relative directory"));
-        };
-        let name = name
-            .to_str()
-            .filter(|s| {
-                !s.starts_with('.')
-                    && !s.contains(['\\', ':', '\n', '\r', '\'', '"'])
-                    && s.trim() == *s
-            })
-            .ok_or_else(|| invalid("Invalid directory"))?;
-        parts.push(name);
-    }
-    Ok(parts.join("/"))
+    open_deveco_core::validate_scaffold_directory_path(dir).map_err(|err| match err {
+        open_deveco_core::ScaffoldDirectoryError::NonRelative => {
+            invalid("Expected a relative directory")
+        }
+        _ => invalid("Invalid directory"),
+    })
 }
 
 fn list<'a>(doc: &'a mut Value, key: &str) -> CoreResult<&'a mut Vec<Value>> {

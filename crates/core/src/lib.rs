@@ -213,7 +213,8 @@ pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingE
 pub use model::{
     ModuleTargetError, ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions,
     ProjectSdkVersion, ProjectTemplateMeta, RESERVED_MODULE_TARGET, RESERVED_SCAFFOLD_IDENTIFIERS,
-    ScaffoldIdentifierError, ScaffoldIdentifierKind, validate_module_target,
+    ScaffoldDirectoryError, ScaffoldIdentifierError, ScaffoldIdentifierKind,
+    validate_module_target, validate_scaffold_directory, validate_scaffold_directory_path,
     validate_scaffold_identifier, validate_scaffold_identifier_for,
 };
 #[cfg(feature = "ide")]

@@ -1065,3 +1065,223 @@ fn module_wizard_blocks_reserved_ohos_test_target_and_allows_custom_target() -> 
     assert_eq!(created[0].target, "lite");
     Ok(())
 }
+
+#[test]
+fn directory_validation_matches_backend_rules_across_hidden_whitespace_quotes_and_multilevel_paths()
+{
+    let mut page = Draft::start(
+        Kind::Page,
+        project(),
+        Path::new("/project/entry/src/main/ets"),
+        "entry",
+        false,
+    );
+    for (bad, expected_key) in [
+        (".private", "scaffold.invalid_dir_hidden"),
+        ("pages/.tmp", "scaffold.invalid_dir_hidden"),
+        (" pages", "scaffold.invalid_dir_whitespace"),
+        ("pages ", "scaffold.invalid_dir_whitespace"),
+        ("pages /sub", "scaffold.invalid_dir_whitespace"),
+        ("pages/ ", "scaffold.invalid_dir_whitespace"),
+        ("\"pages\"", "scaffold.invalid_dir_chars"),
+        ("'pages'", "scaffold.invalid_dir_chars"),
+        ("pages:sub", "scaffold.invalid_dir_chars"),
+        ("pages\\sub", "scaffold.invalid_dir_chars"),
+        (".", "scaffold.invalid_dir"),
+        ("./pages", "scaffold.invalid_dir"),
+        ("pages/.", "scaffold.invalid_dir"),
+        ("../outside", "scaffold.invalid_dir"),
+    ] {
+        page.directory = bad.into();
+        assert_eq!(
+            page.error_key(),
+            Some(expected_key),
+            "unexpected error key for page directory {bad:?}"
+        );
+        assert!(page.field_invalid("scaffold.directory"));
+    }
+
+    for good in ["", "pages", "pages/shop/checkout", "v1.0/pages"] {
+        page.directory = good.into();
+        assert_eq!(
+            page.error_key(),
+            None,
+            "expected valid page directory {good:?}"
+        );
+        assert!(!page.field_invalid("scaffold.directory"));
+    }
+
+    let mut ability = Draft::start(
+        Kind::Ability,
+        project(),
+        Path::new("/project"),
+        "entry",
+        false,
+    );
+    assert!(ability.name.is_empty());
+    assert!(!ability.field_invalid("scaffold.directory"));
+    ability.directory = ".private".into();
+    assert!(ability.field_invalid("scaffold.directory"));
+
+    let mut module = Draft::start(
+        Kind::Module,
+        project(),
+        Path::new("/project"),
+        "entry",
+        false,
+    );
+    module.step = Step::Module;
+    module.directory = "pages/.tmp".into();
+    assert_eq!(module.error_key(), Some("scaffold.invalid_dir_hidden"));
+    assert!(module.field_invalid("scaffold.parent"));
+    module.directory = "modules/features".into();
+    assert_eq!(module.error_key(), None);
+    assert!(!module.field_invalid("scaffold.parent"));
+}
+
+#[test]
+fn source_and_module_wizards_reject_hidden_whitespace_and_quoted_directories_before_submit()
+-> Result<(), String> {
+    use crate::services::{app_services, set_app_services};
+    use open_deveco_core::AppServices;
+    use std::sync::{Arc, Mutex};
+
+    #[component]
+    fn DirectoryValidationHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_project_root(PathBuf::from("/project"));
+        });
+        view()
+            .flex_col()
+            .child(primary_button("Open Page", || start(Kind::Page)))
+            .child(primary_button("Open Module", || start(Kind::Module)))
+            .child(module_window())
+            .child(source_window())
+    }
+
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let modules = Arc::new(Mutex::new(Vec::new()));
+    let old = app_services();
+    set_app_services(AppServices {
+        project: Arc::new(SpyProject {
+            pages: Arc::clone(&pages),
+            modules: Arc::clone(&modules),
+        }),
+        ..old.clone()
+    });
+    let _guard = RestoreServices(old);
+
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirectoryValidationHarness>());
+    config.viewport = Size::new(px(1080.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    let gone = Duration::from_secs(2);
+
+    app.wait_for("Open Page")?;
+    app.press("Open Page")?;
+    app.wait_for("id:scaffold.directory")?;
+
+    let valid_border = app
+        .screen()
+        .view_style("id:scaffold.directory")?
+        .unwrap()
+        .border_colors;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+
+    for (bad_dir, expected_error) in [
+        (
+            ".private",
+            "Directory segments cannot start with a dot (.).",
+        ),
+        (
+            "pages/.tmp",
+            "Directory segments cannot start with a dot (.).",
+        ),
+        (
+            "  pages  ",
+            "Directory segments cannot start or end with whitespace.",
+        ),
+        (
+            "\"pages\"",
+            "Directory cannot contain quotes, colons, backslashes, or line breaks.",
+        ),
+    ] {
+        app.clear("id:scaffold.directory")?;
+        app.type_text("id:scaffold.directory", bad_dir)?;
+        app.wait_for("id:scaffold-error")?;
+        app.wait_for(expected_error)?;
+        assert!(!app.screen().enabled("id:scaffold-advance")?);
+        let invalid_border = app
+            .screen()
+            .view_style("id:scaffold.directory")?
+            .unwrap()
+            .border_colors;
+        assert_ne!(invalid_border, valid_border);
+        app.press_key("enter")?;
+        assert!(app.screen().matches("id:scaffold.directory")?);
+        assert!(pages.lock().unwrap().is_empty());
+    }
+
+    app.clear("id:scaffold.directory")?;
+    app.type_text("id:scaffold.directory", "pages/shop/checkout")?;
+    app.wait_for_gone("id:scaffold-error", gone)?;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+    app.press("id:scaffold-advance")?;
+    app.wait_for_gone("id:scaffold.directory", gone)?;
+
+    app.press("Open Page")?;
+    app.wait_for("id:scaffold.directory")?;
+    app.clear("id:scaffold.directory")?;
+    app.type_text("id:scaffold.directory", ".private")?;
+    app.wait_for("id:scaffold-error")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.directory", gone)?;
+
+    app.press("Open Module")?;
+    app.wait_for("id:scaffold.static")?;
+    app.press("id:scaffold.static")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("id:scaffold.parent")?;
+
+    for (bad_parent, expected_error) in [
+        (
+            ".private",
+            "Directory segments cannot start with a dot (.).",
+        ),
+        (
+            "modules/.tmp",
+            "Directory segments cannot start with a dot (.).",
+        ),
+        (
+            "../outside",
+            "Enter a relative directory without parent references.",
+        ),
+    ] {
+        app.clear("id:scaffold.parent")?;
+        app.type_text("id:scaffold.parent", bad_parent)?;
+        app.wait_for("id:scaffold-error")?;
+        app.wait_for(expected_error)?;
+        assert!(!app.screen().enabled("id:scaffold-advance")?);
+        app.press_key("enter")?;
+        assert!(app.screen().matches("id:scaffold.parent")?);
+        assert!(modules.lock().unwrap().is_empty());
+    }
+
+    app.clear("id:scaffold.parent")?;
+    app.type_text("id:scaffold.parent", "modules/features")?;
+    app.wait_for_gone("id:scaffold-error", gone)?;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+    app.press("id:scaffold-advance")?;
+    app.wait_for_gone("id:scaffold.parent", gone)?;
+
+    let created_pages = pages.lock().unwrap();
+    assert_eq!(created_pages.len(), 1);
+    assert_eq!(created_pages[0].directory, Path::new("pages/shop/checkout"));
+
+    let created_modules = modules.lock().unwrap();
+    assert_eq!(created_modules.len(), 1);
+    assert_eq!(created_modules[0].directory, Path::new("modules/features"));
+    Ok(())
+}

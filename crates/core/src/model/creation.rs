@@ -271,6 +271,59 @@ pub enum ModuleTargetError {
     ReservedOhosTest,
 }
 
+/// Failure reason returned when validating a Stage scaffold relative directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaffoldDirectoryError {
+    NonRelative,
+    HiddenSegment,
+    Whitespace,
+    DisallowedCharacters,
+    InvalidFormat,
+}
+
+fn validate_directory_segment(segment: &str) -> Result<(), ScaffoldDirectoryError> {
+    if segment.starts_with('.') {
+        return Err(ScaffoldDirectoryError::HiddenSegment);
+    }
+    if segment.trim() != segment {
+        return Err(ScaffoldDirectoryError::Whitespace);
+    }
+    if segment.contains(['\\', ':', '\n', '\r', '\'', '"']) {
+        return Err(ScaffoldDirectoryError::DisallowedCharacters);
+    }
+    Ok(())
+}
+
+/// Validate a Stage scaffold directory `Path` against relative and segment rules.
+pub fn validate_scaffold_directory_path(
+    dir: &std::path::Path,
+) -> Result<String, ScaffoldDirectoryError> {
+    let mut parts = Vec::new();
+    for component in dir.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ScaffoldDirectoryError::NonRelative);
+        };
+        let segment = name.to_str().ok_or(ScaffoldDirectoryError::InvalidFormat)?;
+        validate_directory_segment(segment)?;
+        parts.push(segment);
+    }
+    Ok(parts.join("/"))
+}
+
+/// Validate a user-entered Stage scaffold relative directory string before submit.
+pub fn validate_scaffold_directory(raw: &str) -> Result<String, ScaffoldDirectoryError> {
+    if raw.trim() != raw {
+        return Err(ScaffoldDirectoryError::Whitespace);
+    }
+    if raw.contains(['\\', ':', '\n', '\r', '\'', '"']) {
+        return Err(ScaffoldDirectoryError::DisallowedCharacters);
+    }
+    if raw.split('/').any(|segment| matches!(segment, "." | "..")) {
+        return Err(ScaffoldDirectoryError::NonRelative);
+    }
+    validate_scaffold_directory_path(std::path::Path::new(raw))
+}
+
 /// Validate a Stage module business target name against allowed characters and reserved `ohosTest`.
 pub fn validate_module_target(target: &str) -> Result<(), ModuleTargetError> {
     if target.is_empty() {
@@ -376,5 +429,58 @@ mod tests {
             validate_module_target("bad target"),
             Err(ModuleTargetError::InvalidFormat)
         );
+    }
+
+    #[test]
+    fn scaffold_directory_validation_rejects_hidden_whitespace_quotes_and_non_relative() {
+        assert_eq!(validate_scaffold_directory(""), Ok(String::new()));
+        assert_eq!(validate_scaffold_directory("pages"), Ok("pages".into()));
+        assert_eq!(
+            validate_scaffold_directory("pages/shop/v1.0"),
+            Ok("pages/shop/v1.0".into())
+        );
+
+        for hidden in [".private", "pages/.tmp", ".git/sub", "..hidden"] {
+            assert_eq!(
+                validate_scaffold_directory(hidden),
+                Err(ScaffoldDirectoryError::HiddenSegment),
+                "expected hidden segment rejection for {hidden:?}"
+            );
+        }
+        for spaced in [
+            " pages",
+            "pages ",
+            "   ",
+            "pages /sub",
+            "pages/ ",
+            "pages\t",
+        ] {
+            assert_eq!(
+                validate_scaffold_directory(spaced),
+                Err(ScaffoldDirectoryError::Whitespace),
+                "expected whitespace rejection for {spaced:?}"
+            );
+        }
+        for bad_chars in [
+            "\"pages\"",
+            "'pages'",
+            "pages'sub",
+            "pages:sub",
+            "pages\\sub",
+            "pages\nsub",
+        ] {
+            assert_eq!(
+                validate_scaffold_directory(bad_chars),
+                Err(ScaffoldDirectoryError::DisallowedCharacters),
+                "expected disallowed character rejection for {bad_chars:?}"
+            );
+        }
+        for non_rel in [".", "./pages", "pages/.", "pages/..", "../outside", "/tmp"] {
+            assert_eq!(
+                validate_scaffold_directory(non_rel),
+                Err(ScaffoldDirectoryError::NonRelative),
+                "expected non-relative rejection for {non_rel:?}"
+            );
+        }
     }
 }
