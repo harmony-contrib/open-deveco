@@ -124,6 +124,10 @@ pub(crate) fn is_open() -> bool {
     crate::projects::local::<MatrixState>().with(|s| s.open)
 }
 
+pub(super) fn supported_kind(kind: &str) -> Option<&'static str> {
+    ResourceEdit::KINDS.iter().copied().find(|k| *k == kind)
+}
+
 pub(crate) fn open(directory: Option<PathBuf>, kind: &str) {
     crate::plugins::app_owner().run(|| open_mode(directory, kind, false));
 }
@@ -132,12 +136,17 @@ fn open_mode(directory: Option<PathBuf>, kind: &str, strings: bool) {
     if is_open() && locked() {
         return;
     }
-    let root = store::current_project_root();
-    let kind = if ResourceEdit::KINDS.contains(&kind) {
-        kind.to_owned()
-    } else {
-        "string".to_owned()
+    let Some(kind) = supported_kind(kind) else {
+        let label = if kind.trim().is_empty() {
+            tr("lookup.other")()
+        } else {
+            SharedString::from(kind.to_owned())
+        };
+        store::set_status_custom(nsh_core::t!("lookup.table_unsupported", kind = label));
+        return;
     };
+    let root = store::current_project_root();
+    let kind = kind.to_owned();
     tools::clear();
     state().update(|s| {
         let generation = s.generation + 1;
@@ -177,6 +186,21 @@ fn reload_internal(preserve_drafts: bool) {
             s.strings.is_some(),
         )
     }) else {
+        return;
+    };
+    let Some(kind) = supported_kind(&kind).map(str::to_owned) else {
+        state().update(|s| {
+            s.busy = false;
+            s.table = None;
+            s.message = nsh_core::t!(
+                "lookup.table_unsupported",
+                kind = if kind.trim().is_empty() {
+                    tr("lookup.other")()
+                } else {
+                    SharedString::from(kind)
+                }
+            );
+        });
         return;
     };
     state().update(|s| {
@@ -2796,6 +2820,81 @@ mod headless_tests {
         app.press_key("escape")?;
         app.wait_for_gone(
             "id:resource-table.new-name",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[component]
+    fn CategoryGateHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_project_context(PathBuf::from("/proj"), "TableTest", Vec::new());
+        let dir = PathBuf::from("/proj/entry/src/main/resources");
+        let open_kind = |kind: &'static str| {
+            let dir = dir.clone();
+            button()
+                .test_id(&format!("gate.open:{kind}"))
+                .on_press(move || open(Some(dir.clone()), kind))
+                .child(kind)
+        };
+        view()
+            .w(px(960.0))
+            .h(px(620.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(open_kind("media"))
+                    .child(open_kind("rawfile"))
+                    .child(open_kind("profile"))
+                    .child(open_kind("other"))
+                    .child(open_kind("color"))
+                    .child(open_kind("plural")),
+            )
+            .child(text(store::status_message).test_id("gate.status"))
+            .child(crate::windows::resources::table_window())
+    }
+
+    #[test]
+    fn open_rejects_unsupported_categories_without_falling_back_to_string() -> Result<(), String> {
+        let _lock = TABLE_TEST_LOCK.lock().unwrap();
+        let prev = app_services();
+        let _restore = Restore(prev.clone());
+        let files = seed_mock_files();
+        let MockHarness { mock, .. } = build_mock(files);
+        install_mock(&prev, mock);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CategoryGateHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(980.0), Points(640.0));
+        let mut app = Headless::start(config).expect("category gate harness should start");
+        app.wait_for("id:gate.open:media")?;
+
+        for unsupported in ["media", "rawfile", "profile", "other"] {
+            app.press(&format!("id:gate.open:{unsupported}"))?;
+            app.wait_for(&format!(
+                "Resource Matrix does not support {unsupported} resources."
+            ))?;
+            assert_eq!(app.screen().count("id:resource-table.filter")?, 0);
+            assert_eq!(app.screen().count("Resource Matrix — string")?, 0);
+        }
+
+        app.press("id:gate.open:color")?;
+        app.wait_for("Resource Matrix — color")?;
+        app.wait_for("#FF007DFF")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Resource Matrix — color", std::time::Duration::from_secs(1))?;
+
+        app.press("id:gate.open:plural")?;
+        app.wait_for("Resource Matrix — plural")?;
+        assert_eq!(app.screen().count("Resource Matrix — string")?, 0);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "Resource Matrix — plural",
             std::time::Duration::from_secs(1),
         )?;
         Ok(())

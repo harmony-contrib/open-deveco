@@ -2,8 +2,8 @@
 mod media;
 use crate::{
     controls::{
-        button, config_menu, icon_button, menu_action, primary_button, secondary_button,
-        semantic_icon, text_field,
+        button, config_menu, config_menu_with_test_id, hint_tooltip, icon_button, menu_action,
+        primary_button, secondary_button, semantic_icon, text_field,
     },
     i18n::{tr, tr_string},
     icons::{Lucide, resource_icon},
@@ -25,6 +25,34 @@ const KINDS: [&str; 14] = [
 ];
 fn scalar(kind: &str) -> bool {
     ResourceEdit::KINDS.contains(&kind)
+}
+fn table_target(m: &Manager) -> Option<(&'static str, PathBuf)> {
+    if m.busy {
+        return None;
+    }
+    let kind = KINDS.get(m.kind).copied().filter(|k| scalar(k))?;
+    let directory = m.catalog.directories.get(m.directory)?.clone();
+    Some((kind, directory))
+}
+fn kind_display(index: usize) -> SharedString {
+    KINDS
+        .get(index)
+        .map(|k| SharedString::from(*k))
+        .unwrap_or_else(tr("lookup.other"))
+}
+fn table_tooltip() -> SharedString {
+    state().with(|m| {
+        if table_target(m).is_some() || m.busy {
+            SharedString::from(nsh_core::t!("media.table_title"))
+        } else if m.catalog.directories.get(m.directory).is_none() {
+            SharedString::from(nsh_core::t!("lookup.table_no_directory"))
+        } else {
+            SharedString::from(nsh_core::t!(
+                "lookup.table_unsupported",
+                kind = kind_display(m.kind)
+            ))
+        }
+    })
 }
 fn language(q: &str) -> bool {
     let lang = q.split('_').next().unwrap_or_default();
@@ -409,12 +437,15 @@ fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> Vie
             && !matches!(kind, "rawfile" | "resfile")
         {
             let entry = e.clone();
-            title = title.child(icon_button(
-                Lucide::FileCode,
-                tr("lookup.open"),
-                || false,
-                move || store::open_resource_entry(entry.clone()),
-            ));
+            title = title.child(
+                icon_button(
+                    Lucide::FileCode,
+                    tr("lookup.open"),
+                    || false,
+                    move || store::open_resource_entry(entry.clone()),
+                )
+                .disabled(busy),
+            );
         }
         if scalar(kind) {
             let old = found.cloned();
@@ -423,12 +454,10 @@ fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> Vie
             } else {
                 (Lucide::Plus, "lookup.add_variant")
             };
-            title = title.child(icon_button(
-                icon,
-                tr(label),
-                || false,
-                move || edit(&q, old.as_ref()),
-            ));
+            title = title.child(
+                icon_button(icon, tr(label), || false, move || edit(&q, old.as_ref()))
+                    .disabled(busy),
+            );
         }
         body = body.child(
             title
@@ -458,6 +487,7 @@ fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> Vie
         body = body.child(
             secondary_button(tr("lookup.add_variant"), || edit("", None))
                 .test_id("resource.variant")
+                .disabled(busy)
                 .mt_2(),
         );
     }
@@ -509,6 +539,7 @@ fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
             .px_1()
             .py_1()
             .rounded(px(4.))
+            .cursor_pointer()
             .hover(|s| s.bg(|| theme().sidebar_accent))
             .on_press(move || state().update(|m| m.selection = Some(key.clone())))
             .child(
@@ -582,23 +613,53 @@ fn header() -> View {
             .map_or_else(|| tr("lookup.other")(), |s| SharedString::from(*s));
         tabs = tabs.child(
             button()
+                .selected(move || state().with(|m| m.kind == idx))
                 .rounded(px(4.))
                 .px_2()
                 .h(px(24.))
                 .items_center()
                 .justify_center()
+                .cursor_pointer()
+                .border_1()
+                .border_color(move || {
+                    if state().with(|m| m.kind == idx) {
+                        theme().ring
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
                 .bg(move || {
                     if state().with(|m| m.kind == idx) {
-                        theme().sidebar_accent
+                        theme().sidebar_primary
                     } else {
                         theme().sidebar
                     }
                 })
-                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .hover(move |s| {
+                    s.bg(move || {
+                        if state().with(|m| m.kind == idx) {
+                            crate::theme::action_fill(
+                                theme().sidebar_primary,
+                                theme().sidebar_primary_foreground,
+                                0.06,
+                            )
+                        } else {
+                            theme().sidebar_accent
+                        }
+                    })
+                })
+                .active(|s| s.opacity(0.84))
+                .disabled_style(|s| s.opacity(0.45))
                 .test_id(&format!("resource.kind:{name}"))
                 .disabled(busy)
                 .on_press(move || select_kind(idx))
-                .child(text(label).text_size(px(12.))),
+                .child(text(label).text_size(px(12.)).text_color(move || {
+                    if state().with(|m| m.kind == idx) {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().sidebar_foreground
+                    }
+                })),
         );
     }
     view()
@@ -668,7 +729,7 @@ fn header() -> View {
             })
         }))
         .child(
-            tabs.child(config_menu(
+            tabs.child(config_menu_with_test_id(
                 Lucide::Folder,
                 || {
                     state().with(|m| {
@@ -678,13 +739,19 @@ fn header() -> View {
                             .map_or_else(tr("lookup.other"), |k| SharedString::from(*k))
                     })
                 },
-                || px(100.),
+                || px(116.),
+                Some("resource.kind:more"),
                 (5..=KINDS.len())
                     .map(|idx| {
                         let label = KINDS
                             .get(idx)
                             .map_or_else(tr("lookup.other"), |k| SharedString::from(*k));
+                        let test_id = format!(
+                            "resource.kind:{}",
+                            KINDS.get(idx).copied().unwrap_or("other")
+                        );
                         menu_action(label, move || select_kind(idx))
+                            .test_id(&test_id)
                             .disabled(busy)
                             .into_element()
                     })
@@ -713,19 +780,14 @@ fn header() -> View {
                         tr("media.table_title"),
                         || false,
                         || {
-                            let kind = KINDS
-                                .get(state().with(|m| m.kind))
-                                .copied()
-                                .unwrap_or("string");
-                            let dir =
-                                state().with(|m| m.catalog.directories.get(m.directory).cloned());
-                            store::open_resource_table(kind, dir);
+                            if let Some((kind, dir)) = state().with_untracked(table_target) {
+                                store::open_resource_table(kind, Some(dir));
+                            }
                         },
                     )
                     .test_id("resource.table")
-                    .disabled(|| {
-                        state().with(|m| m.busy || !KINDS.get(m.kind).is_some_and(|k| scalar(k)))
-                    }),
+                    .tooltip(hint_tooltip(table_tooltip))
+                    .disabled(|| state().with(|m| table_target(m).is_none())),
                 )
                 .child(
                     icon_button(
@@ -754,13 +816,7 @@ fn header() -> View {
                         || edit("base", None),
                     )
                     .test_id("resource.new")
-                    .disabled(|| {
-                        state().with(|m| {
-                            m.busy
-                                || m.catalog.directories.is_empty()
-                                || !KINDS.get(m.kind).is_some_and(|k| scalar(k))
-                        })
-                    }),
+                    .disabled(|| state().with(|m| table_target(m).is_none())),
                 ),
         )
 }
@@ -968,5 +1024,177 @@ mod tests {
         app.type_text("id:resource.name", "another")?;
         app.press("id:resource.cancel")?;
         app.wait_for("Missing translation · en_US")
+    }
+
+    #[component]
+    fn MatrixGateHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        state().set(Manager {
+            root: Some("/root".into()),
+            catalog: ResourceCatalog {
+                directories: vec!["/root/entry/resources".into()],
+                qualifiers: vec!["base".into()],
+                references: Default::default(),
+            },
+            ..Default::default()
+        });
+        let entries = computed(Vec::<ResourceEntry>::new);
+        view()
+            .w(px(980.))
+            .h(px(640.))
+            .flex_col()
+            .child(
+                row()
+                    .child(
+                        button()
+                            .test_id("gate.clear-dirs")
+                            .on_press(|| {
+                                state().update(|m| {
+                                    m.catalog.directories.clear();
+                                    m.directory = 0;
+                                })
+                            })
+                            .child("Clear Dirs"),
+                    )
+                    .child(
+                        button()
+                            .test_id("gate.restore-dirs")
+                            .on_press(|| {
+                                state().update(|m| {
+                                    m.catalog.directories = vec!["/root/entry/resources".into()];
+                                    m.directory = 0;
+                                })
+                            })
+                            .child("Restore Dirs"),
+                    ),
+            )
+            .child(
+                text(move || format!("TableHint: {}", table_tooltip())).test_id("gate.table-hint"),
+            )
+            .child(panel(entries))
+            .child(crate::windows::resources::table_window())
+    }
+
+    #[test]
+    fn table_button_opens_supported_categories_and_blocks_unsupported_or_missing_dirs()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MatrixGateHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(980.), px(640.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:resource.kind:string")?;
+
+        for kind in ["string", "color", "float"] {
+            app.press(&format!("id:resource.kind:{kind}"))?;
+            assert!(app.screen().enabled("id:resource.table")?);
+            assert!(app.screen().enabled("id:resource.new")?);
+            app.wait_for("TableHint: Resource Matrix")?;
+            app.press("id:resource.table")?;
+            app.wait_for(&format!("Resource Matrix — {kind}"))?;
+            app.press_key("escape")?;
+            app.wait_for_gone(
+                &format!("Resource Matrix — {kind}"),
+                std::time::Duration::from_secs(1),
+            )?;
+        }
+
+        app.press("id:resource.kind:more")?;
+        app.wait_for("id:resource.kind:plural")?;
+        app.press("id:resource.kind:plural")?;
+        assert!(app.screen().enabled("id:resource.table")?);
+        app.wait_for("TableHint: Resource Matrix")?;
+        app.press("id:resource.table")?;
+        app.wait_for("Resource Matrix — plural")?;
+        assert_eq!(app.screen().count("Resource Matrix — string")?, 0);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "Resource Matrix — plural",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        for unsupported in ["media", "rawfile"] {
+            app.press(&format!("id:resource.kind:{unsupported}"))?;
+            assert!(!app.screen().enabled("id:resource.table")?);
+            assert!(!app.screen().enabled("id:resource.new")?);
+            app.wait_for(&format!(
+                "TableHint: Resource Matrix does not support {unsupported} resources."
+            ))?;
+            assert_eq!(app.screen().count("id:resource-table.filter")?, 0);
+            assert_eq!(app.screen().count("Resource Matrix — string")?, 0);
+        }
+
+        for (extra, label) in [
+            ("resfile", "resfile"),
+            ("profile", "profile"),
+            ("other", "Other"),
+        ] {
+            app.press("id:resource.kind:more")?;
+            let id = format!("id:resource.kind:{extra}");
+            app.wait_for(&id)?;
+            app.press(&id)?;
+            assert!(!app.screen().enabled("id:resource.table")?);
+            assert!(!app.screen().enabled("id:resource.new")?);
+            app.wait_for(&format!(
+                "TableHint: Resource Matrix does not support {label} resources."
+            ))?;
+            assert_eq!(app.screen().count("id:resource-table.filter")?, 0);
+        }
+
+        app.press("id:gate.clear-dirs")?;
+        for kind in ["string", "color", "float"] {
+            app.press(&format!("id:resource.kind:{kind}"))?;
+            assert!(!app.screen().enabled("id:resource.table")?);
+            assert!(!app.screen().enabled("id:resource.new")?);
+            app.wait_for("TableHint: No resource directory available.")?;
+            assert_eq!(app.screen().count("id:resource-table.filter")?, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn category_tabs_show_distinct_active_and_hover_states_in_light_and_dark() -> Result<(), String>
+    {
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MatrixGateHarness>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(980.), px(640.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+
+            let string_tab = "id:resource.kind:string";
+            let color_tab = "id:resource.kind:color";
+            app.wait_for(string_tab)?;
+
+            let style_bg = |app: &nsh_testing::Headless, id: &str| {
+                app.screen()
+                    .view_style(id)
+                    .unwrap()
+                    .unwrap()
+                    .background_color
+            };
+            assert!(app.screen().selected(string_tab)?);
+            assert!(!app.screen().selected(color_tab)?);
+            let selected_bg = style_bg(&app, string_tab);
+            let idle_bg = style_bg(&app, color_tab);
+            assert_ne!(selected_bg, idle_bg);
+
+            app.hover(color_tab)?;
+            let hovered_bg = style_bg(&app, color_tab);
+            assert_ne!(idle_bg, hovered_bg);
+            assert_ne!(selected_bg, hovered_bg);
+
+            app.press(color_tab)?;
+            assert!(app.screen().selected(color_tab)?);
+            assert!(!app.screen().selected(string_tab)?);
+        }
+        Ok(())
     }
 }

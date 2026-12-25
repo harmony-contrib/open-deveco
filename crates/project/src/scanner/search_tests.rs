@@ -284,6 +284,110 @@ fn resource_table_lists_qualifiers_and_delete_removes_entry() {
 }
 
 #[test]
+fn resource_table_and_edits_support_element_kinds_and_reject_unsupported_categories() {
+    let (_dir, p, root) = fixture();
+    let directory = root.join("entry/src/main/resources");
+    let media = directory.join("base/media");
+    let profile = directory.join("base/profile");
+    let rawfile = directory.join("rawfile");
+    let resfile = directory.join("resfile");
+    for folder in [&media, &profile, &rawfile, &resfile] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(profile.join("form.json"), "{}").unwrap();
+    fs::write(rawfile.join("notes.txt"), "hi").unwrap();
+    fs::write(resfile.join("blob.bin"), "bin").unwrap();
+
+    for (kind, name, value) in [
+        ("color", "accent", "#FF007DFF"),
+        ("float", "gap", "12vp"),
+        ("boolean", "enabled", "true"),
+        ("integer", "columns", "3"),
+        (
+            "plural",
+            "apples",
+            r#"[{"quantity":"one","value":"%d apple"},{"quantity":"other","value":"%d apples"}]"#,
+        ),
+    ] {
+        let edit = ResourceEdit {
+            directory: directory.clone(),
+            qualifier: "base".into(),
+            kind: kind.into(),
+            name: name.into(),
+            expected: None,
+            value: value.into(),
+        };
+        p.upsert_resource(&root, &edit).unwrap();
+        let table = p.resource_table(&root, &directory, kind).unwrap();
+        let row = table.rows.iter().find(|r| r.name == name).unwrap();
+        assert!(
+            row.cells
+                .iter()
+                .any(|c| c.qualifier == "base" && c.value.is_some())
+        );
+
+        let expected = row
+            .cells
+            .iter()
+            .find(|c| c.qualifier == "base")
+            .and_then(|c| c.value.clone());
+        p.delete_resource(
+            &root,
+            &open_deveco_core::ResourceDelete {
+                directory: directory.clone(),
+                qualifier: "base".into(),
+                kind: kind.into(),
+                name: name.into(),
+                expected,
+            },
+        )
+        .unwrap();
+        assert!(
+            p.resource_table(&root, &directory, kind)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+    }
+
+    for unsupported in ["media", "rawfile", "resfile", "profile", "other", ""] {
+        assert!(p.resource_table(&root, &directory, unsupported).is_err());
+        assert!(
+            p.upsert_resource(
+                &root,
+                &ResourceEdit {
+                    directory: directory.clone(),
+                    qualifier: "base".into(),
+                    kind: unsupported.into(),
+                    name: "item".into(),
+                    expected: None,
+                    value: "v".into(),
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            p.delete_resource(
+                &root,
+                &open_deveco_core::ResourceDelete {
+                    directory: directory.clone(),
+                    qualifier: "base".into(),
+                    kind: unsupported.into(),
+                    name: "item".into(),
+                    expected: None,
+                },
+            )
+            .is_err()
+        );
+    }
+
+    assert!(
+        p.resource_table(&root, &root.join("missing/src/main/resources"), "string")
+            .is_err()
+    );
+}
+
+#[test]
 fn media_preview_reads_raster_and_svg_dimensions() {
     let (_dir, p, root) = fixture();
     let media = root.join("entry/src/main/resources/base/media");

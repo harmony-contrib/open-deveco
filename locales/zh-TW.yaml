@@ -3398,6 +3398,8 @@ lookup:
   add_variant: "新增限定詞"
   target: "資源目錄"
   other: "其他"
+  table_no_directory: "目前工程沒有可用的資源目錄。"
+  table_unsupported: "資源對照表不支援 %{kind} 分類。"
 
 attach:
   menu: "附加偵錯工具至程序…"
