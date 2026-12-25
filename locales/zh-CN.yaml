@@ -1451,6 +1451,7 @@ device_tools:
   item_count: "{count} 项"
   no_matches: "没有匹配的文件或目录"
   actions: "设备操作"
+  previewer_group: "Huawei Previewer"
   troubleshoot: "排查设备连接问题"
   address: "IP:端口，如 192.168.1.2:5555"
   apps: "应用管理"

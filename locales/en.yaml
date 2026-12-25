@@ -1451,6 +1451,7 @@ device_tools:
   item_count: "{count} items"
   no_matches: "No matching files or directories"
   actions: "Device Actions"
+  previewer_group: "Huawei Previewer"
   troubleshoot: "Troubleshoot Device Connections"
   address: "IP:port (e.g. 192.168.1.2:5555)"
   apps: "Applications"

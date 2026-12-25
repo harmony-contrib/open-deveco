@@ -1451,6 +1451,7 @@ device_tools:
   item_count: "{count} 項"
   no_matches: "沒有相符的檔案或目錄"
   actions: "裝置動作"
+  previewer_group: "Huawei Previewer"
   troubleshoot: "排解裝置連線問題"
   address: "IP:連接埠，如 192.168.1.2:5555"
   apps: "應用程式管理"
