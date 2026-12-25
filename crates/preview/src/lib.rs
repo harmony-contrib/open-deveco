@@ -533,7 +533,7 @@ impl PreviewService for ArkPreviewService {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Component");
-        let (parsed, mut targets) = parser::parse_targets(content, fallback_name);
+        let (parsed, mut targets, components) = parser::parse_components(content, fallback_name);
         if entry_file
             .extension()
             .is_some_and(|ext| matches!(ext.to_str(), Some("js" | "hml")))
@@ -566,6 +566,7 @@ impl PreviewService for ArkPreviewService {
             component_name: parsed.component_name,
             state_vars: parsed.state_vars,
             nodes: parsed.nodes,
+            components,
             rich_previewer_path,
             notes,
         };
@@ -1011,5 +1012,51 @@ struct Panel {
             )
             .expect_err("missing disk file should error");
         assert!(matches!(err, CoreError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn switching_preview_targets_resolves_matching_component_and_state() {
+        let preview = ArkPreviewService::new();
+        let src = r#"
+@Entry
+@Component
+struct EntryPage {
+  @State title: string = 'Alpha';
+  build() {
+    Column() {
+      Text(this.title)
+    }
+  }
+}
+
+@Preview({ title: 'Badge Preview' })
+@Component
+struct BadgeCard {
+  @State count: number = 42;
+  build() {
+    Row() {
+      Text('Badge')
+    }
+  }
+}
+"#;
+        let snap = preview
+            .render_snapshot(
+                Path::new("Pages.ets"),
+                Some(src),
+                &ToolchainSettings::default(),
+            )
+            .expect("parse multi-target file");
+        assert_eq!(snap.targets.len(), 2);
+
+        let (name_a, vars_a, nodes_a) = snap.component_for(&snap.targets[0]);
+        assert_eq!(name_a, "EntryPage");
+        assert_eq!(vars_a, &[("title".to_owned(), "'Alpha'".to_owned())]);
+        assert_eq!(nodes_a[0].kind, "Column");
+
+        let (name_b, vars_b, nodes_b) = snap.component_for(&snap.targets[1]);
+        assert_eq!(name_b, "BadgeCard");
+        assert_eq!(vars_b, &[("count".to_owned(), "42".to_owned())]);
+        assert_eq!(nodes_b[0].kind, "Row");
     }
 }
