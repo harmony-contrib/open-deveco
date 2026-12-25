@@ -492,7 +492,18 @@ pub(crate) fn choose(i: usize) {
     activate(i);
 }
 
+pub(crate) fn can_run_config(index: usize) -> bool {
+    state().with(|s| {
+        s.profiles.items.get(index).is_some_and(|cfg| {
+            !super::run_output::conflicting_busy() && super::arkui_x::target_allows_run(cfg.target)
+        })
+    })
+}
+
 pub(crate) fn run_config(index: usize) {
+    if !can_run_config(index) {
+        return;
+    }
     if activate(index) {
         super::trigger_run();
     }
@@ -1690,5 +1701,125 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Guard")?;
         app.press("Verify Guard")
+    }
+
+    #[test]
+    fn run_config_blocks_build_only_arkui_x_rows_without_changing_active_config_or_failing_session()
+    -> Result<(), String> {
+        use open_deveco_core::arkui_x::ArkUiXTarget;
+
+        #[component]
+        fn ArkUiXRunGuard() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            view()
+                .flex_col()
+                .child(crate::controls::primary_button("Verify Run Guard", || {
+                    let root = std::env::temp_dir().join("open-deveco-test-cross-run");
+                    let project = ProjectInfo {
+                        arkui_x: Some(open_deveco_core::ArkUiXInfo {
+                            bridge: Some(root.join(".arkui-x")),
+                            config: None,
+                            android: Some(root.join(".arkui-x/android")),
+                            ios: Some(root.join(".arkui-x/ios")),
+                        }),
+                        name: "cross-run".into(),
+                        root: root.clone(),
+                        bundle_name: Some("com.example.cross".into()),
+                        modules: vec![ModuleInfo {
+                            name: "entry".into(),
+                            kind: ModuleKind::Entry,
+                            root: root.join("entry"),
+                            targets: Vec::new(),
+                            abilities: vec!["EntryAbility".into()],
+                            device_types: Vec::new(),
+                        }],
+                        products: Vec::new(),
+                        build_modes: Vec::new(),
+                    };
+                    seed_profiles_for_test(
+                        project,
+                        RunConfigurations {
+                            items: vec![
+                                RunConfiguration {
+                                    name: "HarmonyApp".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::Hap,
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "CrossApk".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "CrossAab".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidAab),
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "CrossFramework".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::ArkUiX(ArkUiXTarget::IosFramework),
+                                    ..Default::default()
+                                },
+                            ],
+                            active: 0,
+                        },
+                    );
+                    assert!(can_run_config(0));
+                    assert!(can_run_config(1));
+                    assert!(!can_run_config(2));
+                    assert!(!can_run_config(3));
+                    assert!(!can_run_config(9));
+                    assert!(super::super::arkui_x::allows_run());
+                    assert_eq!(
+                        super::super::arkui_x::run_disabled_reason(BuildTarget::Hap),
+                        None
+                    );
+                    assert_eq!(
+                        super::super::arkui_x::run_disabled_reason(BuildTarget::ArkUiX(
+                            ArkUiXTarget::AndroidApk
+                        )),
+                        None
+                    );
+                    assert_eq!(
+                        super::super::arkui_x::run_disabled_reason(BuildTarget::ArkUiX(
+                            ArkUiXTarget::AndroidAab
+                        )),
+                        Some("cross.build_only")
+                    );
+                    assert_eq!(
+                        super::super::arkui_x::run_disabled_reason(BuildTarget::ArkUiX(
+                            ArkUiXTarget::IosFramework
+                        )),
+                        Some("cross.build_only")
+                    );
+
+                    run_config(2);
+                    run_config(3);
+
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert!(state().with_untracked(|s| s.job.is_none()));
+                    assert!(super::super::run_output::tabs().is_empty());
+                    assert!(super::super::debug_sessions::tabs().is_empty());
+                    assert!(error().is_none());
+
+                    choose(2);
+                    assert!(!super::super::arkui_x::allows_run());
+                    choose(1);
+                    assert!(super::super::arkui_x::allows_run());
+                }))
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ArkUiXRunGuard>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Run Guard")?;
+        app.press("Verify Run Guard")
     }
 }
