@@ -4738,6 +4738,8 @@ cloud:
   response_empty: "Run a Cloud Function to view the response."
   retry: "Retry"
   time_range: "Time Range"
+  function_busy: "Cloud operation in progress. Function switching is disabled until it finishes."
+  app_busy: "Cloud operation in progress. Application switching is disabled until it finishes."
 
 cpp:
   close_hierarchy: "Close Import Hierarchy"

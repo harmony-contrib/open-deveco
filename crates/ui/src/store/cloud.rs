@@ -651,11 +651,12 @@ pub(super) fn poll() {
         let c = &mut s.cloud;
         c.operation = None;
         // Providers may return a successful response after cancellation.
-        let event = if op.cancel.load(Ordering::Acquire)
-            && op.kind == Job::Report
-            && !matches!(event, Event::SignedOut)
-        {
-            Event::Failed(nsh_core::t!("cloud.interrupted"))
+        let event = if op.cancel.load(Ordering::Acquire) && !matches!(event, Event::SignedOut) {
+            match op.kind {
+                Job::Report => Event::Failed(nsh_core::t!("cloud.interrupted")),
+                Job::Local | Job::Debug => Event::Interrupted,
+                Job::Account | Job::Create | Job::AutomaticMapping => event,
+            }
         } else {
             event
         };

@@ -16,7 +16,7 @@ use crate::{
         cloud::{self, Action, busy, edit, get},
     },
 };
-use nsh_base::{h_resizable, resizable_panel, theme};
+use nsh_base::{MenuElement, MenuEvent, h_resizable, resizable_panel, theme};
 use nsh_core::{LineHeight, prelude::*};
 use open_deveco_core::cloud::{Resource, *};
 pub(crate) use operation::analyzer;
@@ -58,7 +58,6 @@ fn code_output(id: &'static str, value: impl Fn() -> String + 'static) -> View {
 fn trigger(value: impl IntoReactive<SharedString>) -> View {
     row()
         .accessible(true)
-        .focusable(true)
         .cursor_pointer()
         .h(px(26.))
         .px_2()
@@ -70,7 +69,11 @@ fn trigger(value: impl IntoReactive<SharedString>) -> View {
             s.bg(|| theme().accent)
                 .border_color(|| theme().ring.opacity(0.65))
         })
-        .disabled_style(|s| s.opacity(0.45))
+        .disabled_style(|s| {
+            s.opacity(0.45)
+                .bg(|| theme().muted)
+                .border_color(|| theme().border)
+        })
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(value)
@@ -83,6 +86,47 @@ fn trigger(value: impl IntoReactive<SharedString>) -> View {
         .child(lucide_icon(Lucide::ChevronDown, 12., || {
             color(theme().muted_foreground)
         }))
+}
+fn controlled_menu(disabled: impl Fn() -> bool + Copy + 'static) -> MenuElement {
+    let open = signal(false);
+    effect(move || {
+        if disabled() && open.get() {
+            open.set(false);
+        }
+    });
+    popup_menu()
+        .open(move || Some(open.get()))
+        .on_open_change(move |event: &MenuEvent| {
+            if let MenuEvent::OpenChange(value, _) = event {
+                if *value && disabled() {
+                    open.set(false);
+                    return;
+                }
+                open.set(*value);
+            }
+        })
+}
+fn selector_menu(
+    test_id: &'static str,
+    value: impl IntoReactive<SharedString>,
+    description: impl Fn() -> SharedString + Copy + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    max_w: Option<Points>,
+    items: impl Fn() -> Vec<AnyElement> + 'static,
+) -> MenuElement {
+    let mut button = trigger(value)
+        .test_id(test_id)
+        .role(AccessibilityRole::Combobox)
+        .focusable(move || !disabled())
+        .disabled(disabled)
+        .accessibility_description(description)
+        .tooltip(hint_tooltip(description));
+    if let Some(width) = max_w {
+        button = button.max_w(width);
+    }
+    controlled_menu(disabled)
+        .trigger(button)
+        .child(dynamic(items))
 }
 fn entry(resource: Resource, selected: bool) -> impl IntoElement {
     let folder = matches!(resource.kind, Kind::Program | Kind::Function);
@@ -219,30 +263,42 @@ fn account() -> View {
             },
         ))
 }
+fn apps_disabled() -> bool {
+    get(|s| !s.can_choose_app())
+}
+fn app_hint() -> SharedString {
+    if get(|s| !s.apps.is_empty() && !s.can_choose_app()) {
+        tr("cloud.app_busy")()
+    } else {
+        tr("cloud.select_app")()
+    }
+}
 fn apps() -> impl IntoElement {
-    dynamic(|| {
-        let mut menu = popup_menu().trigger(
-            trigger(|| {
-                get(|s| {
-                    s.app
-                        .as_ref()
-                        .map(|a| SharedString::from(a.name.clone()))
-                        .unwrap_or_else(tr("cloud.select_app"))
-                })
+    selector_menu(
+        "cloud.apps",
+        || {
+            get(|s| {
+                s.app
+                    .as_ref()
+                    .map(|a| SharedString::from(a.name.clone()))
+                    .unwrap_or_else(tr("cloud.select_app"))
             })
-            .test_id("cloud.apps")
-            .role(AccessibilityRole::Combobox)
-            .tooltip(hint_tooltip(tr("cloud.select_app")))
-            .disabled(|| get(|s| !s.can_choose_app())),
-        );
-        for app in get(|s| s.apps.clone()) {
-            menu = menu.child(menu_action(
-                format!("{} · {}", app.name, app.bundle),
-                move || edit(|s| s.choose_app(&app)),
-            ));
-        }
-        menu
-    })
+        },
+        app_hint,
+        apps_disabled,
+        None,
+        || {
+            get(|s| s.apps.clone())
+                .into_iter()
+                .map(|app| {
+                    menu_action(format!("{} · {}", app.name, app.bundle), move || {
+                        edit(|s| s.choose_app(&app))
+                    })
+                    .into_element()
+                })
+                .collect()
+        },
+    )
 }
 fn resource_key(kind: Kind) -> &'static str {
     match kind {
@@ -264,6 +320,7 @@ fn draft(kind: Kind) {
 fn new_menu() -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         trigger(tr("cloud.new"))
+            .focusable(true)
             .test_id("cloud.new")
             .tooltip(hint_tooltip(tr("cloud.new"))),
     );
@@ -383,30 +440,32 @@ fn mapping_name(path: &Path) -> String {
         .join("/")
 }
 fn mappings() -> impl IntoElement {
-    dynamic(|| {
-        let mut menu = popup_menu().trigger(
-            trigger(|| {
-                get(|s| {
-                    s.mapping
-                        .as_ref()
-                        .map(|p| SharedString::from(mapping_name(p)))
-                        .unwrap_or_else(tr("cloud.raw"))
-                })
+    selector_menu(
+        "cloud.mapping-menu",
+        || {
+            get(|s| {
+                s.mapping
+                    .as_ref()
+                    .map(|p| SharedString::from(mapping_name(p)))
+                    .unwrap_or_else(tr("cloud.raw"))
             })
-            .test_id("cloud.mapping-menu")
-            .role(AccessibilityRole::Combobox)
-            .tooltip(hint_tooltip(tr("cloud.mapping"))),
-        );
-        menu = menu.child(menu_action(tr("cloud.raw"), || {
-            edit(|s| s.select_mapping(None))
-        }));
-        for path in get(|s| s.files.archives.clone()) {
-            menu = menu.child(menu_action(mapping_name(&path), move || {
-                edit(|s| s.select_mapping(Some(path.clone())))
+        },
+        tr("cloud.mapping"),
+        || false,
+        None,
+        || {
+            let mut items = vec![
+                menu_action(tr("cloud.raw"), || edit(|s| s.select_mapping(None))).into_element(),
+            ];
+            items.extend(get(|s| s.files.archives.clone()).into_iter().map(|path| {
+                menu_action(mapping_name(&path), move || {
+                    edit(|s| s.select_mapping(Some(path.clone())))
+                })
+                .into_element()
             }));
-        }
-        menu
-    })
+            items
+        },
+    )
 }
 fn confirm() -> View {
     col()
@@ -564,25 +623,34 @@ pub(crate) fn sidebar() -> View {
             confirm,
         ))
 }
+fn functions_disabled() -> bool {
+    busy() || get(|s| !s.has_functions())
+}
+fn function_hint() -> SharedString {
+    if busy() {
+        tr("cloud.function_busy")()
+    } else if get(|s| !s.has_functions()) {
+        tr("cloud.no_functions")()
+    } else {
+        tr("cloud.select_function")()
+    }
+}
 fn functions() -> impl IntoElement {
-    popup_menu()
-        .trigger(
-            trigger(|| {
-                get(|s| {
-                    if s.function.is_empty() {
-                        tr("cloud.function")()
-                    } else {
-                        s.function.clone().into()
-                    }
-                })
+    selector_menu(
+        "cloud.functions",
+        || {
+            get(|s| {
+                if s.function.is_empty() {
+                    tr("cloud.function")()
+                } else {
+                    s.function.clone().into()
+                }
             })
-            .test_id("cloud.functions")
-            .role(AccessibilityRole::Combobox)
-            .max_w(px(240.))
-            .tooltip(hint_tooltip(tr("cloud.select_function")))
-            .disabled(|| busy() || get(|s| !s.has_functions())),
-        )
-        .child(dynamic(|| {
+        },
+        function_hint,
+        functions_disabled,
+        Some(px(240.)),
+        || {
             get(|s| s.files.resources.clone())
                 .into_iter()
                 .filter(|r| r.kind == Kind::Function)
@@ -601,8 +669,9 @@ fn functions() -> impl IntoElement {
                     .test_id(&format!("cloud.requestor.function.{}", resource.name))
                     .into_element()
                 })
-                .collect::<Vec<_>>()
-        }))
+                .collect()
+        },
+    )
 }
 fn unavailable() -> bool {
     busy() || get(|s| s.function.is_empty())

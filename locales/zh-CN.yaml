@@ -4738,6 +4738,8 @@ cloud:
   response_empty: "运行云函数以查看响应结果。"
   retry: "重试"
   time_range: "时间范围"
+  function_busy: "云端或本地操作正在运行，完成后可切换云函数。"
+  app_busy: "云端或本地操作正在运行，完成后可切换应用。"
 
 cpp:
   close_hierarchy: "关闭包含层次结构"
