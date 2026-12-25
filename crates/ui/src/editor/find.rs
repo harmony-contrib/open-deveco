@@ -24,6 +24,10 @@ fn state() -> Signal<Find> {
     crate::projects::local::<Find>()
 }
 
+pub(crate) fn is_open() -> bool {
+    state().with(|s| s.target.is_some())
+}
+
 pub(crate) fn open(replace: bool) {
     let target = super::editing::target();
     if !target.visible() {

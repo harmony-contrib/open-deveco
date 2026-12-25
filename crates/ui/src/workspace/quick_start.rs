@@ -47,7 +47,7 @@ struct StartFocus(bool);
 const TAB: RightPanelTab = RightPanelTab::QuickStart;
 
 pub(crate) fn open() {
-    if store::current_screen() == store::AppScreen::Welcome || crate::app_menu::distraction_free() {
+    if store::current_screen() == store::AppScreen::Welcome || store::distraction_free_layout() {
         crate::welcome::show_start();
         return;
     }

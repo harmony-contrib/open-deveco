@@ -339,7 +339,7 @@ fn sibling_leaf(node: &SplitNode, target: GroupId) -> Option<GroupId> {
         .find_map(|child| sibling_leaf(child, target))
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Presentation {
     pub(super) wrap: Option<bool>,
     pub(super) zoom: i16,

@@ -64,7 +64,7 @@ fn next_zoom(value: u16, direction: i8) -> u16 {
 }
 
 pub(crate) fn zoom() -> u16 {
-    store::editor_pref(|p| p.interface.zoom_percent)
+    store::effective_zoom_percent()
 }
 
 pub(crate) fn can_step(direction: i8) -> bool {
@@ -73,7 +73,13 @@ pub(crate) fn can_step(direction: i8) -> bool {
 }
 
 pub(crate) fn set_zoom(percent: u16) {
-    if zoom() != percent {
+    if zoom() == percent {
+        return;
+    }
+    if store::presentation_mode_active() {
+        // Presentation zoom is temporary; leaving restores the saved scale.
+        store::set_presentation_zoom(percent);
+    } else {
         store::quick_preference(|p| p.interface.zoom_percent = percent);
     }
 }
@@ -84,7 +90,7 @@ pub(crate) fn step(direction: i8) {
 
 pub(crate) fn attach() -> AnyElement {
     let scaled = engine_context::<InterfaceScale>().is_some();
-    let current = computed(|| store::editor_pref(|p| p.interface.clone()));
+    let current = computed(store::effective_interface);
     effect(move || {
         let prefs = current.get();
         untracked(|| {

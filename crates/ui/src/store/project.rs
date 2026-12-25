@@ -531,6 +531,8 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.active_left_tab = LeftToolTab::Project;
             s.active_right_tab = RightPanelTab::Previewer;
             s.active_bottom_tab = BottomTab::BuildOutput;
+            // A presentation session belongs to the previous project's dock.
+            s.presentation_mode = None;
         }
         s.maximized_bottom_tab = None;
         super::navigation::install(s, bookmarks);
@@ -1231,6 +1233,8 @@ pub fn back_to_welcome() {
     crate::plugins::workspace_changed();
     state().update(|s| {
         s.screen = AppScreen::Welcome;
+        // Do not carry a temporary presentation session across projects.
+        s.presentation_mode = None;
     });
 }
 
