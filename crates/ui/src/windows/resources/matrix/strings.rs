@@ -327,6 +327,7 @@ pub(super) fn toolbar() -> View {
                         .bg(|| theme().background)
                         .border_1()
                         .border_color(|| theme().input)
+                        .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
                         .child(
                             scroll().horizontal().w_full().h_full().child(
                                 view()
@@ -406,6 +407,7 @@ pub(super) fn close_filter() {
 }
 pub(super) const FOLDER: f32 = 174.;
 pub(super) fn folder_cell(directory: &Path) -> View {
+    let label = folder(directory);
     view()
         .w(px(FOLDER))
         .flex_shrink_0()
@@ -413,7 +415,8 @@ pub(super) fn folder_cell(directory: &Path) -> View {
         .border_color(|| theme().border)
         .px_2()
         .py_1()
-        .child(text(folder(directory)).truncate().text_size(px(12.)))
+        .tooltip(hint_tooltip(SharedString::from(label.clone())))
+        .child(text(label).truncate().text_size(px(12.)))
 }
 
 pub(super) fn editable_value(
@@ -435,25 +438,53 @@ pub(super) fn editable_value(
         qualifier: cell.qualifier.clone(),
         value: value.clone(),
         expected: Some(value.clone()),
+        file_path: cell.file_path.clone(),
     };
     let current = entry.clone();
+    let is_selected = current.clone();
+    let enter_dir = directory.clone();
+    let enter_name = name.clone();
+    let enter_cell = cell.clone();
     view()
         .min_w(px(0.))
         .flex_1()
         .h(px(26.))
+        .rounded(px(3.))
+        .px_1()
         .style_when(
             move || selected.with(|s| s.0.as_ref() == Some(&current)),
             |s| s.bg(|| theme().ring.opacity(0.15)),
         )
+        .hover(move |s| {
+            let is_selected = is_selected.clone();
+            s.bg(move || {
+                if selected.with(|s| s.0.as_ref() == Some(&is_selected)) {
+                    theme().ring.opacity(0.22)
+                } else {
+                    theme().accent.opacity(0.45)
+                }
+            })
+        })
         .justify_center()
         .element_ref(&anchor)
         .test_id(&id)
         .accessible(true)
         .label(value.clone())
+        .tooltip(hint_tooltip(SharedString::from(value.clone())))
         .focusable(true)
         .cursor_pointer()
         .focus(|s| s.bg(|| theme().sidebar_accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_key_down(move |event: &nsh_core::KeyEvent| {
+            if !locked() && matches!(event.key.as_ref(), "Enter" | "enter") {
+                start_edit(
+                    enter_dir.clone(),
+                    &enter_name,
+                    &enter_cell.qualifier,
+                    Some(&enter_cell),
+                );
+            }
+        })
         .on_press(move |event: &PressEvent| {
             if locked() {
                 return;
@@ -493,6 +524,10 @@ pub(super) fn heading(by_folder: bool) -> View {
         .w(px(width))
         .flex_shrink_0()
         .px_1()
+        .style_when(
+            move || by_folder,
+            |s| s.border_l_1().border_color(|| theme().border),
+        )
         .flex_row()
         .items_center()
         .child(
@@ -502,11 +537,15 @@ pub(super) fn heading(by_folder: bool) -> View {
                 .min_w(px(0.))
                 .px_1()
                 .h(px(30.))
+                .rounded(px(4.))
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .cursor_pointer()
                 .disabled(locked)
+                .disabled_style(|s| s.opacity(0.45))
                 .hover(|s| s.bg(|| theme().accent))
+                .tooltip(hint_tooltip(tr(label)))
                 .on_press(move || {
                     update(|o| {
                         o.descending = o.by_folder == Some(by_folder) && !o.descending;

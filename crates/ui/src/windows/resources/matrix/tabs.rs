@@ -341,7 +341,7 @@ pub(crate) fn pane(split: bool) -> impl IntoElement {
                         },
                         move |_| {
                             if !page.state.with_untracked(|s| s.busy) {
-                                page.edit.set(None);
+                                page.owner.run(super::cancel_edit);
                                 crate::projects::after_render(move || table.focus());
                             }
                         },
