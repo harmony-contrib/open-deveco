@@ -5,6 +5,7 @@ use open_deveco_core::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
     ProjectTemplateMeta, TaskContext,
 };
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -98,10 +99,11 @@ impl GalleryCategory {
 }
 
 #[derive(Clone)]
-struct Draft {
+pub(super) struct Draft {
     config: NewProjectConfig,
     selected: ProjectTemplateMeta,
     additional: Vec<ProjectTemplateMeta>,
+    template_values: BTreeMap<String, String>,
     category: GalleryCategory,
     device_filter: Vec<ProjectDevice>,
     sdk: Vec<ProjectSdkVersion>,
@@ -145,13 +147,29 @@ fn builtin(kind: ProjectTemplateKind) -> ProjectTemplateMeta {
 const PLUGIN_SOURCE: &str = "plugin:";
 
 fn plugin_preset(ext: &open_deveco_core::plugin::Extension) -> Option<ProjectTemplateMeta> {
-    let template = ext.project_template()?;
+    if let Some(template) = ext.project_template() {
+        return Some(ProjectTemplateMeta {
+            id: ext.id.clone(),
+            name: template.title,
+            source: format!("{PLUGIN_SOURCE}{}", ext.plugin_id),
+            ..builtin(ProjectTemplateKind::EmptyAbility)
+        });
+    }
+    let template = ext
+        .project_template_v2()
+        .filter(|template| template.kind == open_deveco_core::plugin::TemplateKind::Project)?;
     Some(ProjectTemplateMeta {
         id: ext.id.clone(),
         name: template.title,
+        description: template.description,
         source: format!("{PLUGIN_SOURCE}{}", ext.plugin_id),
         ..builtin(ProjectTemplateKind::EmptyAbility)
     })
+}
+
+pub(super) fn selected_template(state: &Draft) -> Option<crate::plugins::templates::TemplateView> {
+    let provider = state.selected.source.strip_prefix(PLUGIN_SOURCE)?;
+    crate::plugins::templates::find_project_template(provider, &state.selected.id)
 }
 
 fn supports_fa(preset: &ProjectTemplateMeta) -> bool {
@@ -173,6 +191,7 @@ impl Default for Draft {
             },
             selected: builtin(kind),
             additional: vec![],
+            template_values: BTreeMap::new(),
             category: GalleryCategory::Application,
             device_filter: Vec::new(),
             sdk: vec![],
@@ -318,7 +337,14 @@ impl Draft {
         if options.device_types.is_empty() {
             options.device_types.push(preset.devices[0]);
         }
+        self.template_values.clear();
         self.selected = preset;
+        if let Some(view) = selected_template(self) {
+            for field in &view.template.fields {
+                self.template_values
+                    .insert(field.key.clone(), field.default.clone());
+            }
+        }
         self.error = None;
     }
 
@@ -463,20 +489,39 @@ fn submit() {
         return cross::create(d);
     }
     let services = app_services();
-    let plugin_index = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
+    enum PluginSource {
+        Entry(String),
+        Files(Vec<(String, String)>),
+    }
+    let plugin_source = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
         // Recheck availability after settings changes or plugin revocation.
-        let template = services
-            .plugins
-            .catalog()
+        let catalog = services.plugins.catalog();
+        let extension = catalog
             .extensions
             .iter()
-            .find(|ext| ext.plugin_id == owner && ext.id == d.selected.id)
-            .and_then(|ext| ext.project_template());
-        let Some(template) = template else {
+            .find(|ext| ext.plugin_id == owner && ext.id == d.selected.id);
+        if let Some(template) = extension.and_then(|ext| ext.project_template()) {
+            Some(PluginSource::Entry(template.index))
+        } else if let Some(template) = extension
+            .and_then(|ext| ext.project_template_v2())
+            .filter(|template| template.kind == open_deveco_core::plugin::TemplateKind::Project)
+        {
+            let mut values = d.template_values.clone();
+            values.insert("project".into(), d.config.project_name.clone());
+            values.insert("projectName".into(), d.config.project_name.clone());
+            values.insert("module".into(), d.config.options.module_name.clone());
+            values.insert("bundle".into(), d.config.bundle_name.clone());
+            match template.render(&values) {
+                Ok(files) => Some(PluginSource::Files(files.into_iter().collect())),
+                Err(error) => {
+                    draft().update(|s| s.error = Some(error));
+                    return;
+                }
+            }
+        } else {
             draft().update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable")));
             return;
-        };
-        Some(template.index)
+        }
     } else {
         None
     };
@@ -491,16 +536,16 @@ fn submit() {
     });
     spawn(async move {
         let worker = task.clone();
-        let result = blocking(move || {
-            if let Some(source) = plugin_index {
-                services
-                    .project
-                    .create_project_with_entry_with_progress(&config, &source, &worker)
-            } else {
-                services
-                    .project
-                    .create_project_with_progress(&config, &worker)
-            }
+        let result = blocking(move || match plugin_source {
+            Some(PluginSource::Entry(source)) => services
+                .project
+                .create_project_with_entry_with_progress(&config, &source, &worker),
+            Some(PluginSource::Files(files)) => services
+                .project
+                .create_project_with_files_with_progress(&config, None, &files, &worker),
+            None => services
+                .project
+                .create_project_with_progress(&config, &worker),
         })
         .await;
         if cancel.load(Ordering::Acquire) {

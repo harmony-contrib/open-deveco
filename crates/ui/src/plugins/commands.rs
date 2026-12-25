@@ -1,9 +1,22 @@
 use nsh_base::theme;
-use nsh_core::{keymap::Keystroke, prelude::*};
-use open_deveco_core::plugin::{Action, Request};
+use nsh_core::{
+    element::{KeyBindingHandle, KeyOptions, on_key_with_handle},
+    keymap::{Key, Keystroke},
+    prelude::*,
+};
+use open_deveco_core::plugin::{Action, MenuEntry, Request};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use crate::{
-    controls::{button, context_menu_action, menu_divider, top_menu},
+    controls::{
+        FloatingMenuItem, button, context_menu_action, context_submenu_with_state, menu_divider,
+        top_menu,
+    },
     i18n::tr,
     icons::Lucide,
     store,
@@ -214,37 +227,155 @@ fn invoke(
     );
 }
 
+fn menu_action_element(
+    location: &'static str,
+    target: &Target,
+    action: Action,
+    enabled: bool,
+    locale: &str,
+) -> AnyElement {
+    let target = target.clone();
+    let label = action.command.localized_title(locale).to_owned();
+    let icon = super::contributions::icon(&action.command.icon).unwrap_or(Lucide::Puzzle);
+    context_menu_action(
+        Some(icon),
+        SharedString::from(label),
+        None,
+        move || !enabled,
+        move || dispatch(location, &target, &action.command.id),
+    )
+    .into_element()
+}
+
+fn menu_group_element(
+    location: &'static str,
+    target: &Target,
+    group: open_deveco_core::plugin::ActionGroup,
+    enabled: bool,
+    children: Vec<MenuEntry>,
+    locale: &str,
+) -> Option<AnyElement> {
+    let children: Vec<AnyElement> = children
+        .into_iter()
+        .filter_map(|entry| render_menu_entry(location, target, entry, enabled, locale))
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    let icon = super::contributions::icon(&group.icon).unwrap_or(Lucide::Puzzle);
+    let label = group.localized_title(locale).to_owned();
+    Some(
+        context_submenu_with_state(Some(icon), SharedString::from(label), children, !enabled)
+            .into_element(),
+    )
+}
+
+fn render_menu_entry(
+    location: &'static str,
+    target: &Target,
+    entry: MenuEntry,
+    enabled: bool,
+    locale: &str,
+) -> Option<AnyElement> {
+    match entry {
+        MenuEntry::Action(action) => {
+            let active = enabled && action.enabled;
+            Some(menu_action_element(
+                location, target, action, active, locale,
+            ))
+        }
+        MenuEntry::Group {
+            group,
+            enabled: group_enabled,
+            children,
+        } => menu_group_element(
+            location,
+            target,
+            group,
+            enabled && group_enabled,
+            children,
+            locale,
+        ),
+    }
+}
+
 /// NSH menu children are created lazily on every opening. This keeps the
 /// menu live after reload without rebuilding every tree node or editor tab.
 pub(crate) fn menu_items(location: &'static str, target: Target) -> AnyElement {
     dynamic(move || {
         let current = catalog();
-        if current.menus.is_empty() {
+        if current.menus.is_empty() && current.action_groups.is_empty() {
             return Vec::new();
         }
-        let actions = current.actions(location, &target.context());
+        let entries = current.menu_entries(location, &target.context());
         let mut items = Vec::new();
-        if !actions.is_empty() && matches!(location, "projectTree.context" | "editorTab.context") {
+        if !entries.is_empty() && matches!(location, "projectTree.context" | "editorTab.context") {
             items.push(menu_divider().into_element());
         }
-        let locale = store::ui_language().tag();
-        for action in actions {
-            let disabled = !action.enabled;
-            let target = target.clone();
-            let label = action.command.localized_title(locale).to_owned();
-            items.push(
-                context_menu_action(
-                    Some(Lucide::Puzzle),
-                    SharedString::from(label),
-                    None,
-                    move || disabled,
-                    move || dispatch(location, &target, &action.command.id),
-                )
-                .into_element(),
-            );
+        let locale = store::ui_language().tag().to_owned();
+        for entry in entries {
+            if let Some(element) = render_menu_entry(location, &target, entry, true, &locale) {
+                items.push(element);
+            }
         }
         items
     })
+}
+
+/// Build nested floating context menu entries from the same catalog tree.
+pub(crate) fn floating_entries(location: &'static str, target: &Target) -> Vec<FloatingMenuItem> {
+    fn convert(
+        location: &'static str,
+        target: &Target,
+        entry: MenuEntry,
+        enabled: bool,
+        locale: &str,
+    ) -> Option<FloatingMenuItem> {
+        match entry {
+            MenuEntry::Action(action) => {
+                let target = target.clone();
+                let label: SharedString = action.command.localized_title(locale).to_owned().into();
+                let icon =
+                    super::contributions::icon(&action.command.icon).unwrap_or(Lucide::Puzzle);
+                let enabled = enabled && action.enabled;
+                Some(FloatingMenuItem::action(
+                    Some(icon),
+                    label,
+                    None,
+                    !enabled,
+                    move || dispatch(location, &target, &action.command.id),
+                ))
+            }
+            MenuEntry::Group {
+                group,
+                enabled: group_enabled,
+                children,
+            } => {
+                let enabled = enabled && group_enabled;
+                let items: Vec<_> = children
+                    .into_iter()
+                    .filter_map(|child| convert(location, target, child, enabled, locale))
+                    .collect();
+                if items.is_empty() {
+                    return None;
+                }
+                let icon = super::contributions::icon(&group.icon).unwrap_or(Lucide::Puzzle);
+                let label: SharedString = group.localized_title(locale).to_owned().into();
+                Some(FloatingMenuItem::submenu(Some(icon), label, items))
+            }
+        }
+    }
+    let current = catalog();
+    if current.menus.is_empty() && current.action_groups.is_empty() {
+        return Vec::new();
+    }
+    let locale = store::ui_language().tag().to_owned();
+    let context = target.context();
+    current
+        .menu_entries(location, &context)
+        .into_iter()
+        .filter_map(|entry| convert(location, target, entry, true, &locale))
+        .collect()
 }
 
 /// Show one action directly, collapse several into a compact menu. Avoid
@@ -311,62 +442,281 @@ pub(crate) fn command_menu(location: &'static str) -> impl IntoElement {
     })
 }
 
-fn acceptable_shortcut(key: &str, apple: bool) -> Option<Keystroke> {
-    let stroke = Keystroke::parse_with(key, apple).ok()?;
-    let m = stroke.modifiers;
-    // Never intercept unmodified text input, clipboard, undo/redo or IDE bindings.
-    if !(m.ctrl || m.cmd)
-        || !(m.shift || m.alt)
+fn runtime_os() -> nsh_core::platform::Os {
+    nsh_core::element::try_os().unwrap_or(nsh_core::platform::Os::MacOs)
+}
+
+fn blocked_stroke(stroke: Keystroke, apple: bool) -> bool {
+    stroke.reserved(runtime_os()).is_some()
         || [
-            "ctrl+alt+l",
-            "ctrl+shift+o",
-            "mod+shift+f",
-            "mod+shift+p",
+            "mod+a",
+            "mod+c",
+            "mod+x",
+            "mod+v",
+            "mod+z",
+            "mod+y",
             "mod+shift+z",
             "mod+shift+v",
+            "mod+shift+f",
+            "mod+shift+p",
+            "ctrl+alt+l",
+            "ctrl+shift+o",
+            "mod+alt+l",
+            "mod+alt+shift+l",
+            "mod+shift+enter",
+            "ctrl+tab",
+            "ctrl+shift+tab",
         ]
         .iter()
-        .any(|s| Keystroke::parse_with(s, apple) == Ok(stroke))
-    {
+        .any(|key| Keystroke::parse_with(key, apple) == Ok(stroke))
+}
+
+fn acceptable_strokes(key: &str, apple: bool) -> Option<Vec<Keystroke>> {
+    let tokens: Vec<&str> = key.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 2 {
         return None;
     }
-    Some(stroke)
+    let strokes: Vec<Keystroke> = tokens
+        .into_iter()
+        .map(|token| Keystroke::parse_with(token, apple).ok())
+        .collect::<Option<_>>()?;
+    strokes
+        .iter()
+        .all(|stroke| {
+            (stroke.modifiers.holds_shortcut() || matches!(stroke.key, Key::F(_)))
+                && !blocked_stroke(*stroke, apple)
+        })
+        .then_some(strokes)
+}
+
+#[cfg(test)]
+fn acceptable_shortcut(key: &str, apple: bool) -> Option<Keystroke> {
+    let strokes = acceptable_strokes(key, apple)?;
+    (strokes.len() == 1).then_some(strokes[0])
+}
+
+#[derive(Clone)]
+pub(super) struct BoundCommand {
+    pub(super) command: open_deveco_core::plugin::Command,
+    pub(super) strokes: Vec<Keystroke>,
+    pub(super) label: String,
+}
+
+/// Resolve one command's effective binding. Used by the keymap page as well
+/// as the runtime dispatcher so both always agree on chord and override rules.
+pub(super) fn bound_commands(
+    catalog: &open_deveco_core::plugin::Catalog,
+    prefs: &open_deveco_core::KeymapSettings,
+) -> Vec<BoundCommand> {
+    let apple = apple_keys();
+    let mut used: std::collections::HashSet<Keystroke> = crate::workbench::bindings()
+        .into_iter()
+        .map(|(_, _, stroke)| stroke)
+        .collect();
+    let mut chord_prefixes: std::collections::HashSet<Keystroke> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for command in &catalog.commands {
+        let Some(key) = crate::workbench::plugin_key(&command.id, &command.keybinding, prefs)
+        else {
+            continue;
+        };
+        let Some(strokes) = acceptable_strokes(&key, apple) else {
+            continue;
+        };
+        let first = strokes[0];
+        if used.contains(&first)
+            || (strokes.len() == 1 && chord_prefixes.contains(&first))
+            || (strokes.len() > 2)
+        {
+            continue;
+        }
+        if strokes.len() == 1 {
+            used.insert(first);
+        } else {
+            chord_prefixes.insert(first);
+        }
+        let label = strokes
+            .iter()
+            .map(|stroke| stroke.label(runtime_os(), apple))
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push(BoundCommand {
+            command: command.clone(),
+            strokes,
+            label,
+        });
+    }
+    out
+}
+
+const CHORD_WINDOW: Duration = Duration::from_millis(1500);
+
+#[derive(Default)]
+struct ChordShared {
+    pending: Option<(String, Instant)>,
+    entries: Vec<ChordEntry>,
+    handles: HashMap<String, KeyBindingHandle>,
+}
+
+struct ChordEntry {
+    prefix: String,
+    second: String,
+    command: String,
+}
+
+fn chord_target<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    pending: Option<(&str, Instant)>,
+    second: &str,
+    now: Instant,
+) -> Option<String> {
+    let (prefix, at) = pending?;
+    if now.duration_since(at) > CHORD_WINDOW {
+        return None;
+    }
+    entries
+        .filter(|(candidate, suffix, _)| *candidate == prefix && *suffix == second)
+        .map(|(_, _, command)| command.to_owned())
+        .next()
+}
+
+fn bind_chords(bindings: Vec<(String, String, String)>) {
+    if bindings.is_empty() {
+        return;
+    }
+    let shared = Rc::new(RefCell::new(ChordShared::default()));
+    let mut prefixes = Vec::new();
+    let mut suffixes = Vec::new();
+    for (prefix, second, command) in bindings {
+        if !prefixes.contains(&prefix) {
+            prefixes.push(prefix.clone());
+        }
+        if !suffixes.contains(&second) {
+            suffixes.push(second.clone());
+        }
+        shared.borrow_mut().entries.push(ChordEntry {
+            prefix,
+            second,
+            command,
+        });
+    }
+    // Second strokes start transparent. A recognized first stroke arms only
+    // the matching suffix bindings so they consume the following key.
+    for second in &suffixes {
+        let second = second.clone();
+        let state = shared.clone();
+        let suffix = second.clone();
+        let handle = on_key_with_handle(
+            &second,
+            KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                pass_through: true,
+                ..Default::default()
+            },
+            move |_| {
+                let now = Instant::now();
+                let (dispatch_id, clear) = {
+                    let state = state.borrow();
+                    let pending = state
+                        .pending
+                        .as_ref()
+                        .map(|(prefix, at)| (prefix.as_str(), *at));
+                    let target = chord_target(
+                        state.entries.iter().map(|entry| {
+                            (
+                                entry.prefix.as_str(),
+                                entry.second.as_str(),
+                                entry.command.as_str(),
+                            )
+                        }),
+                        pending,
+                        &suffix,
+                        now,
+                    );
+                    let clear = state.pending.is_some()
+                        && (target.is_some()
+                            || now.duration_since(pending.map(|p| p.1).unwrap_or(now))
+                                > CHORD_WINDOW
+                            || !state.entries.iter().any(|entry| entry.second == suffix));
+                    (target, clear)
+                };
+                if clear {
+                    let handles: Vec<_> = {
+                        let mut state = state.borrow_mut();
+                        state.pending = None;
+                        state.handles.values().cloned().collect()
+                    };
+                    for handle in handles {
+                        handle.set_pass_through(true);
+                    }
+                }
+                if let Some(id) = dispatch_id
+                    && !crate::modals::is_open()
+                {
+                    dispatch(PALETTE, &Target::focused(), &id);
+                }
+            },
+        );
+        shared.borrow_mut().handles.insert(second, handle);
+    }
+    for prefix in prefixes {
+        let prefix_for_handler = prefix.clone();
+        let state = shared.clone();
+        crate::bind_main_shortcut(&prefix, move || {
+            let now = Instant::now();
+            let (handles, armed_suffixes) = {
+                let mut state = state.borrow_mut();
+                state.pending = Some((prefix_for_handler.clone(), now));
+                let mut handles = Vec::new();
+                let mut armed_suffixes = std::collections::HashSet::new();
+                for entry in &state.entries {
+                    if entry.prefix == prefix_for_handler {
+                        armed_suffixes.insert(entry.second.clone());
+                    }
+                }
+                for (suffix, handle) in &state.handles {
+                    handles.push((suffix.clone(), handle.clone()));
+                }
+                (handles, armed_suffixes)
+            };
+            for (suffix, handle) in handles {
+                handle.set_pass_through(!armed_suffixes.contains(&suffix));
+            }
+        });
+    }
 }
 
 pub(crate) fn bind_shortcuts() {
     crate::workbench::bind(false);
     // NSH unbinds handlers as their owner is disposed. Refreshing the
-    // catalog disposes the previous effect before installing its new keys.
+    // catalog or keymap disposes the previous effect before installing new keys.
     effect(move || {
-        for (command, _) in shortcuts(&catalog()) {
-            let id = command.id.clone();
-            crate::bind_main_shortcut(&command.keybinding, move || {
-                dispatch(PALETTE, &Target::focused(), &id)
-            });
+        let current = catalog();
+        let prefs = crate::workbench::settings();
+        let mut chords = Vec::new();
+        for bound in bound_commands(&current, &prefs) {
+            let id = bound.command.id.clone();
+            if bound.strokes.len() == 1 {
+                crate::bind_main_shortcut(&bound.strokes[0].to_string(), move || {
+                    dispatch(PALETTE, &Target::focused(), &id)
+                });
+            } else {
+                chords.push((
+                    bound.strokes[0].to_string(),
+                    bound.strokes[1].to_string(),
+                    bound.command.id.clone(),
+                ));
+            }
         }
+        bind_chords(chords);
     });
 }
 
-fn shortcuts(
-    catalog: &open_deveco_core::plugin::Catalog,
-) -> impl Iterator<Item = (&open_deveco_core::plugin::Command, Keystroke)> {
-    let mut used: Vec<_> = crate::workbench::bindings()
-        .into_iter()
-        .map(|(_, _, stroke)| stroke)
-        .collect();
-    catalog.commands.iter().filter_map(move |command| {
-        let shortcut = acceptable_shortcut(&command.keybinding, apple_keys())?;
-        if shortcut.reserved(os()).is_some() || used.contains(&shortcut) {
-            return None;
-        }
-        used.push(shortcut);
-        Some((command, shortcut))
-    })
-}
-
 pub(super) fn shortcut_labels() -> std::collections::HashMap<String, String> {
-    shortcuts(&catalog())
-        .map(|(command, stroke)| (command.id.clone(), keystroke_label(stroke)))
+    let prefs = crate::workbench::settings();
+    bound_commands(&catalog(), &prefs)
+        .into_iter()
+        .map(|bound| (bound.command.id, bound.label))
         .collect()
 }
 
@@ -388,6 +738,48 @@ mod tests {
                 assert!(acceptable_shortcut(key, apple).is_none(), "{key}");
             }
             assert!(acceptable_shortcut("mod+shift+u", apple).is_some());
+            assert!(acceptable_strokes("ctrl+k ctrl+u", apple).is_some());
+            assert!(acceptable_strokes("ctrl+k ctrl+u ctrl+x", apple).is_none());
+            assert!(acceptable_strokes("alt+shift+x", apple).is_some());
+            assert!(acceptable_strokes("ctrl+alt+l", apple).is_none());
         }
+    }
+
+    #[test]
+    fn chord_resolution_matches_prefix_suffix_and_expiry() {
+        let entries = [
+            ("ctrl+k", "ctrl+u", "demo.upper"),
+            ("ctrl+k", "ctrl+c", "demo.lower"),
+        ];
+        let now = Instant::now();
+        let pending = ("ctrl+k", now);
+        assert_eq!(
+            chord_target(
+                entries.iter().map(|(p, s, c)| (*p, *s, *c)),
+                Some(pending),
+                "ctrl+u",
+                now + Duration::from_millis(100)
+            )
+            .as_deref(),
+            Some("demo.upper")
+        );
+        assert_eq!(
+            chord_target(
+                entries.iter().map(|(p, s, c)| (*p, *s, *c)),
+                Some(pending),
+                "ctrl+u",
+                now + Duration::from_secs(2)
+            ),
+            None
+        );
+        assert_eq!(
+            chord_target(
+                entries.iter().map(|(p, s, c)| (*p, *s, *c)),
+                Some(pending),
+                "ctrl+x",
+                now
+            ),
+            None
+        );
     }
 }

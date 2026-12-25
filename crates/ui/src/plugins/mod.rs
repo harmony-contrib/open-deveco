@@ -17,11 +17,16 @@ mod manager;
 mod marketplace;
 mod search;
 pub(crate) use search::score as fuzzy_score;
+pub(crate) mod project_view;
 mod settings;
+pub(crate) mod template_wizard;
+pub(crate) mod templates;
 mod tools;
 mod v2;
 pub(crate) mod vcs;
-pub(super) use tools::{main_menu, menu_revision, native_tools};
+pub(super) use tools::{
+    PluginMenuEntry, main_menu, main_menu_entries, menu_revision, native_tools,
+};
 
 pub(crate) use commands::run_from_notification as run_command;
 pub(super) use commands::{

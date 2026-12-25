@@ -5,6 +5,9 @@ use open_deveco_core::model::InterfacePreferences;
 use super::*;
 
 pub fn ui_language() -> LanguageOption {
+    if nsh_core::element::try_os().is_none() {
+        return LanguageOption::ZhCn;
+    }
     state().with(|s| s.ui_language)
 }
 

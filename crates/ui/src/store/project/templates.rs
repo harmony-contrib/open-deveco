@@ -17,6 +17,15 @@ pub(super) fn clear() {
     choice().set(None);
 }
 
+pub(crate) fn begin_plugin_template(parent: String, template: FileTemplate) {
+    if tree_view::external(&parent) {
+        return;
+    }
+    let header = editor_pref(|p| p.customization.file_templates.header.clone());
+    begin_new_entry(parent, false);
+    choice().set(Some(Choice { header, template }));
+}
+
 pub(crate) fn begin_template(parent: String, name: &str) {
     let Some(plan) = editor_pref(|p| {
         let templates = &p.customization.file_templates;

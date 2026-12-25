@@ -2219,6 +2219,17 @@ plugins:
   global: "Enable in All Projects"
 
   secret_masked: "Secret value"
+  template_title: "Create from Plugin Template"
+  template_module_name: "Module name"
+  template_create: "Create"
+  invalid_module_name: "Module names must start with a letter and use only letters, digits, _ or -."
+  tree_view_empty: "No items to show"
+  keymap_group: "Plugins"
+  host_context: "Publish context values for menu conditions"
+  project_view_decorator: "Decorate project tree nodes with suffixes, badges and tooltips"
+  tree_provider: "Add virtual project tree nodes or a custom tree view"
+  search_everywhere: "Contribute results to Search Everywhere"
+
 plugin_tools:
   watch: "Discover tests on save"
   stop_watch: "Stop automatic discovery"

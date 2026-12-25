@@ -83,12 +83,118 @@ impl Shortcut {
             Self::Mouse(mouse) => mouse.token(),
         }
     }
-    fn single(&self) -> Option<Keystroke> {
-        match self {
-            Self::Keys(keys) if keys.len() == 1 => keys.first().copied(),
-            _ => None,
-        }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RowTarget {
+    Builtin(usize),
+    Plugin(String),
+}
+
+#[derive(Clone)]
+struct RowData {
+    target: RowTarget,
+    override_id: String,
+    display_id: String,
+    label: String,
+    group: String,
+    default_key: String,
+    raw_keys: Vec<String>,
+}
+
+fn rows_for(prefs: &KeymapSettings) -> Vec<RowData> {
+    let apple = nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"));
+    let localized = nsh_core::element::try_os().is_some();
+    let locale = store::ui_language().tag().to_owned();
+    let mut rows: Vec<RowData> = ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(index, action)| RowData {
+            target: RowTarget::Builtin(index),
+            override_id: action.id.to_owned(),
+            display_id: action.id.to_owned(),
+            label: if localized {
+                nsh_core::t!(action.id).to_string()
+            } else {
+                action.id.to_owned()
+            },
+            group: if localized {
+                nsh_core::t!(action.group).to_string()
+            } else {
+                action.group.to_owned()
+            },
+            default_key: action.default_key(prefs.preset, apple).to_owned(),
+            raw_keys: action
+                .keys(prefs, apple)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        })
+        .collect();
+    let catalog = plugins::catalog();
+    for command in catalog.commands.iter().cloned() {
+        let key = crate::workbench::plugin_key(&command.id, &command.keybinding, prefs);
+        let default_key = command.keybinding.clone();
+        rows.push(RowData {
+            target: RowTarget::Plugin(command.id.clone()),
+            override_id: crate::workbench::plugin_override_id(&command.id),
+            display_id: command.id.clone(),
+            label: command.localized_title(&locale).to_owned(),
+            group: if localized {
+                nsh_core::t!("plugins.keymap_group").to_string()
+            } else {
+                "plugins.keymap_group".to_owned()
+            },
+            default_key,
+            raw_keys: key.into_iter().collect(),
+        });
     }
+    rows
+}
+
+fn row_default_key(index: usize) -> String {
+    rows_for(&settings())
+        .get(index)
+        .map(|row| row.default_key.clone())
+        .unwrap_or_default()
+}
+
+fn row_shortcut(index: usize) -> String {
+    rows_for(&settings())
+        .get(index)
+        .and_then(|row| row.raw_keys.first().cloned())
+        .unwrap_or_default()
+}
+
+fn row_label(index: usize) -> String {
+    rows_for(&settings())
+        .get(index)
+        .map(|row| row.label.clone())
+        .unwrap_or_default()
+}
+
+fn target_contextual(target: &RowTarget) -> bool {
+    matches!(target, RowTarget::Builtin(index) if super::contextual_shortcut(ACTIONS[*index].id))
+}
+
+fn target_label(target: &RowTarget, prefs: &KeymapSettings) -> String {
+    rows_for(prefs)
+        .into_iter()
+        .find(|row| &row.target == target)
+        .map(|row| row.label)
+        .unwrap_or_default()
+}
+
+fn display_keys(row: &RowData, apple: bool) -> String {
+    row.raw_keys
+        .iter()
+        .map(|key| {
+            parse_shortcut(key, apple)
+                .map(|shortcut| shortcut.label(os(), apple))
+                .unwrap_or_else(|_| key.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 fn parse_shortcut_checked(text: &str, apple: bool) -> Result<Shortcut, &'static str> {
@@ -234,25 +340,31 @@ fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool
     }
 }
 
-fn all_shortcuts(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Shortcut)> {
+fn all_shortcuts(prefs: &KeymapSettings) -> Vec<(RowTarget, String, Shortcut)> {
     let mut out = Vec::new();
-    for action in ACTIONS {
-        for key in action.keys(prefs, apple_keys()) {
-            if let Ok(shortcut) = parse_shortcut(key, apple_keys())
+    for row in rows_for(prefs) {
+        for key in row.raw_keys {
+            if let Ok(shortcut) = parse_shortcut(&key, apple_keys())
                 && !matches!(&shortcut, Shortcut::Keys(keys) if keys.iter().any(|s| s.reserved(os()).is_some()))
             {
-                out.push((action, key.to_owned(), shortcut));
+                out.push((row.target.clone(), key, shortcut));
             }
         }
     }
     out
 }
 
-fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String> {
+fn change_row(target: &RowTarget, key: Option<String>) -> Result<KeymapSettings, String> {
     let mut prefs = settings();
     // Check existing bindings before the proposed override can hide a
     // conflicting default during resolution.
     let existing = all_shortcuts(&prefs);
+    let Some(row) = rows_for(&prefs)
+        .into_iter()
+        .find(|row| &row.target == target)
+    else {
+        return Err(nsh_core::t!("workbench.invalid"));
+    };
     let overrides = prefs.overrides.entry(prefs.preset).or_default();
     match key {
         Some(key) => {
@@ -260,42 +372,37 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
             if !key.is_empty() {
                 let shortcut = parse_shortcut(&key, apple_keys())
                     .map_err(|_| nsh_core::t!("workbench.invalid"))?;
-                if protected_shortcut(
-                    &shortcut,
-                    Some(action.default_key(prefs.preset, apple_keys())),
-                ) {
+                if protected_shortcut(&shortcut, Some(row.default_key.as_str())) {
                     return Err(nsh_core::t!("workbench.invalid"));
                 }
-                overrides.insert(action.id.into(), shortcut.token());
+                overrides.insert(row.override_id, shortcut.token());
             } else {
-                overrides.insert(action.id.into(), String::new());
+                overrides.insert(row.override_id, String::new());
             }
         }
         None => {
-            overrides.remove(action.id);
+            overrides.remove(&row.override_id);
         }
     }
     // Resetting one action may conflict with a reassigned default as well.
-    for key in action.keys(&prefs, apple_keys()) {
+    let Some(updated) = rows_for(&prefs)
+        .into_iter()
+        .find(|row| &row.target == target)
+    else {
+        return Err(nsh_core::t!("workbench.invalid"));
+    };
+    for key in &updated.raw_keys {
         let shortcut =
             parse_shortcut(key, apple_keys()).map_err(|_| nsh_core::t!("workbench.invalid"))?;
         let conflict = existing
             .iter()
             .find(|(other, _, other_shortcut)| {
-                other.id != action.id
+                other != target
                     && *other_shortcut == shortcut
-                    && !super::contextual_shortcut(action.id)
-                    && !super::contextual_shortcut(other.id)
+                    && !target_contextual(target)
+                    && !target_contextual(other)
             })
-            .map(|(other, _, _)| nsh_core::t!(other.id))
-            .or_else(|| {
-                let stroke = shortcut.single()?;
-                plugins::catalog()
-                    .commands
-                    .iter()
-                    .find(|cmd| Keystroke::parse_with(&cmd.keybinding, apple_keys()) == Ok(stroke))
-                    .map(|cmd| cmd.localized_title(store::ui_language().tag()).to_owned())
-            });
+            .map(|(other, _, _)| target_label(other, &prefs));
         if let Some(name) = conflict {
             return Err(format!("{}  {name}", nsh_core::t!("workbench.conflict")));
         }
@@ -303,11 +410,19 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
     Ok(prefs)
 }
 
+#[cfg(test)]
+fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String> {
+    let index = ACTIONS
+        .iter()
+        .position(|candidate| candidate.id == action.id)
+        .ok_or_else(|| nsh_core::t!("workbench.invalid"))?;
+    change_row(&RowTarget::Builtin(index), key)
+}
+
 fn find_action_by_shortcut(prefs: &KeymapSettings, key: &str, apple: bool) -> Option<usize> {
     let target = parse_shortcut(key, apple).ok()?;
-    ACTIONS.iter().position(|action| {
-        action
-            .keys(prefs, apple)
+    rows_for(prefs).into_iter().position(|row| {
+        row.raw_keys
             .iter()
             .any(|candidate| parse_shortcut(candidate, apple).ok().as_ref() == Some(&target))
     })
@@ -315,16 +430,6 @@ fn find_action_by_shortcut(prefs: &KeymapSettings, key: &str, apple: bool) -> Op
 
 pub(crate) fn export_keymap(prefs: &KeymapSettings) -> String {
     serde_json::to_string_pretty(prefs).unwrap_or_else(|_| "{}".into())
-}
-
-fn keys(action: &Action) -> String {
-    action
-        .keys(&settings(), apple_keys())
-        .iter()
-        .filter_map(|key| parse_shortcut(key, apple_keys()).ok())
-        .map(|shortcut| shortcut.label(os(), apple_keys()))
-        .collect::<Vec<_>>()
-        .join("   ")
 }
 
 #[derive(Clone, Copy)]
@@ -339,8 +444,7 @@ struct Editor {
 impl Editor {
     fn select(self, index: usize) {
         self.selected.set(index);
-        self.draft
-            .set(shortcut_for(ACTIONS[index].id, &settings()).unwrap_or_default());
+        self.draft.set(row_shortcut(index));
         self.message.set(String::new());
         self.notice.set(String::new());
     }
@@ -354,7 +458,16 @@ impl Editor {
         }
     }
     fn assign(self, key: Option<String>) {
-        self.result(change(&ACTIONS[self.selected.get()], key).and_then(save))
+        let index = self.selected.get();
+        let target = rows_for(&settings())
+            .into_iter()
+            .nth(index)
+            .map(|row| row.target);
+        let result = target
+            .ok_or_else(|| nsh_core::t!("workbench.invalid"))
+            .and_then(|target| change_row(&target, key))
+            .and_then(save);
+        self.result(result);
     }
     fn apply(self) {
         let draft = self.draft.get().trim().to_lowercase();
@@ -459,13 +572,11 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
                                 key.to_string()
                             }
                         };
+                        let default_key = row_default_key(editor.selected.get());
                         if !protected_shortcut(
                             &parse_shortcut(&chord, apple_keys())
                                 .unwrap_or(Shortcut::Mouse(MouseShortcut::Middle)),
-                            Some(
-                                ACTIONS[editor.selected.get()]
-                                    .default_key(settings().preset, apple_keys()),
-                            ),
+                            Some(default_key.as_str()),
                         ) {
                             editor.draft.set(chord);
                             editor.message.set(String::new());
@@ -531,7 +642,7 @@ fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
     cleanup(move || recording.set(Recording(false)));
     let lookup = move |token: &str| {
         if let Some(index) = find_action_by_shortcut(&settings(), token, apple_keys()) {
-            let label = nsh_core::t!(ACTIONS[index].id);
+            let label = row_label(index);
             editor.select(index);
             query.set(label.to_string());
             editor
@@ -587,29 +698,56 @@ fn find_field(editor: Editor, query: Signal<String>) -> impl IntoElement {
 }
 
 #[derive(Default, Clone)]
-struct RequestedAction(Option<usize>);
+struct RequestedAction {
+    action: Option<usize>,
+    plugin: Option<String>,
+}
 
 pub(crate) fn assign_shortcut(index: usize) {
-    crate::projects::local::<RequestedAction>().set(RequestedAction(Some(index)));
+    crate::projects::local::<RequestedAction>().set(RequestedAction {
+        action: Some(index),
+        plugin: None,
+    });
+    store::select_settings_page(SettingsPage::Keymap);
+}
+
+pub(crate) fn assign_plugin_shortcut(id: String) {
+    crate::projects::local::<RequestedAction>().set(RequestedAction {
+        action: None,
+        plugin: Some(id),
+    });
     store::select_settings_page(SettingsPage::Keymap);
 }
 
 pub(crate) fn settings_page() -> impl IntoElement {
     let mut requested = None;
-    crate::projects::local::<RequestedAction>().update(|action| requested = action.0.take());
-    let index = requested.unwrap_or_default();
+    let mut requested_plugin = None;
+    crate::projects::local::<RequestedAction>().update(|action| {
+        requested = action.action.take();
+        requested_plugin = action.plugin.take();
+    });
+    let plugin_requested = requested_plugin.is_some();
+    let index = requested
+        .or_else(|| {
+            requested_plugin.and_then(|id| {
+                rows_for(&settings())
+                    .into_iter()
+                    .position(|row| row.target == RowTarget::Plugin(id.clone()))
+            })
+        })
+        .unwrap_or_default();
     let editor = Editor {
         selected: signal(index),
-        draft: signal(shortcut_for(ACTIONS[index].id, &settings()).unwrap_or_default()),
+        draft: signal(row_shortcut(index)),
         message: signal(String::new()),
         notice: signal(String::new()),
         chord: signal(false),
     };
-    let query = signal(
-        requested
-            .map(|i| nsh_core::t!(ACTIONS[i].id))
-            .unwrap_or_default(),
-    );
+    let query = signal(if requested.is_some() || plugin_requested {
+        row_label(index)
+    } else {
+        String::new()
+    });
     let finding = signal(false);
     let preset = move |value, label, id: &'static str| {
         let selected = move || settings().preset == value;
@@ -719,24 +857,25 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 .child(dynamic(move || {
                     let q = query.get().trim().to_lowercase();
                     let mut rows = Vec::new();
-                    let mut last = "";
-                    for (index, action) in ACTIONS.iter().enumerate() {
-                        let shortcuts = keys(action);
-                        let label = nsh_core::t!(action.id);
-                        let group = nsh_core::t!(action.group);
+                    let mut last: Option<String> = None;
+                    let all_rows = rows_for(&settings());
+                    for (index, row) in all_rows.iter().enumerate() {
+                        let shortcuts = display_keys(row, apple_keys());
+                        let label = row.label.clone();
+                        let group = row.group.clone();
                         if !q.is_empty()
                             && !format!(
                                 "{group} {label} {shortcuts} {} {}",
-                                action.id,
-                                action.keys(&settings(), apple_keys()).join(" ")
+                                row.display_id,
+                                row.raw_keys.join(" ")
                             )
                             .to_lowercase()
                             .contains(&q)
                         {
                             continue;
                         }
-                        if action.group != last {
-                            last = action.group;
+                        if last.as_deref() != Some(group.as_str()) {
+                            last = Some(group.clone());
                             rows.push(
                                 view()
                                     .w_full()
@@ -764,6 +903,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                                 .w_full()
                                 .px_3()
                                 .h(px(27.))
+                                .test_id(&format!("keymap.row-{index}"))
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
@@ -793,7 +933,7 @@ pub(crate) fn settings_page() -> impl IntoElement {
                 })),
         )
         .child(
-            text(move || SharedString::from(nsh_core::t!(ACTIONS[editor.selected.get()].id)))
+            text(move || SharedString::from(row_label(editor.selected.get())))
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD),
         )
@@ -818,15 +958,20 @@ pub(crate) fn settings_page() -> impl IntoElement {
                         }
                     }),
                 )
-                .child(primary_button(tr("workbench.assign"), move || {
-                    editor.apply()
-                }))
-                .child(secondary_button(tr("workbench.remove"), move || {
-                    editor.assign(Some(String::new()))
-                }))
-                .child(secondary_button(tr("workbench.reset"), move || {
-                    editor.assign(None)
-                })),
+                .child(
+                    primary_button(tr("workbench.assign"), move || editor.apply())
+                        .test_id("keymap.assign"),
+                )
+                .child(
+                    secondary_button(tr("workbench.remove"), move || {
+                        editor.assign(Some(String::new()))
+                    })
+                    .test_id("keymap.remove"),
+                )
+                .child(
+                    secondary_button(tr("workbench.reset"), move || editor.assign(None))
+                        .test_id("keymap.reset"),
+                ),
         )
         .child(
             text(move || SharedString::from(editor.message.get()))

@@ -4,7 +4,7 @@ use super::{FileEntry, IdeState, ProjectTreeNode as Node, StatusText, app_servic
 use nsh_core::prelude::*;
 use open_deveco_core::{
     ExternalLibraryRoot, IdePreferences, LanguageId, ModuleInfo, ModuleKind, ProjectDirectoryRole,
-    ProjectInfo, ProjectTreeItem, TreeSortMode, TreeViewPreferences,
+    ProjectInfo, ProjectTreeItem, TreeSortMode, TreeViewPreferences, plugin::ui::ProviderTreeNode,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -46,6 +46,11 @@ pub(super) struct ViewState {
     extra_files: HashMap<PathBuf, bool>,
     filtered_folds: HashSet<SharedString>,
     expanded_extra: HashSet<SharedString>,
+    plugin_virtual: HashMap<SharedString, Vec<Node>>,
+    plugin_meta: HashMap<SharedString, (String, ProviderTreeNode)>,
+    plugin_view: Option<String>,
+    plugin_view_provider: String,
+    plugin_view_nodes: Vec<ProviderTreeNode>,
 }
 
 pub(crate) fn library_roots(s: &IdeState) -> Vec<(String, PathBuf)> {
@@ -71,6 +76,8 @@ pub(crate) fn set_mode(mode: Mode) {
     super::tree_ops::reset_selection();
     state().update(|s| {
         s.tree_view.mode = mode;
+        s.tree_view.plugin_view = None;
+        s.tree_view.plugin_view_nodes.clear();
         s.tree_view.filtered_folds.clear();
         super::project::reveal_active_ancestors(s);
         changed(s);
@@ -344,6 +351,96 @@ pub(crate) fn error_paths() -> HashSet<PathBuf> {
         }
         paths
     })
+}
+
+pub(crate) fn plugin_meta(id: &str) -> Option<ProviderTreeNode> {
+    state().with(|s| {
+        s.tree_view
+            .plugin_meta
+            .get(id)
+            .map(|(_, node)| node.clone())
+    })
+}
+
+pub(crate) fn plugin_owner(id: &str) -> Option<String> {
+    state().with(|s| {
+        s.tree_view
+            .plugin_meta
+            .get(id)
+            .map(|(owner, _)| owner.clone())
+    })
+}
+
+pub(crate) fn set_plugin_virtual(
+    nodes: HashMap<SharedString, Vec<Node>>,
+    meta: HashMap<SharedString, (String, ProviderTreeNode)>,
+) {
+    state().update(|s| {
+        if s.tree_view.plugin_virtual != nodes || s.tree_view.plugin_meta != meta {
+            s.tree_view.plugin_virtual = nodes;
+            s.tree_view.plugin_meta = meta;
+            changed(s);
+        }
+    });
+}
+
+pub(crate) fn clear_plugin_data() {
+    state().update(|s| {
+        let dirty = !s.tree_view.plugin_virtual.is_empty()
+            || !s.tree_view.plugin_meta.is_empty()
+            || s.tree_view.plugin_view.is_some()
+            || !s.tree_view.plugin_view_nodes.is_empty();
+        s.tree_view.plugin_virtual.clear();
+        s.tree_view.plugin_meta.clear();
+        s.tree_view.plugin_view = None;
+        s.tree_view.plugin_view_provider.clear();
+        s.tree_view.plugin_view_nodes.clear();
+        if dirty {
+            changed(s);
+        }
+    });
+}
+
+pub(crate) fn plugin_view() -> Option<String> {
+    state().with(|s| s.tree_view.plugin_view.clone())
+}
+
+pub(crate) fn plugin_view_provider() -> String {
+    state().with(|s| s.tree_view.plugin_view_provider.clone())
+}
+
+pub(crate) fn set_plugin_view(view: Option<(String, String)>) {
+    let (provider, id) = match view {
+        Some((provider, id)) => (provider, Some(id)),
+        None => (String::new(), None),
+    };
+    let mut changed_view = false;
+    state().update(|s| {
+        if s.tree_view.plugin_view == id && s.tree_view.plugin_view_provider == provider {
+            return;
+        }
+        s.tree_view.plugin_view = id;
+        s.tree_view.plugin_view_provider = provider;
+        s.tree_view.plugin_view_nodes.clear();
+        changed(s);
+        changed_view = true;
+    });
+    if changed_view {
+        super::tree_ops::reset_selection();
+    }
+}
+
+pub(crate) fn plugin_view_nodes() -> Vec<ProviderTreeNode> {
+    state().with(|s| s.tree_view.plugin_view_nodes.clone())
+}
+
+pub(crate) fn set_plugin_view_nodes(nodes: Vec<ProviderTreeNode>) {
+    state().update(|s| {
+        if s.tree_view.plugin_view_nodes != nodes {
+            s.tree_view.plugin_view_nodes = nodes;
+            changed(s);
+        }
+    });
 }
 
 /// Observe membership separately from the projection. Caret motion, edits and
@@ -1074,6 +1171,38 @@ pub(super) fn project(s: &IdeState, all: bool) -> Vec<Node> {
         let rows = children.entry(parent.clone()).or_default();
         rows.extend(extra.iter().cloned());
         rows.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase()));
+    }
+    // Virtual provider children attach below physical or previously inserted
+    // virtual rows. Resolve in passes so nested virtual nodes find their parent
+    // regardless of map iteration order.
+    let mut pending: Vec<(SharedString, Vec<Node>)> = view
+        .plugin_virtual
+        .iter()
+        .filter(|(_, nodes)| !nodes.is_empty())
+        .map(|(parent, nodes)| (parent.clone(), nodes.clone()))
+        .collect();
+    for _ in 0..8 {
+        if pending.is_empty() {
+            break;
+        }
+        let mut progressed = false;
+        let mut next = Vec::new();
+        for (parent, extra) in pending {
+            let exists = roots.iter().any(|node| node.id == parent)
+                || children.values().flatten().any(|node| node.id == parent);
+            if !exists {
+                next.push((parent, extra));
+                continue;
+            }
+            progressed = true;
+            if !collapsed(s, &parent) {
+                children.entry(parent).or_default().extend(extra);
+            }
+        }
+        pending = next;
+        if !progressed {
+            break;
+        }
     }
     if view.mode != Mode::Ohos {
         for rows in children.values_mut() {

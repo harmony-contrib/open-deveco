@@ -8,13 +8,13 @@ use nsh_base::editor::{
 };
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
-use open_deveco_core::plugin::{Context, Request};
+use open_deveco_core::plugin::{Context, ContextValue, Request};
 
 use crate::controls::{FloatingMenuItem, command_shortcut_label, show_floating_context_menu};
 use crate::icons::Lucide;
 use crate::{highlighter, store, theme};
 
-use super::{commands::dispatch, controller::catalog};
+use super::controller::catalog;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum EditorTarget {
@@ -283,6 +283,44 @@ impl Target {
         } else {
             String::new()
         };
+        let mut settings = std::collections::BTreeMap::new();
+        store::editor_pref(|preferences| {
+            settings.insert(
+                "formatOnSave".into(),
+                ContextValue::Bool(preferences.format_on_save),
+            );
+            settings.insert("wrap".into(), ContextValue::Bool(preferences.wrap));
+            settings.insert(
+                "inlayHints".into(),
+                ContextValue::Bool(preferences.inlay_hints),
+            );
+            settings.insert(
+                "spellEnabled".into(),
+                ContextValue::Bool(preferences.spell_enabled),
+            );
+        });
+        settings.insert(
+            "showExcluded".into(),
+            ContextValue::Bool(crate::store::tree_view::show_excluded()),
+        );
+        settings.insert(
+            "singleClickOpen".into(),
+            ContextValue::Bool(crate::store::tree_view::single_click_open()),
+        );
+        settings.insert(
+            "ui.language".into(),
+            ContextValue::String(store::ui_language().tag().to_owned()),
+        );
+        let os_name = match os() {
+            nsh_core::platform::Os::MacOs => "macos",
+            nsh_core::platform::Os::Windows => "windows",
+            nsh_core::platform::Os::Linux => "linux",
+            nsh_core::platform::Os::Android => "android",
+            nsh_core::platform::Os::Ios => "ios",
+            nsh_core::platform::Os::Web => "web",
+        };
+        let debug_phase = store::debug_phase();
+        let workspace_open = store::current_screen() == crate::store::AppScreen::Workspace;
         Context {
             language,
             filename: name.to_string(),
@@ -290,6 +328,14 @@ impl Target {
             has_selection: selected,
             is_dir,
             read_only: !editable,
+            workspace_open,
+            workspace_has_file: workspace_open && store::active_file_index().is_some(),
+            os: os_name.into(),
+            debug_active: debug_phase.is_some_and(|phase| !matches!(phase, "stopped" | "failed")),
+            debug_paused: debug_phase == Some("paused"),
+            build_running: store::build_busy(),
+            settings,
+            values: super::controller::service().context_values(),
         }
     }
 
@@ -608,7 +654,7 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
     editor.focused();
     let target = Target::Editor(editor);
     let ctx = target.context();
-    let actions = catalog().actions("editor.context", &ctx);
+    let plugin_entries = super::commands::floating_entries("editor.context", &target);
     let read_only = ctx.read_only;
     let mut items = Vec::new();
 
@@ -882,18 +928,9 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
         }
     }
 
-    if !actions.is_empty() {
+    if !plugin_entries.is_empty() {
         push_divider(&mut items);
-        let locale = store::ui_language().tag();
-        items.extend(actions.into_iter().map(|a| {
-            FloatingMenuItem::action(
-                None,
-                a.command.localized_title(locale).to_owned(),
-                None,
-                !a.enabled,
-                move || dispatch("editor.context", &Target::Editor(editor), &a.command.id),
-            )
-        }));
+        items.extend(plugin_entries);
     }
 
     show_floating_context_menu(at, items);

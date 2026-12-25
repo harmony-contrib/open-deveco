@@ -1,6 +1,7 @@
 //! Versioned host-call messages shared by a guest SDK and its embedding host.
 //! Authorization, plugin identity and the workspace root always come from the host.
 
+use super::condition::ContextValue;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -234,6 +235,12 @@ pub enum HostCall {
     Emit {
         topic: String,
         data: Value,
+    },
+    /// Publish a context value visible to `when`/`enable_when` predicates.
+    /// Requires `host.context`; built-in host key namespaces are rejected.
+    SetContext {
+        key: String,
+        value: ContextValue,
     },
     ReportProgress {
         task_id: String,

@@ -77,7 +77,17 @@ pub fn left_explorer_panel() -> View {
                 ),
         )
         .child(when(
-            move || store::active_left_tab() == LeftToolTab::Project,
+            move || {
+                store::active_left_tab() == LeftToolTab::Project
+                    && tree_view::plugin_view().is_some()
+            },
+            crate::plugins::project_view::panel,
+        ))
+        .child(when(
+            move || {
+                store::active_left_tab() == LeftToolTab::Project
+                    && tree_view::plugin_view().is_none()
+            },
             move || project_tree_body(locate, nodes),
         ))
         .child(when(
@@ -130,9 +140,13 @@ fn view_menu() -> impl IntoElement {
         let tab = active.get();
         let title = crate::controls::tool_title(
             move || tab.icon(),
-            move || {
+            move || -> SharedString {
                 if tab == LeftToolTab::Project {
-                    nsh_core::t!(view_key(tree_view::mode())).into()
+                    if let Some(title) = crate::plugins::project_view::view_title() {
+                        title.into()
+                    } else {
+                        nsh_core::t!(view_key(tree_view::mode())).into()
+                    }
                 } else {
                     tab.label()
                 }
@@ -144,11 +158,72 @@ fn view_menu() -> impl IntoElement {
         if tab != LeftToolTab::Project {
             return title.into_element();
         }
+        let mut entries: Vec<AnyElement> = [
+            Mode::Project,
+            Mode::ProjectFiles,
+            Mode::OpenFiles,
+            Mode::Problems,
+            Mode::Ohos,
+        ]
+        .into_iter()
+        .map(|mode| {
+            icon_menu_check_action(
+                move || tree_view::plugin_view().is_none() && tree_view::mode() == mode,
+                tr(view_key(mode)),
+                move || tree_view::set_mode(mode),
+            )
+            .role(AccessibilityRole::MenuItemRadio)
+            .accessibility_label(tr(view_key(mode)))
+            .checked(move || Some(tree_view::mode() == mode))
+            .into_element()
+        })
+        .collect();
+        let views = crate::plugins::project_view::custom_views();
+        if !views.is_empty() {
+            entries.push(menu_divider().into_element());
+            for view in views {
+                let provider = view.provider;
+                let id = view.id;
+                let select_provider = provider.clone();
+                let select_id = id.clone();
+                let check_provider = provider.clone();
+                let check_id = id.clone();
+                let label = view.title;
+                let label2 = label.clone();
+                entries.push(
+                    icon_menu_check_action(
+                        move || {
+                            tree_view::plugin_view_provider() == check_provider
+                                && tree_view::plugin_view().as_deref() == Some(check_id.as_str())
+                        },
+                        move || SharedString::from(label2.clone()),
+                        move || {
+                            crate::plugins::project_view::select_view(&select_provider, &select_id)
+                        },
+                    )
+                    .role(AccessibilityRole::MenuItemRadio)
+                    .accessibility_label(move || SharedString::from(label.clone()))
+                    .checked(move || {
+                        Some(
+                            tree_view::plugin_view_provider() == provider
+                                && tree_view::plugin_view().as_deref() == Some(id.as_str()),
+                        )
+                    })
+                    .into_element(),
+                );
+            }
+        }
         crate::controls::popup_menu()
             .trigger(
                 title
                     .accessible(true)
-                    .label(|| SharedString::from(nsh_core::t!(view_key(tree_view::mode()))))
+                    .label(move || {
+                        if let Some(title) = crate::plugins::project_view::view_title() {
+                            SharedString::from(title)
+                        } else {
+                            SharedString::from(nsh_core::t!(view_key(tree_view::mode())))
+                        }
+                    })
                     .focusable(true)
                     .cursor_pointer()
                     .rounded(|| theme().radius)
@@ -158,26 +233,7 @@ fn view_menu() -> impl IntoElement {
                         color(theme().muted_foreground)
                     })),
             )
-            .children(
-                [
-                    Mode::Project,
-                    Mode::ProjectFiles,
-                    Mode::OpenFiles,
-                    Mode::Problems,
-                    Mode::Ohos,
-                ]
-                .map(|mode| {
-                    icon_menu_check_action(
-                        move || tree_view::mode() == mode,
-                        tr(view_key(mode)),
-                        move || tree_view::set_mode(mode),
-                    )
-                    .role(AccessibilityRole::MenuItemRadio)
-                    .accessibility_label(tr(view_key(mode)))
-                    .checked(move || Some(tree_view::mode() == mode))
-                    .into_element()
-                }),
-            )
+            .children(entries)
             .into_element()
     }))
 }
@@ -1230,6 +1286,7 @@ struct Tree {
 }
 
 fn project_tree_body(locate: Signal<u64>, nodes: Memo<Vec<Node>>) -> impl IntoElement {
+    crate::plugins::project_view::watch(nodes);
     let list_ref = element_ref();
     let tree = Tree {
         nodes,
@@ -1560,13 +1617,42 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
     let folder_header = root_path.is_some();
     let anchor = element_ref();
     let path = tree_view::path(&snapshot.id);
-    let virtual_group = path.is_none();
+    let virtual_group = path.is_none() && tree_view::plugin_meta(&snapshot.id).is_none();
     let tooltip = path
         .as_ref()
         .map(|path| SharedString::from(path.display().to_string()));
+    let tooltip_base = tooltip.map(|value| value.to_string());
+    let tip_id = snapshot.id.clone();
+    let tip_fallback = snapshot.name.to_string();
+    let tooltip_text = computed(move || {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(base) = &tooltip_base {
+            parts.push(base.clone());
+        }
+        if let Some(meta) = tree_view::plugin_meta(&tip_id) {
+            if !meta.tooltip.is_empty() {
+                parts.push(meta.tooltip.clone());
+            } else if tooltip_base.is_none() && !meta.path.is_empty() {
+                parts.push(meta.path.clone());
+            }
+        }
+        if let Some(deco) = crate::plugins::project_view::decoration(&tip_id)
+            && !deco.tooltip.is_empty()
+        {
+            parts.push(deco.tooltip);
+        }
+        if parts.is_empty() && !tip_fallback.is_empty() {
+            parts.push(tip_fallback.clone());
+        }
+        SharedString::from(parts.join("\n"))
+    });
+    let decoration_id = snapshot.id.clone();
+    let decoration = computed(move || crate::plugins::project_view::decoration(&decoration_id));
+    let deco = move || decoration.get();
     let path = path.unwrap_or_default();
     let error_path = path.clone();
     let cut_id = snapshot.id.clone();
+    let plugin_click_id = snapshot.id.clone();
     let row_focus = element_ref();
     let expansion = move || expanded.map(|open| open.get());
     tree.bind(snapshot.clone(), row_focus);
@@ -1579,9 +1665,7 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
             expanded: expansion(),
             ..Default::default()
         })
-        .when_some(tooltip, |row, path| {
-            row.tooltip(crate::controls::hint_tooltip(path))
-        })
+        .tooltip(crate::controls::hint_tooltip(tooltip_text))
         .test_id(&format!("project-node:{}", snapshot.id))
         .on_press(move |event: &PressEvent| {
             let toggle = event.modifiers.ctrl || event.modifiers.cmd;
@@ -1589,6 +1673,22 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
             if event.modifiers.shift || toggle {
                 row_focus.focus();
                 return;
+            }
+            if let Some(meta) = tree_view::plugin_meta(&plugin_click_id) {
+                row_focus.focus();
+                if !meta.command.is_empty() {
+                    let owner = tree_view::plugin_owner(&plugin_click_id).unwrap_or_default();
+                    crate::plugins::project_view::run_provider_command(&owner, &meta.command);
+                    return;
+                }
+                if !meta.path.is_empty() {
+                    store::open_diagnostic_location(
+                        store::current_project_root().join(&meta.path),
+                        1,
+                        1,
+                    );
+                    return;
+                }
             }
             if let Some(name) = scratch_name.as_deref() {
                 row_focus.focus();
@@ -1691,6 +1791,11 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                 .text_color(move || {
                     if selected() {
                         theme().sidebar_primary_foreground
+                    } else if let Some(tint) = deco()
+                        .and_then(|d| (!d.color.is_empty()).then_some(d.color))
+                        .and_then(|color| crate::plugins::project_view::hex_color(&color))
+                    {
+                        tint
                     } else {
                         file_idx
                             .and_then(store::git::status)
@@ -1703,7 +1808,45 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                             .unwrap_or_else(|| theme().sidebar_foreground)
                     }
                 }),
-        );
+        )
+        .child(when(
+            move || deco().is_some_and(|d| !d.suffix.is_empty()),
+            move || {
+                text(move || SharedString::from(deco().map(|d| d.suffix).unwrap_or_default()))
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground)
+                    .test_id("tree-node-plugin-suffix")
+            },
+        ))
+        .child(when(
+            move || deco().is_some_and(|d| !d.badge.is_empty()),
+            move || {
+                text(move || SharedString::from(deco().map(|d| d.badge).unwrap_or_default()))
+                    .flex_shrink_0()
+                    .px(px(3.))
+                    .rounded(px(3.))
+                    .bg(|| theme().accent)
+                    .text_size(px(10.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || {
+                        deco()
+                            .and_then(|d| {
+                                if !d.badge_color.is_empty() {
+                                    Some(d.badge_color)
+                                } else if !d.color.is_empty() {
+                                    Some(d.color)
+                                } else {
+                                    None
+                                }
+                            })
+                            .and_then(|color| crate::plugins::project_view::hex_color(&color))
+                            .unwrap_or_else(|| theme().muted_foreground)
+                    })
+                    .test_id("tree-node-plugin-badge")
+            },
+        ));
     let row_btn = if let Some(kind) = module_kind {
         let label = tr(kind.i18n_key());
         let mut badge = view()

@@ -2219,6 +2219,17 @@ plugins:
   global: "在所有專案啟用"
 
   secret_masked: "敏感資訊"
+  template_title: "從外掛範本建立"
+  template_module_name: "模組名稱"
+  template_create: "建立"
+  invalid_module_name: "模組名稱須以字母開頭，且只能包含字母、數字、_ 或 -。"
+  tree_view_empty: "沒有可顯示的項目"
+  keymap_group: "外掛"
+  host_context: "為選單條件發布上下文值"
+  project_view_decorator: "為工程樹節點加入版本後綴、角標與懸停提示"
+  tree_provider: "為工程樹加入虛擬節點或自訂樹視圖"
+  search_everywhere: "向全能搜尋貢獻結果"
+
 plugin_tools:
   watch: "儲存時自動探索測試"
   stop_watch: "停止自動探索"

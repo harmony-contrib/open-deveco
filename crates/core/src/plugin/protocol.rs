@@ -638,6 +638,13 @@ pub struct Command {
     pub id: String,
     pub title: String,
     pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub descriptions: BTreeMap<String, String>,
+    /// Optional Lucide icon name from the host vocabulary.
+    #[serde(default)]
+    pub icon: String,
     pub keybinding: String,
     pub when: Condition,
     pub enable_when: Condition,
@@ -650,6 +657,13 @@ impl Command {
             .map(String::as_str)
             .unwrap_or(&self.title)
     }
+
+    pub fn localized_description(&self, locale: &str) -> &str {
+        self.descriptions
+            .get(locale)
+            .map(String::as_str)
+            .unwrap_or(&self.description)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -659,8 +673,58 @@ pub struct Menu {
     pub location: String,
     pub group: String,
     pub order: i32,
+    /// Optional enclosing `ActionGroup` ID created by the same plugin.
+    pub parent: String,
+    /// Overrides the command title inside a submenu when set.
+    pub title: String,
+    pub titles: BTreeMap<String, String>,
     pub when: Condition,
     pub enable_when: Condition,
+}
+
+impl Menu {
+    pub fn localized_title<'a>(&'a self, locale: &str, fallback: &'a str) -> &'a str {
+        self.titles
+            .get(locale)
+            .map(String::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(if self.title.trim().is_empty() {
+                fallback
+            } else {
+                &self.title
+            })
+    }
+}
+
+/// A named submenu in a menu location. Groups can nest through `parent`, which
+/// must reference another group declared by the same plugin.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionGroup {
+    #[serde(skip)]
+    pub plugin_id: String,
+    pub id: String,
+    pub title: String,
+    pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub icon: String,
+    pub location: String,
+    /// Optional parent group ID for nested submenus.
+    pub parent: String,
+    pub group: String,
+    pub order: i32,
+    pub when: Condition,
+    pub enable_when: Condition,
+}
+
+impl ActionGroup {
+    pub fn localized_title(&self, locale: &str) -> &str {
+        self.titles
+            .get(locale)
+            .map(String::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(&self.title)
+    }
 }
 
 #[derive(Debug, Clone)]

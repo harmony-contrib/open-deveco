@@ -112,13 +112,15 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
             }
             if entry.children.is_empty() {
                 let target = dir;
-                let item = entry.clone();
-                return action(entry.key, move || {
+                let label = entry.title().to_string();
+                let item = entry;
+                return command(label, true, move || {
                     run_new_menu_entry(&item, target.as_deref())
                 });
             }
+            let label = entry.title().to_string();
             Item::submenu(
-                tr_string(entry.key)(),
+                label,
                 entry
                     .children
                     .into_iter()
@@ -1597,12 +1599,31 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     if workspace && key == "menu.view" {
                         item.children.extend(plugins::tool_windows());
                     }
-                    let actions = plugins::main_menu(key);
-                    if !actions.is_empty() {
+                    fn plugin_item(entry: plugins::PluginMenuEntry) -> Item {
+                        match entry {
+                            plugins::PluginMenuEntry::Action { name, enabled, run } => {
+                                command(name, enabled, move || run())
+                            }
+                            plugins::PluginMenuEntry::Group {
+                                name,
+                                enabled,
+                                children,
+                            } => {
+                                if enabled {
+                                    Item::submenu(name, children.into_iter().map(plugin_item))
+                                } else {
+                                    Item::submenu(name, children.into_iter().map(plugin_item))
+                                        .disabled(true)
+                                }
+                            }
+                        }
+                    }
+                    let entries = plugins::main_menu_entries(key);
+                    if !entries.is_empty() {
                         item.children.push(Item::separator());
                     }
-                    for (name, enabled, run) in actions {
-                        item.children.push(command(name, enabled, run));
+                    for entry in entries {
+                        item.children.push(plugin_item(entry));
                     }
                 }
             }

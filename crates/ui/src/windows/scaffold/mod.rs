@@ -235,13 +235,12 @@ fn render_menu_entry(entry: NewMenuEntry, dir: Option<&str>) -> AnyElement {
     if entry.is_separator() {
         return crate::controls::menu_divider().into_element();
     }
-    let key = entry.key;
     let icon = entry.icon;
     if entry.children.is_empty() {
         let target = dir.map(str::to_owned);
         return context_menu_action(
             Some(icon),
-            tr(key),
+            entry.title(),
             None,
             || false,
             move || run_new_menu_entry(&entry, target.as_deref()),
@@ -250,7 +249,7 @@ fn render_menu_entry(entry: NewMenuEntry, dir: Option<&str>) -> AnyElement {
     }
     crate::controls::context_submenu(
         Some(icon),
-        tr(key),
+        entry.title(),
         entry
             .children
             .into_iter()

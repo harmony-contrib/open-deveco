@@ -23,6 +23,7 @@ mod source;
 mod storage;
 mod tasks;
 pub mod tools;
+mod ui;
 mod workspace_settings;
 pub use workspace_settings::path as workspace_settings_path;
 mod windows;
@@ -52,6 +53,8 @@ pub type SyntaxReader =
 
 /// One host per application profile. Management is serialized. Readers only
 /// take a short lock to clone a snapshot, including during package compilation.
+type ContextMap = BTreeMap<String, (u64, BTreeMap<String, api::ContextValue>)>;
+
 pub struct PluginHost {
     dir: PathBuf,
     sources: Sources,
@@ -66,6 +69,7 @@ pub struct PluginHost {
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
     watchers: RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>,
     changes: AtomicU64,
+    contexts: Arc<RwLock<ContextMap>>,
     tasks: Arc<tasks::TaskHub>,
     secrets: RwLock<Option<Arc<dyn SecretVault>>>,
     dev_watch: Mutex<Option<dev_watch::Handle>>,
@@ -101,9 +105,12 @@ impl PluginHost {
                 || !m.permissions.is_empty()
                 || !m.languages.is_empty()
                 || !m.commands.is_empty()
-                || m.extensions
-                    .iter()
-                    .any(|e| !matches!(e.point.as_str(), "project.template" | "json5.schema"))
+                || m.extensions.iter().any(|e| {
+                    !matches!(
+                        e.point.as_str(),
+                        "project.template" | "project.fileTemplate" | "json5.schema"
+                    )
+                })
                 || m.themes.is_empty() && m.extensions.is_empty()
             {
                 continue;
@@ -158,6 +165,7 @@ impl PluginHost {
             on_change: OnceLock::new(),
             watchers: RwLock::default(),
             changes: AtomicU64::new(0),
+            contexts: Arc::default(),
             tasks: Arc::default(),
             secrets: RwLock::new(None),
             dev_watch: Mutex::new(None),
@@ -538,6 +546,7 @@ impl PluginHost {
             has_selection: !req.selection.is_empty(),
             is_dir: req.data["is_dir"].as_bool().unwrap_or(false),
             read_only: req.data["read_only"].as_bool().unwrap_or(false),
+            ..Context::default()
         };
         let mut annotation = false;
         let id = match req.kind.as_str() {
@@ -1099,6 +1108,28 @@ impl PluginService for PluginHost {
 
     fn drain_ui_events(&self) -> Vec<api::host::PluginUiEvent> {
         self.tasks.drain()
+    }
+
+    fn context_values(&self) -> BTreeMap<String, api::ContextValue> {
+        let snapshot = self.snapshot();
+        let generation = snapshot.catalog.generation;
+        let active: std::collections::BTreeSet<&str> = snapshot
+            .catalog
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+            .map(|plugin| plugin.id.as_str())
+            .collect();
+        let contexts = self.contexts.read().unwrap_or_else(|e| e.into_inner());
+        let mut values = BTreeMap::new();
+        for (plugin, (stored, entries)) in contexts.iter() {
+            if *stored == generation && active.contains(plugin.as_str()) {
+                for (key, value) in entries {
+                    values.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        values
     }
 
     fn cancel_task(&self, plugin_id: &str, task_id: &str) -> bool {

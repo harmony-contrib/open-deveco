@@ -16,7 +16,7 @@ use crate::store::source::{
 use crate::theme::display;
 use open_deveco_core::source::ArkAction;
 mod keymap;
-pub(crate) use keymap::{assign_shortcut, recording, settings_page};
+pub(crate) use keymap::{assign_plugin_shortcut, assign_shortcut, recording, settings_page};
 
 pub(crate) struct Action {
     pub id: &'static str,
@@ -652,6 +652,31 @@ fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
     let key = if alternate { keys.last() } else { keys.first() };
     key.filter(|k| keymap::usable_binding(k, os(), apple_keys()))
         .map(|k| k.to_string())
+}
+
+pub(crate) const PLUGIN_OVERRIDE_PREFIX: &str = "plugin:";
+
+pub(crate) fn plugin_override_id(command_id: &str) -> String {
+    format!("{PLUGIN_OVERRIDE_PREFIX}{command_id}")
+}
+
+/// Resolve a plugin command's effective keybinding from keymap overrides.
+/// An empty override explicitly unbinds a command that ships with a shortcut.
+pub(crate) fn plugin_key(
+    command_id: &str,
+    default_key: &str,
+    prefs: &KeymapSettings,
+) -> Option<String> {
+    if let Some(value) = prefs
+        .overrides
+        .get(&prefs.preset)
+        .and_then(|map| map.get(&plugin_override_id(command_id)))
+    {
+        let value = value.trim();
+        return (!value.is_empty()).then(|| value.to_owned());
+    }
+    let value = default_key.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 pub(crate) fn contextual_override() -> bool {

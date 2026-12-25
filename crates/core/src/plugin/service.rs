@@ -1,6 +1,6 @@
 use super::host::PluginUiEvent;
 use super::marketplace::*;
-use super::{Catalog, Release, Request, Response};
+use super::{Catalog, ContextValue, Release, Request, Response};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -146,6 +146,11 @@ pub trait PluginService: Send + Sync {
     /// The embedding application drains these from its UI thread.
     fn drain_ui_events(&self) -> Vec<PluginUiEvent> {
         Vec::new()
+    }
+    /// Current plugin-published context values from `host::set_context` for
+    /// the active catalog generation. I/O-free; safe to read for menu checks.
+    fn context_values(&self) -> BTreeMap<String, ContextValue> {
+        BTreeMap::new()
     }
     /// Request cooperative cancellation of a plugin background task.
     fn cancel_task(&self, _plugin_id: &str, _task_id: &str) -> bool {

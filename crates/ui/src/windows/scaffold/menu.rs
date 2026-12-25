@@ -59,10 +59,46 @@ impl Action {
 }
 
 #[derive(Clone)]
+pub(crate) enum PluginAction {
+    ModuleTemplate {
+        provider: String,
+        extension_id: String,
+    },
+    FileTemplate {
+        provider: String,
+        extension_id: String,
+        name: String,
+    },
+}
+
+impl PluginAction {
+    fn run(self, dir: Option<&str>) {
+        match self {
+            Self::ModuleTemplate {
+                provider,
+                extension_id,
+            } => crate::plugins::templates::open_module_wizard(&provider, &extension_id),
+            Self::FileTemplate {
+                provider,
+                extension_id,
+                name,
+            } => crate::plugins::templates::begin_file_template(
+                dir.unwrap_or_default().to_owned(),
+                &provider,
+                &extension_id,
+                &name,
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) key: &'static str,
     pub(crate) icon: Lucide,
+    pub(crate) label: Option<SharedString>,
     action: Option<Action>,
+    plugin: Option<PluginAction>,
     pub(crate) children: Vec<Entry>,
 }
 
@@ -71,7 +107,9 @@ impl Entry {
         Self {
             key,
             icon,
+            label: None,
             action: Some(action),
+            plugin: None,
             children: Vec::new(),
         }
     }
@@ -80,13 +118,46 @@ impl Entry {
         (!children.is_empty()).then_some(Self {
             key,
             icon,
+            label: None,
             action: None,
+            plugin: None,
             children,
         })
     }
 
+    fn plugin(label: SharedString, icon: Lucide, plugin: PluginAction) -> Self {
+        Self {
+            key: "",
+            icon,
+            label: Some(label),
+            action: None,
+            plugin: Some(plugin),
+            children: Vec::new(),
+        }
+    }
+
+    fn dynamic_submenu(label: SharedString, icon: Lucide, children: Vec<Entry>) -> Option<Self> {
+        (!children.is_empty()).then_some(Self {
+            key: "",
+            icon,
+            label: Some(label),
+            action: None,
+            plugin: None,
+            children,
+        })
+    }
+
+    pub(crate) fn title(&self) -> SharedString {
+        self.label
+            .clone()
+            .unwrap_or_else(|| tr_string(self.key)().into())
+    }
+
     pub(crate) fn is_separator(&self) -> bool {
-        self.key.is_empty() && self.action.is_none() && self.children.is_empty()
+        self.key.is_empty()
+            && self.action.is_none()
+            && self.plugin.is_none()
+            && self.children.is_empty()
     }
 }
 
@@ -337,11 +408,47 @@ pub(crate) fn entries(context: &NewContext) -> Vec<Entry> {
     {
         entries.push(kit);
     }
+    let locale = store::ui_language().tag().to_owned();
+    for view in crate::plugins::templates::module_templates() {
+        entries.push(Entry::plugin(
+            view.template.title.clone().into(),
+            Lucide::Puzzle,
+            PluginAction::ModuleTemplate {
+                provider: view.provider,
+                extension_id: view.extension_id,
+            },
+        ));
+    }
+    for view in crate::plugins::templates::file_template_groups() {
+        let title: SharedString = view.group.localized_title(&locale).to_owned().into();
+        let children = view
+            .group
+            .templates
+            .into_iter()
+            .map(|template| {
+                let name = template.name;
+                Entry::plugin(
+                    name.clone().into(),
+                    Lucide::FileCode,
+                    PluginAction::FileTemplate {
+                        provider: view.provider.clone(),
+                        extension_id: view.extension_id.clone(),
+                        name,
+                    },
+                )
+            })
+            .collect();
+        if let Some(group) = Entry::dynamic_submenu(title, Lucide::Puzzle, children) {
+            entries.push(group);
+        }
+    }
     entries
 }
 
 pub(crate) fn run(entry: &Entry, dir: Option<&str>) {
-    if let Some(action) = entry.action {
+    if let Some(plugin) = &entry.plugin {
+        plugin.clone().run(dir);
+    } else if let Some(action) = entry.action {
         action.run(dir);
     }
 }

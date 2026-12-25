@@ -10,21 +10,105 @@ use nsh_core::prelude::*;
 pub(crate) fn menu_revision() -> u64 {
     catalog().generation
 }
-pub(crate) fn main_menu(location: &'static str) -> Vec<(String, bool, impl Fn() + 'static)> {
+
+pub(crate) enum PluginMenuEntry {
+    Action {
+        name: String,
+        enabled: bool,
+        run: std::rc::Rc<dyn Fn()>,
+    },
+    Group {
+        name: String,
+        enabled: bool,
+        children: Vec<PluginMenuEntry>,
+    },
+}
+
+pub(crate) fn main_menu_entries(location: &'static str) -> Vec<PluginMenuEntry> {
+    fn convert(
+        location: &'static str,
+        entry: open_deveco_core::plugin::MenuEntry,
+        enabled: bool,
+        locale: &str,
+    ) -> Option<PluginMenuEntry> {
+        match entry {
+            open_deveco_core::plugin::MenuEntry::Action(action) => {
+                let name = action.command.localized_title(locale).to_owned();
+                let id = action.command.id.clone();
+                let enabled = enabled && action.enabled;
+                Some(PluginMenuEntry::Action {
+                    name,
+                    enabled,
+                    run: std::rc::Rc::new(move || {
+                        dispatch(location, &Target::focused(), &id);
+                    }),
+                })
+            }
+            open_deveco_core::plugin::MenuEntry::Group {
+                group,
+                enabled: group_enabled,
+                children,
+            } => {
+                let enabled = enabled && group_enabled;
+                let children: Vec<_> = children
+                    .into_iter()
+                    .filter_map(|child| convert(location, child, enabled, locale))
+                    .collect();
+                (!children.is_empty()).then(|| PluginMenuEntry::Group {
+                    name: group.localized_title(locale).to_owned(),
+                    enabled,
+                    children,
+                })
+            }
+        }
+    }
     let snapshot = catalog();
+    if snapshot.menus.is_empty() && snapshot.action_groups.is_empty() {
+        return Vec::new();
+    }
+    let locale = store::ui_language().tag().to_owned();
     snapshot
-        .actions(location, &Target::focused().context())
+        .menu_entries(location, &Target::focused().context())
         .into_iter()
-        .map(|action| {
-            let name = action
-                .command
-                .localized_title(store::ui_language().tag())
-                .to_owned();
-            let id = action.command.id.clone();
-            (name, action.enabled, move || {
-                dispatch(location, &Target::focused(), &id);
-            })
-        })
+        .filter_map(|entry| convert(location, entry, true, &locale))
+        .collect()
+}
+
+pub(crate) fn main_menu(location: &'static str) -> Vec<(String, bool, impl Fn() + 'static)> {
+    type MenuRow = (String, bool, Box<dyn Fn()>);
+
+    fn flatten(entry: PluginMenuEntry, prefix: &str, allowed: bool, out: &mut Vec<MenuRow>) {
+        match entry {
+            PluginMenuEntry::Action { name, enabled, run } => {
+                let name = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}: {name}")
+                };
+                out.push((name, allowed && enabled, Box::new(move || run())));
+            }
+            PluginMenuEntry::Group {
+                name,
+                enabled,
+                children,
+            } => {
+                let prefix = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix} · {name}")
+                };
+                for child in children {
+                    flatten(child, &prefix, allowed && enabled, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for entry in main_menu_entries(location) {
+        flatten(entry, "", true, &mut out);
+    }
+    out.into_iter()
+        .map(|(name, enabled, run)| (name, enabled, move || run()))
         .collect()
 }
 

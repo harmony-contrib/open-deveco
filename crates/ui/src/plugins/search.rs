@@ -2,7 +2,7 @@
 //! the same store functions as the editor, project tree and native menus.
 use super::{
     commands::{palette_actions, run_from_palette},
-    controller::show,
+    controller::{background_task, catalog, show},
 };
 use crate::{
     controls::{
@@ -21,8 +21,12 @@ use nsh_core::{
     keymap::{Keystroke, OverFocused, When},
     prelude::*,
 };
+use open_deveco_core::plugin::ui::{
+    SearchEverywhereConfig, SearchEverywhereItem, SearchEverywhereMode, SearchEverywhereResponse,
+};
+use open_deveco_core::plugin::{Catalog, Extension, Request};
 use open_deveco_core::{CompletionKind, WorkspaceSearchMatch};
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -33,6 +37,7 @@ enum Scope {
     Actions,
     Text,
     Settings,
+    Plugin(usize),
 }
 
 impl Scope {
@@ -54,6 +59,10 @@ impl Scope {
         (self, query)
     }
 
+    fn is_plugin(self) -> bool {
+        matches!(self, Self::Plugin(_))
+    }
+
     fn includes(self, scope: Self) -> bool {
         self == Self::All || self == scope
     }
@@ -65,6 +74,13 @@ enum Target {
     Location(PathBuf, u32, u32),
     Command(usize),
     Plugin(String),
+    PluginSearch {
+        provider: String,
+        path: Option<PathBuf>,
+        line: u32,
+        column: u32,
+        command: Option<String>,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -81,6 +97,12 @@ impl Row {
         match &self.target {
             Target::File(_) if self.detail.is_empty() => self.label.clone(),
             Target::File(_) => format!("{}/{}", self.detail, self.label),
+            Target::PluginSearch {
+                path: Some(path),
+                line,
+                column,
+                ..
+            } => format!("{}:{}:{}", path.display(), line, column),
             _ => self.detail.clone(),
         }
     }
@@ -91,6 +113,32 @@ impl Row {
                 store::search_file_index(path).filter(|&index| store::can_split_tab(index))
             }
             _ => None,
+        }
+    }
+
+    fn preview(&self) {
+        if let Target::PluginSearch {
+            path: Some(path),
+            line,
+            column,
+            ..
+        } = &self.target
+        {
+            super::app_owner().run(|| {
+                store::open_diagnostic_location(path.clone(), *line, *column);
+            });
+        }
+    }
+
+    fn click(&self, clicks: u32) {
+        if matches!(&self.target, Target::PluginSearch { .. }) {
+            if clicks >= 2 {
+                self.run();
+            } else {
+                self.preview();
+            }
+        } else {
+            self.run();
         }
     }
 
@@ -153,6 +201,22 @@ impl Row {
                     (action.run)()
                 }
             }
+            Target::PluginSearch {
+                provider,
+                path,
+                line,
+                column,
+                command,
+            } => {
+                if let Some(command) = command
+                    && super::project_view::run_provider_command(provider, command)
+                {
+                    return;
+                }
+                if let Some(path) = path {
+                    store::open_diagnostic_location(path.clone(), (*line).max(1), (*column).max(1));
+                }
+            }
             Target::Plugin(_) => unreachable!(),
         }
     }
@@ -196,6 +260,73 @@ fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, boo
         })
         .collect();
     (rows, more)
+}
+
+fn search_providers(
+    catalog: &Catalog,
+    mode: SearchEverywhereMode,
+) -> Vec<(&Extension, SearchEverywhereConfig)> {
+    catalog
+        .extensions
+        .iter()
+        .filter(|entry| {
+            entry.point == "ui.searchEverywhere"
+                && entry.version == 1
+                && entry.executable
+                && catalog.has_permission(&entry.plugin_id, "extension.ui.searchEverywhere")
+        })
+        .filter_map(|entry| {
+            let config =
+                serde_json::from_value::<SearchEverywhereConfig>(entry.config.clone()).ok()?;
+            config.validate().ok()?;
+            (config.mode == mode).then_some((entry, config))
+        })
+        .collect()
+}
+
+fn plugin_search_rows(
+    items: Vec<SearchEverywhereItem>,
+    provider: &str,
+    catalog: &Catalog,
+    root: &std::path::Path,
+) -> Vec<Row> {
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let command = (!item.command.is_empty()).then(|| {
+                catalog
+                    .commands
+                    .iter()
+                    .any(|entry| entry.id == item.command && entry.plugin_id == provider)
+                    .then(|| item.command.clone())
+            });
+            let command = command.flatten();
+            if command.is_none() && item.path.is_empty() {
+                return None;
+            }
+            let path = (!item.path.is_empty()).then(|| root.join(&item.path));
+            let detail = if !item.subtitle.is_empty() {
+                item.subtitle.clone()
+            } else if !item.path.is_empty() {
+                item.path.clone()
+            } else {
+                provider.to_owned()
+            };
+            Some(Row {
+                label: item.title,
+                detail,
+                shortcut: String::new(),
+                target: Target::PluginSearch {
+                    provider: provider.to_owned(),
+                    path,
+                    line: item.line.max(1),
+                    column: item.column.max(1),
+                    command,
+                },
+                enabled: true,
+            })
+        })
+        .collect()
 }
 
 fn results(
@@ -281,11 +412,18 @@ fn results(
             else {
                 continue;
             };
+            let description = plugin
+                .command
+                .localized_description(store::ui_language().tag());
             hits.push((
                 rank,
                 Row {
                     label,
-                    detail: plugin.command.plugin_id,
+                    detail: if description.trim().is_empty() {
+                        plugin.command.plugin_id
+                    } else {
+                        description.to_owned()
+                    },
                     shortcut: shortcuts
                         .get(&plugin.command.id)
                         .cloned()
@@ -414,11 +552,39 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         Scope::Actions
     });
     // Settings remain searchable as actions in Find Action.
-    let tabs: &'static [_] = &Scope::TABS;
-    let tabs = if everywhere {
+    let plugin_tabs = computed(|| {
+        search_providers(&catalog(), SearchEverywhereMode::Tab)
+            .into_iter()
+            .map(|(entry, config)| {
+                let title = if config.title.trim().is_empty() {
+                    entry.id.clone()
+                } else {
+                    config.title
+                };
+                (entry.plugin_id.clone(), entry.id.clone(), title)
+            })
+            .collect::<Vec<(String, String, String)>>()
+    });
+    let all_tabs = move || -> Vec<(Scope, String, String)> {
+        let mut tabs: Vec<(Scope, String, String)> = Scope::TABS
+            .iter()
+            .take(if everywhere {
+                Scope::TABS.len()
+            } else {
+                Scope::TABS.len() - 1
+            })
+            .map(|(tab, key)| (*tab, nsh_core::t!(*key).to_string(), (*key).to_owned()))
+            .collect();
+        if everywhere {
+            for (index, (_, _, title)) in plugin_tabs.get().into_iter().enumerate() {
+                tabs.push((
+                    Scope::Plugin(index),
+                    title,
+                    format!("workbench.plugin-tab-{index}"),
+                ));
+            }
+        }
         tabs
-    } else {
-        &tabs[..tabs.len() - 1]
     };
     let include_disabled = signal(false);
     let query = signal(String::new());
@@ -462,22 +628,140 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         });
         cleanup(store::cancel_search_text);
     });
+    let plugin_matches = signal(Vec::<Row>::new());
+    let plugin_request = Rc::new(Cell::new(0u64));
+    effect(move || {
+        let tab = active_tab.get();
+        let q = query.get();
+        let generation = catalog().generation;
+        let current = catalog();
+        let (providers, mode): (Vec<(String, String)>, &'static str) = if !everywhere {
+            (Vec::new(), "tab")
+        } else {
+            match tab {
+                Scope::All => (
+                    search_providers(&current, SearchEverywhereMode::All)
+                        .into_iter()
+                        .map(|(entry, _)| (entry.plugin_id.clone(), entry.id.clone()))
+                        .collect(),
+                    "all",
+                ),
+                Scope::Plugin(index) => (
+                    search_providers(&current, SearchEverywhereMode::Tab)
+                        .into_iter()
+                        .nth(index)
+                        .map(|(entry, _)| vec![(entry.plugin_id.clone(), entry.id.clone())])
+                        .unwrap_or_default(),
+                    "tab",
+                ),
+                _ => (Vec::new(), "tab"),
+            }
+        };
+        let term = q.trim().to_owned();
+        let seq = plugin_request.get() + 1;
+        plugin_request.set(seq);
+        plugin_matches.set(Vec::new());
+        if providers.is_empty() || term.is_empty() {
+            return;
+        }
+        let root = store::current_project_root_untracked();
+        let timer_seq = plugin_request.clone();
+        super::app_owner().run(move || {
+            spawn(async move {
+                nsh_core::element::timer(Duration::from_millis(90)).await;
+                if timer_seq.get() != seq {
+                    return;
+                }
+                background_task(
+                    move |service| {
+                        let snapshot = service.catalog();
+                        let mut rows = Vec::new();
+                        for (provider, id) in providers {
+                            let request = Request {
+                                generation,
+                                kind: "extension".into(),
+                                command: id.clone(),
+                                data: serde_json::json!({
+                                    "point": "ui.searchEverywhere",
+                                    "mode": mode,
+                                    "query": term,
+                                    "limit": 20,
+                                }),
+                                ..Request::default()
+                            };
+                            let response = match service.invoke(request) {
+                                Ok(response) => response,
+                                Err(error) => {
+                                    log::warn!("{id} Search Everywhere: {error}");
+                                    continue;
+                                }
+                            };
+                            let parsed = match serde_json::from_value::<SearchEverywhereResponse>(
+                                response.data,
+                            ) {
+                                Ok(parsed) => parsed,
+                                Err(error) => {
+                                    log::warn!("{id} Search Everywhere reply: {error}");
+                                    continue;
+                                }
+                            };
+                            rows.extend(plugin_search_rows(
+                                parsed.accepted(20),
+                                &provider,
+                                &snapshot,
+                                &root,
+                            ));
+                        }
+                        Ok(rows)
+                    },
+                    move |result| {
+                        if timer_seq.get() != seq || catalog().generation != generation {
+                            return;
+                        }
+                        match result {
+                            Ok(rows) => {
+                                let _ = plugin_matches.try_set(rows);
+                            }
+                            Err(error) => log::warn!("Search Everywhere failed: {error}"),
+                        }
+                    },
+                );
+            });
+        });
+    });
     let shortcuts = computed(super::commands::shortcut_labels);
     let model = computed(move || {
         if active_tab.get() == Scope::Text {
-            matches.get()
-        } else {
-            query.with(|q| {
-                let (tab, term) = scope.get().resolve(q);
-                let paths = if tab.includes(Scope::Files) {
-                    files.get_or_init(store::search_files).as_slice()
-                } else {
-                    &[]
-                };
-                let include = tab != Scope::Actions || include_disabled.get();
-                shortcuts.with(|keys| results(tab, term, paths, limit.get(), include, keys))
-            })
+            return matches.get();
         }
+        let tab = active_tab.get();
+        if tab.is_plugin() {
+            let rows = plugin_matches.get();
+            let count = limit.get();
+            let more = rows.len() > count;
+            return (rows.into_iter().take(count).collect(), more);
+        }
+        query.with(|q| {
+            let (tab, term) = scope.get().resolve(q);
+            let paths = if tab.includes(Scope::Files) {
+                files.get_or_init(store::search_files).as_slice()
+            } else {
+                &[]
+            };
+            let include = tab != Scope::Actions || include_disabled.get();
+            let (mut rows, mut more) =
+                shortcuts.with(|keys| results(tab, term, paths, limit.get(), include, keys));
+            if everywhere && tab == Scope::All {
+                let plugin_rows = plugin_matches.get();
+                if !plugin_rows.is_empty() {
+                    let count = limit.get();
+                    rows.extend(plugin_rows);
+                    more = rows.len() > count;
+                    rows.truncate(count);
+                }
+            }
+            (rows, more)
+        })
     });
     let current_row = computed(move || model.with(|(rows, _)| rows.get(selected.get()).cloned()));
     for (key, back) in [("up", true), ("down", false)] {
@@ -575,11 +859,12 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                         let split = current_row.with_untracked(|row| {
                             row.as_ref().and_then(Row::split_index).is_some()
                         });
-                        let current = tabs
+                        let tabs_now = all_tabs();
+                        let current = tabs_now
                             .iter()
-                            .position(|(tab, _)| *tab == active_tab.get_untracked())
+                            .position(|(tab, _, _)| *tab == active_tab.get_untracked())
                             .unwrap_or_default();
-                        let count = tabs.len();
+                        let count = tabs_now.len();
                         match (part, back) {
                             (Focus::Query, true) if current == 0 && split => split_button.focus(),
                             (Focus::Query, true) if current == 0 && more => more_button.focus(),
@@ -590,8 +875,18 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                 split_button.focus()
                             }
                             (Focus::Query, _) => {
-                                let next = (current + if back { count - 1 } else { 1 }) % count;
-                                switch(tabs[next].0);
+                                let next = (current
+                                    + if count == 0 {
+                                        0
+                                    } else if back {
+                                        count - 1
+                                    } else {
+                                        1
+                                    })
+                                    % count.max(1);
+                                if let Some((tab, _, _)) = tabs_now.get(next) {
+                                    switch(*tab);
+                                }
                             }
                             (Focus::More, false) if split => split_button.focus(),
                             (Focus::Split, true) if more => more_button.focus(),
@@ -601,7 +896,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 );
             }
         });
-        let mut strip = view()
+        let strip = view()
             .w_full()
             .min_h(px(40.))
             .px_2()
@@ -610,31 +905,35 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
             .flex_shrink_0()
             .items_center()
             .gap_1();
-        for &(tab, label) in tabs {
-            let active = move || active_tab.get() == tab;
-            strip = strip.child(
-                button()
-                    .test_id(label)
-                    .selected(active)
-                    .h(px(38.))
-                    .px_2()
-                    .border_b(px(2.))
-                    .border_color(move || {
-                        if active() {
-                            theme().ring
-                        } else {
-                            AdaptiveColor::TRANSPARENT
-                        }
-                    })
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(move || switch(tab))
-                    .child(
-                        text(tr(label))
-                            .text_size(px(13.))
-                            .text_color(|| theme().foreground),
-                    ),
-            );
-        }
+        let strip = strip.child(dynamic(move || {
+            all_tabs()
+                .into_iter()
+                .map(|(tab, label, test_id)| {
+                    let active = move || active_tab.get() == tab;
+                    button()
+                        .test_id(&test_id)
+                        .selected(active)
+                        .h(px(38.))
+                        .px_2()
+                        .border_b(px(2.))
+                        .border_color(move || {
+                            if active() {
+                                theme().ring
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(|s| s.bg(|| theme().accent))
+                        .on_press(move || switch(tab))
+                        .child(
+                            text(SharedString::from(label))
+                                .text_size(px(13.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .into_element()
+                })
+                .collect::<Vec<_>>()
+        }));
         strip.child(view().flex_1()).child(when(
             move || active_tab.get() == Scope::Actions,
             move || {
@@ -667,7 +966,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .test_id("workbench.query")
         .element_ref(&field)
         .placeholder(move || match active_tab.get() {
-            Scope::All => nsh_core::t!("workbench.search"),
+            Scope::All | Scope::Plugin(_) => nsh_core::t!("workbench.search"),
             Scope::Actions => nsh_core::t!("workbench.command_query"),
             _ => String::new(),
         })
@@ -743,9 +1042,12 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                         }
                         Target::Command(_) if active_tab.get() == Scope::Actions => None,
                         Target::Command(_) => Some(Lucide::Play),
-                        Target::Plugin(_) => Some(Lucide::Puzzle),
+                        Target::Plugin(_) | Target::PluginSearch { .. } => Some(Lucide::Puzzle),
                     };
-                    let action = matches!(row.target, Target::Command(_) | Target::Plugin(_));
+                    let action = matches!(
+                        &row.target,
+                        Target::Command(_) | Target::Plugin(_) | Target::PluginSearch { .. }
+                    );
                     let active = move || selected.get() == index;
                     let tint = move || {
                         if active() {
@@ -763,11 +1065,20 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     };
                     items.push(
                         view()
+                            .key(format!("workbench.result-item-{index}"))
                             .h(px(row_height))
                             .flex_shrink_0()
                             .w_full()
                             .child(
-                                button()
+                                view()
+                                    .key(format!("workbench.result-{index}"))
+                                    .accessible(true)
+                                    .focusable(true)
+                                    .role(AccessibilityRole::Button)
+                                    .accessibility_state(move || AccessibilityState {
+                                        selected: active(),
+                                        ..Default::default()
+                                    })
                                     .w_full()
                                     .px_2()
                                     .h(px(row_height))
@@ -775,7 +1086,6 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .selected(active)
                                     .disabled(!row.enabled)
                                     .opacity(if row.enabled { 1. } else { 0.5 })
                                     .bg(move || item_background(active(), false))
@@ -807,7 +1117,11 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                             .text_color(detail)
                                             .text_size(px(12.)),
                                     )
-                                    .on_press(move || row.run()),
+                                    .on_press(move |event: &PressEvent| {
+                                        if row.enabled {
+                                            row.click(event.clicks);
+                                        }
+                                    }),
                             )
                             .into_element(),
                     );
@@ -826,24 +1140,48 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 items
             })),
     );
+    #[derive(Clone, PartialEq, Eq)]
+    enum AssignTarget {
+        Builtin(usize),
+        Plugin(String),
+    }
     let command = computed(move || {
-        current_row.with(|row| match row.as_ref()?.target {
-            Target::Command(index) => Some(index),
+        current_row.with(|row| match row.as_ref()?.target.clone() {
+            Target::Command(index) => Some(AssignTarget::Builtin(index)),
+            Target::Plugin(id) => Some(AssignTarget::Plugin(id)),
+            Target::PluginSearch {
+                command: Some(id),
+                provider,
+                ..
+            } if catalog()
+                .commands
+                .iter()
+                .any(|entry| entry.id == id && entry.plugin_id == provider) =>
+            {
+                Some(AssignTarget::Plugin(id))
+            }
             _ => None,
         })
     });
+    let assignable = move || {
+        command.get().is_some()
+            && (active_tab.get() == Scope::Actions || active_tab.get().is_plugin())
+    };
     let assign = move || {
-        if active_tab.get_untracked() == Scope::Actions
-            && let Some(index) = command.get_untracked()
+        if assignable()
+            && let Some(target) = command.get_untracked()
         {
-            super::app_owner().run(|| {
+            super::app_owner().run(move || {
                 show(None);
-                workbench::assign_shortcut(index);
+                match target {
+                    AssignTarget::Builtin(index) => workbench::assign_shortcut(index),
+                    AssignTarget::Plugin(id) => workbench::assign_plugin_shortcut(id),
+                }
             });
         }
     };
     effect(move || {
-        if active_tab.get() == Scope::Actions && command.get().is_some() {
+        if assignable() {
             nsh_core::element::on_key_with(
                 "alt+enter",
                 nsh_core::element::KeyOptions {
@@ -881,28 +1219,25 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground),
             )
-            .child(when(
-                move || active_tab.get() == Scope::Actions && command.get().is_some(),
-                move || {
-                    button()
-                        .test_id("workbench.assign_shortcut")
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .h(px(26.))
-                        .on_press(assign)
-                        .child(
-                            text(tr("workbench.assign_shortcut"))
-                                .text_color(|| theme().ring)
-                                .text_size(px(13.)),
-                        )
-                        .child(
-                            text(SharedString::from(key_label("alt+enter")))
-                                .text_color(|| theme().muted_foreground)
-                                .text_size(px(12.)),
-                        )
-                },
-            ))
+            .child(when(assignable, move || {
+                button()
+                    .test_id("workbench.assign_shortcut")
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(26.))
+                    .on_press(assign)
+                    .child(
+                        text(tr("workbench.assign_shortcut"))
+                            .text_color(|| theme().ring)
+                            .text_size(px(13.)),
+                    )
+                    .child(
+                        text(SharedString::from(key_label("alt+enter")))
+                            .text_color(|| theme().muted_foreground)
+                            .text_size(px(12.)),
+                    )
+            }))
             .child(when(
                 move || current_row.with(|row| row.as_ref().and_then(Row::split_index).is_some()),
                 move || {

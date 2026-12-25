@@ -321,6 +321,63 @@ fn advanced() -> impl IntoElement {
     fields
 }
 
+fn dynamic_form_row(label: SharedString, input: impl IntoElement) -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            text(label)
+                .w(px(146.))
+                .flex_shrink_0()
+                .text_size(px(13.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(view().flex_1().min_w(px(0.)).child(input))
+}
+
+fn template_fields() -> impl IntoElement {
+    dynamic(move || {
+        let Some(view) = draft().with(selected_template) else {
+            return Vec::new();
+        };
+        let locale = crate::store::ui_language().tag().to_owned();
+        view.template
+            .fields
+            .into_iter()
+            .map(|field| {
+                let key = field.key.clone();
+                let set_key = key.clone();
+                let default = field.default.clone();
+                let label: SharedString = field.localized_title(&locale).to_owned().into();
+                let test_id = format!("wizard-plugin-field-{key}");
+                let input = crate::controls::text_field()
+                    .test_id(&test_id)
+                    .w_full()
+                    .value(move || {
+                        draft().with(|s| {
+                            s.template_values
+                                .get(&key)
+                                .cloned()
+                                .unwrap_or_else(|| default.clone())
+                        })
+                    })
+                    .on_change(move |value: &str| {
+                        let set_key = set_key.clone();
+                        draft().update(|s| {
+                            s.template_values.insert(set_key.clone(), value.to_owned());
+                            s.error = None;
+                        });
+                    })
+                    .on_submit(|_: &str| submit());
+                dynamic_form_row(label, input).into_element()
+            })
+            .collect()
+    })
+}
+
 pub(super) fn form() -> impl IntoElement {
     let state = draft();
     let advanced_open = signal(false);
@@ -412,7 +469,8 @@ pub(super) fn form() -> impl IntoElement {
         ))
         .child(form_row("wizard.compatible", sdk_menu(false)))
         .child(form_row("wizard.module", module))
-        .child(form_row("wizard.device", devices()));
+        .child(form_row("wizard.device", devices()))
+        .child(template_fields());
     let fields = if cross {
         let fields = if summary.config.template == ProjectTemplateKind::NativeCpp {
             fields.child(form_row(

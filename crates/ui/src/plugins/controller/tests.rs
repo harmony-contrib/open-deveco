@@ -110,7 +110,7 @@ impl PluginService for FakeHost {
                 id: "example.tools.inspect".into(),
                 plugin_id: id.into(),
                 title: "Inspect".into(),
-                keybinding: "mod+shift+u".into(),
+                keybinding: "ctrl+shift+j".into(),
                 ..Command::default()
             });
         }
@@ -277,6 +277,95 @@ impl PluginService for FakeHost {
     }
 
     fn invoke(&self, request: Request) -> Result<Response, String> {
+        if request.kind == "extension" && request.data["point"] == "ui.projectViewDecorator" {
+            let nodes = request.data["nodes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let decorations: Vec<Value> = nodes
+                .iter()
+                .filter_map(|node| {
+                    let id = node["id"].as_str()?;
+                    (id == "entry/src/main/ets" || id.starts_with("entry/src/main/ets/")).then(
+                        || {
+                            json!({
+                                "node": id,
+                                "suffix": "1.2.0",
+                                "badge": "EA",
+                                "color": "#336699",
+                                "tooltip": "Entry version 1.2.0"
+                            })
+                        },
+                    )
+                })
+                .collect();
+            return Ok(Response {
+                data: json!({"decorations": decorations}),
+                ..Default::default()
+            });
+        }
+        if request.kind == "extension" && request.data["point"] == "ui.treeProvider" {
+            if request.data["mode"] == "virtual" {
+                let parents = request.data["parents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let has_ets = parents
+                    .iter()
+                    .any(|parent| parent["id"].as_str() == Some("entry/src/main/ets"));
+                let nodes = if has_ets {
+                    json!([
+                        {"id":"usage","name":"Widget Widgets","parent":"entry/src/main/ets","is_dir":false,"path":"entry/src/main/ets/pages/Index.ets","tooltip":"Widget usage"},
+                        {"id":"generated","name":"Generated","parent":"entry/src/main/ets","is_dir":true},
+                        {"id":"generated/item","name":"Nested Item","parent":"generated","is_dir":false,"path":"README.md"}
+                    ])
+                } else {
+                    json!([])
+                };
+                return Ok(Response {
+                    data: json!({"nodes": nodes}),
+                    ..Default::default()
+                });
+            }
+            return Ok(Response {
+                data: json!({"nodes":[
+                    {"id":"root","name":"Atlas Root","parent":"","is_dir":true,"suffix":"v1","tooltip":"Custom view root"},
+                    {"id":"root/child","name":"API Endpoints","parent":"root","command":"example.tools.inspect"}
+                ]}),
+                ..Default::default()
+            });
+        }
+        if request.kind == "extension" && request.data["point"] == "ui.searchEverywhere" {
+            let query = request.data["query"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase();
+            let results = if query.contains("plugin") {
+                if request.command == "example.tools.search.tab" {
+                    json!([
+                        {"title":"Plugin Guide","subtitle":"Docs / guide","path":"README.md","line":1,"column":1},
+                        {"title":"Inspect via Search","subtitle":"Command result","command":"example.tools.inspect"}
+                    ])
+                } else {
+                    json!([
+                        {"title":"Atlas Setting","subtitle":"Config","path":"README.md","line":1,"column":1}
+                    ])
+                }
+            } else {
+                json!([])
+            };
+            return Ok(Response {
+                data: json!({"results": results}),
+                ..Default::default()
+            });
+        }
+        if request.command == "example.tools.chord" {
+            record_call("chord");
+            return Ok(Response {
+                message: Some("chord".into()),
+                ..Default::default()
+            });
+        }
         if request.command == "example.tools.overlay" {
             assert_eq!(request.kind, "extension");
             assert_eq!(request.data["point"], "ui.editorAnnotations");
@@ -537,7 +626,7 @@ fn a_scoped_grant_adds_a_panel_command_and_revocation_releases_its_shortcut() ->
     ui.wait_for("Enable in This Project")?;
     ui.press("Enable in This Project")?;
     ui.wait_for("This project only")?;
-    ui.press_key("mod+shift+u")?;
+    ui.press_key("ctrl+shift+j")?;
     ui.wait_for("Inspection")?;
     ui.wait_for("Wasm")?;
     ui.press("Done")?;
@@ -1871,4 +1960,380 @@ fn plugin_configurable_page_supports_new_field_types_and_workspace_overrides() -
     ui.press("Reset to global")?;
     ui.wait_for("saved 2 0.5 0")?;
     Ok(())
+}
+
+#[component]
+fn DecoratedTree() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0].permissions.extend([
+            "extension.ui.projectViewDecorator".into(),
+            "extension.ui.treeProvider".into(),
+        ]);
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.decorate".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.projectViewDecorator".into(),
+                version: 1,
+                executable: true,
+                config: json!({"paths": ["entry/src/main/ets"]}),
+            });
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.virtual".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.treeProvider".into(),
+                version: 1,
+                executable: true,
+                config: json!({"mode": "virtual"}),
+            });
+    });
+    crate::plugins::project_view::clear();
+    crate::store::seed_plugin_workspace_tree();
+    view()
+        .size_full()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(|| {
+            format!("active {:?}", crate::store::active_file_index())
+        }))
+        .child(crate::panels::left_explorer_panel())
+}
+
+#[test]
+fn project_tree_applies_decorations_and_virtual_provider_nodes() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(460.), px(720.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<DecoratedTree>())
+    })
+    .unwrap();
+    ui.wait_for("id:project-node:entry/src/main/ets")?;
+    ui.wait_for("1.2.0")?;
+    ui.wait_for("EA")?;
+    ui.wait_for("Widget Widgets")?;
+    ui.wait_for("Nested Item")?;
+    ui.press("id:project-node:/plugin/example.tools.virtual/v/usage")?;
+    ui.press("id:project-node:/plugin/example.tools.virtual/v/generated/item")?;
+    ui.wait_for("active Some(1)")
+}
+
+#[component]
+fn CustomTreeExplorer() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0]
+            .permissions
+            .push("extension.ui.treeProvider".into());
+        catalog.commands.push(Command {
+            id: "example.tools.inspect".into(),
+            plugin_id: "example.tools".into(),
+            title: "Inspect".into(),
+            ..Default::default()
+        });
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.tree".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.treeProvider".into(),
+                version: 1,
+                executable: true,
+                config: json!({"title": "Atlas View", "mode": "view"}),
+            });
+    });
+    crate::plugins::project_view::clear();
+    crate::store::seed_plugin_workspace_tree();
+    view()
+        .size_full()
+        .flex_col()
+        .child(crate::panels::left_explorer_panel())
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn custom_tree_view_provider_renders_rows_and_runs_owned_commands() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<CustomTreeExplorer>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(720.), px(720.));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("id:project-tree-scroll")?;
+    ui.press("id:explorer.view")?;
+    ui.wait_for("Atlas View")?;
+    ui.press("Atlas View")?;
+    ui.wait_for("Atlas Root")?;
+    ui.press("id:plugin-tree-row-root")?;
+    ui.wait_for("API Endpoints")?;
+    ui.press("id:plugin-tree-row-root/child")?;
+    ui.wait_for("Inspection")
+}
+
+#[component]
+fn SearchEverywherePlugin() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0]
+            .permissions
+            .push("extension.ui.searchEverywhere".into());
+        catalog.commands.push(Command {
+            id: "example.tools.inspect".into(),
+            plugin_id: "example.tools".into(),
+            title: "Inspect".into(),
+            ..Default::default()
+        });
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.search.tab".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.searchEverywhere".into(),
+                version: 1,
+                executable: true,
+                config: json!({"title": "Docs", "mode": "tab"}),
+            });
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.search.all".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.searchEverywhere".into(),
+                version: 1,
+                executable: true,
+                config: json!({"mode": "all"}),
+            });
+    });
+    crate::plugins::project_view::clear();
+    crate::store::seed_plugin_workspace_tree();
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            button()
+                .on_press(crate::plugins::open_everywhere)
+                .child(text("Open Search")),
+        )
+        .child(text(|| {
+            format!("Active {:?}", crate::store::active_file_index())
+        }))
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn search_everywhere_mixes_plugin_results_and_previews_on_click() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<SearchEverywherePlugin>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(1100.), px(720.));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("Active Some(0)")?;
+    ui.press("Open Search")?;
+    ui.wait_for("id:workbench.query")?;
+    ui.type_text("id:workbench.query", "plugin")?;
+    ui.wait_for("Atlas Setting")?;
+    ui.wait_for("id:workbench.plugin-tab-0")?;
+    ui.press("id:workbench.plugin-tab-0")?;
+    ui.wait_for("Plugin Guide")?;
+    ui.press("id:workbench.result-0")?;
+    ui.wait_for("Active Some(1)")?;
+    ui.wait_for("id:workbench.query")?;
+    ui.press_key("escape")?;
+    ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+    ui.press("Open Search")?;
+    ui.wait_for("id:workbench.query")?;
+    ui.type_text("id:workbench.query", "plugin")?;
+    ui.wait_for("id:workbench.plugin-tab-0")?;
+    ui.press("id:workbench.plugin-tab-0")?;
+    ui.wait_for("Plugin Guide")?;
+    ui.press("id:workbench.result-0")?;
+    ui.press("id:workbench.result-0")?;
+    ui.wait_for_gone("id:workbench.query", Duration::from_secs(2))
+}
+
+#[component]
+fn PluginTemplateHarness() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.module".into(),
+                plugin_id: "example.tools".into(),
+                point: "project.template".into(),
+                version: 2,
+                executable: false,
+                config: json!({
+                    "title": "Feature Scaffold",
+                    "description": "Multi-file module",
+                    "kind": "module",
+                    "files": {"{{module}}/src/{{feature}}.ets": "// {{project}} {{module}} {{feature}}"},
+                    "fields": [{"key": "feature", "title": "Feature Name", "default": "Demo"}]
+                }),
+            });
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.files".into(),
+                plugin_id: "example.tools".into(),
+                point: "project.fileTemplate".into(),
+                version: 1,
+                executable: false,
+                config: json!({
+                    "title": "ArkTS Templates",
+                    "templates": [{"name": "Model", "extension": "ets", "text": "export class Model {}"}]
+                }),
+            });
+    });
+    crate::plugins::project_view::clear();
+    crate::store::seed_plugin_workspace_tree();
+    let context = crate::windows::scaffold::NewContext::at(None);
+    let entries = crate::windows::scaffold::new_menu_entries(&context);
+    let labels = entries
+        .iter()
+        .map(|entry| entry.title().to_string())
+        .collect::<Vec<_>>()
+        .join("|");
+    let children = entries
+        .iter()
+        .find(|entry| entry.title().as_str() == "ArkTS Templates")
+        .map(|entry| {
+            entry
+                .children
+                .iter()
+                .map(|child| child.title().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(format!("labels {labels}")))
+        .child(text(format!("children {children}")))
+        .child(
+            button()
+                .on_press(|| {
+                    crate::plugins::templates::open_module_wizard(
+                        "example.tools",
+                        "example.tools.module",
+                    )
+                })
+                .child(text("Open Template")),
+        )
+        .child(crate::plugins::template_wizard::window())
+}
+
+#[test]
+fn plugin_templates_register_in_new_menu_and_validate_wizard_fields() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<PluginTemplateHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(760.), px(720.));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("Open Template")?;
+    let texts = ui.screen().texts();
+    assert!(
+        texts.iter().any(|line| line.contains("Feature Scaffold")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("ArkTS Templates")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|line| line.contains("children Model")),
+        "{texts:?}"
+    );
+    ui.press("Open Template")?;
+    ui.wait_for("Feature Name")?;
+    ui.wait_for("id:plugin-template-module")?;
+    ui.clear("id:plugin-template-module")?;
+    ui.type_text("id:plugin-template-module", "1bad")?;
+    ui.press("id:plugin-template-create")?;
+    ui.wait_for("Module names must start with a letter and use only letters, digits, _ or -.")?;
+    ui.clear("id:plugin-template-module")?;
+    ui.type_text("id:plugin-template-module", "feature")?;
+    ui.clear("id:plugin-template-field-feature")?;
+    ui.type_text("id:plugin-template-field-feature", "Profile")?;
+    assert_eq!(
+        ui.screen().input_text("id:plugin-template-field-feature")?,
+        Some("Profile")
+    );
+    Ok(())
+}
+
+#[component]
+fn PluginKeymapHarness() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.commands.push(Command {
+            id: "example.tools.chord".into(),
+            plugin_id: "example.tools".into(),
+            title: "Chord Demo".into(),
+            keybinding: "ctrl+alt+k ctrl+u".into(),
+            ..Default::default()
+        });
+    });
+    crate::workbench::apply_keymap(Default::default());
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(|| {
+            let prefs = crate::store::draft_keymap();
+            let value = prefs
+                .overrides
+                .get(&prefs.preset)
+                .and_then(|map| map.get("plugin:example.tools.chord"))
+                .cloned()
+                .unwrap_or_default();
+            format!("Chord override {value}")
+        }))
+        .child(crate::workbench::settings_page())
+}
+
+#[test]
+fn plugin_actions_appear_in_keymap_with_chord_rebinding() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<PluginKeymapHarness>());
+    config.environment.os = Os::Linux;
+    config.viewport = Size::new(px(900.), px(760.));
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("id:keymap.filter")?;
+    ui.clear("id:keymap.filter")?;
+    ui.type_text("id:keymap.filter", "Chord Demo")?;
+    ui.wait_for("Chord Demo")?;
+    ui.press(&format!(
+        "id:keymap.row-{}",
+        crate::workbench::ACTIONS.len() + 1
+    ))?;
+    ui.press("id:keymap.chord")?;
+    ui.press("id:keymap.shortcut")?;
+    ui.press_key("ctrl+alt+k")?;
+    ui.press_key("ctrl+u")?;
+    ui.press("id:keymap.assign")?;
+    ui.wait_for("Keymap saved")?;
+    ui.wait_for("Chord override ctrl+alt+k ctrl+u")
+}
+
+#[component]
+fn ChordHarness() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.commands.push(Command {
+            id: "example.tools.chord".into(),
+            plugin_id: "example.tools".into(),
+            title: "Chord Demo".into(),
+            keybinding: "ctrl+alt+k ctrl+u".into(),
+            ..Default::default()
+        });
+    });
+    crate::workbench::apply_keymap(Default::default());
+    crate::plugins::bind_shortcuts();
+    view().size_full().child(text(|| {
+        format!("Status {}", crate::store::status_message())
+    }))
+}
+
+#[test]
+fn chord_keybindings_dispatch_plugin_actions() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<ChordHarness>());
+    config.environment.os = Os::Linux;
+    let mut ui = Headless::start(config).unwrap();
+    ui.wait_for("text:/^Status /")?;
+    ui.press_key("ctrl+alt+k")?;
+    ui.press_key("ctrl+u")?;
+    ui.wait_for("Status example.tools · chord")
 }

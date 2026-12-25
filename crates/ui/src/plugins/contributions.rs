@@ -17,7 +17,7 @@ use super::controller::{Page, show, workbench};
 
 /// A deliberately small Lucide vocabulary keeps the rest of the catalog
 /// out of the application and prevents a plugin from injecting SVG markup.
-fn icon(name: &str) -> Option<Lucide> {
+pub(super) fn icon(name: &str) -> Option<Lucide> {
     Some(match name {
         "Folder" => Lucide::Folder,
         "FolderOpen" => Lucide::FolderOpen,

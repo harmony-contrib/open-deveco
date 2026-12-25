@@ -18,6 +18,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{
         Arc, RwLock, Weak,
@@ -114,6 +115,7 @@ impl PluginHost {
             traffic: 0,
             https_requests: 0,
             tasks: self.tasks.clone(),
+            contexts: self.contexts.clone(),
             secrets: self.secret_vault(),
             cancel: Arc::new(AtomicBool::new(false)),
             task_ids: Vec::new(),
@@ -122,6 +124,8 @@ impl PluginHost {
         })
     }
 }
+
+type ContextMap = BTreeMap<String, (u64, BTreeMap<String, crate::api::ContextValue>)>;
 
 /// Installed for one guest invocation, never retained by a cached instance.
 pub(super) struct HostContext {
@@ -137,6 +141,7 @@ pub(super) struct HostContext {
     traffic: usize,
     https_requests: usize,
     tasks: Arc<TaskHub>,
+    contexts: Arc<RwLock<ContextMap>>,
     secrets: Arc<dyn SecretVault>,
     cancel: Arc<AtomicBool>,
     task_ids: Vec<String>,
@@ -271,6 +276,31 @@ impl HostContext {
                 log::info!(target: "plugin", "[{}] {}", self.meta.plugin_id, message);
                 encode(())
             })?,
+            HostCall::SetContext { key, value } => {
+                let plugin_id = self.meta.plugin_id.clone();
+                let generation = self.meta.generation;
+                let contexts = self.contexts.clone();
+                self.authorized(Some("host.context"), deadline, |_| {
+                    if !crate::api::valid_context_key(&key)
+                        || crate::api::is_reserved_context_key(&key)
+                    {
+                        return Err("Invalid or reserved context key".into());
+                    }
+                    crate::api::validate_context_value(&value)?;
+                    let mut map = contexts
+                        .write()
+                        .map_err(|_| "Plugin context store interrupted")?;
+                    let entry = map
+                        .entry(plugin_id)
+                        .or_insert_with(|| (generation, BTreeMap::new()));
+                    if entry.0 != generation {
+                        *entry = (generation, BTreeMap::new());
+                    }
+                    entry.1.insert(key, value);
+                    Ok(())
+                })?;
+                encode(())?
+            }
             HostCall::Emit { topic, data } => {
                 self.authorized(Some("host.events"), deadline, |_| {
                     if !valid_id(&topic) || bytes > MAX_EVENT {
@@ -591,6 +621,7 @@ mod tests {
             traffic: 0,
             https_requests: 0,
             tasks: Arc::default(),
+            contexts: Arc::default(),
             secrets: Arc::new(crate::secrets::MemorySecretVault::new()),
             cancel: Arc::new(AtomicBool::new(false)),
             task_ids: vec![],

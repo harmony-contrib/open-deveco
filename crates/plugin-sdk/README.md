@@ -359,6 +359,12 @@ hosts = ["api.example.org"]
 - `host::request`/`post`/`put`/`delete` 需要 `network.https` 与 `[host] hosts` 精确白名单，支持 GET/POST/PUT/DELETE 和白名单请求头（`Authorization`、`Content-Type`、`Accept`、`X-Api-Key` 等）。请求体最多 256 KiB；响应为 UTF-8 文本、状态码与有限响应头，最多 1 MiB；3xx、压缩响应、代理、非公网地址和非 443 端口均被拒绝。
 - 后台通道每次调用最多 1024 个宿主请求和 16 MiB 传输；持久插件上的并发后台调用排队执行。详见[宿主 API 1.7](../../docs/module-plugin.md#api-17-后台任务通知密钥与-https)。
 
+## 工程视图、模板与全局搜索
+
+声明 `ui.projectViewDecorator`、`ui.treeProvider` 或 `ui.searchEverywhere`（版本 1、`executable = true`）并在根级加入对应 `extension.<point>` 权限后，在 `Extension::provider` 中实现回调。`request.data["point"]` 标识请求；宿主发送批量节点、目录列表或搜索词，要求返回 `{"decorations":[...]}`、`{"nodes":[...]}` 或 `{"results":[...]}`。DTO 与校验函数位于 `open_deveco_core::plugin::ui`（SDK 可通过 `api::ui` 访问）。`project.template` 版本 2 与 `project.fileTemplate` 为纯声明式扩展，分别注册多文件模块/工程骨架（支持 `{{project}}`/`{{module}}` 等占位符与 `fields` 向导字段）以及 `New` 菜单文件模板组。
+
+加入 `host.context` 权限后可在回调中调用 `host::set_context("example.ready", true)?` 或发布字符串/整数值，供 `when`/`enable_when` 使用自定义上下文键；`workspace.*`、`resource.*`、`debug.*`、`build.*`、`setting.*` 等内置键与 `os`/`language` 不可覆盖。`[[action_groups]]` 声明嵌套子菜单，命令的 `icon`/`description` 显示在菜单和搜索中；所有命令自动出现在“设置 → 键盘映射”，支持 Chord 与自定义绑定。`MockHost::context_values()`/`with_context_value` 可在宿主机测试中验证这些回调。
+
 ## 发布准备与许可评估
 
 当前 `crates/plugin-sdk` 与 `crates/plugin/wit/extension.wit` 仍通过 `open_deveco_core::plugin` 复用宿主协议类型，且 Core 遵循 GPL-3.0。为了让第三方闭源或 MIT 插件只链接宽松许可接口层，计划把纯协议类型（请求/响应、宿主调用消息、存储封装、WIT）拆分为独立、仅依赖 `serde`/`serde_json` 的协议 crate，并将 SDK 与 WIT 改为 `MIT OR Apache-2.0`，主程序与协议 crate 之外的宿主代码继续 GPL-3.0（对齐 Zed `extension_api` 模式）。在完成该拆分前，SDK 尚不进行 crates.io 发布，避免在 GPL 依赖边界未隔离时声明宽松许可。当前发布元数据仍需保留 GPL-3.0；协议拆分完成后再调整 `license` 字段、补充版权文件并发布。

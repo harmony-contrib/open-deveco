@@ -426,3 +426,34 @@ fn https_requests_validate_method_headers_and_scopes_before_any_network() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn set_context_publishes_authorized_values_and_rejects_reserved_keys() {
+    use open_deveco_plugin::api::ContextValue;
+
+    let f = Fixture::new();
+    let permitted = "permissions = ['host.context']";
+    let publish = json!({"op":"setContext","key":"sample.ready","value":true});
+    f.install("", publish.clone()).unwrap();
+    assert!(f.invoke().unwrap_err().contains("host.context"));
+    f.install(permitted, publish.clone()).unwrap();
+    f.authorize();
+    assert_eq!(f.invoke().unwrap(), Value::Null);
+    assert_eq!(
+        f.host.context_values().get("sample.ready"),
+        Some(&ContextValue::Bool(true))
+    );
+    let phase = json!({"op":"setContext","key":"sample.phase","value":"beta"});
+    f.install(permitted, phase).unwrap();
+    f.authorize();
+    f.invoke().unwrap();
+    assert_eq!(
+        f.host.context_values().get("sample.phase"),
+        Some(&ContextValue::String("beta".into()))
+    );
+    let reserved = json!({"op":"setContext","key":"workspace.open","value":true});
+    f.install(permitted, reserved).unwrap();
+    f.authorize();
+    assert!(f.invoke().unwrap_err().contains("reserved"));
+    assert!(!f.host.context_values().contains_key("workspace.open"));
+}
