@@ -2289,11 +2289,14 @@ mod tests {
         );
     }
 
+    type RepoCheckCalls = Vec<(String, bool)>;
+    type OhpmBuildCalls = Vec<(OhpmOperation, Option<String>)>;
+
     #[derive(Clone, Default)]
     struct ConfirmationHarnessServices {
-        repos: std::sync::Arc<std::sync::Mutex<Vec<(String, bool)>>>,
+        repos: std::sync::Arc<std::sync::Mutex<RepoCheckCalls>>,
         enrolled: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        builds: std::sync::Arc<std::sync::Mutex<Vec<(OhpmOperation, Option<String>)>>>,
+        builds: std::sync::Arc<std::sync::Mutex<OhpmBuildCalls>>,
         runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
