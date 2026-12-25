@@ -915,6 +915,7 @@ scaffold:
   no_matches: "未找到匹配的模板。"
   no_module: "当前没有适用的模块，请先创建 Entry 或 Feature 模块。"
   invalid_name: "名称须以英文字母开头，只能包含英文字母、数字和下划线。"
+  reserved_name: "不能使用保留关键字或框架内置符号作为名称。"
   duplicate: "同名模块已存在。"
   invalid_dir: "请填写相对目录，不可使用上级路径。"
   required: "请至少选择一种设备和一个 Product，并填写 Target 名称。"

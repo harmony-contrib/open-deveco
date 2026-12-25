@@ -605,3 +605,298 @@ fn module_templates_that_need_cmake_sync_are_identified() {
         ModuleTemplate::StaticLibrary
     ));
 }
+
+#[test]
+fn reserved_keywords_and_template_conflicts_are_flagged_across_scaffold_forms() {
+    let start_kind = |kind| {
+        Draft::start(
+            kind,
+            project(),
+            Path::new("/project/entry/src/main/ets"),
+            "entry",
+            true,
+        )
+    };
+
+    for kind in [
+        Kind::Page,
+        Kind::Component,
+        Kind::Ability,
+        Kind::Form,
+        Kind::Napi,
+        Kind::AvSession,
+    ] {
+        let mut d = start_kind(kind);
+        for reserved in ["class", "Component", "Entry", "default", "UIAbility"] {
+            d.name = reserved.into();
+            assert_eq!(
+                d.error_key(),
+                Some("scaffold.reserved_name"),
+                "expected reserved rejection for {kind:?} name={reserved}"
+            );
+            let field = match kind {
+                Kind::Ability | Kind::Form => "scaffold.ability_name",
+                Kind::Napi => "new_menu.napi_name",
+                Kind::AvSession => "new_menu.avsession_name",
+                _ => "run_config.name",
+            };
+            assert!(d.field_invalid(field));
+        }
+        d.name = "1invalid".into();
+        assert_eq!(d.error_key(), Some("scaffold.invalid_name"));
+        d.name = "CheckoutItem".into();
+        assert_eq!(d.error_key(), None);
+        assert!(!d.field_invalid("run_config.name"));
+    }
+
+    let mut nav = start_kind(Kind::Navigation);
+    nav.name = "Builder".into();
+    assert_eq!(nav.error_key(), Some("scaffold.reserved_name"));
+    nav.name = "OrderDetail".into();
+    assert_eq!(nav.error_key(), None);
+
+    let mut ext = start_kind(Kind::Extension);
+    ext.name = "Want".into();
+    assert_eq!(ext.error_key(), Some("scaffold.reserved_name"));
+    ext.name = ext.extension.class_name().into();
+    assert_eq!(ext.error_key(), Some("scaffold.reserved_name"));
+    ext.name = "CustomEmbeddedExt".into();
+    assert_eq!(ext.error_key(), None);
+
+    let mut startup = start_kind(Kind::Startup);
+    startup.name = "Promise".into();
+    assert_eq!(startup.error_key(), Some("scaffold.reserved_name"));
+    startup.name = "A".into();
+    assert_eq!(startup.error_key(), Some("scaffold.invalid_name"));
+    startup.name = "InitAnalytics".into();
+    assert_eq!(startup.error_key(), None);
+
+    let mut module = start_kind(Kind::Module);
+    module.step = Step::Module;
+    module.name = "class".into();
+    assert_eq!(module.error_key(), Some("scaffold.reserved_name"));
+    assert!(module.field_invalid("scaffold.module_name"));
+    module.name = "checkout".into();
+    assert_eq!(module.error_key(), None);
+    module.step = Step::Ability;
+    module.ability_name = "UIAbility".into();
+    assert_eq!(module.error_key(), Some("scaffold.reserved_name"));
+    assert!(module.field_invalid("scaffold.ability_name"));
+    module.ability_name = "CheckoutAbility".into();
+    assert_eq!(module.error_key(), None);
+
+    let mut card = Draft {
+        kind: Kind::StaticWidget,
+        module: "entry".into(),
+        ..Default::default()
+    };
+    card.init_widget("Weather".into());
+    card.step = Step::Source;
+    card.name = "Component".into();
+    assert_eq!(card.error_key(), Some("scaffold.reserved_name"));
+    assert!(card.field_invalid("widget.name"));
+    card.name = "WeatherCard".into();
+    card.ability_name = "FormExtensionAbility".into();
+    assert_eq!(card.error_key(), Some("scaffold.reserved_name"));
+    assert!(card.field_invalid("scaffold.ability_name"));
+    card.ability_name = "WeatherFormAbility".into();
+    assert_eq!(card.error_key(), None);
+}
+
+#[test]
+fn source_wizard_blocks_reserved_keywords_and_allows_valid_page_and_component() -> Result<(), String>
+{
+    use crate::services::{app_services, set_app_services};
+    use open_deveco_core::{
+        AppServices, CoreResult, LogRecordLevel, NewPageConfig, OutlineSymbol, ProjectService,
+        ProjectTreeItem, RecentProjectRecord, ResourceEntry, ScaffoldResult, ToolchainSettings,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct SpyProject {
+        pages: Arc<Mutex<Vec<NewPageConfig>>>,
+    }
+
+    impl ProjectService for SpyProject {
+        fn name(&self) -> &'static str {
+            "spy-project"
+        }
+        fn detect_project(&self, _: &Path) -> CoreResult<ProjectInfo> {
+            Ok(project())
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn add_page(&self, root: &Path, config: &NewPageConfig) -> CoreResult<ScaffoldResult> {
+            self.pages.lock().unwrap().push(config.clone());
+            Ok(ScaffoldResult {
+                project: project(),
+                file: root
+                    .join("entry/src/main/ets")
+                    .join(&config.directory)
+                    .join(format!("{}.ets", config.name)),
+                changed_files: Vec::new(),
+            })
+        }
+    }
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn PageValidationHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_project_root(PathBuf::from("/project"));
+        });
+        view()
+            .flex_col()
+            .child(primary_button("Open Page", || start(Kind::Page)))
+            .child(primary_button("Open Component", || start(Kind::Component)))
+            .child(source_window())
+    }
+
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let old = app_services();
+    set_app_services(AppServices {
+        project: Arc::new(SpyProject {
+            pages: Arc::clone(&pages),
+        }),
+        ..old.clone()
+    });
+    let _guard = RestoreServices(old);
+
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<PageValidationHarness>());
+    config.viewport = Size::new(px(1080.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    let gone = Duration::from_secs(2);
+
+    app.wait_for("Open Page")?;
+    app.press("Open Page")?;
+    app.wait_for("id:run_config.name")?;
+
+    let valid_border = app
+        .screen()
+        .view_style("id:run_config.name")?
+        .unwrap()
+        .border_colors;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+
+    for reserved in ["class", "Component"] {
+        app.clear("id:run_config.name")?;
+        app.type_text("id:run_config.name", reserved)?;
+        app.wait_for("id:scaffold-error")?;
+        app.wait_for("Cannot use a reserved keyword or framework symbol as the identifier.")?;
+        assert!(!app.screen().enabled("id:scaffold-advance")?);
+        let invalid_border = app
+            .screen()
+            .view_style("id:run_config.name")?
+            .unwrap()
+            .border_colors;
+        assert_ne!(invalid_border, valid_border);
+        app.press_key("enter")?;
+        assert!(app.screen().matches("id:run_config.name")?);
+        assert!(pages.lock().unwrap().is_empty());
+    }
+
+    app.clear("id:run_config.name")?;
+    app.type_text("id:run_config.name", "CheckoutPage")?;
+    app.wait_for_gone("id:scaffold-error", gone)?;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+    assert_eq!(
+        app.screen()
+            .view_style("id:run_config.name")?
+            .unwrap()
+            .border_colors,
+        valid_border
+    );
+    app.press_key("enter")?;
+    app.wait_for_gone("id:run_config.name", gone)?;
+
+    app.press("Open Component")?;
+    app.wait_for("id:run_config.name")?;
+    app.type_text("id:run_config.name", "Component")?;
+    app.wait_for("id:scaffold-error")?;
+    assert!(!app.screen().enabled("id:scaffold-advance")?);
+    app.press_key("enter")?;
+    assert!(app.screen().matches("id:run_config.name")?);
+    assert_eq!(pages.lock().unwrap().len(), 1);
+
+    app.clear("id:run_config.name")?;
+    app.type_text("id:run_config.name", "UserBadge")?;
+    app.wait_for_gone("id:scaffold-error", gone)?;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+    app.press("id:scaffold-advance")?;
+    app.wait_for_gone("id:run_config.name", gone)?;
+
+    let created = pages.lock().unwrap();
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].kind, PageKind::Page);
+    assert_eq!(created[0].name, "CheckoutPage");
+    assert_eq!(created[1].kind, PageKind::Component);
+    assert_eq!(created[1].name, "UserBadge");
+    Ok(())
+}
