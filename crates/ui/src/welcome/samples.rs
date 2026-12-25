@@ -43,6 +43,21 @@ struct Browser {
 fn state() -> Signal<Browser> {
     crate::projects::local()
 }
+fn resolved_parent(raw: &str) -> PathBuf {
+    open_deveco_core::path::expand_user_input_path(raw)
+}
+fn parent_missing(raw: &str) -> bool {
+    resolved_parent(raw).as_os_str().is_empty()
+}
+fn finish_hint() -> SharedString {
+    if busy() {
+        tr("samples.cloning")()
+    } else if state().with(|s| parent_missing(&s.parent)) {
+        tr("samples.hint_dir_required")()
+    } else {
+        tr("samples.finish")()
+    }
+}
 pub(crate) fn visible() -> bool {
     state().with(|s| s.open)
 }
@@ -154,14 +169,25 @@ fn read() {
 }
 fn browse() {
     if let Some(home) = app_services().project.project_directory() {
-        crate::modals::folders::choose(home.to_owned(), Some(|p| state().update(|s| s.parent = p)));
+        crate::modals::folders::choose(
+            home.to_owned(),
+            Some(|p| {
+                state().update(|s| {
+                    s.parent = p;
+                    s.error.clear();
+                })
+            }),
+        );
         return;
     }
     spawn(async move {
         match pick_paths(OpenDialog::folders().title(nsh_core::t!("samples.choose"))).await {
             Ok(Some(paths)) => {
                 if let Some(path) = paths.first() {
-                    state().update(|s| s.parent = path.to_string_lossy().into_owned())
+                    state().update(|s| {
+                        s.parent = path.to_string_lossy().into_owned();
+                        s.error.clear();
+                    })
                 }
             }
             Ok(None) => {}
@@ -173,12 +199,13 @@ fn finish() {
     if state().with_untracked(|s| !s.location || s.token.is_some()) {
         return;
     }
-    let (Some(sample), dir) =
-        state().with_untracked(|s| (s.selected.clone(), s.parent.trim().to_owned()))
+    let (Some(sample), raw_dir) =
+        state().with_untracked(|s| (s.selected.clone(), s.parent.clone()))
     else {
         return;
     };
-    if dir.is_empty() {
+    let dir = resolved_parent(&raw_dir);
+    if dir.as_os_str().is_empty() {
         return;
     }
     let cancel = Arc::new(AtomicBool::new(false));
@@ -192,7 +219,7 @@ fn finish() {
     crate::plugins::background_task(
         move |_| {
             project
-                .clone_sample(&sample, &PathBuf::from(dir), &job)
+                .clone_sample(&sample, &dir, &job)
                 .map_err(|e| match e {
                     open_deveco_core::CoreError::InvalidInput(_) => invalid,
                     error => error.to_string(),
@@ -255,6 +282,7 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                     text(tr("samples.select"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
+                        .text_color(|| theme().foreground)
                         .flex_1(),
                 )
                 .child(
@@ -315,7 +343,11 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                                         rows.get().is_empty()
                                             && state().with(|s| !s.loading && s.error.is_empty())
                                     },
-                                    || text(tr("samples.empty")).p_3(),
+                                    || {
+                                        text(tr("samples.empty"))
+                                            .p_3()
+                                            .text_color(|| theme().muted_foreground)
+                                    },
                                 ))
                                 .child(each(
                                     move || {
@@ -328,6 +360,9 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                                         let chosen =
                                             move || selected.get().as_ref() == Some(&row.get());
                                         button()
+                                            .test_id(&row.with_untracked(|r| {
+                                                format!("samples.item.{}", r.path)
+                                            }))
                                             .w_full()
                                             .flex_col()
                                             .items_start()
@@ -344,7 +379,15 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                                                     theme().background
                                                 }
                                             })
-                                            .hover(|s| s.bg(|| theme().muted))
+                                            .hover(|s| {
+                                                s.bg(move || {
+                                                    if chosen() {
+                                                        theme().accent
+                                                    } else {
+                                                        theme().muted
+                                                    }
+                                                })
+                                            })
                                             .on_press(move || {
                                                 state().update(|s| {
                                                     s.selected = Some(row.get());
@@ -357,7 +400,8 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                                                 text(move || row.get().name)
                                                     .number_of_lines(1u32)
                                                     .text_size(px(13.))
-                                                    .font_weight(FontWeight::MEDIUM),
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(|| theme().foreground),
                                             )
                                             .child(
                                                 text(move || row.get().tags.join(" · "))
@@ -405,14 +449,19 @@ fn picker(in_dialog: bool) -> impl IntoElement {
                                 .child(
                                     text(row.name)
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(16.)),
+                                        .text_size(px(16.))
+                                        .text_color(|| theme().foreground),
                                 )
                                 .child(
                                     text(repo)
                                         .text_size(px(12.))
                                         .text_color(|| theme().muted_foreground),
                                 )
-                                .child(text(row.path).text_size(px(12.)))
+                                .child(
+                                    text(row.path)
+                                        .text_size(px(12.))
+                                        .text_color(|| theme().foreground),
+                                )
                                 .child(
                                     text(row.tags.join(" · "))
                                         .text_size(px(12.))
@@ -537,9 +586,13 @@ pub(crate) fn window() -> impl IntoElement {
                                                 .map_or(String::new(), |v| v.name.clone())
                                         })
                                     })
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
                                 )
-                                .child(text(tr("samples.destination")))
+                                .child(
+                                    text(tr("samples.destination"))
+                                        .text_color(|| theme().foreground),
+                                )
                                 .child(
                                     view()
                                         .w_full()
@@ -556,7 +609,10 @@ pub(crate) fn window() -> impl IntoElement {
                                                 .on_submit(|_: &str| finish())
                                                 .value(|| state().with(|s| s.parent.clone()))
                                                 .on_change(|v: &str| {
-                                                    state().update(|s| s.parent = v.into())
+                                                    state().update(|s| {
+                                                        s.parent = v.into();
+                                                        s.error.clear();
+                                                    })
                                                 }),
                                         )
                                         .child(
@@ -570,7 +626,7 @@ pub(crate) fn window() -> impl IntoElement {
                                         .text_color(|| theme().muted_foreground),
                                 )
                                 .child(when(
-                                    || state().with(|s| s.parent.trim().is_empty()),
+                                    || state().with(|s| parent_missing(&s.parent)),
                                     || {
                                         text(tr("samples.hint_dir_required"))
                                             .test_id("samples-disabled-reason")
@@ -602,13 +658,17 @@ pub(crate) fn window() -> impl IntoElement {
                                             || state().with(|s| s.selected.is_none() || s.loading)
                                     },
                                 ))
-                                .child(primary_button(tr("samples.finish"), finish).disabled(
-                                    move || {
-                                        !location()
-                                            || busy()
-                                            || state().with(|s| s.parent.trim().is_empty())
-                                    },
-                                )),
+                                .child(
+                                    primary_button(tr("samples.finish"), finish)
+                                        .test_id("samples.finish")
+                                        .tooltip(crate::controls::hint_tooltip(finish_hint))
+                                        .accessibility_description(finish_hint)
+                                        .disabled(move || {
+                                            !location()
+                                                || busy()
+                                                || state().with(|s| parent_missing(&s.parent))
+                                        }),
+                                ),
                         ),
                 )
         },
@@ -618,6 +678,7 @@ pub(crate) fn window() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     fn sample(id: usize) -> Sample {
         Sample {
             name: format!("Demo {id}"),
@@ -758,5 +819,386 @@ mod tests {
         browser.query = "unmatched".into();
         select_first(&mut browser);
         assert!(browser.selected.is_none());
+    }
+
+    #[test]
+    fn parent_expansion_handles_tilde_quotes_spaces_and_empty_inputs() {
+        for empty in ["", "   ", "\t", "\"\"", "''"] {
+            assert!(
+                parent_missing(empty),
+                "input {empty:?} should be treated as missing"
+            );
+        }
+        assert_eq!(resolved_parent("Samples"), PathBuf::from("Samples"));
+        assert_eq!(resolved_parent("\"Samples\""), PathBuf::from("Samples"));
+        assert_eq!(
+            resolved_parent("  \"/tmp/My Samples/Dir\"  "),
+            PathBuf::from("/tmp/My Samples/Dir")
+        );
+        assert_eq!(
+            resolved_parent("'/tmp/My Samples/Dir'"),
+            PathBuf::from("/tmp/My Samples/Dir")
+        );
+
+        let home = resolved_parent("~");
+        if home_available(&home) {
+            assert_eq!(resolved_parent("~"), home);
+            assert_eq!(resolved_parent("~/"), home);
+            assert_eq!(resolved_parent("  \"~\" "), home);
+            assert_eq!(resolved_parent("~/Samples"), home.join("Samples"));
+            assert_eq!(
+                resolved_parent("  \"~/Sub Dir/My Samples\"  "),
+                home.join("Sub Dir/My Samples")
+            );
+            assert_eq!(resolved_parent("'~/My Samples'"), home.join("My Samples"));
+            if cfg!(windows) {
+                assert_eq!(resolved_parent(r"~\My Samples"), home.join("My Samples"));
+            }
+        }
+    }
+
+    fn home_available(home: &Path) -> bool {
+        home != Path::new("~") && home.is_absolute()
+    }
+
+    struct ServiceRestore(open_deveco_core::AppServices);
+    impl Drop for ServiceRestore {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct MockSampleProject {
+        rows: Vec<Sample>,
+        parents: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    impl open_deveco_core::ProjectService for MockSampleProject {
+        fn name(&self) -> &'static str {
+            "mock-samples-project"
+        }
+        fn detect_project(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Err(open_deveco_core::CoreError::NotImplemented(
+                "detect_project",
+            ))
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn samples(&self, _: bool) -> open_deveco_core::CoreResult<Vec<Sample>> {
+            Ok(self.rows.clone())
+        }
+        fn clone_sample(
+            &self,
+            sample: &Sample,
+            parent: &Path,
+            _: &AtomicBool,
+        ) -> open_deveco_core::CoreResult<PathBuf> {
+            self.parents.lock().unwrap().push(parent.to_path_buf());
+            if !parent.is_absolute() || !parent.is_dir() {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    parent.display().to_string(),
+                ));
+            }
+            let target = parent.join(&sample.name);
+            if target.exists() {
+                return Err(open_deveco_core::CoreError::InvalidInput(format!(
+                    "{} already exists",
+                    target.display()
+                )));
+            }
+            Ok(target)
+        }
+    }
+
+    #[component]
+    fn ImportDialogFixture() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        state().update(|s| {
+            *s = Browser::default();
+            s.open = true;
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("ReopenSampleWizard", open))
+            .child(window())
+    }
+
+    fn set_destination(app: &mut nsh_testing::Headless, value: &str) -> Result<(), String> {
+        app.type_text("id:samples.destination", "")?;
+        app.press_key("mod+a")?;
+        app.press_key("backspace")?;
+        if !value.is_empty() {
+            app.type_text("id:samples.destination", value)?;
+        }
+        assert_eq!(
+            app.screen().input_text("id:samples.destination")?,
+            Some(value)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn destination_expands_tilde_quotes_spaces_and_preserves_validation() -> Result<(), String> {
+        let invalid_msg =
+            "Check the parent folder and whether a sample with this name already exists.";
+        let required_msg = "Choose a parent directory to enable Finish.";
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let spaced = temp.path().join("My Samples Dir");
+        let collision = temp.path().join("Collision Dir");
+        std::fs::create_dir_all(&spaced).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(collision.join("Demo 1")).map_err(|e| e.to_string())?;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let original = app_services();
+            let _restore = ServiceRestore(original.clone());
+            let project = Arc::new(MockSampleProject {
+                rows: vec![sample(1), sample(2)],
+                parents: std::sync::Mutex::new(Vec::new()),
+            });
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: project.clone(),
+                ..original
+            });
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ImportDialogFixture>());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1050.), px(760.));
+            let mut app = nsh_testing::Headless::start(cfg).expect("ImportSample");
+
+            app.wait_for("Demo 2")?;
+            let idle_row_bg = app
+                .screen()
+                .view_style("id:samples.item.examples/2")?
+                .unwrap()
+                .background_color;
+            app.hover("id:samples.item.examples/2")?;
+            let hover_row_bg = app
+                .screen()
+                .view_style("id:samples.item.examples/2")?
+                .unwrap()
+                .background_color;
+            assert_ne!(idle_row_bg, hover_row_bg);
+
+            app.press("Next")?;
+            app.wait_for("id:samples.destination")?;
+
+            // Empty and quote-only inputs disable Finish with an accessible reason.
+            for empty in ["", "\"\"", "''"] {
+                set_destination(&mut app, empty)?;
+                assert!(!app.screen().enabled("id:samples.finish")?);
+                app.wait_for("id:samples-disabled-reason")?;
+                app.wait_for(required_msg)?;
+                assert_eq!(
+                    app.screen()
+                        .accessibility_description("id:samples.finish")?
+                        .as_deref(),
+                    Some(required_msg)
+                );
+            }
+
+            // Relative paths, missing folders, and name collisions remain rejected.
+            for invalid_input in [
+                "Samples".to_owned(),
+                "\"./Samples\"".to_owned(),
+                temp.path().join("missing samples").display().to_string(),
+                format!("\"{}\"", collision.display()),
+            ] {
+                set_destination(&mut app, &invalid_input)?;
+                assert!(app.screen().enabled("Finish")?);
+                let count_before = project.parents.lock().unwrap().len();
+                app.press("Finish")?;
+                app.wait_for(invalid_msg)?;
+                assert_eq!(project.parents.lock().unwrap().len(), count_before + 1);
+                set_destination(&mut app, "")?;
+                app.wait_for_gone(invalid_msg, std::time::Duration::from_secs(1))?;
+            }
+
+            // Double-quoted and single-quoted paths with spaces expand and succeed.
+            let double_quoted = format!("  \"{}\"  ", spaced.display());
+            set_destination(&mut app, &double_quoted)?;
+            app.press("Finish")?;
+            app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(2))?;
+            assert_eq!(
+                project.parents.lock().unwrap().last().map(PathBuf::as_path),
+                Some(spaced.as_path())
+            );
+
+            app.press("ReopenSampleWizard")?;
+            app.wait_for("Demo 1")?;
+            app.press("Next")?;
+            app.wait_for("id:samples.destination")?;
+            let single_quoted = format!("'{}'", spaced.display());
+            set_destination(&mut app, &single_quoted)?;
+            app.type_text("id:samples.destination", "\n")?;
+            app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(2))?;
+            assert_eq!(
+                project.parents.lock().unwrap().last().map(PathBuf::as_path),
+                Some(spaced.as_path())
+            );
+
+            // Home directory shorthand (~ and ~/sub dir) expands identically to Clone Repository.
+            let home = resolved_parent("~");
+            if home_available(&home) && home.is_dir() {
+                app.press("ReopenSampleWizard")?;
+                app.wait_for("Demo 1")?;
+                app.press("Next")?;
+                app.wait_for("id:samples.destination")?;
+
+                set_destination(&mut app, "  \"~/open-deveco-nonexistent-sub/My Samples\"  ")?;
+                app.press("Finish")?;
+                app.wait_for(invalid_msg)?;
+                assert_eq!(
+                    project.parents.lock().unwrap().last().map(PathBuf::as_path),
+                    Some(
+                        home.join("open-deveco-nonexistent-sub/My Samples")
+                            .as_path()
+                    )
+                );
+
+                if !home.join("Demo 1").exists() {
+                    set_destination(&mut app, "~")?;
+                    app.press("Finish")?;
+                    app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(2))?;
+                    assert_eq!(
+                        project.parents.lock().unwrap().last().map(PathBuf::as_path),
+                        Some(home.as_path())
+                    );
+                } else {
+                    app.press_key("escape")?;
+                    app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(1))?;
+                }
+
+                if let Ok(home_sub) = tempfile::Builder::new()
+                    .prefix("open deveco sample ")
+                    .tempdir_in(&home)
+                {
+                    let name = home_sub.path().file_name().unwrap().to_string_lossy();
+                    app.press("ReopenSampleWizard")?;
+                    app.wait_for("Demo 1")?;
+                    app.press("Next")?;
+                    app.wait_for("id:samples.destination")?;
+                    set_destination(&mut app, &format!("'~/{name}'"))?;
+                    app.press("Finish")?;
+                    app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(2))?;
+                    assert_eq!(
+                        project.parents.lock().unwrap().last().map(PathBuf::as_path),
+                        Some(home_sub.path())
+                    );
+                }
+            }
+
+            // Escape closes the wizard cleanly.
+            app.press("ReopenSampleWizard")?;
+            app.wait_for("Demo 1")?;
+            app.press("Next")?;
+            app.wait_for("id:samples.destination")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:samples.destination", std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
     }
 }
