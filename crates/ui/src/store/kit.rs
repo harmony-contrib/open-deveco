@@ -7,13 +7,25 @@ use std::sync::Arc;
 #[derive(Default, Clone)]
 pub(super) struct State {
     pub catalog: Arc<KitCatalog>,
-    pub notice: Option<String>,
+    pub catalog_notice: Option<String>,
+    pub preview_notice: Option<String>,
     pub pending: Option<Arc<Preview>>,
-    busy: bool,
+    preview_busy: bool,
     loading: bool,
     source: Option<CatalogSource>,
     pub partners: bool,
     pub(super) revision: u64,
+    pub(super) preview_revision: u64,
+}
+
+impl State {
+    pub(super) fn reset(&mut self) {
+        let next_catalog = self.revision + 1;
+        let next_preview = self.preview_revision + 1;
+        *self = Self::default();
+        self.revision = next_catalog;
+        self.preview_revision = next_preview;
+    }
 }
 
 pub(crate) struct Preview {
@@ -28,13 +40,24 @@ pub(crate) fn catalog() -> Arc<KitCatalog> {
     state().with(|s| s.kit.catalog.clone())
 }
 pub(crate) fn notice() -> Option<String> {
-    state().with(|s| s.kit.notice.clone())
+    state().with(|s| {
+        s.kit
+            .preview_notice
+            .clone()
+            .or_else(|| s.kit.catalog_notice.clone())
+    })
+}
+pub(crate) fn catalog_notice() -> Option<String> {
+    state().with(|s| s.kit.catalog_notice.clone())
 }
 pub(crate) fn preview() -> Option<Arc<Preview>> {
     state().with(|s| s.kit.pending.clone())
 }
 pub(crate) fn busy() -> bool {
-    state().with(|s| s.kit.busy)
+    state().with(|s| s.kit.loading || s.kit.preview_busy)
+}
+pub(crate) fn loading() -> bool {
+    state().with(|s| s.kit.loading)
 }
 pub(crate) fn partners() -> bool {
     state().with(|s| s.kit.partners)
@@ -46,26 +69,39 @@ pub(crate) fn open_partners() {
     set_partners(true);
 }
 
-fn begin(loading: bool) -> u64 {
+fn begin_catalog(source: &CatalogSource) -> u64 {
     state().update(|s| {
         s.kit.revision += 1;
-        s.kit.pending = None;
-        s.kit.notice = None;
-        s.kit.busy = true;
-        s.kit.loading = loading;
+        s.kit.catalog_notice = None;
+        s.kit.loading = true;
+        if s.kit.source.as_ref() != Some(source) {
+            s.kit.catalog = Arc::default();
+            s.kit.source = Some(source.clone());
+            s.kit.preview_revision += 1;
+            s.kit.pending = None;
+            s.kit.preview_notice = None;
+            s.kit.preview_busy = false;
+        }
     });
     state().with_untracked(|s| s.kit.revision)
 }
 
+fn begin_preview() -> u64 {
+    state().update(|s| {
+        s.kit.preview_revision += 1;
+        s.kit.pending = None;
+        s.kit.preview_notice = None;
+        s.kit.preview_busy = true;
+    });
+    state().with_untracked(|s| s.kit.preview_revision)
+}
+
 pub(crate) fn dismiss() {
     state().update(|s| {
-        if s.kit.loading {
-            return;
-        }
         s.kit.pending = None;
-        s.kit.notice = None;
-        s.kit.busy = false;
-        s.kit.revision += 1;
+        s.kit.preview_notice = None;
+        s.kit.preview_busy = false;
+        s.kit.preview_revision += 1;
     });
 }
 
@@ -126,13 +162,7 @@ pub(crate) fn load() {
 fn load_catalog(source: CatalogSource) {
     let sdk = source.sdk.clone();
     let open_harmony = source.open_harmony;
-    let revision = begin(true);
-    state().update(|s| {
-        if s.kit.source.as_ref() != Some(&source) {
-            s.kit.catalog = Arc::default();
-            s.kit.source = Some(source);
-        }
-    });
+    let revision = begin_catalog(&source);
     let services = app_services();
     crate::plugins::background_task(
         move |plugins| {
@@ -175,13 +205,12 @@ fn load_catalog(source: CatalogSource) {
                 if s.kit.revision != revision {
                     return;
                 }
-                s.kit.busy = false;
                 s.kit.loading = false;
                 match result {
                     Ok(items) => s.kit.catalog = items,
                     Err(e) => {
                         s.kit.catalog = Arc::default();
-                        s.kit.notice = Some(e);
+                        s.kit.catalog_notice = Some(e);
                     }
                 }
             });
@@ -293,10 +322,10 @@ pub(crate) fn preview_files(p: &Preview) -> Vec<PreviewFile> {
 
 fn prepare_preview(snippet: KitSnippet, reason: String, auto_apply: bool) {
     let Some(target) = target(reason) else {
-        state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.arkui")));
+        state().update(|s| s.kit.preview_notice = Some(nsh_core::t!("kit.arkui")));
         return;
     };
-    let revision = begin(false);
+    let revision = begin_preview();
     let services = app_services();
     let catalog = services.plugins.catalog();
     let generation = catalog.generation;
@@ -310,7 +339,7 @@ fn prepare_preview(snippet: KitSnippet, reason: String, auto_apply: bool) {
                     .any(|(key, value)| key == &label && value == &snippet.code)
         }) {
             dismiss();
-            state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.changed")));
+            state().update(|s| s.kit.preview_notice = Some(nsh_core::t!("kit.changed")));
             return;
         }
     }
@@ -349,17 +378,17 @@ fn prepare_preview(snippet: KitSnippet, reason: String, auto_apply: bool) {
         move |result| {
             let mut apply_now = false;
             state().update(|s| {
-                if s.kit.revision != revision {
+                if s.kit.preview_revision != revision {
                     return;
                 }
-                s.kit.busy = false;
+                s.kit.preview_busy = false;
                 match result {
                     Ok(preview) if preview.target.project.root == s.project.root => {
                         apply_now = auto_apply && preview.plan.issues.is_empty();
                         s.kit.pending = Some(preview)
                     }
-                    Ok(_) => s.kit.notice = Some(nsh_core::t!("kit.changed")),
-                    Err(e) => s.kit.notice = Some(e),
+                    Ok(_) => s.kit.preview_notice = Some(nsh_core::t!("kit.changed")),
+                    Err(e) => s.kit.preview_notice = Some(e),
                 }
             });
             if apply_now {
@@ -468,7 +497,7 @@ fn apply_preview() {
     let locked = state().with_untracked(|s| locked_targets(s, &p));
     if !locked.is_empty() {
         state().update(|s| {
-            s.kit.notice = Some(format!(
+            s.kit.preview_notice = Some(format!(
                 "{}: {}",
                 nsh_core::t!("kit.readonly"),
                 locked.join(", ")
@@ -482,7 +511,7 @@ fn apply_preview() {
             .is_some_and(super::lsp::apply_kit);
     dismiss();
     if !ok {
-        state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.changed")));
+        state().update(|s| s.kit.preview_notice = Some(nsh_core::t!("kit.changed")));
     }
 }
 

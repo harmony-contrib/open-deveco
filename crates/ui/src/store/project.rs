@@ -558,9 +558,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.pending_jump = None;
         refresh_active_lsp_analysis(&services, s);
         s.ohpm_modules = ohpm_modules;
-        let next = s.kit.revision + 1;
-        s.kit = super::kit::State::default();
-        s.kit.revision = next;
+        s.kit.reset();
         s.folders = folders;
         s.git_branch = None;
         if s.active_left_tab == LeftToolTab::Git {

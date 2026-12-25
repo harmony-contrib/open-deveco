@@ -237,7 +237,7 @@ fn KitControls() -> impl IntoElement {
             state().update(|s| s.project.root = "next-project".into())
         }))
         .child(text(|| {
-            state().with(|s| format!("Catalog {} ready {}", s.kit.revision, !s.kit.busy))
+            state().with(|s| format!("Catalog {} ready {}", s.kit.revision, !s.kit.loading))
         }))
         .child(
             view()
@@ -600,4 +600,131 @@ fn locking_any_target_blocks_kit_preview_insert_and_apply() -> Result<(), String
     assert!(ui.screen().enabled("id:kit-insert")?);
     ui.press("id:kit-insert")?;
     ui.wait_for("Buffers Xabc Xabc Xabc / 3 dirty")
+}
+
+#[component]
+fn PartnerIsolationScreen() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "workspace".into();
+        for (file, name) in s.files.iter_mut().zip(["Index.ets", "module.json5"]) {
+            file.path = name.into();
+            file.display_name = name.into();
+            file.full_path = s.project.root.join(name);
+        }
+    });
+    let target = target("Nearby stops".into()).unwrap();
+    let source = catalog_source();
+    let generation = app_services().plugins.catalog().generation;
+    state().update(|s| {
+        s.kit.source = Some(source);
+        s.kit.pending = Some(Arc::new(Preview {
+            plan: KitPlan::default(),
+            target,
+            files: vec![],
+            generation,
+            name: "Location".into(),
+        }));
+    });
+    let status = signal(String::from("ready"));
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(move || status.get()))
+        .child(primary_button("Open close partner", move || {
+            let preview_rev = state().with_untracked(|s| s.kit.preview_revision);
+            open_partners();
+            assert!(partners());
+            assert!(preview().is_some());
+            set_partners(false);
+            assert!(!partners());
+            assert!(preview().is_some());
+            assert_eq!(
+                state().with_untracked(|s| s.kit.preview_revision),
+                preview_rev
+            );
+            status.set("open-close-ok".into());
+        }))
+        .child(primary_button("Refresh same source", move || {
+            let preview_rev = state().with_untracked(|s| s.kit.preview_revision);
+            let catalog_rev = state().with_untracked(|s| s.kit.revision);
+            let source = catalog_source();
+            let refreshed_rev = begin_catalog(&source);
+            assert!(refreshed_rev > catalog_rev);
+            assert!(preview().is_some());
+            assert_eq!(
+                state().with_untracked(|s| s.kit.preview_revision),
+                preview_rev
+            );
+            status.set("refresh-ok".into());
+        }))
+        .child(primary_button("Run async isolation", move || {
+            let source = catalog_source();
+            let cat_rev = begin_catalog(&source);
+            let pre_rev = begin_preview();
+            assert!(loading());
+            assert!(busy());
+
+            state().update(|s| {
+                assert_eq!(s.kit.revision, cat_rev);
+                s.kit.loading = false;
+                s.kit.catalog_notice = Some("catalog failed".into());
+            });
+            assert_eq!(catalog_notice().as_deref(), Some("catalog failed"));
+            assert!(busy());
+
+            state().update(|s| {
+                assert_eq!(s.kit.preview_revision, pre_rev);
+                s.kit.preview_busy = false;
+                s.kit.preview_notice = Some("preview failed".into());
+            });
+            assert_eq!(catalog_notice().as_deref(), Some("catalog failed"));
+            assert_eq!(notice().as_deref(), Some("preview failed"));
+
+            let cat_rev_2 = begin_catalog(&source);
+            assert!(cat_rev_2 > cat_rev);
+            assert_eq!(catalog_notice(), None);
+            assert_eq!(notice().as_deref(), Some("preview failed"));
+
+            let mut other = source;
+            other.sdk = "other-sdk".into();
+            let _ = begin_catalog(&other);
+            assert_eq!(
+                state().with_untracked(|s| s.kit.preview_revision),
+                pre_rev + 1
+            );
+            assert_eq!(
+                state().with_untracked(|s| s.kit.preview_notice.clone()),
+                None
+            );
+            assert!(preview().is_none());
+            status.set("isolation-ok".into());
+        }))
+}
+
+#[test]
+fn partner_open_close_and_refresh_keep_pending_kit_preview() -> Result<(), String> {
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PartnerIsolationScreen,
+    >()))
+    .unwrap();
+    ui.wait_for("ready")?;
+    ui.press("Open close partner")?;
+    ui.wait_for("open-close-ok")?;
+    ui.press("Refresh same source")?;
+    ui.wait_for("refresh-ok")
+}
+
+#[test]
+fn catalog_and_preview_requests_keep_independent_revisions_and_notices() -> Result<(), String> {
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        PartnerIsolationScreen,
+    >()))
+    .unwrap();
+    ui.wait_for("ready")?;
+    ui.press("Run async isolation")?;
+    ui.wait_for("isolation-ok")
 }
