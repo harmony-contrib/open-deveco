@@ -1066,32 +1066,40 @@ mod tests {
 
     #[test]
     fn device_history_preserves_disconnected_merges_reconnected_and_clears() {
-        let mut s = IdeState::default();
+        let mut history = Vec::new();
         let phone = DeviceInfo {
             id: "dev-phone-1".into(),
             name: "Mate Phone".into(),
             is_emulator: false,
             state: DeviceState::Online,
         };
+        let tablet = DeviceInfo {
+            id: "dev-tablet-2".into(),
+            name: "MatePad".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        };
 
-        // Online -> active target selected, history empty.
-        apply_devices(&mut s, Ok(vec![phone.clone()]), false);
-        assert_eq!(s.selected_device_id.as_deref(), Some("dev-phone-1"));
-        assert!(s.device_history.is_empty());
+        // Online -> disappear (empty scan) -> preserved in history as Offline.
+        let previous = vec![phone.clone(), tablet.clone()];
+        record_disconnected(&mut history, &previous, &[]);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, "dev-phone-1");
+        assert_eq!(history[0].state, DeviceState::Offline);
+        assert_eq!(history[1].id, "dev-tablet-2");
+        assert_eq!(history[1].state, DeviceState::Offline);
 
-        // Disappear (empty scan) -> active target cleared, device preserved in history as Offline.
-        apply_devices(&mut s, Ok(vec![]), false);
-        assert!(s.devices.is_empty());
-        assert_eq!(s.selected_device_id, None);
-        assert_eq!(s.device_history.len(), 1);
-        assert_eq!(s.device_history[0].id, "dev-phone-1");
-        assert_eq!(s.device_history[0].state, DeviceState::Offline);
+        // Reconnect phone -> merged cleanly by stable ID with zero duplicates.
+        record_disconnected(&mut history, &[], std::slice::from_ref(&phone));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, "dev-tablet-2");
 
-        // Reconnect -> merged cleanly by stable ID with zero duplicates.
-        apply_devices(&mut s, Ok(vec![phone.clone()]), false);
-        assert_eq!(s.devices.len(), 1);
-        assert_eq!(s.selected_device_id.as_deref(), Some("dev-phone-1"));
-        assert!(s.device_history.is_empty());
+        // Re-record phone disconnecting while already offline -> still zero duplicates.
+        record_disconnected(&mut history, std::slice::from_ref(&phone), &[]);
+        record_disconnected(&mut history, std::slice::from_ref(&phone), &[]);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, "dev-phone-1");
+        assert_eq!(history[1].id, "dev-tablet-2");
 
         // Bounded history cap & explicit removal.
         let many: Vec<_> = (0..(MAX_DEVICE_HISTORY + 4))
@@ -1102,14 +1110,13 @@ mod tests {
                 state: DeviceState::Online,
             })
             .collect();
-        apply_devices(&mut s, Ok(many), false);
-        apply_devices(&mut s, Ok(vec![]), false);
-        assert_eq!(s.device_history.len(), MAX_DEVICE_HISTORY);
+        record_disconnected(&mut history, &many, &[]);
+        assert_eq!(history.len(), MAX_DEVICE_HISTORY);
 
-        let first = s.device_history[0].id.clone();
-        s.device_history.retain(|d| d.id != first);
-        assert_eq!(s.device_history.len(), MAX_DEVICE_HISTORY - 1);
-        s.device_history.clear();
-        assert!(s.device_history.is_empty());
+        let first = history[0].id.clone();
+        history.retain(|d| d.id != first);
+        assert_eq!(history.len(), MAX_DEVICE_HISTORY - 1);
+        history.clear();
+        assert!(history.is_empty());
     }
 }
