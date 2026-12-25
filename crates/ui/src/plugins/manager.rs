@@ -220,6 +220,9 @@ pub(super) fn panel(
     content: &Value,
     host: PanelHost,
 ) -> impl IntoElement {
+    if let Some(v2) = super::v2::try_render(provider, content, host) {
+        return view().w_full().min_w(px(0.0)).flex_col().child(v2);
+    }
     let field = |value: &Value| {
         SharedString::from(
             value

@@ -31,7 +31,7 @@ pub mod host;
 pub mod psi;
 pub use open_deveco_core::plugin::{
     CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageLine, CoverageSummary,
-    refactor, vcs,
+    refactor, ui, vcs, webview,
 };
 pub use psi::{PsiEdit, PsiEditor};
 mod language;

@@ -117,3 +117,29 @@ impl From<Panel> for Response {
         }
     }
 }
+
+pub use open_deveco_core::plugin::ui::{
+    BadgeTone, FieldKind, FormField, PanelV2, PatchOp, SplitOrientation, TabItem, TableColumn,
+    TableRow, TreeNode, UiEvent, UiPatch, WidgetNode, apply_patch,
+};
+pub use open_deveco_core::plugin::webview::{
+    NoWebViewHost, STRICT_CSP, WebViewHost, WebViewMessage, WebViewPolicy, WebViewSession,
+};
+
+impl Panel {
+    /// Wrap a declarative v2 [`PanelV2`] tree into a plugin [`Response`].
+    pub fn v2(panel: PanelV2) -> Response {
+        Response {
+            data: json!({ "panel_v2": panel }),
+            ..Response::default()
+        }
+    }
+
+    /// Return an incremental [`UiPatch`] targeting stable node IDs.
+    pub fn patch(patch: UiPatch) -> Response {
+        Response {
+            data: json!({ "panel_patch": patch }),
+            ..Response::default()
+        }
+    }
+}

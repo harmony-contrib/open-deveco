@@ -2070,6 +2070,7 @@ plugins:
   workspace: "Включить только здесь"
   global: "Включить везде"
 
+  secret_masked: "Секретное значение"
 plugin_tools:
   watch: "Искать тесты при сохранении"
   stop_watch: "Остановить автопоиск"

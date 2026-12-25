@@ -2070,6 +2070,7 @@ plugins:
   workspace: "僅在此工作區啟用"
   global: "在所有工作區啟用"
 
+  secret_masked: "敏感資訊"
 plugin_tools:
   watch: "儲存時自動探索測試"
   stop_watch: "停止自動探索"
