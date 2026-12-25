@@ -4562,6 +4562,7 @@ mcp:
   stdio: "Copy Stdio Config"
   http: "Copy HTTP Stream Config"
   copied: "Copied"
+  recopy: "Server restarted — copy updated configuration."
   confirm: "Run Without Confirmation"
   confirm_hint: "Unchecked tools ask every time. Checking a tool grants every connected client access for this session. Builds and terminal commands can run code with your account privileges."
   audit: "Recent Calls"

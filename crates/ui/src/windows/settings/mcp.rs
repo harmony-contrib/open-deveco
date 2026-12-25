@@ -2,8 +2,8 @@
 use super::*;
 use crate::controls::button;
 use crate::{
-    controls::{labeled_checkbox, option_checkbox, state_checkbox},
-    store::mcp as model,
+    controls::{hint_tooltip, labeled_checkbox, option_checkbox, state_checkbox},
+    store::mcp::{self as model, CopyState, CopyTarget},
 };
 use nsh_core::Checked;
 use open_deveco_core::mcp::{Outcome, Tool, Transport};
@@ -28,30 +28,44 @@ fn note(label: impl IntoReactive<SharedString>) -> impl IntoElement {
 fn enabled() -> bool {
     model::draft(|s| s.enabled)
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CopyTarget {
-    Client(&'static str),
-    Stdio,
-    Http,
-}
 fn copy_button(
     key: &'static str,
     client: &'static str,
     mode: Transport,
     target: CopyTarget,
-    copied: Signal<Option<(u64, CopyTarget)>>,
 ) -> nsh_base::ButtonElement {
+    let copy_disabled = || model::active_port().is_none() || model::changed();
     secondary_button(tr(key), move || {
-        if model::copy(client, mode) {
-            copied.set(model::session_id().map(|id| (id, target)));
-        } else {
-            copied.set(None);
-        }
+        let _ = model::copy(client, mode, target);
     })
-    .disabled(|| model::active_port().is_none() || model::changed())
-    .style_when(
-        || model::active_port().is_none() || model::changed(),
-        |s| s.opacity(0.5),
+    .tooltip(hint_tooltip(move || {
+        if copy_disabled() {
+            SharedString::from(nsh_core::t!("mcp.apply_hint"))
+        } else {
+            SharedString::from(nsh_core::t!(key))
+        }
+    }))
+    .disabled(copy_disabled)
+}
+
+fn copy_status(status: impl Fn() -> CopyState + Copy + 'static) -> impl IntoElement {
+    when(
+        move || status() != CopyState::None,
+        move || {
+            text(move || match status() {
+                CopyState::Current => SharedString::from(nsh_core::t!("mcp.copied")),
+                CopyState::Stale => SharedString::from(nsh_core::t!("mcp.recopy")),
+                CopyState::None => SharedString::default(),
+            })
+            .text_size(px(12.5))
+            .text_color(move || match status() {
+                CopyState::Stale => crate::theme::warning(),
+                CopyState::Current | CopyState::None => theme()
+                    .color("accessible-success")
+                    .unwrap_or_else(crate::theme::success),
+            })
+            .flex_shrink_0()
+        },
     )
 }
 
@@ -66,7 +80,6 @@ pub(super) fn tools() -> impl IntoElement {
 }
 
 pub(super) fn settings() -> impl IntoElement {
-    let copied = signal(None::<(u64, CopyTarget)>);
     let clients = model::service().map(|s| s.clients()).unwrap_or_default();
     let list = clients
         .iter()
@@ -113,27 +126,13 @@ pub(super) fn settings() -> impl IntoElement {
                                 .text_size(px(13.))
                                 .text_color(|| theme().foreground),
                         )
-                        .child(when(
-                            move || {
-                                copied.get()
-                                    == model::session_id()
-                                        .map(|id| (id, CopyTarget::Client(client)))
-                                    && !model::changed()
-                            },
-                            || {
-                                text(tr("mcp.copied"))
-                                    .text_size(px(12.5))
-                                    .text_color(|| theme().muted_foreground)
-                                    .flex_shrink_0()
-                            },
-                        ))
-                        .child(copy_button(
-                            "mcp.copy",
-                            client,
-                            format,
-                            CopyTarget::Client(client),
-                            copied,
-                        )),
+                        .child(copy_status(move || {
+                            model::copy_state_for(CopyTarget::Client(client))
+                        }))
+                        .child(
+                            copy_button("mcp.copy", client, format, CopyTarget::Client(client))
+                                .test_id(&format!("mcp-copy-client-{client}")),
+                        ),
                 );
             }
             if clients.is_empty() {
@@ -180,6 +179,9 @@ pub(super) fn settings() -> impl IntoElement {
                                         .w(px(92.))
                                         .value(model::port)
                                         .on_change(model::set_port)
+                                        .style_when(port_error, |s| {
+                                            s.border_color(|| theme().destructive)
+                                        })
                                         .hover(move |s| {
                                             s.border_color(move || {
                                                 if port_error() {
@@ -188,9 +190,6 @@ pub(super) fn settings() -> impl IntoElement {
                                                     theme().ring.opacity(0.65)
                                                 }
                                             })
-                                        })
-                                        .style_when(port_error, |s| {
-                                            s.border_color(|| theme().destructive)
                                         })
                                         .test_id("mcp-port"),
                                 )
@@ -218,45 +217,34 @@ pub(super) fn settings() -> impl IntoElement {
                 .child(group("mcp.clients", detected))
                 .child(group(
                     "mcp.manual",
-                    col().child(note(tr("mcp.copy_hint"))).child(
-                        row()
-                            .flex_wrap()
-                            .child(
-                                copy_button(
-                                    "mcp.stdio",
-                                    "",
-                                    Transport::Stdio,
-                                    CopyTarget::Stdio,
-                                    copied,
+                    col()
+                        .child(note(tr("mcp.copy_hint")))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .child(
+                                    copy_button(
+                                        "mcp.stdio",
+                                        "",
+                                        Transport::Stdio,
+                                        CopyTarget::Stdio,
+                                    )
+                                    .test_id("mcp-copy-stdio"),
                                 )
-                                .test_id("mcp-copy-stdio"),
-                            )
-                            .child(
-                                copy_button(
-                                    "mcp.http",
-                                    "",
-                                    Transport::Http,
-                                    CopyTarget::Http,
-                                    copied,
+                                .child(
+                                    copy_button("mcp.http", "", Transport::Http, CopyTarget::Http)
+                                        .test_id("mcp-copy-http"),
                                 )
-                                .test_id("mcp-copy-http"),
-                            )
-                            .child(when(
-                                move || {
-                                    matches!(
-                                        copied.get(),
-                                        Some((id, CopyTarget::Stdio | CopyTarget::Http))
-                                            if model::session_id() == Some(id)
-                                    ) && !model::changed()
-                                },
-                                || {
-                                    text(tr("mcp.copied"))
-                                        .text_size(px(12.5))
-                                        .text_color(|| theme().muted_foreground)
-                                        .flex_shrink_0()
-                                },
-                            )),
-                    ),
+                                .child(copy_status(model::manual_copy_state)),
+                        )
+                        .child(when(
+                            || model::active_port().is_some() && model::changed(),
+                            || {
+                                view()
+                                    .test_id("mcp-apply-hint")
+                                    .child(note(tr("mcp.apply_hint")))
+                            },
+                        )),
                 ))
                 .child(group("mcp.confirm", permissions))
         }))
@@ -348,6 +336,7 @@ pub(super) fn exposed() -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .rounded(px(3.))
+                    .cursor_pointer()
                     .hover(|s| s.bg(|| theme().accent))
                     .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .accessibility_label(crate::controls::disclosure_label(group))
@@ -531,6 +520,13 @@ mod tests {
                         .test_id("reopen-mcp"),
                     )
                     .child(
+                        secondary_button("Open Exposed", || {
+                            store::open_preferences();
+                            store::select_settings_page(SettingsPage::Exposed);
+                        })
+                        .test_id("open-exposed"),
+                    )
+                    .child(
                         secondary_button("Stop MCP", || {
                             model::test_support::stop_server();
                         })
@@ -645,14 +641,116 @@ mod tests {
             app.screen().texts().iter().all(|t| *t != "Copied"),
             "stale Copied status must not reappear after restarting on a new port"
         );
+        app.wait_for("Server restarted — copy updated configuration.")?;
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p2)).is_ok());
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, p1)).is_err());
 
         app.press("id:mcp-copy-http")?;
         app.wait_for("Copied")?;
+        app.wait_for_gone(
+            "Server restarted — copy updated configuration.",
+            Duration::from_secs(1),
+        )?;
 
         app.press("id:stop-mcp")?;
         drop(blocker);
+        Ok(())
+    }
+
+    #[test]
+    fn copy_indicator_clears_and_prompts_recopy_across_restarts_and_page_switches()
+    -> Result<(), String> {
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let p1 = model::test_support::free_loopback_port();
+            let mut p2 = model::test_support::free_loopback_port();
+            while p2 == p1 {
+                p2 = model::test_support::free_loopback_port();
+            }
+
+            let _guard = model::test_support::install_test_service(Arc::new(
+                model::test_support::MockLoopbackService::default(),
+            ));
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<McpSettingsFixture>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1080.), px(760.));
+            let mut app = Headless::start(config).expect("mcp copy parity fixture");
+
+            app.wait_for("Enable MCP Server")?;
+            app.press("Enable MCP Server")?;
+            app.wait_for("id:mcp-port")?;
+
+            // Port input shows distinct hover border feedback across Light/Dark themes.
+            let port_idle_border = app
+                .screen()
+                .view_style("id:mcp-port")?
+                .unwrap()
+                .border_colors;
+            app.hover("id:mcp-port")?;
+            let port_hover_border = app
+                .screen()
+                .view_style("id:mcp-port")?
+                .unwrap()
+                .border_colors;
+            assert_ne!(port_idle_border, port_hover_border);
+
+            app.clear("id:mcp-port")?;
+            app.type_text("id:mcp-port", &p1.to_string())?;
+            app.press("id:settings-apply")?;
+            app.wait_for(&format!("text:http://127.0.0.1:{p1}/mcp"))?;
+
+            // Copy HTTP config on session 1, then apply a same-port permission restart.
+            app.press("id:mcp-copy-http")?;
+            app.wait_for("Copied")?;
+            app.press("build_project")?;
+            app.wait_for_gone("Copied", Duration::from_secs(1))?;
+            app.wait_for("id:mcp-apply-hint")?;
+            assert!(!app.screen().enabled("id:mcp-copy-http")?);
+
+            app.press("id:settings-apply")?;
+            app.wait_for_gone("id:mcp-apply-hint", Duration::from_secs(1))?;
+            assert!(app.screen().enabled("id:mcp-copy-http")?);
+            assert!(app.screen().texts().iter().all(|t| *t != "Copied"));
+            app.wait_for("Server restarted — copy updated configuration.")?;
+
+            // Re-copying on the restarted session restores Copied.
+            app.press("id:mcp-copy-http")?;
+            app.wait_for("Copied")?;
+            app.wait_for_gone(
+                "Server restarted — copy updated configuration.",
+                Duration::from_secs(1),
+            )?;
+
+            // Copy detected client config, switch to Exposed Tools, change visibility & apply, then return.
+            app.press("id:mcp-copy-client-VSCode")?;
+            app.wait_for("Copied")?;
+            app.press("id:open-exposed")?;
+            app.wait_for("Exposed Tools")?;
+            app.press("build_project")?;
+            app.press("id:settings-apply")?;
+            app.press("id:reopen-mcp")?;
+            app.wait_for("id:mcp-port")?;
+            assert!(app.screen().texts().iter().all(|t| *t != "Copied"));
+            app.wait_for("Server restarted — copy updated configuration.")?;
+
+            // Switch port p1 -> p2, apply, confirm recopy prompt, then verify Esc dismisses preferences.
+            app.clear("id:mcp-port")?;
+            app.type_text("id:mcp-port", &p2.to_string())?;
+            app.press("id:settings-apply")?;
+            app.wait_for(&format!("text:http://127.0.0.1:{p2}/mcp"))?;
+            assert!(app.screen().texts().iter().all(|t| *t != "Copied"));
+            app.wait_for("Server restarted — copy updated configuration.")?;
+
+            app.press("id:mcp-copy-http")?;
+            app.wait_for("Copied")?;
+
+            app.press_key("escape")?;
+            app.wait_for_gone("id:mcp-port", Duration::from_secs(1))?;
+            app.press("id:stop-mcp")?;
+        }
         Ok(())
     }
 }
