@@ -9,7 +9,10 @@
 mod detail;
 mod graph;
 mod tools;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
@@ -19,9 +22,9 @@ use open_deveco_core::{OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage};
 
 use crate::controls::{
     badge_pill, button, context_menu_action, context_submenu, empty_state_card, field_frame,
-    hint_tooltip, icon_button, inline_input, lucide_icon, menu_divider, popup_menu, primary_button,
-    primary_icon_button, scope_chip, secondary_icon_button, section_header, text_field,
-    version_badge,
+    hint_tooltip, icon_button, inline_input, lucide_icon, menu_divider, popup, popup_menu,
+    primary_button, primary_icon_button, scope_chip, secondary_button, secondary_icon_button,
+    section_header, state_checkbox, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -40,6 +43,8 @@ struct OhpmWindowLocalState {
     manual_pkg: String,
     manual_ver: String,
     installed_filter: String,
+    categories_open: bool,
+    expanded_categories: BTreeSet<String>,
 }
 
 fn local_state() -> Signal<OhpmWindowLocalState> {
@@ -1000,6 +1005,429 @@ fn status_notice_banner() -> impl IntoElement {
         ))
 }
 
+fn prefer_english_category_labels() -> bool {
+    !nsh_core::element::locale()
+        .language()
+        .to_ascii_lowercase()
+        .starts_with("zh")
+}
+
+fn category_label(name: &str, name_en: Option<&str>, english: bool) -> SharedString {
+    if english {
+        name_en
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(name)
+            .to_owned()
+            .into()
+    } else {
+        name.to_owned().into()
+    }
+}
+
+fn category_expanded(key: &str) -> bool {
+    local_state().with(|state| state.expanded_categories.contains(key))
+}
+
+fn toggle_category_expanded(key: String) {
+    local_state().update(|state| {
+        if !state.expanded_categories.insert(key.clone()) {
+            state.expanded_categories.remove(&key);
+        }
+    });
+}
+
+fn set_categories_open(open: bool) {
+    if open {
+        store::ohpm_ensure_categories();
+    }
+    local_state().update(|state| state.categories_open = open);
+}
+
+fn category_summary() -> SharedString {
+    let selected = store::ohpm_category_selected_count();
+    let total = store::ohpm_category_total_count();
+    if selected > 0 && total > 0 {
+        format!("{selected}/{total}").into()
+    } else {
+        SharedString::default()
+    }
+}
+
+fn category_row(
+    category: open_deveco_core::OhpmCategory,
+    parent_key: String,
+    path: String,
+    depth: usize,
+    english: bool,
+) -> View {
+    let key = store::ohpm_category_key(&parent_key, &category.name);
+    let label = category_label(&category.name, category.name_en.as_deref(), english);
+    let has_children = !category.children.is_empty();
+    let indent = 8. + depth as f32 * 14.;
+    let mut header = view()
+        .w_full()
+        .min_w(px(0.0))
+        .pl(px(indent))
+        .pr(px(4.0))
+        .flex_row()
+        .items_center()
+        .gap_1();
+    if has_children {
+        let toggle_key = key.clone();
+        let arrow_key = key.clone();
+        let label_key = key.clone();
+        let label_text = label.clone();
+        let expand_path = path.clone();
+        header = header.child(
+            button()
+                .test_id(&format!("ohpm.category.expand.{expand_path}"))
+                .accessibility_label(move || {
+                    let action = if category_expanded(&label_key) {
+                        tr("panels.ohpm_categories_collapse")()
+                    } else {
+                        tr("panels.ohpm_categories_expand")()
+                    };
+                    SharedString::from(format!("{action}: {label_text}"))
+                })
+                .disabled(store::ohpm_busy)
+                .disabled_style(|s| s.opacity(0.45))
+                .on_press(move || toggle_category_expanded(toggle_key.clone()))
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .hover(|s| s.bg(move || theme().accent))
+                .child(lucide_icon(
+                    move || {
+                        if category_expanded(&arrow_key) {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        }
+                    },
+                    12.,
+                    move || color(theme().muted_foreground),
+                )),
+        );
+    } else {
+        header = header.child(view().w(px(18.0)).h(px(18.0)).flex_shrink_0());
+    }
+    let toggle_key = key.clone();
+    let status_key = key.clone();
+    let checkbox_label = label;
+    header = header.child(
+        state_checkbox(
+            move || checkbox_label.clone(),
+            move || store::ohpm_category_status(&status_key),
+            store::ohpm_busy,
+            move |on| store::set_ohpm_category(toggle_key.clone(), on),
+        )
+        .test_id(&format!("ohpm.category.{path}")),
+    );
+    let mut container = view().w_full().min_w(px(0.0)).flex_col().child(header);
+    if has_children {
+        let children = category.children;
+        let child_parent = key.clone();
+        let expanded_key = key;
+        let child_path = path;
+        container = container.child(when(
+            move || category_expanded(&expanded_key),
+            move || {
+                let mut list = view().w_full().flex_col().gap_0p5();
+                for (index, child) in children.iter().enumerate() {
+                    list = list.child(category_row(
+                        child.clone(),
+                        child_parent.clone(),
+                        format!("{child_path}.{index}"),
+                        depth + 1,
+                        english,
+                    ));
+                }
+                list
+            },
+        ));
+    }
+    container
+}
+
+fn category_loading_view() -> View {
+    view()
+        .test_id("ohpm.categories.menu")
+        .w(px(280.))
+        .p_3()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(crate::controls::spinner_icon(13., move || {
+            color(theme().ring)
+        }))
+        .child(
+            text(tr("panels.ohpm_categories_loading"))
+                .text_size(px(12.))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+fn category_unavailable_view(error: Option<String>, retry_ref: ElementRef) -> View {
+    let mut panel = view()
+        .test_id("ohpm.categories.menu")
+        .w(px(280.))
+        .p_3()
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .child(lucide_icon(Lucide::Info, 13., move || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("panels.ohpm_categories_unavailable"))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
+                        .text_size(px(12.))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().foreground),
+                ),
+        );
+    if let Some(error) = error {
+        panel = panel.child(
+            text(SharedString::from(error))
+                .w_full()
+                .min_w(px(0.0))
+                .whitespace_normal()
+                .text_size(px(11.))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground),
+        );
+    }
+    panel.child(
+        secondary_button(
+            tr("panels.ohpm_categories_retry"),
+            store::ohpm_retry_categories,
+        )
+        .test_id("ohpm.categories.retry")
+        .element_ref(&retry_ref),
+    )
+}
+
+fn category_ready_menu(first: ElementRef) -> View {
+    let store::OhpmCategoryView::Ready(catalog) = store::ohpm_category_view() else {
+        return category_loading_view();
+    };
+    let english = prefer_english_category_labels();
+    let mut tree = view().w_full().min_w(px(0.0)).flex_col().gap_0p5();
+    tree = tree.child(
+        state_checkbox(
+            tr("panels.ohpm_categories_all"),
+            store::ohpm_category_all_status,
+            store::ohpm_busy,
+            store::set_all_ohpm_categories,
+        )
+        .test_id("ohpm.categories.all")
+        .element_ref(&first),
+    );
+    for (index, category) in catalog.categories.iter().enumerate() {
+        tree = tree.child(category_row(
+            category.clone(),
+            String::new(),
+            index.to_string(),
+            0,
+            english,
+        ));
+    }
+    view()
+        .test_id("ohpm.categories.menu")
+        .w(px(300.))
+        .flex_col()
+        .child(
+            scroll()
+                .w_full()
+                .max_h(px(300.))
+                .child(view().w_full().p_1p5().flex_col().child(tree)),
+        )
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .px_2()
+                .py_1p5()
+                .border_t_1()
+                .border_color(|| theme().border)
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    text(move || -> SharedString {
+                        let selected = store::ohpm_category_selected_count();
+                        let total = store::ohpm_category_total_count();
+                        if total == 0 {
+                            SharedString::default()
+                        } else {
+                            SharedString::from(nsh_core::t!(
+                                "panels.ohpm_categories_selected",
+                                selected = selected,
+                                total = total
+                            ))
+                        }
+                    })
+                    .truncate()
+                    .text_size(px(11.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    secondary_button(
+                        tr("panels.ohpm_categories_clear"),
+                        store::clear_ohpm_categories,
+                    )
+                    .test_id("ohpm.categories.clear")
+                    .disabled(move || {
+                        store::ohpm_busy() || store::ohpm_category_selected_count() == 0
+                    }),
+                ),
+        )
+}
+
+fn category_filter() -> impl IntoElement {
+    let trigger_ref = element_ref();
+    let first = element_ref();
+    let retry_ref = element_ref();
+    let trigger_focused = signal(false);
+    trigger_ref.on_focus_in(move || trigger_focused.set(true));
+    trigger_ref.on_focus_out(move || trigger_focused.set(false));
+    effect(move || {
+        if trigger_focused.get() {
+            nsh_core::element::on_key_with(
+                "down",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| set_categories_open(true),
+            );
+        }
+    });
+    let open = computed(move || local_state().with(|state| state.categories_open));
+    let ready = computed(store::ohpm_categories_ready);
+    let unavailable = computed(store::ohpm_categories_unavailable);
+    effect(move || {
+        if !open.get() {
+            return;
+        }
+        if ready.get() {
+            crate::projects::after_render(move || first.focus());
+        } else if unavailable.get() {
+            crate::projects::after_render(move || retry_ref.focus());
+        }
+    });
+    let active = computed(store::ohpm_category_filter_active);
+    let trigger = button()
+        .element_ref(&trigger_ref)
+        .test_id("ohpm.categories")
+        .role(AccessibilityRole::Button)
+        .accessibility_label(move || {
+            let label = tr("panels.ohpm_categories")();
+            let summary = category_summary();
+            if summary.is_empty() {
+                label
+            } else {
+                SharedString::from(format!("{label} {summary}"))
+            }
+        })
+        .selected(move || active.get())
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .disabled(store::ohpm_busy)
+        .disabled_style(|s| s.opacity(0.45))
+        .h(px(24.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if active.get() {
+                theme().sidebar_primary
+            } else {
+                theme().muted
+            }
+        })
+        .border_1()
+        .border_color(move || {
+            if active.get() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .child(lucide_icon(Lucide::FolderTree, 12., move || {
+            color(if active.get() {
+                theme().ring
+            } else {
+                theme().muted_foreground
+            })
+        }))
+        .child(
+            text(tr("panels.ohpm_categories"))
+                .max_w(px(96.))
+                .truncate()
+                .text_size(px(12.))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+        .child(when(
+            move || !category_summary().is_empty(),
+            || {
+                text(category_summary)
+                    .text_size(px(10.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().ring)
+            },
+        ))
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }));
+    popup(Placement::Bottom)
+        .align(Align::Start)
+        .open(move || Some(open.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(value, reason) = event {
+                set_categories_open(*value);
+                if !*value && *reason == nsh_base::OpenChangeReason::Cancel {
+                    crate::projects::after_render(move || trigger_ref.focus());
+                }
+            }
+        })
+        .on_open(store::ohpm_ensure_categories)
+        .trigger(trigger)
+        .child(when(
+            move || open.get() && !ready.get() && !unavailable.get(),
+            category_loading_view,
+        ))
+        .child(when(
+            move || open.get() && unavailable.get(),
+            move || category_unavailable_view(store::ohpm_category_error(), retry_ref),
+        ))
+        .child(when(
+            move || open.get() && ready.get(),
+            move || category_ready_menu(first),
+        ))
+}
+
 fn ohpm_online_column() -> impl IntoElement {
     // Resolve the first row against the new layout. The page controls stay
     // outside the scroll view so focused buttons cannot pull the list back.
@@ -1121,6 +1549,15 @@ fn ohpm_online_column() -> impl IntoElement {
                             .disabled(store::ohpm_busy),
                         ),
                 )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(category_filter()),
+                )
                 .child(quick_tags)
                 .child(custom_host_section()),
         )
@@ -1161,12 +1598,30 @@ fn ohpm_online_column() -> impl IntoElement {
                             },
                         ))
                         .child(when(
-                            move || store::ohpm_results().is_empty() && !store::ohpm_busy(),
+                            move || {
+                                store::ohpm_results().is_empty()
+                                    && !store::ohpm_busy()
+                                    && !store::ohpm_category_filter_active()
+                            },
                             || {
                                 empty_state_card(
                                     Lucide::PackageSearch,
                                     tr("panels.ohpm_empty_results"),
                                     tr("panels.ohpm_search_placeholder"),
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                store::ohpm_results().is_empty()
+                                    && !store::ohpm_busy()
+                                    && store::ohpm_category_filter_active()
+                            },
+                            || {
+                                empty_state_card(
+                                    Lucide::FolderTree,
+                                    tr("panels.ohpm_categories_no_match"),
+                                    tr("panels.ohpm_categories_no_match_hint"),
                                 )
                             },
                         ))
@@ -3442,6 +3897,232 @@ mod tests {
             "card action button should not overflow 330pt panel width: {:?}",
             card_btn.bounds
         );
+        Ok(())
+    }
+    fn checked(app: &Headless, id: &str) -> Result<Option<nsh_core::Checked>, String> {
+        Ok(app.screen().accessibility_state(id)?.checked)
+    }
+
+    fn category_package(name: &str, keywords: &[&str]) -> OhpmRegistryPackage {
+        OhpmRegistryPackage {
+            id: None,
+            name: name.to_owned(),
+            description: format!("{name} package"),
+            org: None,
+            author_name: "Demo".to_owned(),
+            latest_version: "1.0.0".to_owned(),
+            license: "MIT".to_owned(),
+            keywords: keywords.iter().map(|item| (*item).to_owned()).collect(),
+            likes: 1,
+            popularity: 2,
+        }
+    }
+
+    fn category_catalog_fixture() -> open_deveco_core::OhpmCategoryCatalog {
+        use open_deveco_core::{OhpmCategory, OhpmCategoryCatalog};
+        OhpmCategoryCatalog {
+            registry: None,
+            available: true,
+            categories: vec![
+                OhpmCategory {
+                    name: "AI".into(),
+                    name_en: Some("AI".into()),
+                    packages: Vec::new(),
+                    children: vec![OhpmCategory {
+                        name: "Chat".into(),
+                        name_en: Some("Chat".into()),
+                        packages: vec!["ai-demo".into(), "demo".into()],
+                        children: Vec::new(),
+                    }],
+                },
+                OhpmCategory {
+                    name: "UI".into(),
+                    name_en: Some("UI".into()),
+                    packages: vec!["demo-ui".into(), "demo-widget".into()],
+                    children: Vec::new(),
+                },
+                OhpmCategory {
+                    name: "构建".into(),
+                    name_en: Some("Build".into()),
+                    packages: vec!["builder".into()],
+                    children: Vec::new(),
+                },
+            ],
+            packages: vec![
+                category_package("ai-demo", &["ai"]),
+                category_package("demo", &["http"]),
+                category_package("demo-ui", &["ui"]),
+                category_package("demo-widget", &["ui"]),
+                category_package("builder", &["build"]),
+            ],
+        }
+    }
+
+    #[component]
+    fn CategoryKeyboardHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::seed_ohpm_categories(category_catalog_fixture());
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text_field()
+                    .auto_focus(true)
+                    .test_id("ohpm.categories.before"),
+            )
+            .child(category_filter())
+            .child(
+                text(move || format!("rows {}", store::ohpm_results().len()))
+                    .test_id("ohpm.categories.row-count"),
+            )
+            .child(text(store::ohpm_page_summary))
+            .child(text(move || {
+                store::ohpm_results()
+                    .into_iter()
+                    .map(|package| package.name)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }))
+    }
+
+    #[test]
+    fn category_tree_keyboard_open_select_cancel_and_escape_returns_focus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CategoryKeyboardHarness>());
+        config.viewport = Size::new(px(900.), px(600.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("rows 1")?;
+        app.wait_for("25 · 2/3")?;
+        assert_eq!(app.screen().count("id:ohpm.categories.menu")?, 0);
+
+        // Tab from the preceding field reaches the category trigger; Return opens it.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.categories.menu")?;
+        app.wait_for("id:ohpm.categories.all")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.categories.all")?,
+            Some(nsh_core::Checked::False)
+        );
+        app.wait_for("id:ohpm.category.0")?;
+        app.wait_for("id:ohpm.category.1")?;
+        app.wait_for("id:ohpm.category.2")?;
+        assert_eq!(app.screen().count("id:ohpm.category.0.0")?, 0);
+
+        // Expand AI, select its subtree, and combine with the current "demo" keyword.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.category.0.0")?;
+        app.press_key("tab")?;
+        app.press_key("space")?;
+        app.wait_for("rows 2")?;
+        app.wait_for("2 · 1/1")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.categories.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+        assert_eq!(
+            checked(&app, "id:ohpm.category.0")?,
+            Some(nsh_core::Checked::True)
+        );
+
+        // Adding UI keeps the partial state; All selects the remaining categories.
+        app.press("id:ohpm.category.1")?;
+        app.wait_for("rows 4")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.categories.all")?,
+            Some(nsh_core::Checked::Mixed)
+        );
+        app.press("id:ohpm.categories.all")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.categories.all")?,
+            Some(nsh_core::Checked::True)
+        );
+        app.wait_for("rows 4")?;
+
+        // Escape closes the popup and returns focus to the trigger.
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.categories.menu", std::time::Duration::from_secs(1))?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.categories.menu")?;
+        app.wait_for("id:ohpm.categories.all")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.categories.menu", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[component]
+    fn CategoryUnavailableHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::seed_ohpm_categories_unavailable(None);
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text_field()
+                    .auto_focus(true)
+                    .test_id("ohpm.categories.before"),
+            )
+            .child(category_filter())
+            .child(text(store::ohpm_page_summary))
+            .child(text(move || {
+                store::ohpm_results()
+                    .into_iter()
+                    .map(|package| package.name)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }))
+            .child(
+                text(move || {
+                    format!(
+                        "deps {}",
+                        store::ohpm_active_module()
+                            .map(|module| module.dependencies.len())
+                            .unwrap_or(0)
+                    )
+                })
+                .test_id("ohpm.categories.deps"),
+            )
+    }
+
+    #[test]
+    fn category_unavailable_hint_keeps_search_results_and_local_dependencies() -> Result<(), String>
+    {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<CategoryUnavailableHarness>());
+        config.viewport = Size::new(px(900.), px(500.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("demo")?;
+        app.wait_for("deps 1")?;
+
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:ohpm.categories.menu")?;
+        app.wait_for("This registry does not provide category metadata.")?;
+        app.wait_for("id:ohpm.categories.retry")?;
+        assert_eq!(app.screen().count("id:ohpm.categories.all")?, 0);
+        // Missing metadata does not turn the existing keyword search into an empty result.
+        app.wait_for("25 · 2/3")?;
+        app.wait_for("demo")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.categories.menu", std::time::Duration::from_secs(1))?;
+        app.wait_for("25 · 2/3")?;
         Ok(())
     }
 }

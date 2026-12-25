@@ -1179,6 +1179,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.ohpm_selected_result = None;
         s.ohpm_search_query.clear();
         s.ohpm_result_query.clear();
+        super::ohpm::reset_project_categories(s);
         s.ohpm_auto_loaded_root = None;
         s.ohpm_busy = false;
         s.hide_tool(crate::store::dock::Tool::Ohpm);
@@ -2184,6 +2185,7 @@ mod tests {
                     source: None,
                     query: String::new(),
                     root: old_root.clone(),
+                    categories: Default::default(),
                     result: Err("old project".into())
                 })
                 .is_err()

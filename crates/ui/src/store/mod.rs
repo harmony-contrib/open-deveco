@@ -9,10 +9,10 @@ use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, IdePreferences, LanguageId,
-    LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
-    OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile,
-    SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint,
-    ToolchainSettings, WorkspaceSymbol,
+    LocationLink, LogRecordLevel, OhpmCategoryCatalog, OhpmModuleDeps, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry,
+    RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo,
+    SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -568,6 +568,11 @@ pub(super) struct IdeState {
     ohpm_result_source: Option<String>,
     ohpm_resolved_source: Option<String>,
     ohpm_result_query: String,
+    ohpm_category_state: ohpm::CategoryCatalogState,
+    ohpm_category_catalog: OhpmCategoryCatalog,
+    ohpm_category_key: Option<ohpm::CategoryKey>,
+    ohpm_selected_categories: BTreeSet<String>,
+    ohpm_result_categories: BTreeSet<String>,
     ohpm_results: Vec<OhpmRegistryPackage>,
     ohpm_selected_result: Option<ohpm::OhpmResultSelection>,
     ohpm_busy: bool,
@@ -671,6 +676,7 @@ type Inbox<T> = std::rc::Rc<Mutex<Option<Receiver<T>>>>;
 #[derive(Clone, Default)]
 struct Inboxes {
     search: Inbox<OhpmSearchOutcome>,
+    categories: Inbox<OhpmCategoryOutcome>,
     packages: Inbox<OhpmOpOutcome>,
 }
 
@@ -678,7 +684,13 @@ pub(super) struct OhpmSearchOutcome {
     source: Option<String>,
     root: PathBuf,
     query: String,
+    categories: BTreeSet<String>,
     result: Result<OhpmSearchResult, String>,
+}
+
+pub(super) struct OhpmCategoryOutcome {
+    key: ohpm::CategoryKey,
+    result: Result<OhpmCategoryCatalog, String>,
 }
 
 pub(super) struct OhpmOpOutcome {
@@ -690,6 +702,10 @@ pub(super) struct OhpmOpOutcome {
 
 pub(super) fn ohpm_search_rx_slot() -> Inbox<OhpmSearchOutcome> {
     state().with_untracked(|s| s.inboxes.search.clone())
+}
+
+pub(super) fn ohpm_category_rx_slot() -> Inbox<OhpmCategoryOutcome> {
+    state().with_untracked(|s| s.inboxes.categories.clone())
 }
 
 pub(super) fn ohpm_op_rx_slot() -> Inbox<OhpmOpOutcome> {
@@ -912,6 +928,11 @@ impl Default for IdeState {
             ohpm_result_source: None,
             ohpm_resolved_source: None,
             ohpm_result_query: String::new(),
+            ohpm_category_state: Default::default(),
+            ohpm_category_catalog: Default::default(),
+            ohpm_category_key: None,
+            ohpm_selected_categories: BTreeSet::new(),
+            ohpm_result_categories: BTreeSet::new(),
             ohpm_results: Vec::new(),
             ohpm_selected_result: None,
             ohpm_busy: false,

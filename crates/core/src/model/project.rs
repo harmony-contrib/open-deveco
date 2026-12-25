@@ -682,6 +682,31 @@ pub struct OhpmSearchResult {
     pub rows: Vec<OhpmRegistryPackage>,
 }
 
+/// OHPM 仓库元数据提供的单个分类节点。
+///
+/// 分类来自注册表的 `tech-map` 元数据，名称按中文与可选英文提供；`packages`
+/// 仅包含直接挂在该分类下的包名，子分类通过 `children` 递归展开。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmCategory {
+    pub name: String,
+    pub name_en: Option<String>,
+    pub packages: Vec<String>,
+    pub children: Vec<OhpmCategory>,
+}
+
+/// OHPM 仓库分类树与分类条目对应的包元数据。
+///
+/// 当仓库未提供分类元数据（例如自建私服不支持 `tech-map`）时
+/// `available` 为 `false`，调用方应提示不可用而不是把筛选结果当作空搜索。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmCategoryCatalog {
+    pub registry: Option<String>,
+    pub available: bool,
+    pub categories: Vec<OhpmCategory>,
+    /// 由仓库优选库元数据解析出的包卡片信息，供分类过滤后分页展示。
+    pub packages: Vec<OhpmRegistryPackage>,
+}
+
 /// OpenHarmony SDK 组件类别（对应 DevEco Studio SDK Manager 分组）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SdkComponentKind {

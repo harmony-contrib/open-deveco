@@ -9,15 +9,15 @@ use crate::model::{
     DocumentationInfo, ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry,
     HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
     LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
-    LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
-    OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme, OhpmSearchResult, OutlineSymbol,
-    PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
-    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, QuickDefinition,
-    RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress,
-    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureVerification,
-    SigningConfig, SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
-    TypeInfo, UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch,
-    WorkspaceSymbol,
+    LocationLink, LogRecordLevel, NewProjectConfig, OhpmCategoryCatalog, OhpmDepScope,
+    OhpmModuleDeps, OhpmOperation, OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme,
+    OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
+    PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, QuickDefinition, RecentProjectRecord, ResourceEntry,
+    RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig, SigningSettings,
+    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, TypeInfo, UiInspectorNode,
+    UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 use crate::references::{ReferenceUsage, RenameOptions};
 
@@ -1435,6 +1435,19 @@ pub trait ProjectService: Send + Sync {
         page: u32,
     ) -> CoreResult<OhpmSearchResult> {
         self.search_ohpm_registry(custom_host, keywords, page)
+    }
+    /// Read the registry's category tree and categorized package metadata
+    /// through the configured OHPM registry and project `.ohpmrc`.
+    /// Implementations must apply the same transport and credential rules as
+    /// registry search. A registry without category metadata returns
+    /// `available = false` instead of an error, so the UI can keep keyword
+    /// search working and show a hint.
+    fn fetch_ohpm_categories(
+        &self,
+        _dir: &Path,
+        _custom_host: Option<&str>,
+    ) -> CoreResult<OhpmCategoryCatalog> {
+        Ok(OhpmCategoryCatalog::default())
     }
     /// Read registered package metadata (currently the declared source
     /// repository) through the configured OHPM registry and project `.ohpmrc`.
