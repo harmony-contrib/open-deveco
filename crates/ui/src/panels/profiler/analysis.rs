@@ -230,7 +230,7 @@ enum Action {
     StopMonitor,
     Import(Vec<PathBuf>),
     Pull(String, String, Arc<std::sync::atomic::AtomicBool>),
-    Select(usize, bool),
+    Select(u64, bool),
     Cancel,
 }
 enum ResultView {
@@ -240,65 +240,77 @@ enum ResultView {
     Canceled,
 }
 
+struct CollectContext {
+    invalid: String,
+    snapshot: String,
+    active_bundle: String,
+    no_data: String,
+}
+
 fn collect(
     profiler: &dyn ProfilerService,
     action: Action,
     device: &dyn open_deveco_core::DeviceService,
     mut history: snapshots::History,
-    invalid: String,
-    snapshot: String,
-    no_data: String,
+    ctx: CollectContext,
 ) -> CoreResult<ResultView> {
-    let report = match action {
-        Action::StopMonitor => profiler.stop_monitor()?,
-        Action::Import(paths) => return history.load(profiler, paths, invalid),
-        Action::Select(index, compare) => {
-            history.select(index, compare);
-            return history.display(profiler);
+    let (captured_device, captured_bundle, report) = match action {
+        Action::StopMonitor => (String::new(), String::new(), profiler.stop_monitor()?),
+        Action::Import(paths) => return history.load(profiler, paths, &ctx.invalid, &ctx.no_data),
+        Action::Select(id, compare) => {
+            history.select(id, compare);
+            return history.display(profiler, &ctx.no_data);
         }
         Action::Pull(id, bundle, cancel) => {
             let report = snapshots::fetch(device, profiler, &id, &bundle, &cancel)?;
-            history.push(format!("{bundle} · OOM"), report);
-            return history.display(profiler);
+            history.push_pulled(id, bundle, report);
+            return history.display(profiler, &ctx.no_data);
         }
         Action::Cancel => {
             profiler.cancel_recording();
             return Ok(ResultView::Canceled);
         }
         request => {
-            let id = match request {
+            let (id, bundle_name) = match request {
                 Action::Start(t) => {
                     profiler.start_target(t.clone())?;
                     if !matches!(t.kind, Kind::Heap | Kind::NativeAllocation) {
                         return Ok(ResultView::Started(t));
                     }
-                    t.device_id
+                    (t.device_id, t.bundle_name)
                 }
-                Action::Stop(id) => id,
+                Action::Stop(id) => (id, ctx.active_bundle),
                 _ => unreachable!(),
             };
             profiler.stop_capture(&id)?;
-            profiler
+            let report = profiler
                 .latest_report()
-                .ok_or(open_deveco_core::CoreError::Internal(no_data))?
+                .ok_or_else(|| open_deveco_core::CoreError::Internal(ctx.no_data.clone()))?;
+            (id, bundle_name, report)
         }
     };
     if report.heap.is_some() {
-        history.push(snapshot, report);
-        return history.display(profiler);
+        history.push_captured(ctx.snapshot, captured_device, captured_bundle, report);
+        return history.display(profiler, &ctx.no_data);
     }
     Ok(ResultView::Report(Arc::new(report)))
 }
 
-fn heap_baselines() -> Vec<(usize, String)> {
+fn heap_baselines() -> Vec<snapshots::SnapshotChoice> {
     state().with(|s| s.history.choices())
 }
-fn heap_baseline() -> Option<usize> {
+fn heap_baseline() -> Option<u64> {
     state().with(|s| s.history.baseline)
 }
-fn compare_with(index: usize) {
+fn heap_active_snapshot() -> Option<snapshots::SnapshotChoice> {
+    state().with(|s| s.history.active())
+}
+fn heap_locked() -> bool {
+    locked()
+}
+fn compare_with(id: u64) {
     if !locked() {
-        dispatch(Action::Select(index, true))
+        dispatch(Action::Select(id, true))
     }
 }
 
@@ -323,10 +335,13 @@ fn dispatch(action: Action) {
     let stale = nsh_core::t!("attach.stale");
     let changing_baseline = matches!(action, Action::Select(_, true));
     let stop_monitor = matches!(action, Action::StopMonitor);
-    let no_data = nsh_core::t!("failures.profile");
     let history = state().with_untracked(|s| s.history.clone());
-    let invalid = nsh_core::t!("profile_view.import_limit");
-    let snapshot = nsh_core::t!("profile_view.snapshot");
+    let ctx = CollectContext {
+        invalid: nsh_core::t!("profile_view.import_limit"),
+        snapshot: nsh_core::t!("profile_view.snapshot"),
+        active_bundle: bundle(),
+        no_data: nsh_core::t!("failures.profile"),
+    };
     state().update(|s| {
         s.busy = true;
         s.error = None;
@@ -355,9 +370,7 @@ fn dispatch(action: Action) {
                 action,
                 services.device.as_ref(),
                 history,
-                invalid,
-                snapshot,
-                no_data,
+                ctx,
             )
             .map_err(|e| e.to_string())
         },

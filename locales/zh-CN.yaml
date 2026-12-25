@@ -5355,6 +5355,10 @@ heap_view:
   no_data: "暂无数据"
   fields: "字段"
   references: "引用"
+  select_baseline: "选择对比基线"
+  compare_pair: "%{current} ← %{baseline}"
+  active_snapshot: "当前快照：%{label}"
+  baseline_snapshot: "对比基线：%{label}"
 
 merge_provider:
   review: "快进合并会直接更新当前分支。分支已分叉时，合并会在提交前停下。"
