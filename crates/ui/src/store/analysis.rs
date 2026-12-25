@@ -1,6 +1,6 @@
 use super::*;
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
-use open_deveco_core::BuildAnalysis;
+use open_deveco_core::{BuildAnalysis, BuildOutcome};
 use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Default)]
@@ -29,7 +29,7 @@ impl History {
                 name,
                 artifact,
                 elapsed_ms: report.elapsed_ms,
-                success: report.success,
+                outcome: BuildOutcome::from_success(report.success),
                 tasks: report.task_timings.clone(),
                 logs: report
                     .logs
@@ -157,9 +157,39 @@ pub(crate) fn open_package(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use open_deveco_core::{BuildTaskStatus, BuildTaskTiming};
     #[test]
     fn hqf_routes_to_the_package_editor_only_for_a_complete_extension() {
         assert!(is_package(Path::new("feature.HQF")));
         assert!(!is_package(Path::new("feature.hqf.json")));
+    }
+
+    #[test]
+    fn recorded_live_builds_preserve_explicit_outcomes() {
+        let mut history = History::default();
+        history.record(&BuildReport {
+            success: true,
+            elapsed_ms: 120,
+            task_timings: vec![BuildTaskTiming {
+                task: "assembleHap".into(),
+                elapsed_ms: 120,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        history.record(&BuildReport {
+            success: false,
+            elapsed_ms: 45,
+            task_timings: vec![BuildTaskTiming {
+                task: "assembleHap".into(),
+                elapsed_ms: 45,
+                state: BuildTaskStatus::Failed,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(history.live.len(), 2);
+        assert_eq!(history.live[0].outcome, BuildOutcome::Failed);
+        assert_eq!(history.live[1].outcome, BuildOutcome::Succeeded);
     }
 }

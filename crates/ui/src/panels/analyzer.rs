@@ -12,11 +12,12 @@ use crate::{
 };
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::{
+    LineHeight,
     file_dialog::{FileFilter, OpenDialog},
     prelude::*,
 };
 use open_deveco_core::{
-    BuildAnalysis, BuildComparison, BuildInsight, BuildInsightKind, BuildPluginShare,
+    BuildAnalysis, BuildComparison, BuildInsight, BuildInsightKind, BuildOutcome, BuildPluginShare,
     BuildTaskStatus, BuildTaskTiming, GanttWindow,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -138,22 +139,88 @@ impl Model {
     }
 }
 
-fn status(success: bool) -> impl IntoElement {
-    lucide_icon(
-        if success {
-            Lucide::Check
-        } else {
-            Lucide::CircleX
+#[derive(Clone, Copy)]
+struct OutcomeStyle {
+    icon: Lucide,
+    tone: fn() -> AdaptiveColor,
+    badge_bg: fn() -> AdaptiveColor,
+    badge_border: fn() -> AdaptiveColor,
+    label_key: &'static str,
+    hint_key: &'static str,
+    test_slug: &'static str,
+}
+
+fn outcome_style(outcome: BuildOutcome) -> OutcomeStyle {
+    match outcome {
+        BuildOutcome::Succeeded => OutcomeStyle {
+            icon: Lucide::Check,
+            tone: || crate::icons::Tone::Success.color(),
+            badge_bg: || crate::icons::Tone::Success.color().opacity(0.12),
+            badge_border: || crate::icons::Tone::Success.color().opacity(0.28),
+            label_key: "analysis.outcome_succeeded",
+            hint_key: "analysis.outcome_succeeded_hint",
+            test_slug: "succeeded",
         },
-        15.,
-        move || {
-            color(if success {
-                crate::icons::Tone::Success.color()
-            } else {
-                theme().destructive
-            })
+        BuildOutcome::Failed => OutcomeStyle {
+            icon: Lucide::CircleX,
+            tone: || theme().destructive,
+            badge_bg: || theme().destructive.opacity(0.12),
+            badge_border: || theme().destructive.opacity(0.28),
+            label_key: "analysis.outcome_failed",
+            hint_key: "analysis.outcome_failed_hint",
+            test_slug: "failed",
         },
-    )
+        BuildOutcome::Unknown => OutcomeStyle {
+            icon: Lucide::Clock,
+            tone: || crate::icons::Tone::Neutral.color(),
+            badge_bg: || theme().muted,
+            badge_border: || theme().border,
+            label_key: "analysis.outcome_unknown",
+            hint_key: "analysis.outcome_unknown_hint",
+            test_slug: "unknown",
+        },
+    }
+}
+
+fn status_icon(outcome: BuildOutcome, index: usize) -> impl IntoElement {
+    let spec = outcome_style(outcome);
+    view()
+        .test_id(&format!(
+            "analysis.history-status-{index}-{}",
+            spec.test_slug
+        ))
+        .accessible(true)
+        .label(tr(spec.hint_key))
+        .tooltip(crate::controls::hint_tooltip(tr(spec.hint_key)))
+        .flex_shrink_0()
+        .child(lucide_icon(spec.icon, 15., move || color((spec.tone)())))
+}
+
+fn status_badge(outcome: BuildOutcome) -> impl IntoElement {
+    let spec = outcome_style(outcome);
+    view()
+        .test_id(&format!("analysis.detail-status-{}", spec.test_slug))
+        .accessible(true)
+        .label(tr(spec.hint_key))
+        .tooltip(crate::controls::hint_tooltip(tr(spec.hint_key)))
+        .h(px(22.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(spec.badge_bg)
+        .border_1()
+        .border_color(spec.badge_border)
+        .child(lucide_icon(spec.icon, 13., move || color((spec.tone)())))
+        .child(
+            text(tr(spec.label_key))
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(spec.tone),
+        )
 }
 pub(super) fn panel() -> impl IntoElement {
     let model = Model {
@@ -235,10 +302,11 @@ fn analyzer(model: Model) -> impl IntoElement {
                     move |item, _| {
                         let (index, r) = item.get_untracked();
                         let selected = move || model.index.get() == index;
+                        let spec = outcome_style(r.outcome);
                         let title = if r.finished.is_empty() {
-                            format!("{} ms", r.elapsed_ms)
+                            format!("{} · {} ms", tr(spec.label_key)(), r.elapsed_ms)
                         } else {
-                            r.finished.clone()
+                            format!("{} · {}", r.finished, tr(spec.label_key)())
                         };
                         button()
                             .w_full()
@@ -285,7 +353,7 @@ fn analyzer(model: Model) -> impl IntoElement {
                                             .text_color(|| theme().muted_foreground),
                                     ),
                             )
-                            .child(status(r.success))
+                            .child(status_icon(r.outcome, index))
                     },
                 ))),
         );
@@ -430,14 +498,14 @@ fn detail(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(|| theme().foreground),
         )
-        .child(
+        .child((!report.finished.is_empty()).then(|| {
             text(report.finished.clone())
                 .max_w(relative(0.85))
                 .truncate()
                 .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(status(report.success))
+                .text_color(|| theme().muted_foreground)
+        }))
+        .child(status_badge(report.outcome))
         .child(choices(&MODES, mode, "analysis.mode"))
         .child(when(
             move || mode.get() == 1,
@@ -2142,6 +2210,7 @@ mod tests {
         BuildAnalysis {
             name: "assembleHap".into(),
             elapsed_ms: 100,
+            outcome: BuildOutcome::Succeeded,
             tasks: vec![
                 BuildTaskTiming {
                     task: "SignHap".into(),
@@ -2177,7 +2246,7 @@ mod tests {
             finished: "2026-01-02 | 10:20".into(),
             command: "hvigorw assembleHap --mode module".into(),
             elapsed_ms: 1000,
-            success: true,
+            outcome: BuildOutcome::Succeeded,
             daemon_memory_mb: Some(1800),
             daemon_memory_limit_mb: Some(2048),
             tasks: vec![
@@ -2268,7 +2337,7 @@ mod tests {
             name: "previous".into(),
             finished: "2026-01-02 | 10:15".into(),
             elapsed_ms: 1200,
-            success: true,
+            outcome: BuildOutcome::Succeeded,
             tasks: vec![
                 BuildTaskTiming {
                     module: "entry".into(),
@@ -2459,5 +2528,121 @@ mod tests {
         assert!((area - 80000.).abs() < 1.);
         let big = rects.iter().find(|r| r.index == 0).unwrap();
         assert!((big.w * big.h) > 50000.);
+    }
+
+    #[component]
+    fn OutcomeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let imported = signal(vec![Arc::new(BuildAnalysis {
+            name: "timing-trace".into(),
+            elapsed_ms: 1,
+            outcome: BuildOutcome::Unknown,
+            tasks: vec![BuildTaskTiming {
+                task: "compile".into(),
+                elapsed_ms: 1,
+                start_ms: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })]);
+        let disk = signal(vec![
+            Arc::new(BuildAnalysis {
+                name: "hvigor-pass".into(),
+                finished: "2026-01-02 | 10:20".into(),
+                elapsed_ms: 900,
+                outcome: BuildOutcome::Succeeded,
+                tasks: vec![BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "PackageHap".into(),
+                    elapsed_ms: 900,
+                    start_ms: Some(0),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            Arc::new(BuildAnalysis {
+                name: "hvigor-fail".into(),
+                finished: "2026-01-02 | 10:15".into(),
+                elapsed_ms: 400,
+                outcome: BuildOutcome::Failed,
+                tasks: vec![BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "SignHap".into(),
+                    elapsed_ms: 400,
+                    state: BuildTaskStatus::Failed,
+                    start_ms: Some(0),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        ]);
+        analyzer(Model {
+            disk,
+            imported,
+            index: signal(0),
+            error: signal(String::new()),
+            busy: signal(false),
+        })
+    }
+
+    #[test]
+    fn outcome_indicators_distinguish_timing_only_traces_from_explicit_results()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<OutcomeHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(980.), px(460.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+
+        app.wait_for("Timing only · 1 ms")?;
+        app.wait_for("2026-01-02 | 10:20 · Succeeded")?;
+        app.wait_for("2026-01-02 | 10:15 · Failed")?;
+        app.wait_for("id:analysis.history-status-0-unknown")?;
+        app.wait_for("id:analysis.history-status-1-succeeded")?;
+        app.wait_for("id:analysis.history-status-2-failed")?;
+        assert_eq!(
+            app.screen()
+                .count("id:analysis.history-status-0-succeeded")?,
+            0
+        );
+        app.wait_for("id:analysis.detail-status-unknown")?;
+        assert_eq!(
+            app.screen().count("id:analysis.detail-status-succeeded")?,
+            0
+        );
+        assert_eq!(app.screen().count("id:analysis.detail-status-failed")?, 0);
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("id:analysis.detail-status-unknown"))?
+                .and_then(|node| node.label),
+            Some("Timing data only; build outcome not recorded".to_owned())
+        );
+
+        app.press("hvigor-pass")?;
+        app.wait_for("id:analysis.detail-status-succeeded")?;
+        assert_eq!(app.screen().count("id:analysis.detail-status-unknown")?, 0);
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("id:analysis.detail-status-succeeded"))?
+                .and_then(|node| node.label),
+            Some("Build succeeded".to_owned())
+        );
+
+        app.press("hvigor-fail")?;
+        app.wait_for("id:analysis.detail-status-failed")?;
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("id:analysis.detail-status-failed"))?
+                .and_then(|node| node.label),
+            Some("Build failed".to_owned())
+        );
+
+        app.press("timing-trace")?;
+        app.wait_for("id:analysis.detail-status-unknown")?;
+        let badge = app
+            .screen()
+            .layout("id:analysis.detail-status-unknown")?
+            .unwrap();
+        assert!(!badge.clipped && badge.bounds.right() <= px(980.));
+        Ok(())
     }
 }
