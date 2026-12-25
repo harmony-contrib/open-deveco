@@ -6210,6 +6210,7 @@ codescanner:
   sort_rule: "Правило"
   sort_ascending: "По возрастанию"
   sort_descending: "По убыванию"
+  by_rule: "По правилу"
   group_critical: "Критический"
   group_high: "Высокий"
   group_medium: "Средний"

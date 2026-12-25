@@ -19,7 +19,7 @@ use open_deveco_core::{
 };
 use std::{
     cmp::Ordering as CmpOrdering,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -111,7 +111,11 @@ struct State {
     sort_field: ScannerSortField,
     sort_direction: SortDirection,
     sort_open: bool,
+    by_rule: bool,
     collapsed: BTreeSet<CodeScanRisk>,
+    /// Rule groups collapsed in the By Rule view. Stale rules are pruned
+    /// whenever a new report is installed.
+    collapsed_rules: BTreeSet<String>,
 }
 
 impl Default for State {
@@ -136,13 +140,22 @@ impl Default for State {
             sort_field: ScannerSortField::default(),
             sort_direction: SortDirection::default(),
             sort_open: false,
+            by_rule: false,
             collapsed: BTreeSet::new(),
+            collapsed_rules: BTreeSet::new(),
         }
     }
 }
 
 fn state() -> Signal<State> {
     crate::projects::local::<State>()
+}
+
+#[derive(Clone, Default)]
+struct FocusRule(Option<String>);
+
+fn focus_rule() -> Signal<FocusRule> {
+    crate::projects::local::<FocusRule>()
 }
 
 fn row() -> View {
@@ -242,12 +255,39 @@ fn normalize_scene_selection(state: &mut State) {
     }
 }
 
+fn report_rules(report: &CodeScannerReport) -> BTreeSet<String> {
+    report
+        .findings
+        .iter()
+        .map(|finding| finding.rule.clone())
+        .collect()
+}
+
+/// Drops collapsed rule groups that no longer exist in the installed report.
+fn normalize_collapsed_rules(state: &mut State) {
+    let Some(report) = state.report.as_ref() else {
+        state.collapsed_rules.clear();
+        return;
+    };
+    let available = report_rules(report);
+    state
+        .collapsed_rules
+        .retain(|rule| available.contains(rule));
+}
+
+fn toggle_collapsed_rule(state: &mut State, rule: &str) {
+    if !state.collapsed_rules.remove(rule) {
+        state.collapsed_rules.insert(rule.to_owned());
+    }
+}
+
 fn install_report(state: &mut State, report: CodeScannerReport) {
     state.report = Some(Arc::new(report));
     state.selected = None;
     state.scene_open = false;
     state.sort_open = false;
     normalize_scene_selection(state);
+    normalize_collapsed_rules(state);
     clear_hidden_selection(state);
 }
 
@@ -379,6 +419,38 @@ fn risk_group_order(direction: SortDirection) -> Vec<CodeScanRisk> {
     risks
 }
 
+/// Groups already-sorted visible findings by rule. Group order follows the
+/// rule ID in the active sort direction while each group keeps the order of
+/// the active sort field.
+fn rule_groups(
+    report: &CodeScannerReport,
+    indices: &[usize],
+    direction: SortDirection,
+) -> Vec<(String, Vec<usize>)> {
+    let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &index in indices {
+        grouped
+            .entry(report.findings[index].rule.clone())
+            .or_default()
+            .push(index);
+    }
+    let mut groups: Vec<(String, Vec<usize>)> = grouped.into_iter().collect();
+    if !direction.is_ascending() {
+        groups.reverse();
+    }
+    groups
+}
+
+/// The rule group header shows the highest severity among the visible
+/// findings in that group.
+fn highest_group_risk(report: &CodeScannerReport, group: &[usize]) -> CodeScanRisk {
+    group
+        .iter()
+        .map(|&index| report.findings[index].risk)
+        .max_by_key(|risk| severity_rank(*risk))
+        .unwrap_or(CodeScanRisk::Low)
+}
+
 /// Filtering must not leave the detail pane pointing at a hidden finding.
 fn clear_hidden_selection(state: &mut State) {
     let Some(index) = state.selected else {
@@ -451,6 +523,12 @@ fn set_sort_field(field: ScannerSortField) {
 
 fn toggle_sort_direction() {
     state().update(|s| s.sort_direction = s.sort_direction.toggled());
+}
+
+fn set_by_rule(on: bool) {
+    if state().with_untracked(|s| s.by_rule) != on {
+        state().update(|s| s.by_rule = on);
+    }
 }
 
 fn sort_field_label() -> SharedString {
@@ -1542,6 +1620,27 @@ fn sort_direction_button() -> impl IntoElement {
         ))
 }
 
+fn by_rule_switch() -> impl IntoElement {
+    nsh_base::switch()
+        .checked(|| state().with(|s| s.by_rule))
+        .accessibility_label(tr("codescanner.by_rule"))
+        .on_change(|on: &bool| set_by_rule(*on))
+        .test_id("codescanner.by_rule")
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .track_class("w-9 h-5 rounded-full bg-input checked:bg-primary p-0.5")
+        .thumb_class("w-4 h-4 rounded-full bg-white checked:translate-x-4")
+        .child(
+            text(tr("codescanner.by_rule"))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+}
+
 fn sort_bar() -> View {
     row()
         .w_full()
@@ -1551,6 +1650,7 @@ fn sort_bar() -> View {
         .child(filter_label("codescanner.sort"))
         .child(sort_field_dropdown())
         .child(sort_direction_button())
+        .child(by_rule_switch())
 }
 
 fn risk_header(risk: CodeScanRisk, count: usize, collapsed: bool) -> impl IntoElement {
@@ -1592,6 +1692,76 @@ fn risk_header(risk: CodeScanRisk, count: usize, collapsed: bool) -> impl IntoEl
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(|| theme().foreground),
+        )
+}
+
+fn rule_header(
+    rule: &str,
+    severity: CodeScannerSeverity,
+    count: usize,
+    collapsed: bool,
+) -> impl IntoElement {
+    let anchor = element_ref();
+    let toggled = rule.to_owned();
+    let refocus = focus_rule().with_untracked(|request| request.0.as_deref() == Some(rule));
+    if refocus {
+        crate::projects::after_render(move || {
+            focus_rule().update(|request| request.0 = None);
+            anchor.focus();
+        });
+    }
+    let severity_text = tr(severity_key(severity))();
+    let label = SharedString::from(format!("{rule} · {severity_text} ({count})"));
+    let test_id = format!("codescanner.rule.{rule}");
+    button()
+        .element_ref(&anchor)
+        .w_full()
+        .h(px(26.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focusable(true)
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .expanded(move || Some(!collapsed))
+        .on_press(move || {
+            focus_rule().update(|request| request.0 = Some(toggled.clone()));
+            state().update(|s| toggle_collapsed_rule(s, &toggled));
+        })
+        .test_id(&test_id)
+        .accessibility_label(label)
+        .child(lucide_icon(
+            if collapsed {
+                Lucide::ChevronRight
+            } else {
+                Lucide::ChevronDown
+            },
+            13.,
+            || color(theme().muted_foreground),
+        ))
+        .child(
+            text(SharedString::from(rule.to_owned()))
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(severity_text)
+                .text_size(px(11.))
+                .text_color(move || match severity {
+                    CodeScannerSeverity::Fatal | CodeScannerSeverity::Error => theme().destructive,
+                    CodeScannerSeverity::Warn => theme().ring,
+                }),
+        )
+        .child(
+            text(SharedString::from(format!("({count})")))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
         )
 }
 
@@ -1659,13 +1829,25 @@ fn results_body() -> impl IntoElement {
         let Some(report) = state().with(|s| s.report.clone()) else {
             return view().p_3().child(hint("codescanner.idle")).into_element();
         };
-        let (filter, severity, selected_scenes, sort_field, sort_direction) = state().with(|s| {
+        let (
+            filter,
+            severity,
+            selected_scenes,
+            sort_field,
+            sort_direction,
+            by_rule,
+            collapsed_rules,
+            collapsed_risks,
+        ) = state().with(|s| {
             (
                 s.filter,
                 s.severity,
                 s.scene.clone(),
                 s.sort_field,
                 s.sort_direction,
+                s.by_rule,
+                s.collapsed_rules.clone(),
+                s.collapsed.clone(),
             )
         });
         let scenes = effective_scene_filter(&report, &selected_scenes);
@@ -1679,7 +1861,19 @@ fn results_body() -> impl IntoElement {
         );
         let mut body = view().w_full().flex_col().gap_1();
         let mut any = false;
-        if sort_field == ScannerSortField::Severity {
+        if by_rule {
+            for (rule, group) in rule_groups(&report, &indices, sort_direction) {
+                any = true;
+                let risk = highest_group_risk(&report, &group);
+                let collapsed = collapsed_rules.contains(&rule);
+                body = body.child(rule_header(&rule, risk.severity(), group.len(), collapsed));
+                if !collapsed {
+                    for index in group {
+                        body = body.child(finding_row(&report, index));
+                    }
+                }
+            }
+        } else if sort_field == ScannerSortField::Severity {
             for risk in risk_group_order(sort_direction) {
                 let group: Vec<usize> = indices
                     .iter()
@@ -1690,7 +1884,7 @@ fn results_body() -> impl IntoElement {
                     continue;
                 }
                 any = true;
-                let collapsed = state().with(|s| s.collapsed.contains(&risk));
+                let collapsed = collapsed_risks.contains(&risk);
                 body = body.child(risk_header(risk, group.len(), collapsed));
                 if !collapsed {
                     for index in group {
@@ -3211,5 +3405,386 @@ mod tests {
             "id:codescanner.sort.menu",
             std::time::Duration::from_secs(1),
         )
+    }
+
+    #[test]
+    fn rule_groups_order_by_direction_and_keep_sorted_children() {
+        let report = sortable_report();
+        let desc = sorted_visible_indices(
+            &report,
+            None,
+            None,
+            None,
+            ScannerSortField::Severity,
+            SortDirection::Descending,
+        );
+        let groups = rule_groups(&report, &desc, SortDirection::Descending);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(rule, _)| rule.as_str())
+                .collect::<Vec<_>>(),
+            vec!["security/z-rule", "security/a-rule", "api/x-rule"]
+        );
+        assert_eq!(groups[0].1, vec![0]);
+        assert_eq!(groups[1].1, vec![4, 2, 1]);
+        assert_eq!(groups[2].1, vec![3]);
+
+        let asc = sorted_visible_indices(
+            &report,
+            None,
+            None,
+            None,
+            ScannerSortField::Severity,
+            SortDirection::Ascending,
+        );
+        let groups = rule_groups(&report, &asc, SortDirection::Ascending);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(rule, _)| rule.as_str())
+                .collect::<Vec<_>>(),
+            vec!["api/x-rule", "security/a-rule", "security/z-rule"]
+        );
+        assert_eq!(groups[0].1, vec![3]);
+        assert_eq!(groups[1].1, vec![1, 4, 2]);
+        assert_eq!(groups[2].1, vec![0]);
+
+        // File and Rule sorting change the order inside each group; the
+        // group order itself follows the rule ID in the sort direction.
+        let by_file = sorted_visible_indices(
+            &report,
+            None,
+            None,
+            None,
+            ScannerSortField::File,
+            SortDirection::Ascending,
+        );
+        let groups = rule_groups(&report, &by_file, SortDirection::Ascending);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(rule, _)| rule.as_str())
+                .collect::<Vec<_>>(),
+            vec!["api/x-rule", "security/a-rule", "security/z-rule"]
+        );
+        assert_eq!(groups[1].1, vec![4, 2, 1]);
+
+        let by_rule = sorted_visible_indices(
+            &report,
+            None,
+            None,
+            None,
+            ScannerSortField::Rule,
+            SortDirection::Descending,
+        );
+        let groups = rule_groups(&report, &by_rule, SortDirection::Descending);
+        assert_eq!(groups[0].1, vec![0]);
+        assert_eq!(groups[1].1, vec![4, 2, 1]);
+        assert_eq!(groups[2].1, vec![3]);
+
+        // Filters narrow both the groups and their counts.
+        let security_scene: BTreeSet<String> = ["security".to_owned()].into();
+        let filtered = sorted_visible_indices(
+            &report,
+            Some(CodeScannerCategory::Security),
+            Some(CodeScannerSeverity::Error),
+            Some(&security_scene),
+            ScannerSortField::File,
+            SortDirection::Descending,
+        );
+        let groups = rule_groups(&report, &filtered, SortDirection::Descending);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(rule, _)| rule.as_str())
+                .collect::<Vec<_>>(),
+            vec!["security/z-rule", "security/a-rule"]
+        );
+        assert_eq!(groups[0].1, vec![0]);
+        assert_eq!(groups[1].1, vec![4, 2]);
+
+        assert_eq!(highest_group_risk(&report, &[4, 1]), CodeScanRisk::High);
+        assert_eq!(highest_group_risk(&report, &[3]), CodeScanRisk::Medium);
+        assert_eq!(highest_group_risk(&report, &[1]), CodeScanRisk::Low);
+    }
+
+    #[test]
+    fn collapsed_rules_prune_stale_report_entries_and_keep_selection() {
+        let mut state = State {
+            report: Some(Arc::new(mixed_report())),
+            by_rule: true,
+            collapsed_rules: [
+                "security/plaintext-http".to_owned(),
+                "privacy/clipboard-access".to_owned(),
+                "api/removed".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
+            selected: Some(1),
+            ..Default::default()
+        };
+        normalize_collapsed_rules(&mut state);
+        assert_eq!(
+            state.collapsed_rules,
+            [
+                "privacy/clipboard-access".to_owned(),
+                "security/plaintext-http".to_owned()
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(state.selected, Some(1));
+        clear_hidden_selection(&mut state);
+        assert_eq!(state.selected, Some(1));
+
+        toggle_collapsed_rule(&mut state, "privacy/clipboard-access");
+        assert!(!state.collapsed_rules.contains("privacy/clipboard-access"));
+        toggle_collapsed_rule(&mut state, "privacy/clipboard-access");
+        assert!(state.collapsed_rules.contains("privacy/clipboard-access"));
+
+        // A new report keeps collapse state for surviving rules, drops stale
+        // rules and clears the previous selection.
+        install_report(&mut state, privacy_api_report());
+        assert_eq!(
+            state.collapsed_rules,
+            ["privacy/clipboard-access".to_owned()]
+                .into_iter()
+                .collect()
+        );
+        assert!(state.by_rule);
+        assert_eq!(state.selected, None);
+
+        // Filters still clear a selection hidden by the active filter while
+        // grouping remains enabled.
+        state.selected = Some(0);
+        state.severity = Some(CodeScannerSeverity::Warn);
+        clear_hidden_selection(&mut state);
+        assert_eq!(state.selected, Some(0));
+        state.filter = Some(CodeScannerCategory::Security);
+        clear_hidden_selection(&mut state);
+        assert_eq!(state.selected, None);
+
+        state
+            .collapsed_rules
+            .insert("privacy/clipboard-access".to_owned());
+        state.report = Some(Arc::new(report_entries(&[])));
+        normalize_collapsed_rules(&mut state);
+        assert!(state.collapsed_rules.is_empty());
+    }
+
+    #[test]
+    fn by_rule_groups_filtered_findings_and_preserves_filters_selection_and_details()
+    -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SortResultsHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(1100.), px(760.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.by_rule")?;
+        app.wait_for("id:codescanner.risk.high")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::False)
+        );
+        assert_eq!(
+            app.screen().count("id:codescanner.rule.security/a-rule")?,
+            0
+        );
+
+        // Narrow to the security scene, Security category and Error severity.
+        app.press("id:codescanner.scene")?;
+        app.wait_for("id:codescanner.scene.api")?;
+        app.press("id:codescanner.scene.api")?;
+        app.wait_for("1 of 2 scenes")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.scene.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.filter.security")?;
+        app.press("id:codescanner.severity.error")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.finding.4")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.1",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "id:codescanner.finding.3",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.details")?;
+        app.wait_for("Message 2")?;
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+
+        // Enabling By Rule groups the filtered findings without changing
+        // filters, sort, selection or details.
+        app.press("id:codescanner.by_rule")?;
+        app.wait_for("id:codescanner.rule.security/z-rule")?;
+        app.wait_for("id:codescanner.rule.security/a-rule")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(app.screen().count("id:codescanner.risk.high")?, 0);
+        wait_control_label(
+            &mut app,
+            "id:codescanner.rule.security/z-rule",
+            "security/z-rule · Error (1)",
+        )?;
+        wait_control_label(
+            &mut app,
+            "id:codescanner.rule.security/a-rule",
+            "security/a-rule · Error (2)",
+        )?;
+        wait_finding_order(&mut app, &[0, 4, 2])?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.severity.error")?);
+        app.wait_for("1 of 2 scenes")?;
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+        app.wait_for("Message 2")?;
+
+        // Collapsing a rule hides its rows but keeps the selected finding's
+        // detail visible until the group expands again.
+        app.press("id:codescanner.rule.security/a-rule")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.2",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone(
+            "id:codescanner.finding.4",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.finding.0")?;
+        app.wait_for("Message 2")?;
+        app.press("id:codescanner.rule.security/a-rule")?;
+        app.wait_for("id:codescanner.finding.2")?;
+        app.wait_for("id:codescanner.finding.4")?;
+        assert!(app.screen().selected("id:codescanner.finding.2")?);
+        app.wait_for("Message 2")?;
+        wait_finding_order(&mut app, &[0, 4, 2])?;
+
+        // An empty intersection clears the selection and hides every group
+        // while By Rule and the other filters stay active.
+        app.press("id:codescanner.severity.fatal")?;
+        app.wait_for("No findings match the current filters.")?;
+        app.wait_for_gone("id:codescanner.details", std::time::Duration::from_secs(1))?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen().count("id:codescanner.rule.security/z-rule")?,
+            0
+        );
+        app.press("id:codescanner.severity.error")?;
+        app.wait_for("id:codescanner.rule.security/z-rule")?;
+        app.wait_for("id:codescanner.rule.security/a-rule")?;
+        app.wait_for("Select a finding to inspect its details.")?;
+
+        // Turning grouping off restores risk groups and keeps every filter.
+        app.press("id:codescanner.by_rule")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::False)
+        );
+        app.wait_for_gone(
+            "id:codescanner.rule.security/a-rule",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.risk.high")?;
+        wait_finding_order(&mut app, &[4, 2, 0])?;
+        assert!(app.screen().selected("id:codescanner.filter.security")?);
+        assert!(app.screen().selected("id:codescanner.severity.error")?);
+        app.wait_for("1 of 2 scenes")
+    }
+
+    #[test]
+    fn by_rule_switch_and_group_headers_support_keyboard_and_escape_focus_return()
+    -> Result<(), String> {
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SortKeyboardHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.viewport = Size::new(px(900.), px(560.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("id:codescanner.sort")?;
+        app.wait_for("id:codescanner.sort.direction")?;
+        app.wait_for("id:codescanner.by_rule")?;
+        app.wait_for("id:codescanner.risk.high")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::False)
+        );
+        app.type_text("id:codescanner.before", "x")?;
+
+        // Escape cancels the sort menu and returns focus to its trigger, so
+        // the next Tabs reach the direction button and the By Rule switch.
+        app.press_key("tab")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.sort.menu")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:codescanner.sort.menu",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press_key("tab")?;
+        app.press_key("tab")?;
+        app.press_key("space")?;
+        app.wait_for("id:codescanner.rule.security/z-rule")?;
+        app.wait_for("id:codescanner.rule.security/a-rule")?;
+        app.wait_for("id:codescanner.rule.api/x-rule")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::True)
+        );
+        wait_finding_order(&mut app, &[0, 4, 2, 1, 3])?;
+
+        // Tab reaches the first rule header; Return collapses it and focus
+        // returns to the rebuilt header so Return expands it again.
+        app.press_key("tab")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:codescanner.rule.security/z-rule")?
+                .expanded,
+            Some(true)
+        );
+        app.press_key("return")?;
+        app.wait_for_gone(
+            "id:codescanner.finding.0",
+            std::time::Duration::from_secs(1),
+        )?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:codescanner.rule.security/z-rule")?
+                .expanded,
+            Some(false)
+        );
+        app.wait_for("id:codescanner.finding.4")?;
+        app.press_key("return")?;
+        app.wait_for("id:codescanner.finding.0")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:codescanner.rule.security/z-rule")?
+                .expanded,
+            Some(true)
+        );
+
+        // Shift+Tab goes back to the switch; Return turns grouping off and
+        // restores the risk group view.
+        app.press_key("shift+tab")?;
+        app.press_key("return")?;
+        app.wait_for_gone(
+            "id:codescanner.rule.security/z-rule",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for("id:codescanner.risk.high")?;
+        assert_eq!(
+            checked(&app, "id:codescanner.by_rule")?,
+            Some(nsh_core::Checked::False)
+        );
+        Ok(())
     }
 }
