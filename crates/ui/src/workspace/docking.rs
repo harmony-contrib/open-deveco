@@ -689,6 +689,98 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "terminal")]
+    #[component]
+    fn TabSelectHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        store::terminal::reset();
+        store::terminal::new_session();
+        store::terminal::new_session();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        let origin = element_ref();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "tabs={} active={:?} tool={} editor={:?} file={:?}",
+                        store::terminal::tabs().len(),
+                        store::terminal::active(),
+                        store::dock::active_tool().map_or("none", |tool| tool.key()),
+                        store::open_tabs(),
+                        store::active_file_index(),
+                    )
+                })
+                .test_id("tab-select-state"),
+            )
+            .child(workspace_shell())
+            .child(
+                crate::controls::text_field_with_ref(origin)
+                    .test_id("tab-select-origin")
+                    .auto_focus(true),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("tab-select-focus")
+                    .on_press(move || origin.focus())
+                    .child(text("Focus origin")),
+            )
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[cfg(feature = "terminal")]
+    #[test]
+    fn active_tool_tab_shortcuts_wrap_keep_editor_and_restore_focus_after_palette_cancel()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TabSelectHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("tab select workspace");
+        app.wait_for("tabs=2 active=Some(2) tool=none editor=[0, 1] file=Some(0)")?;
+        app.press("Terminal")?;
+        app.wait_for("id:terminal-tab-2")?;
+        app.wait_for("tabs=2 active=Some(2) tool=tabs.terminal editor=[0, 1] file=Some(0)")?;
+
+        app.press("id:tab-select-focus")?;
+        app.press_key("a")?;
+        assert_eq!(app.screen().input_text("id:tab-select-origin")?, Some("a"));
+
+        app.press_key("cmd+shift+]")?;
+        app.wait_for("tabs=2 active=Some(1) tool=tabs.terminal editor=[0, 1] file=Some(0)")?;
+        app.press("id:tab-select-focus")?;
+        app.press_key("b")?;
+        assert_eq!(app.screen().input_text("id:tab-select-origin")?, Some("ab"));
+        app.press_key("cmd+shift+]")?;
+        app.wait_for("tabs=2 active=Some(2) tool=tabs.terminal editor=[0, 1] file=Some(0)")?;
+        app.press("id:tab-select-focus")?;
+        app.press_key("cmd+shift+[")?;
+        app.wait_for("tabs=2 active=Some(1) tool=tabs.terminal editor=[0, 1] file=Some(0)")?;
+
+        app.press("id:tab-select-focus")?;
+        app.press_key("cmd+shift+p")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Select Next Tab")?;
+        app.wait_for("id:workbench.result-0")?;
+        app.wait_for("Select Next Tab")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("tabs=2 active=Some(1) tool=tabs.terminal editor=[0, 1] file=Some(0)")?;
+        app.press_key("c")?;
+        assert_eq!(
+            app.screen().input_text("id:tab-select-origin")?,
+            Some("abc")
+        );
+        Ok(())
+    }
+
     #[test]
     fn debug_and_hilog_can_be_opened_and_closed_independently() -> Result<(), String> {
         let mut app = workspace();

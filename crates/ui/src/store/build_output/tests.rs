@@ -532,3 +532,65 @@ fn grouped_build_tabs_keep_selection_switch_escape_and_close_without_touching_ot
     app.wait_for("id:build.tabs.group")?;
     Ok(())
 }
+
+#[component]
+fn SelectTabHarness() -> impl IntoElement {
+    crate::projects::test_scope();
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        begin(s, Some(Rerun::Sync), true);
+        s.output.finish(true, false, None);
+        begin(s, None, true);
+        s.output.finish(false, false, None);
+    });
+    crate::store::dock::Tool::Bottom(crate::store::BottomTab::BuildOutput)
+        .set_mode(crate::store::dock::Mode::Dock);
+    crate::workbench::apply_keymap(Default::default());
+    crate::workbench::bind(false);
+    view()
+        .flex_col()
+        .w_full()
+        .h_full()
+        .child(
+            text(move || {
+                format!(
+                    "selected={:?} tabs={} can={} editor={:?} file={:?} tool={}",
+                    super::selected(),
+                    super::tab_count(),
+                    crate::store::dock::menu_state().can_select_tabs,
+                    crate::store::open_tabs(),
+                    crate::store::active_file_index(),
+                    crate::store::dock::active_tool().map_or("none", |tool| tool.key()),
+                )
+            })
+            .test_id("build-select-state"),
+        )
+        .child(crate::panels::logs_panel())
+}
+
+#[test]
+fn active_tool_tab_shortcuts_cycle_visible_build_tabs_and_disable_for_one_tab() -> Result<(), String>
+{
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<SelectTabHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    cfg.viewport = Size::new(px(1080.), px(420.));
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("selected=Build tabs=2 can=true editor=[0, 1] file=Some(0) tool=tabs.build")?;
+    app.press_key("cmd+shift+]")?;
+    app.wait_for("selected=Sync tabs=2 can=true editor=[0, 1] file=Some(0) tool=tabs.build")?;
+    app.press_key("cmd+shift+]")?;
+    app.wait_for("selected=Build tabs=2 can=true editor=[0, 1] file=Some(0) tool=tabs.build")?;
+    app.press_key("cmd+shift+[")?;
+    app.wait_for("selected=Sync tabs=2 can=true editor=[0, 1] file=Some(0) tool=tabs.build")?;
+
+    app.press("id:close-toolbar.sync")?;
+    app.wait_for("selected=Build tabs=1 can=false editor=[0, 1] file=Some(0) tool=tabs.build")?;
+    app.press_key("cmd+shift+]")?;
+    app.press_key("cmd+shift+[")?;
+    app.wait_for("selected=Build tabs=1 can=false editor=[0, 1] file=Some(0) tool=tabs.build")?;
+    Ok(())
+}

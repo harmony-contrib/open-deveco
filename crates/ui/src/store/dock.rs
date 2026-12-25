@@ -210,6 +210,18 @@ pub(crate) fn toggle_active_tabs_grouped() {
     }
 }
 
+pub(crate) fn can_select_active_tabs() -> bool {
+    active_tool().is_some_and(|tool| tabs_for(tool).len() > 1)
+}
+
+pub(crate) fn select_next_active_tab() {
+    select_active_tab(1);
+}
+
+pub(crate) fn select_previous_active_tab() {
+    select_active_tab(-1);
+}
+
 /// Why closing a tool window tab needs an explicit confirmation first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabRisk {
@@ -246,6 +258,7 @@ pub(crate) struct MenuState {
     pub can_close_active: bool,
     pub can_close_other: bool,
     pub can_close_all: bool,
+    pub can_select_tabs: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,6 +470,68 @@ pub(crate) fn menu_state() -> MenuState {
         can_close_active: tabs.iter().any(|tab| tab.selected && tab.closable),
         can_close_other: tabs.iter().any(|tab| !tab.selected && tab.closable),
         can_close_all: tabs.iter().any(|tab| tab.closable),
+        can_select_tabs: tabs.len() > 1,
+    }
+}
+
+fn next_tab_index(current: Option<usize>, count: usize, offset: isize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(index) if index < count => {
+            (index as isize + offset).rem_euclid(count as isize) as usize
+        }
+        _ if offset >= 0 => 0,
+        _ => count - 1,
+    })
+}
+
+fn select_active_tab(offset: isize) {
+    let Some(tool) = active_tool() else { return };
+    let tabs = tabs_for(tool);
+    if tabs.len() <= 1 {
+        return;
+    }
+    let index = next_tab_index(tabs.iter().position(|tab| tab.selected), tabs.len(), offset);
+    let Some(key) = index.and_then(|index| tabs.get(index).map(|tab| tab.key.clone())) else {
+        return;
+    };
+    select_tab_now(tool, &key);
+}
+
+fn select_tab_now(tool: Tool, key: &str) {
+    match tool {
+        Tool::Bottom(BottomTab::BuildOutput) => match key {
+            "analysis" => analysis::show(),
+            "sync" => build_output::select(build_output::Page::Sync),
+            "build" => build_output::select(build_output::Page::Build),
+            "tools" => build_output::select(build_output::Page::Tools),
+            _ => {}
+        },
+        Tool::Bottom(BottomTab::Terminal) =>
+        {
+            #[cfg(feature = "terminal")]
+            if let Ok(id) = key.parse::<u64>() {
+                terminal::select(id);
+            }
+        }
+        Tool::Bottom(BottomTab::Run) => {
+            if let Ok(id) = key.parse::<u64>() {
+                run_output::select(id);
+            }
+        }
+        Tool::Bottom(BottomTab::Debug) => {
+            if let Ok(id) = key.parse::<u64>() {
+                debug_sessions::select(id);
+            }
+        }
+        Tool::Bottom(BottomTab::HiLog) => {
+            if let Ok(id) = key.parse::<u64>() {
+                hilog::select(id);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1147,5 +1222,17 @@ mod tests {
             vec!["tabs.structure".to_owned(), "vcs.commit_tab".to_owned()]
         );
         assert!(layout.is_open(LeftToolTab::Project));
+    }
+
+    #[test]
+    fn tab_navigation_wraps_and_handles_a_missing_selection() {
+        assert_eq!(next_tab_index(Some(0), 2, 1), Some(1));
+        assert_eq!(next_tab_index(Some(1), 2, 1), Some(0));
+        assert_eq!(next_tab_index(Some(0), 2, -1), Some(1));
+        assert_eq!(next_tab_index(Some(1), 2, -1), Some(0));
+        assert_eq!(next_tab_index(None, 3, 1), Some(0));
+        assert_eq!(next_tab_index(None, 3, -1), Some(2));
+        assert_eq!(next_tab_index(Some(7), 3, 1), Some(0));
+        assert_eq!(next_tab_index(Some(0), 0, 1), None);
     }
 }
