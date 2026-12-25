@@ -1080,6 +1080,14 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    /// Per-project line/symbolic breakpoints and exception pause preferences.
+    fn load_breakpoints(&self, _root: &Path) -> CoreResult<crate::DebugBreakpoints> {
+        Ok(Default::default())
+    }
+    /// Replace the workspace breakpoint and exception preferences in one transaction.
+    fn save_breakpoints(&self, _root: &Path, _state: &crate::DebugBreakpoints) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save breakpoints"))
+    }
     fn project_directory_exists(&self, _root: &Path) -> bool {
         true
     }

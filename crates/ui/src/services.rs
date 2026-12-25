@@ -100,6 +100,10 @@ impl LspService for FallbackStub {
 #[derive(Default, Clone)]
 struct FallbackBookmarks(std::collections::HashMap<PathBuf, Vec<Bookmark>>);
 
+#[cfg(test)]
+#[derive(Default, Clone)]
+struct FallbackBreakpoints(std::collections::HashMap<PathBuf, open_deveco_core::DebugBreakpoints>);
+
 impl ProjectService for FallbackStub {
     fn name(&self) -> &'static str {
         "fallback-project"
@@ -125,6 +129,37 @@ impl ProjectService for FallbackStub {
         Ok(Vec::new())
     }
     fn save_watches(&self, _: &Path, _: &[String]) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_breakpoints(&self, root: &Path) -> CoreResult<open_deveco_core::DebugBreakpoints> {
+        #[cfg(test)]
+        if nsh_core::element::try_global::<()>().is_some() {
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            return Ok(nsh_core::element::global::<FallbackBreakpoints>()
+                .with_untracked(|store| store.0.get(&key).cloned().unwrap_or_default()));
+        }
+        let _ = root;
+        Ok(Default::default())
+    }
+    fn save_breakpoints(
+        &self,
+        root: &Path,
+        state: &open_deveco_core::DebugBreakpoints,
+    ) -> CoreResult<()> {
+        #[cfg(test)]
+        if nsh_core::element::try_global::<()>().is_some() {
+            if root.as_os_str().is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "Missing breakpoint workspace".into(),
+                ));
+            }
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            nsh_core::element::global::<FallbackBreakpoints>().update(|store| {
+                store.0.insert(key, state.clone());
+            });
+            return Ok(());
+        }
+        let _ = (root, state);
         Ok(())
     }
     fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {

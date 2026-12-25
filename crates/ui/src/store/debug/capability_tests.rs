@@ -189,3 +189,67 @@ fn an_explicit_retry_updates_the_live_filter_even_when_the_preference_matches() 
     assert_eq!(adapter.0.load(Ordering::SeqCst), 2);
     Ok(())
 }
+
+#[component]
+fn TemporaryPersistenceHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    let root = PathBuf::from("/samples/temp-bp-258");
+    seed_project_root(root.clone());
+    let keep = SourceBreakpoint {
+        file: PathBuf::from("active.ets"),
+        line: 1,
+        ..Default::default()
+    };
+    let once = SourceBreakpoint {
+        file: PathBuf::from("active.ets"),
+        line: 2,
+        temporary: true,
+        after: Some((PathBuf::from("active.ets"), 1)),
+        ..Default::default()
+    };
+    let dependent = SourceBreakpoint {
+        file: PathBuf::from("inactive.rs"),
+        line: 1,
+        after: Some((PathBuf::from("active.ets"), 2)),
+        ..Default::default()
+    };
+    update_breakpoints(
+        vec![keep, once.clone(), dependent],
+        Some(ExceptionBreakpoints::Uncaught),
+    );
+    view()
+        .child(crate::controls::secondary_button("Consume", move || {
+            record_test_session(DebugSessionSnapshot {
+                session_id: "s1".into(),
+                status: DebugSessionStatus::Paused {
+                    thread_id: 1,
+                    reason: "breakpoint".into(),
+                },
+                consumed_breakpoints: vec![once.clone()],
+                ..Default::default()
+            });
+        }))
+        .child(text(|| {
+            let root = current_project_root();
+            let loaded = app_services().project.load_breakpoints(&root).unwrap();
+            let has_after = loaded.breakpoints.iter().any(|b| b.after.is_some());
+            format!(
+                "mem={} db={} has_after={has_after}",
+                all_breakpoints().len(),
+                loaded.breakpoints.len()
+            )
+        }))
+}
+
+#[test]
+fn consumed_temporary_breakpoints_do_not_resurrect_from_persisted_store() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TemporaryPersistenceHarness>());
+    cfg.viewport = Size::new(px(900.), px(480.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("mem=3 db=3 has_after=true")?;
+    ui.press("Consume")?;
+    ui.wait_for("mem=2 db=2 has_after=false")
+}

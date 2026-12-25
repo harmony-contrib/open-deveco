@@ -30,11 +30,9 @@ impl Exceptions {
         (self.enabled && self.caught, self.enabled && self.thrown)
     }
 
-    pub(super) fn apply(self) {
-        let (caught, thrown) = self.filters();
-        if self.original != (caught, thrown) {
-            store::update_native_exceptions(caught, thrown);
-        }
+    pub(super) fn changed_filters(self) -> Option<(bool, bool)> {
+        let next = self.filters();
+        (next != self.original).then_some(next)
     }
 }
 
@@ -60,9 +58,11 @@ pub(super) fn group() -> impl IntoElement {
         .child(group_row(
             tr("breakpoint_policy.cpp_exceptions")(),
             Lucide::Zap,
-            || draft().with(|s| s.native.hidden),
-            || draft().update(|s| s.native.hidden = !s.native.hidden),
-            enabled,
+            (
+                || draft().with(|s| s.native.hidden),
+                || draft().update(|s| s.native.hidden = !s.native.hidden),
+            ),
+            (enabled, enabled),
             toggle,
             || true,
         ))
@@ -72,15 +72,21 @@ pub(super) fn group() -> impl IntoElement {
                 let selected = || draft().with(|s| s.selected.is_none() && s.native_selected);
                 row()
                     .pl(px(36.))
+                    .pr_1()
                     .rounded(px(4.))
-                    .hover(|s| s.bg(|| theme().sidebar_accent))
-                    .style_when(selected, |s| s.bg(|| theme().accent))
+                    .bg(move || crate::controls::item_background(selected(), false))
+                    .hover(move |s| {
+                        s.bg(move || crate::controls::item_background(selected(), true))
+                    })
                     .child(
                         button()
                             .w(px(18.))
                             .h(px(18.))
                             .items_center()
                             .justify_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(|| theme().accent))
                             .accessibility_label(tr("debugger.enabled"))
                             .selected(enabled)
                             .on_press(toggle)
@@ -94,10 +100,22 @@ pub(super) fn group() -> impl IntoElement {
                                     }
                                 },
                                 15.,
-                                || color(theme().muted_foreground),
+                                || {
+                                    color(if enabled() {
+                                        theme().ring
+                                    } else {
+                                        theme().muted_foreground
+                                    })
+                                },
                             )),
                     )
-                    .child(lucide_icon(Lucide::Zap, 14., || color(theme().destructive)))
+                    .child(lucide_icon(Lucide::Zap, 14., || {
+                        color(if enabled() {
+                            theme().destructive
+                        } else {
+                            theme().muted_foreground
+                        })
+                    }))
                     .child(
                         button()
                             .test_id("breakpoint_policy.native_row")
@@ -105,7 +123,10 @@ pub(super) fn group() -> impl IntoElement {
                             .flex_1()
                             .min_w(px(0.))
                             .h(px(24.))
-                            .justify_center()
+                            .px_1()
+                            .flex_row()
+                            .items_center()
+                            .cursor_pointer()
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .on_press(|| {
                                 draft().update(|s| {
@@ -116,7 +137,16 @@ pub(super) fn group() -> impl IntoElement {
                             .child(
                                 text(tr("breakpoint_policy.any"))
                                     .truncate()
-                                    .text_size(px(13.)),
+                                    .text_size(px(13.))
+                                    .text_color(move || {
+                                        if selected() {
+                                            theme().sidebar_primary_foreground
+                                        } else if enabled() {
+                                            theme().foreground
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    }),
                             ),
                     )
             },
@@ -149,6 +179,7 @@ pub(super) fn options() -> View {
                     })
                 },
             )
+            .disabled(|| !enabled())
             .test_id("breakpoint_policy.catch"),
         )
         .child(
@@ -164,6 +195,7 @@ pub(super) fn options() -> View {
                     })
                 },
             )
+            .disabled(|| !enabled())
             .test_id("breakpoint_policy.throw"),
         )
 }

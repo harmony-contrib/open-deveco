@@ -43,6 +43,10 @@ pub(super) fn source(p: &Point) -> bool {
     matches!(p.target, Target::Source)
 }
 
+pub(super) fn missing_file(p: &Point) -> bool {
+    source(p) && p.file.is_absolute() && !store::source_file_present(&p.file)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -262,6 +266,15 @@ pub(super) fn controls(i: usize, is_source: bool) -> impl IntoElement {
                             .placeholder(tr_string("breakpoint_policy.line"))
                             .min_w(px(0.))
                             .flex_1()
+                            .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
+                            .style_when(
+                                move || {
+                                    draft().with(|s| {
+                                        s.error(i) == Some("breakpoint_policy.invalid_column")
+                                    })
+                                },
+                                |s| s.border_color(|| theme().destructive),
+                            )
                             .value(move || {
                                 draft().with(|s| {
                                     s.columns

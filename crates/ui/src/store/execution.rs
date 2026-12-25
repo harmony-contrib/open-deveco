@@ -214,6 +214,7 @@ impl IdeState {
 
     pub(super) fn record_session(&mut self, snapshot: DebugSessionSnapshot) {
         if !snapshot.consumed_breakpoints.is_empty() {
+            let before = self.breakpoints.len();
             self.breakpoints.retain(|bp| {
                 !bp.temporary
                     || !snapshot
@@ -221,6 +222,16 @@ impl IdeState {
                         .iter()
                         .any(|p| p.same_location(bp))
             });
+            if self.breakpoints.len() != before {
+                super::debug::clear_dangling_dependencies(&mut self.breakpoints);
+                if let Some(err) = super::debug::persist_breakpoints_result(
+                    &self.project.root,
+                    &super::debug::snapshot_from_state(self),
+                ) {
+                    self.status_message = StatusText::DebugNotice(err.clone().into());
+                    self.debug_console_logs.push(format!("[dap] {err}").into());
+                }
+            }
         }
         if matches!(
             snapshot.status,

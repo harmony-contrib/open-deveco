@@ -537,6 +537,18 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn load_breakpoints(&self, root: &Path) -> CoreResult<open_deveco_core::DebugBreakpoints> {
+        self.db.load_breakpoints(root)
+    }
+
+    fn save_breakpoints(
+        &self,
+        root: &Path,
+        state: &open_deveco_core::DebugBreakpoints,
+    ) -> CoreResult<()> {
+        self.db.save_breakpoints(root, state)
+    }
+
     fn project_directory_exists(&self, root: &Path) -> bool {
         root.is_dir()
     }
@@ -2295,6 +2307,45 @@ mod tests {
         assert!(reopened.load_watches(&dir.join("two")).unwrap().is_empty());
         reopened.save_watches(&root, &[]).unwrap();
         assert!(reopened.load_watches(&root).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn breakpoints_and_exceptions_survive_reopen_and_stay_with_their_project() {
+        use open_deveco_core::{DebugBreakpoints, ExceptionBreakpoints, SourceBreakpoint};
+        let dir = temp_test_dir("breakpoints");
+        let root = dir.join("one");
+        let other = dir.join("two");
+        let db = dir.join("history.db");
+        let payload = DebugBreakpoints {
+            breakpoints: vec![SourceBreakpoint {
+                file: root.join("entry/src/main/ets/pages/Index.ets"),
+                line: 15,
+                condition: Some("count > 5".into()),
+                hit_condition: Some("3".into()),
+                log_message: Some("hit {count}".into()),
+                enabled: false,
+                ..Default::default()
+            }],
+            exceptions: ExceptionBreakpoints::All,
+            native_exceptions: (true, true),
+        };
+        ProjectManager::with_db_path(db.clone())
+            .save_breakpoints(&root, &payload)
+            .unwrap();
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.load_breakpoints(&root).unwrap(), payload);
+        assert_eq!(
+            reopened.load_breakpoints(&other).unwrap(),
+            DebugBreakpoints::default()
+        );
+        reopened
+            .save_breakpoints(&root, &DebugBreakpoints::default())
+            .unwrap();
+        assert_eq!(
+            reopened.load_breakpoints(&root).unwrap(),
+            DebugBreakpoints::default()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

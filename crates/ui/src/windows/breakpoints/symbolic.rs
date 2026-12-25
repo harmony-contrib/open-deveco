@@ -271,6 +271,16 @@ fn field(key: &'static str, module: bool) -> View {
                 .min_w(px(0.))
                 .flex_1()
                 .h(px(27.))
+                .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
+                .style_when(
+                    move || {
+                        !module
+                            && error().is_some()
+                            && draft()
+                                .with(|s| s.child.as_ref().is_some_and(|e| !e.name.is_empty()))
+                    },
+                    |s| s.border_color(|| theme().destructive),
+                )
                 .value(move || {
                     draft().with(|s| {
                         s.child
@@ -350,7 +360,10 @@ fn dialog(kind: Kind) -> View {
                 .w_full()
                 .px_3()
                 .pb_2()
-                .pt_1()
+                .pt_2()
+                .gap_2()
+                .border_t_1()
+                .border_color(|| theme().border)
                 .justify_end()
                 .child(
                     secondary_button(tr("modals.cancel"), cancel)

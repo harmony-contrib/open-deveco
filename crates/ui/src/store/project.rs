@@ -467,6 +467,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         }
     });
     crate::windows::signing::close();
+    crate::windows::breakpoints::close();
     let defaults = || {
         let mut profiles = configurations::defaults(&project);
         if let Some(settings) = &signing {
@@ -511,6 +512,16 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             log::warn!("load bookmarks: {e}");
             Vec::new()
         });
+    let (mut debug_breakpoints, breakpoints_err) =
+        match services.project.load_breakpoints(&project.root) {
+            Ok(loaded) => (loaded, None),
+            Err(e) => {
+                log::warn!("load breakpoints: {e}");
+                (DebugBreakpoints::default(), Some(e))
+            }
+        };
+    let (missing_breakpoint_files, cleaned_breakpoints) =
+        super::debug::reconcile_loaded_breakpoints(&files, &mut debug_breakpoints);
 
     state().update(|s| {
         if !recent_projects.is_empty() {
@@ -524,8 +535,6 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.hvigor = None;
             s.hvigor_pending = None;
             s.watches = watches;
-            s.exceptions = Default::default();
-            s.breakpoints.clear();
             s.compact_pane = None;
             s.dock = Default::default();
             s.active_left_tab = LeftToolTab::Project;
@@ -534,6 +543,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             // A presentation session belongs to the previous project's dock.
             s.presentation_mode = None;
         }
+        s.breakpoints = debug_breakpoints.breakpoints.clone();
+        s.exceptions = debug_breakpoints.exceptions;
+        s.native_exceptions = debug_breakpoints.native_exceptions;
         s.maximized_bottom_tab = None;
         super::navigation::install(s, bookmarks);
         s.formats = Default::default();
@@ -590,6 +602,20 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         if let Some(err) = profile_error {
             push_log(s, format!("[configurations] {err}"));
         }
+        if let Some(err) = breakpoints_err {
+            push_log(s, format!("[dap] {err}"));
+        } else if !missing_breakpoint_files.is_empty() {
+            push_log(
+                s,
+                format!(
+                    "[dap] {}",
+                    super::debug::missing_breakpoints_message(
+                        &s.project.root,
+                        &missing_breakpoint_files,
+                    )
+                ),
+            );
+        }
         s.screen = AppScreen::Workspace;
         s.welcome_notice = db_err
             .as_ref()
@@ -627,6 +653,11 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         }
     });
     tree_view::refresh_libraries();
+    if cleaned_breakpoints {
+        let root = current_project_root_untracked();
+        super::debug::persist_breakpoints_for(&root, &debug_breakpoints);
+        super::debug::notify_pruned_breakpoints(&root, &missing_breakpoint_files);
+    }
     super::scratch::refresh();
     request_tree_members();
     native::prepare(false);
@@ -1142,6 +1173,7 @@ fn release_workspace_documents(services: &AppServices) {
     super::session::save();
     super::cloud::reset();
     crate::windows::signing::close();
+    crate::windows::breakpoints::close();
     crate::panels::search::reset_workspace();
     crate::windows::resources::reset_workspace();
     crate::editor::media::reset_workspace();
@@ -1222,6 +1254,7 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    crate::windows::breakpoints::close();
     super::inspection::reset();
     super::todo::reset();
     crate::panels::quality::reset();
@@ -1236,6 +1269,10 @@ pub fn back_to_welcome() {
     crate::plugins::workspace_changed();
     state().update(|s| {
         s.screen = AppScreen::Welcome;
+        s.breakpoints.clear();
+        s.exceptions = Default::default();
+        s.native_exceptions = (false, false);
+        s.watches.clear();
         // Do not carry a temporary presentation session across projects.
         s.presentation_mode = None;
     });
@@ -1676,6 +1713,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
     let resources = services.project.index_resources(&root).unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
 
+    let mut pruned_breakpoints = None;
     state().update(|s| {
         s.sync_focused_group();
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
@@ -1773,6 +1811,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         s.navigation
             .retain_files(new_files.iter().map(|file| file.full_path.as_path()));
         s.files = new_files;
+        pruned_breakpoints = super::debug::reconcile_live_breakpoints(s);
         if s.plugin_undo
             .as_mut()
             .is_some_and(|undo| !undo.rebind(&s.files))
@@ -1798,6 +1837,11 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         push_log(s, log_owned);
     });
     super::navigation::flush();
+    if let Some((missing_files, data)) = pruned_breakpoints {
+        super::debug::persist_breakpoints_for(&root, &data);
+        super::debug::clear_removed_file_breakpoints_in_session(missing_files.clone());
+        super::debug::notify_pruned_breakpoints(&root, &missing_files);
+    }
     tree_view::refresh_libraries();
     request_tree_members();
     native::prepare(false);
