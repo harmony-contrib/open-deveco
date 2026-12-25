@@ -1,7 +1,8 @@
 //! Connection controls are only mounted by hosts exposing a pairing service.
 use crate::{
     controls::{
-        modal_backdrop, modal_shell, primary_button, secondary_button, text_field, tool_title,
+        hint_tooltip, lucide_icon, modal_backdrop, modal_shell, primary_button, secondary_button,
+        text_field, tool_title,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -9,12 +10,41 @@ use crate::{
     store,
 };
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{LineHeight, prelude::*};
+use open_deveco_core::CoreError;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairingFailure {
+    Endpoint,
+    Code,
+    Project,
+    Connection,
+}
+
+impl PairingFailure {
+    fn log_tag(self) -> &'static str {
+        match self {
+            Self::Endpoint => "endpoint",
+            Self::Code => "code",
+            Self::Project => "project",
+            Self::Connection => "connection",
+        }
+    }
+
+    fn message_key(self) -> &'static str {
+        match self {
+            Self::Endpoint => "companion.error_endpoint",
+            Self::Code => "companion.error_code",
+            Self::Project => "companion.error_project",
+            Self::Connection => "companion.error_connection",
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 struct Pairing {
@@ -22,8 +52,13 @@ struct Pairing {
     endpoint: String,
     key: String,
     paired: Option<PathBuf>,
-    result: Option<std::rc::Rc<Receiver<bool>>>,
-    failed: bool,
+    result: Option<std::rc::Rc<Receiver<Result<(), PairingFailure>>>>,
+    failure: Option<PairingFailure>,
+    failure_seq: u64,
+    #[cfg(test)]
+    last_focus_for_test: Option<&'static str>,
+    #[cfg(test)]
+    logged_failures_for_test: Vec<String>,
 }
 
 fn state() -> Signal<Pairing> {
@@ -41,6 +76,85 @@ fn busy() -> bool {
 fn paired() -> bool {
     state().with(|s| s.paired.is_some())
 }
+fn can_submit() -> bool {
+    paired() || state().with(|s| !s.endpoint.trim().is_empty() && !s.key.trim().is_empty())
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn has_code_word(haystack: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| matches!(part, "code" | "key" | "token"))
+}
+
+fn classify_error(err: &CoreError) -> PairingFailure {
+    match err {
+        CoreError::InvalidInput(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if contains_any(
+                &lower,
+                &[
+                    "endpoint",
+                    "address",
+                    "url",
+                    "https",
+                    "loopback",
+                    "tunnel",
+                    "host",
+                    "credential",
+                ],
+            ) {
+                PairingFailure::Endpoint
+            } else if contains_any(
+                &lower,
+                &[
+                    "pairing code",
+                    "pairing key",
+                    "one-time code",
+                    "unauthorized",
+                    "expired",
+                    "401",
+                    "403",
+                ],
+            ) {
+                PairingFailure::Code
+            } else if contains_any(
+                &lower,
+                &[
+                    "project",
+                    "workspace",
+                    "relative path",
+                    "symlink",
+                    "linked path",
+                    "utf-8",
+                    "directory",
+                ],
+            ) {
+                PairingFailure::Project
+            } else if has_code_word(&lower) {
+                PairingFailure::Code
+            } else {
+                PairingFailure::Connection
+            }
+        }
+        CoreError::ProcessFailed(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if contains_any(
+                &lower,
+                &["unauthorized", "401", "403", "expired", "pairing code"],
+            ) {
+                PairingFailure::Code
+            } else {
+                PairingFailure::Connection
+            }
+        }
+        _ => PairingFailure::Connection,
+    }
+}
+
 pub(crate) fn show() {
     let services = app_services();
     let Some(node) = services.build.companion() else {
@@ -49,7 +163,11 @@ pub(crate) fn show() {
     state().update(|s| {
         s.paired = node.connected_root();
         s.open = true;
-        s.failed = false;
+        s.failure = None;
+        #[cfg(test)]
+        {
+            s.last_focus_for_test = None;
+        }
     });
 }
 fn close() {
@@ -57,6 +175,7 @@ fn close() {
         state().update(|s| {
             s.open = false;
             s.key.clear();
+            s.failure = None;
         });
     }
 }
@@ -74,6 +193,37 @@ pub(crate) fn needs_node() -> bool {
     true
 }
 
+fn record_failure(kind: PairingFailure) {
+    // Log only the coarse failure category so credentials or endpoints are never written to logs.
+    let log_line = format!("Companion pairing failed ({})", kind.log_tag());
+    log::warn!("{log_line}");
+    state().update(|s| {
+        s.result = None;
+        s.failure = Some(kind);
+        s.failure_seq = s.failure_seq.wrapping_add(1);
+        s.open = true;
+        #[cfg(test)]
+        s.logged_failures_for_test.push(log_line);
+    });
+}
+
+fn submit_from_input() {
+    if busy() || paired() {
+        return;
+    }
+    let (empty_endpoint, empty_key) =
+        state().with_untracked(|s| (s.endpoint.trim().is_empty(), s.key.trim().is_empty()));
+    if empty_endpoint {
+        record_failure(PairingFailure::Endpoint);
+        return;
+    }
+    if empty_key {
+        record_failure(PairingFailure::Code);
+        return;
+    }
+    connect();
+}
+
 fn connect() {
     if busy() {
         return;
@@ -87,7 +237,7 @@ fn connect() {
         state().update(|s| {
             s.paired = None;
             s.key.clear();
-            s.failed = false;
+            s.failure = None;
         });
         store::refresh_devices();
         store::testing::refresh();
@@ -95,27 +245,27 @@ fn connect() {
     }
     let root = store::current_project_root();
     let (tx, rx) = mpsc::channel();
-    let mut key = String::new();
+    let (url, key) = state().with_untracked(|s| (s.endpoint.clone(), s.key.clone()));
     state().update(|s| {
         s.result = Some(std::rc::Rc::new(rx));
-        s.failed = false;
-        key = std::mem::take(&mut s.key);
+        s.failure = None;
     });
-    let url = state().with_untracked(|s| s.endpoint.clone());
     std::thread::spawn(move || {
-        let ok = services
-            .build
-            .companion()
-            .is_some_and(|node| node.connect(&root, &url, &key).is_ok());
-        let _ = tx.send(ok);
+        let outcome = match services.build.companion() {
+            Some(node) => node
+                .connect(&root, &url, &key)
+                .map_err(|err| classify_error(&err)),
+            None => Err(PairingFailure::Connection),
+        };
+        let _ = tx.send(outcome);
     });
 }
 
 fn poll() {
     let result = state().with_untracked(|s| {
         s.result.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(ok) => Some(ok),
-            Err(mpsc::TryRecvError::Disconnected) => Some(false),
+            Ok(outcome) => Some(outcome),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(PairingFailure::Connection)),
             Err(mpsc::TryRecvError::Empty) => None,
         })
     });
@@ -126,14 +276,32 @@ fn poll() {
     if result.is_none() && state().with_untracked(|s| s.paired == root) {
         return;
     }
+    let mut failed_kind = None;
     state().update(|s| {
         s.paired = root;
-        if let Some(ok) = result {
+        if let Some(outcome) = result {
             s.result = None;
-            s.failed = !ok;
-            s.open = !ok;
+            match outcome {
+                Ok(()) => {
+                    s.failure = None;
+                    s.key.clear();
+                    s.open = false;
+                }
+                Err(kind) => {
+                    s.failure = Some(kind);
+                    s.failure_seq = s.failure_seq.wrapping_add(1);
+                    s.open = true;
+                    failed_kind = Some(kind);
+                }
+            }
         }
     });
+    if let Some(kind) = failed_kind {
+        let log_line = format!("Companion pairing failed ({})", kind.log_tag());
+        log::warn!("{log_line}");
+        #[cfg(test)]
+        state().update(|s| s.logged_failures_for_test.push(log_line));
+    }
     store::refresh_devices();
     store::testing::refresh();
 }
@@ -148,7 +316,31 @@ pub(crate) fn layer() -> impl IntoElement {
 
 fn dialog() -> impl IntoElement {
     crate::modals::dismiss_on_escape(close);
-    let fields = || {
+    let endpoint_ref = element_ref();
+    let key_ref = element_ref();
+    let retry_ref = element_ref();
+    #[cfg(test)]
+    {
+        endpoint_ref.on_focus_in(|| state().update(|s| s.last_focus_for_test = Some("endpoint")));
+        key_ref.on_focus_in(|| state().update(|s| s.last_focus_for_test = Some("key")));
+        retry_ref.on_focus_in(|| state().update(|s| s.last_focus_for_test = Some("retry")));
+    }
+    let seen_failure_seq = signal(state().with_untracked(|s| s.failure_seq));
+    effect(move || {
+        let seq = state().with(|s| s.failure_seq);
+        if seq != seen_failure_seq.get_untracked() {
+            seen_failure_seq.set(seq);
+            if let Some(kind) = state().with_untracked(|s| s.failure) {
+                nsh_core::element::after_render(move || match kind {
+                    PairingFailure::Endpoint => endpoint_ref.focus(),
+                    PairingFailure::Code => key_ref.focus(),
+                    PairingFailure::Project | PairingFailure::Connection => retry_ref.focus(),
+                });
+            }
+        }
+    });
+
+    let fields = move || {
         view()
             .w_full()
             .flex_col()
@@ -156,20 +348,72 @@ fn dialog() -> impl IntoElement {
             .child(text(tr("companion.endpoint")))
             .child(
                 text_field()
+                    .element_ref(&endpoint_ref)
                     .test_id("node-endpoint")
+                    .label(tr("companion.endpoint"))
                     .w_full()
+                    .disabled(busy)
+                    .disabled_style(|s| s.opacity(0.55))
+                    .tooltip(hint_tooltip(tr("companion.example")))
+                    .border_color(move || {
+                        if state().with(|s| s.failure == Some(PairingFailure::Endpoint)) {
+                            theme().destructive
+                        } else {
+                            theme().input
+                        }
+                    })
+                    .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
+                    .focus(|s| {
+                        s.border_color(move || {
+                            if state().with(|s| s.failure == Some(PairingFailure::Endpoint)) {
+                                theme().destructive
+                            } else {
+                                theme().ring
+                            }
+                        })
+                    })
                     .placeholder(tr_string("companion.example"))
                     .value(|| state().with(|s| s.endpoint.clone()))
-                    .on_change(|value: &str| state().update(|s| s.endpoint = value.to_owned())),
+                    .on_change(|value: &str| state().update(|s| s.endpoint = value.to_owned()))
+                    .on_submit(|value: &str| {
+                        state().update(|s| s.endpoint = value.to_owned());
+                        submit_from_input();
+                    }),
             )
             .child(text(tr("companion.code")))
             .child(
                 text_field()
+                    .element_ref(&key_ref)
                     .test_id("node-key")
+                    .label(tr("companion.code"))
                     .w_full()
                     .masked(true)
+                    .disabled(busy)
+                    .disabled_style(|s| s.opacity(0.55))
+                    .tooltip(hint_tooltip(tr("companion.code_hint")))
+                    .border_color(move || {
+                        if state().with(|s| s.failure == Some(PairingFailure::Code)) {
+                            theme().destructive
+                        } else {
+                            theme().input
+                        }
+                    })
+                    .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
+                    .focus(|s| {
+                        s.border_color(move || {
+                            if state().with(|s| s.failure == Some(PairingFailure::Code)) {
+                                theme().destructive
+                            } else {
+                                theme().ring
+                            }
+                        })
+                    })
                     .value(|| state().with(|s| s.key.clone()))
-                    .on_change(|value: &str| state().update(|s| s.key = value.to_owned())),
+                    .on_change(|value: &str| state().update(|s| s.key = value.to_owned()))
+                    .on_submit(|value: &str| {
+                        state().update(|s| s.key = value.to_owned());
+                        submit_from_input();
+                    }),
             )
     };
     modal_backdrop(
@@ -200,12 +444,47 @@ fn dialog() -> impl IntoElement {
             .child(when(|| !paired() && !busy(), fields))
             .child(when(busy, || text(tr("companion.connecting"))))
             .child(when(
-                || state().with(|s| s.failed),
-                || {
-                    text(tr("companion.failed"))
+                || !busy() && state().with(|s| s.failure.is_some()),
+                move || {
+                    view()
                         .test_id("node-failed")
                         .w_full()
-                        .text_color(|| theme().destructive)
+                        .min_w(px(0.))
+                        .p_2p5()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().destructive.opacity(0.10))
+                        .border_1()
+                        .border_color(move || theme().destructive.opacity(0.45))
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
+                            color(theme().destructive)
+                        }))
+                        .child(
+                            text(|| {
+                                state()
+                                    .with(|s| s.failure)
+                                    .map_or_else(SharedString::default, |kind| {
+                                        nsh_core::t!(kind.message_key()).into()
+                                    })
+                            })
+                            .test_id("node-failed-message")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .whitespace_normal()
+                            .text_size(px(12.))
+                            .line_height(LineHeight::Normal)
+                            .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            secondary_button(tr("companion.retry"), connect)
+                                .element_ref(&retry_ref)
+                                .test_id("node-retry")
+                                .tooltip(hint_tooltip(tr("companion.retry_hint")))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .disabled(|| busy() || !can_submit()),
+                        )
                 },
             ))
             .child(
@@ -214,7 +493,11 @@ fn dialog() -> impl IntoElement {
                     .flex_row()
                     .justify_end()
                     .gap_2()
-                    .child(secondary_button(tr("modals.cancel"), close).disabled(busy))
+                    .child(
+                        secondary_button(tr("modals.cancel"), close)
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                            .disabled(busy),
+                    )
                     .child(
                         primary_button(
                             || {
@@ -227,13 +510,8 @@ fn dialog() -> impl IntoElement {
                             connect,
                         )
                         .test_id("node-connect")
-                        .disabled(|| {
-                            busy()
-                                || (!paired()
-                                    && state().with(|s| {
-                                        s.endpoint.trim().is_empty() || s.key.trim().is_empty()
-                                    }))
-                        }),
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .disabled(|| busy() || !can_submit()),
                     ),
             ),
     )
@@ -264,4 +542,284 @@ pub(crate) fn guide() -> impl IntoElement {
                 .text_color(|| theme().muted_foreground),
         )
         .child(primary_button(tr("companion.title"), show).test_id("companion-guide"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Points, Size};
+    use nsh_testing::Headless;
+    use open_deveco_core::{
+        AppServices, BuildArtifact, BuildService, BuildTarget, CompanionService, CoreResult,
+    };
+    use std::{
+        collections::VecDeque,
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    type OutcomeQueue = Arc<Mutex<VecDeque<CoreResult<()>>>>;
+    type PairingAttempts = Arc<Mutex<Vec<(String, String)>>>;
+
+    #[derive(Clone, Default)]
+    struct StubState {
+        outcomes: OutcomeQueue,
+        attempts: PairingAttempts,
+        paired: Arc<Mutex<Option<PathBuf>>>,
+    }
+
+    impl CompanionService for StubState {
+        fn connect(&self, root: &Path, endpoint: &str, key: &str) -> CoreResult<()> {
+            self.attempts
+                .lock()
+                .unwrap()
+                .push((endpoint.to_owned(), key.to_owned()));
+            let next = self
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(CoreError::ProcessFailed("unreachable".into())));
+            if next.is_ok() {
+                *self.paired.lock().unwrap() = Some(root.to_path_buf());
+            }
+            next
+        }
+        fn disconnect(&self) {
+            *self.paired.lock().unwrap() = None;
+        }
+        fn connected_root(&self) -> Option<PathBuf> {
+            self.paired.lock().unwrap().clone()
+        }
+        fn has_local_terminal(&self) -> bool {
+            false
+        }
+    }
+
+    struct CompanionBuildStub(StubState);
+    impl BuildService for CompanionBuildStub {
+        fn name(&self) -> &'static str {
+            "companion-test-build"
+        }
+        fn sync_project(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn build(&self, _: &Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
+            Err(CoreError::NotImplemented("build"))
+        }
+        fn companion(&self) -> Option<&dyn CompanionService> {
+            Some(&self.0)
+        }
+    }
+
+    struct RestoreCompanionServices(AppServices);
+    impl Drop for RestoreCompanionServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn CompanionDialogHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            state().update(|s| {
+                s.endpoint.clear();
+                s.key.clear();
+                s.paired = None;
+                s.failure = None;
+                s.logged_failures_for_test.clear();
+            });
+            show();
+        });
+        let _poll = set_interval(Duration::from_millis(15), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                let focus = state().with(|s| s.last_focus_for_test.unwrap_or("none"));
+                let kind = state().with(|s| s.failure.map_or("none", PairingFailure::log_tag));
+                format!(
+                    "open={} focus={focus} kind={kind} busy={}",
+                    visible(),
+                    busy()
+                )
+            }))
+            .child(text(|| {
+                let logs = state().with(|s| s.logged_failures_for_test.join("|"));
+                format!("logs={logs}")
+            }))
+            .child(when(visible, dialog))
+    }
+
+    #[test]
+    fn classifies_all_failure_domains_without_echoing_secrets() {
+        let secret = "SecretTokenValue_0123456789";
+        let endpoint = CoreError::InvalidInput(format!("Invalid companion endpoint: {secret}"));
+        let code_syntax = CoreError::InvalidInput(format!("Invalid pairing code: {secret}"));
+        let code_rejected =
+            CoreError::ProcessFailed(format!("401 Unauthorized pairing code {secret}"));
+        let project = CoreError::InvalidInput(format!("Open a project before pairing: {secret}"));
+        let network = CoreError::ProcessFailed(format!("Connection refused for {secret}"));
+
+        assert_eq!(classify_error(&endpoint), PairingFailure::Endpoint);
+        assert_eq!(classify_error(&code_syntax), PairingFailure::Code);
+        assert_eq!(classify_error(&code_rejected), PairingFailure::Code);
+        assert_eq!(classify_error(&project), PairingFailure::Project);
+        assert_eq!(classify_error(&network), PairingFailure::Connection);
+        assert_ne!(
+            PairingFailure::Endpoint.message_key(),
+            PairingFailure::Code.message_key()
+        );
+        assert_ne!(
+            PairingFailure::Code.message_key(),
+            PairingFailure::Project.message_key()
+        );
+        assert_ne!(
+            PairingFailure::Project.message_key(),
+            PairingFailure::Connection.message_key()
+        );
+    }
+
+    #[test]
+    fn companion_errors_distinguish_causes_focus_target_and_retry_without_leaking_secrets()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = RestoreCompanionServices(original.clone());
+        let stub = StubState::default();
+        let secret_url =
+            "https://user:secret-password-99@node.example.test/?token=leaked-url-token";
+        let secret_code = "SECRET-PAIRING-CODE-DO-NOT-ECHO-1234567890A";
+        *stub.outcomes.lock().unwrap() = VecDeque::from([
+            Err(CoreError::InvalidInput(format!(
+                "Invalid companion endpoint {secret_url}"
+            ))),
+            Err(CoreError::InvalidInput(format!(
+                "Invalid pairing code {secret_code}"
+            ))),
+            Err(CoreError::InvalidInput(format!(
+                "Open a project before pairing {secret_code}"
+            ))),
+            Err(CoreError::ProcessFailed(format!(
+                "Could not reach development node {secret_url} with {secret_code}"
+            ))),
+            Ok(()),
+        ]);
+        crate::services::set_app_services(AppServices {
+            build: Arc::new(CompanionBuildStub(stub.clone())),
+            ..original
+        });
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CompanionDialogHarness>());
+        config.viewport = Size::new(Points(900.), Points(700.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("open=true focus=endpoint kind=none busy=false")?;
+        app.wait_for("id:node-endpoint")?;
+        app.type_text("id:node-endpoint", secret_url)?;
+        app.type_text("id:node-key", secret_code)?;
+
+        // 1. Address failure highlights & focuses node-endpoint and hides raw endpoint/secret.
+        app.press("id:node-connect")?;
+        app.wait_for("open=true focus=endpoint kind=endpoint busy=false")?;
+        app.wait_for("id:node-failed")?;
+        app.wait_for("text:/Check the node address/")?;
+        let non_input_texts = app
+            .screen()
+            .texts()
+            .into_iter()
+            .filter(|t| *t != secret_url)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for leak in ["secret-password-99", "leaked-url-token", secret_code] {
+            assert!(
+                !non_input_texts.contains(leak),
+                "leaked `{leak}` in endpoint error"
+            );
+        }
+
+        // Fix endpoint while pairing code stays intact, then trigger code rejection -> focuses node-key.
+        app.clear("id:node-endpoint")?;
+        app.type_text("id:node-endpoint", "http://127.0.0.1:8831")?;
+        app.press("id:node-retry")?;
+        app.wait_for("open=true focus=key kind=code busy=false")?;
+        app.wait_for("text:/Check the pairing code/")?;
+        let code_texts = app.screen().texts().join("\n");
+        assert!(!code_texts.contains(secret_code));
+
+        // 3. Project error focuses Retry entry and explains workspace requirement cleanly.
+        app.press("id:node-connect")?;
+        app.wait_for("open=true focus=retry kind=project busy=false")?;
+        app.wait_for("text:/Check the current project/")?;
+        assert!(!app.screen().texts().join("\n").contains(secret_code));
+
+        // 4. Connection failure focuses Retry entry (`id:node-retry`) so pressing Return retries & succeeds.
+        app.press("id:node-retry")?;
+        app.wait_for("open=true focus=retry kind=connection busy=false")?;
+        app.wait_for("text:/Could not reach or sync with the development node/")?;
+        assert!(!app.screen().texts().join("\n").contains(secret_code));
+        assert!(
+            !app.screen()
+                .texts()
+                .join("\n")
+                .contains("secret-password-99")
+        );
+
+        app.press_key("return")?;
+        app.wait_for("open=false focus=retry kind=none busy=false")?;
+        let attempts = stub.attempts.lock().unwrap().clone();
+        assert_eq!(attempts.len(), 5);
+        assert!(stub.connected_root().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn pairing_failure_logs_include_only_coarse_categories_without_secrets() -> Result<(), String> {
+        let original = app_services();
+        let _restore = RestoreCompanionServices(original.clone());
+        let stub = StubState::default();
+        let secret_url =
+            "https://user:secret-password-99@node.example.test/?token=leaked-url-token";
+        let secret_code = "SECRET-PAIRING-CODE-DO-NOT-ECHO-1234567890A";
+        *stub.outcomes.lock().unwrap() = VecDeque::from([
+            Err(CoreError::InvalidInput(format!(
+                "Invalid companion endpoint {secret_url}"
+            ))),
+            Err(CoreError::InvalidInput(format!(
+                "Invalid pairing code {secret_code}"
+            ))),
+        ]);
+        crate::services::set_app_services(AppServices {
+            build: Arc::new(CompanionBuildStub(stub)),
+            ..original
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CompanionDialogHarness>());
+        config.viewport = Size::new(Points(900.), Points(700.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:node-endpoint")?;
+        app.type_text("id:node-endpoint", secret_url)?;
+        app.type_text("id:node-key", secret_code)?;
+        app.press("id:node-connect")?;
+        app.wait_for("open=true focus=endpoint kind=endpoint busy=false")?;
+        app.press("id:node-retry")?;
+        app.wait_for("open=true focus=key kind=code busy=false")?;
+        app.wait_for("logs=Companion pairing failed (endpoint)|Companion pairing failed (code)")?;
+        let text_dump = app
+            .screen()
+            .texts()
+            .into_iter()
+            .filter(|t| *t != secret_url)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for leak in ["secret-password-99", "leaked-url-token", secret_code] {
+            assert!(!text_dump.contains(leak), "leaked `{leak}` into log output");
+        }
+        Ok(())
+    }
 }

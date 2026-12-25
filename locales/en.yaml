@@ -451,6 +451,13 @@ companion:
   connecting: "Pairing and syncing project…"
   disconnect: "Disconnect"
   failed: "Could not connect or sync. Check the tunnel, restart the node and use a new pairing code."
+  error_endpoint: "Check the node address. Use an HTTPS address or an HTTP loopback tunnel (127.0.0.1 or [::1]) without credentials or a URL path."
+  error_code: "Check the pairing code. Enter a valid 43-character one-time code or restart the node to generate a new one."
+  error_project: "Check the current project. Open a local project folder without linked paths before pairing."
+  error_connection: "Could not reach or sync with the development node. Verify the node and tunnel are running, then retry."
+  code_hint: "Enter the 43-character one-time pairing code displayed by the node"
+  retry: "Retry"
+  retry_hint: "Retry pairing with the current address and pairing code"
   sandbox: "The HarmonyOS sandbox supports local editing and preview. Connect a development node to use a terminal, build or debug."
   desktop: "Use the desktop for SDK management and network inspection. A paired node can run Hypium and collect performance data."
 
