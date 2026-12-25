@@ -414,116 +414,272 @@ fn collect_text(node: &Node, out: &mut String) {
     }
 }
 
-fn render_inline(children: &[Node], base_file: &Path, anchors: AnchorRegistry) -> AnyElement {
-    let mut has_rich = false;
-    for child in children {
-        if matches!(
-            child,
-            Node::InlineCode(_)
-                | Node::Link(_)
-                | Node::Image(_)
-                | Node::Strong(_)
-                | Node::Emphasis(_)
-                | Node::Delete(_)
-        ) {
-            has_rich = true;
-            break;
+#[derive(Clone, Copy)]
+struct InlineStyle {
+    size: f32,
+    weight: FontWeight,
+    italic: bool,
+    strike: bool,
+    link: bool,
+}
+
+impl InlineStyle {
+    fn paragraph() -> Self {
+        Self {
+            size: 13.5,
+            weight: FontWeight::NORMAL,
+            italic: false,
+            strike: false,
+            link: false,
         }
     }
-    if !has_rich {
+
+    fn heading(size: f32) -> Self {
+        Self {
+            size,
+            weight: FontWeight::BOLD,
+            italic: false,
+            strike: false,
+            link: false,
+        }
+    }
+
+    fn table_cell(header: bool) -> Self {
+        Self {
+            size: 12.5,
+            weight: if header {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            italic: false,
+            strike: false,
+            link: false,
+        }
+    }
+
+    fn bold(self) -> Self {
+        Self {
+            weight: FontWeight::BOLD,
+            ..self
+        }
+    }
+
+    fn italic_style(self) -> Self {
+        Self {
+            italic: true,
+            ..self
+        }
+    }
+
+    fn struck(self) -> Self {
+        Self {
+            strike: true,
+            ..self
+        }
+    }
+
+    fn linked(self) -> Self {
+        Self { link: true, ..self }
+    }
+}
+
+fn is_rich_inline(node: &Node) -> bool {
+    match node {
+        Node::InlineCode(_)
+        | Node::Link(_)
+        | Node::Image(_)
+        | Node::Strong(_)
+        | Node::Emphasis(_)
+        | Node::Delete(_) => true,
+        other => other
+            .children()
+            .is_some_and(|cs| cs.iter().any(is_rich_inline)),
+    }
+}
+
+fn has_rich_inline(nodes: &[Node]) -> bool {
+    nodes.iter().any(is_rich_inline)
+}
+
+fn apply_text_style(elem: Text, style: InlineStyle) -> Text {
+    let mut elem = elem
+        .text_size(px(style.size))
+        .line_height(LineHeight::Normal)
+        .font_weight(style.weight);
+    if style.italic {
+        elem = elem.italic();
+    }
+    if style.strike {
+        elem = elem.line_through();
+    }
+    if style.link {
+        elem.underline().text_color(crate::theme::link)
+    } else if style.strike {
+        elem.text_color(|| theme().muted_foreground)
+    } else {
+        elem.text_color(|| theme().foreground)
+    }
+}
+
+fn configure_link<E: Interactive + Accessible + Styled>(
+    elem: E,
+    shown: String,
+    link: &markdown::mdast::Link,
+    base_file: &Path,
+    anchors: AnchorRegistry,
+) -> AnyElement {
+    let url = link.url.clone();
+    let tip = link
+        .title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("{title} ({url})"))
+        .unwrap_or_else(|| url.clone());
+    let base = base_file.to_path_buf();
+    elem.cursor_pointer()
+        .role(AccessibilityRole::Link)
+        .accessible(true)
+        .focusable(true)
+        .label(SharedString::from(shown))
+        .hover(|s| s.opacity(0.8))
+        .focus_visible(|s| {
+            s.outline(px(2.))
+                .outline_color(|| theme().ring)
+                .rounded(px(2.))
+        })
+        .tooltip(hint_tooltip(SharedString::from(tip)))
+        .on_press(move || open_link(&base, &url, anchors))
+        .into_element()
+}
+
+fn push_inline_children(
+    children: &[Node],
+    style: InlineStyle,
+    base_file: &Path,
+    anchors: AnchorRegistry,
+    out: &mut Vec<AnyElement>,
+) {
+    for child in children {
+        push_inline_node(child, style, base_file, anchors, out);
+    }
+}
+
+fn push_inline_node(
+    node: &Node,
+    style: InlineStyle,
+    base_file: &Path,
+    anchors: AnchorRegistry,
+    out: &mut Vec<AnyElement>,
+) {
+    match node {
+        Node::Text(t) => {
+            if !t.value.is_empty() {
+                out.push(apply_text_style(text(t.value.clone()), style).into_element());
+            }
+        }
+        Node::Strong(s) => {
+            push_inline_children(&s.children, style.bold(), base_file, anchors, out);
+        }
+        Node::Emphasis(e) => {
+            push_inline_children(&e.children, style.italic_style(), base_file, anchors, out);
+        }
+        Node::Delete(d) => {
+            push_inline_children(&d.children, style.struck(), base_file, anchors, out);
+        }
+        Node::InlineCode(c) => {
+            let mut code = text(c.value.clone())
+                .font_family("monospace")
+                .text_size(px((style.size - 1.0).max(11.0)))
+                .font_weight(style.weight)
+                .text_color(crate::theme::link);
+            if style.italic {
+                code = code.italic();
+            }
+            if style.strike {
+                code = code.line_through();
+            }
+            if style.link {
+                code = code.underline();
+            }
+            out.push(
+                view()
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(|| theme().muted)
+                    .child(code)
+                    .into_element(),
+            );
+        }
+        Node::Link(link) => {
+            if style.link {
+                push_inline_children(&link.children, style, base_file, anchors, out);
+                return;
+            }
+            let link_style = style.linked();
+            let label = plain_text(node);
+            let shown = if label.is_empty() {
+                link.url.clone()
+            } else {
+                label
+            };
+            if has_rich_inline(&link.children) {
+                let mut inner = Vec::new();
+                push_inline_children(&link.children, link_style, base_file, anchors, &mut inner);
+                let row = view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(inner);
+                out.push(configure_link(row, shown, link, base_file, anchors));
+            } else {
+                let elem = apply_text_style(text(shown.clone()), link_style);
+                out.push(configure_link(elem, shown, link, base_file, anchors));
+            }
+        }
+        Node::Image(img) => out.push(inline_image(base_file, img)),
+        Node::Break(_) => out.push(view().w_full().h(px(2.)).into_element()),
+        other => {
+            if let Some(children) = other.children() {
+                push_inline_children(children, style, base_file, anchors, out);
+            } else {
+                let fallback = plain_text(other);
+                if !fallback.is_empty() {
+                    out.push(apply_text_style(text(fallback), style).into_element());
+                }
+            }
+        }
+    }
+}
+
+fn render_inline_styled(
+    children: &[Node],
+    base_file: &Path,
+    anchors: AnchorRegistry,
+    style: InlineStyle,
+) -> AnyElement {
+    if !has_rich_inline(children) {
         let mut combined = String::new();
         for c in children {
             collect_text(c, &mut combined);
         }
-        return text(combined)
-            .w_full()
-            .text_size(px(13.5))
-            .line_height(LineHeight::Normal)
-            .text_color(|| theme().foreground)
-            .into_element();
+        return apply_text_style(text(combined).w_full(), style).into_element();
     }
-    let mut flow = view()
+    let mut elements = Vec::new();
+    push_inline_children(children, style, base_file, anchors, &mut elements);
+    view()
         .w_full()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap_1();
-    for child in children {
-        let elem = match child {
-            Node::Text(t) => text(t.value.clone())
-                .text_size(px(13.5))
-                .line_height(LineHeight::Normal)
-                .text_color(|| theme().foreground)
-                .into_element(),
-            Node::Strong(_) => text(plain_text(child))
-                .text_size(px(13.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::BOLD)
-                .text_color(|| theme().foreground)
-                .into_element(),
-            Node::Emphasis(_) => text(plain_text(child))
-                .italic()
-                .text_size(px(13.5))
-                .line_height(LineHeight::Normal)
-                .text_color(|| theme().foreground)
-                .into_element(),
-            Node::Delete(_) => text(plain_text(child))
-                .text_size(px(13.5))
-                .line_height(LineHeight::Normal)
-                .line_through()
-                .text_color(|| theme().muted_foreground)
-                .into_element(),
-            Node::InlineCode(c) => view()
-                .px_1()
-                .rounded(px(3.))
-                .bg(|| theme().muted)
-                .child(
-                    text(c.value.clone())
-                        .font_family("monospace")
-                        .text_size(px(12.5))
-                        .text_color(crate::theme::link),
-                )
-                .into_element(),
-            Node::Link(link) => {
-                let label = plain_text(child);
-                let url = link.url.clone();
-                let tip = link
-                    .title
-                    .as_deref()
-                    .filter(|title| !title.is_empty())
-                    .map(|title| format!("{title} ({url})"))
-                    .unwrap_or_else(|| url.clone());
-                let base = base_file.to_path_buf();
-                let shown = if label.is_empty() { url.clone() } else { label };
-                text(shown.clone())
-                    .text_size(px(13.5))
-                    .underline()
-                    .text_color(crate::theme::link)
-                    .cursor_pointer()
-                    .role(AccessibilityRole::Link)
-                    .accessible(true)
-                    .focusable(true)
-                    .label(SharedString::from(shown))
-                    .hover(|s| s.opacity(0.8))
-                    .focus_visible(|s| {
-                        s.outline(px(2.))
-                            .outline_color(|| theme().ring)
-                            .rounded(px(2.))
-                    })
-                    .tooltip(hint_tooltip(SharedString::from(tip)))
-                    .on_press(move || open_link(&base, &url, anchors))
-                    .into_element()
-            }
-            Node::Image(img) => inline_image(base_file, img),
-            Node::Break(_) => view().w_full().h(px(2.)).into_element(),
-            _ => text(plain_text(child))
-                .text_size(px(13.5))
-                .text_color(|| theme().foreground)
-                .into_element(),
-        };
-        flow = flow.child(elem);
-    }
-    flow.into_element()
+        .gap_1()
+        .children(elements)
+        .into_element()
+}
+
+fn render_inline(children: &[Node], base_file: &Path, anchors: AnchorRegistry) -> AnyElement {
+    render_inline_styled(children, base_file, anchors, InlineStyle::paragraph())
 }
 
 fn code_language(hint: &str) -> SharedString {
@@ -632,14 +788,12 @@ fn render_block(
                     });
             }
             heading
-                .child(
-                    text(plain_text(node))
-                        .w_full()
-                        .text_size(px(size))
-                        .font_weight(FontWeight::BOLD)
-                        .line_height(LineHeight::Normal)
-                        .text_color(|| theme().foreground),
-                )
+                .child(render_inline_styled(
+                    &h.children,
+                    base_file,
+                    anchors,
+                    InlineStyle::heading(size),
+                ))
                 .into_element()
         }
         Node::Paragraph(p) => render_inline(&p.children, base_file, anchors),
@@ -718,14 +872,15 @@ fn render_block(
                             v.border_t_1().border_color(|| theme().border)
                         });
                     for cell in &tr.children {
-                        row_view = row_view.child(
-                            view().flex_1().min_w(px(0.)).px_2().py_1().child(
-                                text(plain_text(cell))
-                                    .text_size(px(12.5))
-                                    .when(row_idx == 0, |t| t.font_weight(FontWeight::SEMIBOLD))
-                                    .text_color(|| theme().foreground),
-                            ),
-                        );
+                        row_view =
+                            row_view.child(view().flex_1().min_w(px(0.)).px_2().py_1().child(
+                                render_inline_styled(
+                                    cell.children().map_or(&[][..], Vec::as_slice),
+                                    base_file,
+                                    anchors,
+                                    InlineStyle::table_cell(row_idx == 0),
+                                ),
+                            ));
                     }
                     tbl = tbl.child(row_view);
                 }
@@ -1694,5 +1849,430 @@ mod tests {
         )?;
         assert!(cjk_line > target_line);
         Ok(())
+    }
+
+    static NESTED_LINK_FIXTURE: std::sync::Mutex<Option<(PathBuf, PathBuf)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn NestedLinkMarkdownHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        assert_ne!(crate::theme::link().light, theme().card.light);
+        assert_ne!(crate::theme::link().dark, theme().card.dark);
+        assert_ne!(crate::theme::link().light, theme().muted.light);
+        assert_ne!(crate::theme::link().dark, theme().muted.dark);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let (root, readme) = NESTED_LINK_FIXTURE
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("nested link fixture initialized");
+        let reopen_readme = readme.clone();
+        store::seed_project_root(root);
+        store::open_diagnostic_location(readme, 1, 1);
+        view()
+            .w(Points(920.))
+            .h(Points(520.))
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_4()
+                    .child(
+                        crate::controls::secondary_button("Reopen README", move || {
+                            store::open_diagnostic_location(reopen_readme.clone(), 1, 1);
+                        })
+                        .test_id("nested-reopen-readme"),
+                    )
+                    .child(
+                        text(|| {
+                            store::active_file_path()
+                                .and_then(|p| {
+                                    p.file_name().map(|n| n.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default()
+                        })
+                        .test_id("nested-active-file"),
+                    )
+                    .child(
+                        text(|| format!("line:{}", store::editor_cursor_pos().0))
+                            .test_id("nested-cursor-line"),
+                    )
+                    .child(text(store::status_message).test_id("nested-status")),
+            )
+    }
+
+    #[test]
+    fn nested_markdown_links_open_target_across_paragraphs_styles_headings_and_tables()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = open_deveco_core::path::canonicalize_clean(dir.path()).unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).map_err(|e| e.to_string())?;
+        let readme = root.join("README.md");
+        let guide = docs.join("guide.md");
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("open-deveco-nested-out-{}.md", std::process::id()));
+        std::fs::write(&outside, "# Outside\n\nSecret.\n").map_err(|e| e.to_string())?;
+        struct CleanupOutside(PathBuf);
+        impl Drop for CleanupOutside {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = CleanupOutside(outside.clone());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("escape.md"))
+                .map_err(|e| e.to_string())?;
+        }
+
+        let mut guide_text = String::from("# Guide Home\n\nIntro paragraph.\n\n");
+        for i in 1..=36 {
+            guide_text.push_str(&format!("Guide filler block {i}.\n\n"));
+        }
+        let target_line = guide_text.bytes().filter(|&b| b == b'\n').count() + 1;
+        guide_text.push_str("## Target Section\n\nTarget body.\n");
+        std::fs::write(&guide, &guide_text).map_err(|e| e.to_string())?;
+
+        let outside_name = outside.file_name().unwrap().to_string_lossy();
+        let symlink_cell = if cfg!(unix) {
+            "~~[Blocked Symlink](escape.md#secret)~~".to_owned()
+        } else {
+            format!("~~[Blocked Symlink](../{outside_name}#secret)~~")
+        };
+        let readme_text = format!(
+            "Paragraph [Guide](docs/guide.md#target-section).\n\n\
+            Bold **[Guide](docs/guide.md#target-section)** and *~~[Guide](docs/guide.md#target-section)~~*.\n\n\
+            Formatted [**BoldSpan** *ItalicSpan*](docs/guide.md#target-section).\n\n\
+            ## Header [Guide](docs/guide.md#target-section)\n\n\
+            | [Guide](docs/guide.md#target-section) | Scope |\n\
+            | --- | --- |\n\
+            | Cell | **[Guide](docs/guide.md#target-section)** |\n\
+            | **[Blocked Bold](../{outside_name}#secret)** | {symlink_cell} |\n"
+        );
+        std::fs::write(&readme, &readme_text).map_err(|e| e.to_string())?;
+
+        let original = app_services();
+        let _restore = RestoreAppServices(original.clone());
+        let mut services = original.clone();
+        services.project = Arc::new(DiskReadProjectService(original.project.clone()));
+        crate::services::set_app_services(services);
+        *NESTED_LINK_FIXTURE.lock().unwrap() = Some((root, readme));
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            NestedLinkMarkdownHarness,
+        >());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(Points(920.), Points(520.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:markdown-heading-header-guide")?;
+        app.wait_for("id:markdown-preview >> role:link[Guide] >> nth=5")?;
+
+        // Check typography, decoration, and Link accessibility role on each nested style.
+        let para_style = app
+            .screen()
+            .span_style("id:markdown-preview >> text:Guide >> nth=0")?;
+        assert!(para_style.decoration.underline);
+        assert_eq!(para_style.font_weight, 400);
+
+        let bold_style = app
+            .screen()
+            .span_style("id:markdown-preview >> text:Guide >> nth=1")?;
+        assert!(bold_style.decoration.underline);
+        assert_eq!(bold_style.font_weight, 700);
+
+        let strike_italic_style = app
+            .screen()
+            .span_style("id:markdown-preview >> text:Guide >> nth=2")?;
+        assert!(strike_italic_style.decoration.underline);
+        assert!(strike_italic_style.decoration.line_through);
+        assert!(strike_italic_style.italic);
+
+        let heading_style = app
+            .screen()
+            .span_style("id:markdown-heading-header-guide >> text:Guide")?;
+        assert!(heading_style.decoration.underline);
+        assert_eq!(heading_style.font_weight, 700);
+        assert!(heading_style.font_size.0 > 16.);
+
+        let table_header_style = app
+            .screen()
+            .span_style("id:markdown-preview >> text:Guide >> nth=4")?;
+        assert!(table_header_style.decoration.underline);
+        assert_eq!(table_header_style.font_weight, 600);
+
+        let table_bold_style = app
+            .screen()
+            .span_style("id:markdown-preview >> text:Guide >> nth=5")?;
+        assert!(table_bold_style.decoration.underline);
+        assert_eq!(table_bold_style.font_weight, 700);
+
+        let rich_bold = app
+            .screen()
+            .span_style("id:markdown-preview >> text:BoldSpan")?;
+        let rich_italic = app
+            .screen()
+            .span_style("id:markdown-preview >> text:ItalicSpan")?;
+        assert!(rich_bold.decoration.underline);
+        assert_eq!(rich_bold.font_weight, 700);
+        assert!(rich_italic.decoration.underline);
+        assert!(rich_italic.italic);
+
+        for selector in [
+            "id:markdown-preview >> role:link[Guide] >> nth=0",
+            "id:markdown-preview >> role:link[Guide] >> nth=1",
+            "id:markdown-preview >> role:link[Guide] >> nth=2",
+            "id:markdown-heading-header-guide >> role:link[Guide]",
+            "id:markdown-preview >> role:link[Guide] >> nth=4",
+            "id:markdown-preview >> role:link[Guide] >> nth=5",
+            "id:markdown-preview >> role:link[BoldSpan ItalicSpan]",
+        ] {
+            let a11y = app.screen().accessibility(Some(selector))?;
+            assert_eq!(
+                a11y.and_then(|node| node.role),
+                Some(AccessibilityRole::Link),
+                "expected Link role for {selector}"
+            );
+        }
+
+        // Verify workspace containment still blocks escaped/symlink paths inside bold & table cells.
+        let blocked_label = "Only local files within this project folder are allowed.";
+        app.press("id:markdown-preview >> role:link[Blocked Bold]")?;
+        app.wait_until(
+            "block escaped link inside bold text",
+            std::time::Duration::from_secs(1),
+            |screen| screen.shows(blocked_label) && screen.shows("README.md"),
+        )?;
+
+        app.press("id:markdown-preview >> role:link[Blocked Symlink]")?;
+        app.wait_until(
+            "block escaped link inside strikethrough table cell",
+            std::time::Duration::from_secs(1),
+            |screen| screen.shows("Blocked Symlink") && screen.shows("README.md"),
+        )?;
+
+        // Click every single nested instance of the exact same target and verify arrival at target-section.
+        let expected_cursor = format!("line:{target_line}");
+        for link_selector in [
+            "id:markdown-preview >> role:link[Guide] >> nth=0",
+            "id:markdown-preview >> role:link[Guide] >> nth=1",
+            "id:markdown-preview >> role:link[Guide] >> nth=2",
+            "id:markdown-heading-header-guide >> role:link[Guide]",
+            "id:markdown-preview >> role:link[Guide] >> nth=4",
+            "id:markdown-preview >> role:link[Guide] >> nth=5",
+            "id:markdown-preview >> role:link[BoldSpan ItalicSpan]",
+        ] {
+            app.press(link_selector)?;
+            app.wait_until(
+                &format!("navigate via {link_selector}"),
+                std::time::Duration::from_secs(3),
+                |screen| {
+                    if !screen.shows("guide.md") || !screen.shows(&expected_cursor) {
+                        return false;
+                    }
+                    let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                        return false;
+                    };
+                    let Some(heading) = screen
+                        .layout("id:markdown-heading-target-section")
+                        .ok()
+                        .flatten()
+                    else {
+                        return false;
+                    };
+                    heading.bounds.top() >= vp.bounds.top() - px(1.)
+                        && heading.bounds.top() < vp.bounds.bottom()
+                },
+            )?;
+            app.press("id:nested-reopen-readme")?;
+            app.wait_until(
+                "return to README preview",
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    screen.shows("README.md")
+                        && screen
+                            .layout("id:markdown-heading-header-guide")
+                            .ok()
+                            .flatten()
+                            .is_some()
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    static NESTED_KB_FIXTURE: std::sync::Mutex<Option<(PathBuf, PathBuf)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn KeyboardNestedLinksHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(Appearance::Dark);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let (root, readme) = NESTED_KB_FIXTURE
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("keyboard nested fixture initialized");
+        store::seed_project_root(root);
+        store::open_diagnostic_location(readme.clone(), 1, 1);
+        let sync = ScrollSync::new(false, signal(PreviewMode::Preview));
+        view()
+            .w(Points(760.))
+            .h(Points(340.))
+            .flex_col()
+            .child(markdown_preview_view(readme, false, sync))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_4()
+                    .child(
+                        text(|| {
+                            store::active_file_path()
+                                .and_then(|p| {
+                                    p.file_name().map(|n| n.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default()
+                        })
+                        .test_id("kb-active-file"),
+                    )
+                    .child(
+                        text(|| format!("line:{}", store::editor_cursor_pos().0))
+                            .test_id("kb-cursor-line"),
+                    )
+                    .child(text(store::status_message).test_id("kb-status")),
+            )
+    }
+
+    #[test]
+    fn nested_markdown_links_activate_via_keyboard_tab_in_dark_theme() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = open_deveco_core::path::canonicalize_clean(dir.path()).unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).map_err(|e| e.to_string())?;
+        let readme = root.join("README.md");
+        let guide = docs.join("guide.md");
+        std::fs::write(&guide, "# Guide\n\n## Dark Target\n\nDone.\n")
+            .map_err(|e| e.to_string())?;
+
+        let mut doc = String::from(
+            "Paragraph [Para Anchor](#sec-para)\n\n\
+            Nested ***~~[Styled Anchor](#sec-styled)~~***\n\n\
+            ## Heading [Heading Anchor](#sec-head)\n\n\
+            | Col | Link |\n\
+            | --- | --- |\n\
+            | Table | **[Table Anchor](#sec-table)** |\n\
+            | Cross | **[Dark Cross](docs/guide.md#dark-target)** |\n\n",
+        );
+        for (slug, title) in [
+            ("sec-para", "Sec Para"),
+            ("sec-styled", "Sec Styled"),
+            ("sec-head", "Sec Head"),
+            ("sec-table", "Sec Table"),
+        ] {
+            for i in 1..=22 {
+                doc.push_str(&format!("Filler {slug} {i}.\n\n"));
+            }
+            doc.push_str(&format!("## {title}\n\nTarget body {slug}.\n\n"));
+        }
+        std::fs::write(&readme, &doc).map_err(|e| e.to_string())?;
+
+        let original = app_services();
+        let _restore = RestoreAppServices(original.clone());
+        let mut services = original.clone();
+        services.project = Arc::new(DiskReadProjectService(original.project.clone()));
+        crate::services::set_app_services(services);
+        *NESTED_KB_FIXTURE.lock().unwrap() = Some((root, readme));
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            KeyboardNestedLinksHarness,
+        >());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(Points(760.), Points(340.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Dark Cross")?;
+        app.wait_for("id:markdown-heading-sec-table")?;
+
+        for (index, (label, target_heading, key)) in [
+            ("Para Anchor", "id:markdown-heading-sec-para", "enter"),
+            ("Styled Anchor", "id:markdown-heading-sec-styled", "enter"),
+            ("Heading Anchor", "id:markdown-heading-sec-head", "enter"),
+            ("Table Anchor", "id:markdown-heading-sec-table", "space"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                app.scroll("id:markdown-preview", px(-10_000.))?;
+                app.wait_until(
+                    &format!("scroll back to top before focusing {label}"),
+                    std::time::Duration::from_secs(2),
+                    |screen| {
+                        let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                            return false;
+                        };
+                        let Some(link) = screen.layout(label).ok().flatten() else {
+                            return false;
+                        };
+                        link.bounds.top() >= vp.bounds.top() - px(1.)
+                            && link.bounds.bottom() <= vp.bounds.bottom() + px(1.)
+                    },
+                )?;
+            }
+            app.press_key("tab")?;
+            app.press_key(key)?;
+            app.wait_until(
+                &format!("keyboard {key} activates {label} -> {target_heading}"),
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                        return false;
+                    };
+                    let Some(heading) = screen.layout(target_heading).ok().flatten() else {
+                        return false;
+                    };
+                    heading.bounds.top() >= vp.bounds.top() - px(1.)
+                        && heading.bounds.top() < vp.bounds.bottom()
+                },
+            )?;
+        }
+
+        // Fifth Tab reaches Dark Cross in the table body and Enter opens guide.md#dark-target.
+        app.scroll("id:markdown-preview", px(-10_000.))?;
+        app.wait_until(
+            "scroll back to top before focusing Dark Cross",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(link) = screen.layout("Dark Cross").ok().flatten() else {
+                    return false;
+                };
+                link.bounds.top() >= vp.bounds.top() - px(1.)
+                    && link.bounds.bottom() <= vp.bounds.bottom() + px(1.)
+            },
+        )?;
+        app.press_key("tab")?;
+        app.press_key("enter")?;
+        app.wait_until(
+            "keyboard Enter on table cell link opens guide.md at target heading line",
+            std::time::Duration::from_secs(3),
+            |screen| screen.shows("guide.md") && screen.shows("line:3"),
+        )
     }
 }
