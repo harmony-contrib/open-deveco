@@ -873,6 +873,16 @@ fn task_action(
             let tip = hint_tooltip(move || {
                 if store::run_output::stopping() {
                     deploy_action_label(key)
+                } else if key == "toolbar.debug"
+                    && let Some(reason) =
+                        store::arkui_x::debug_disabled_reason(store::active_target())
+                {
+                    format!(
+                        "{} — {}",
+                        crate::controls::action_hint(key)(),
+                        nsh_core::t!(reason)
+                    )
+                    .into()
                 } else {
                     crate::controls::action_hint(key)()
                 }
@@ -2133,18 +2143,49 @@ fn module_config_menu() -> impl IntoElement {
                                                 )
                                                 .test_id(&format!("toolbar.run-config.{idx}")),
                                             )
-                                            .child(
+                                            .child({
+                                                let row_target = cfg.target;
+                                                let debug_disabled = move || {
+                                                    !store::debug_sessions::can_launch()
+                                                        || !store::arkui_x::target_allows_debug(
+                                                            row_target,
+                                                        )
+                                                };
+                                                let debug_tip = move || -> SharedString {
+                                                    if store::run_output::stopping() {
+                                                        deploy_action_label("toolbar.debug")
+                                                    } else if let Some(reason) =
+                                                        store::arkui_x::debug_disabled_reason(
+                                                            row_target,
+                                                        )
+                                                    {
+                                                        format!(
+                                                            "{} — {}",
+                                                            nsh_core::t!("toolbar.debug"),
+                                                            nsh_core::t!(reason)
+                                                        )
+                                                        .into()
+                                                    } else {
+                                                        deploy_action_label("toolbar.debug")
+                                                    }
+                                                };
                                                 inline_mini_button(
                                                     Lucide::Bug,
-                                                    || crate::icons::Tone::Success.color(),
-                                                    move || deploy_action_label("toolbar.debug"),
-                                                    || !store::debug_sessions::can_launch(),
+                                                    move || {
+                                                        if debug_disabled() {
+                                                            theme().muted_foreground
+                                                        } else {
+                                                            crate::icons::Tone::Success.color()
+                                                        }
+                                                    },
+                                                    debug_tip,
+                                                    debug_disabled,
                                                     move || {
                                                         menu.dispatch(|| store::debug_config(idx));
                                                     },
                                                 )
-                                                .test_id(&format!("toolbar.debug-config.{idx}")),
-                                            )
+                                                .test_id(&format!("toolbar.debug-config.{idx}"))
+                                            })
                                             .child(
                                                 inline_mini_button(
                                                     Lucide::SlidersHorizontal,
@@ -3529,5 +3570,293 @@ mod tests {
         };
         assert!(simulator_tool_available(SimulatorTarget::LiteWearable, &tc));
         assert!(!simulator_tool_available(SimulatorTarget::SmartVision, &tc));
+    }
+
+    #[test]
+    fn inline_debug_disabled_on_arkui_x_row_without_switching_active_configuration_or_failing_session()
+    -> Result<(), String> {
+        use open_deveco_core::arkui_x::ArkUiXTarget;
+        use open_deveco_core::{
+            AppServices, ArkUiXInfo, CoreResult, ModuleInfo, ModuleKind, OutlineSymbol,
+            ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+            RunConfiguration, RunConfigurations, ToolchainSettings,
+        };
+        use std::{
+            path::Path,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        struct RestoreServices(AppServices);
+        impl Drop for RestoreServices {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        struct MockConfigProject(Arc<AtomicUsize>);
+        impl ProjectService for MockConfigProject {
+            fn name(&self) -> &'static str {
+                "mock-config-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: Some(ArkUiXInfo {
+                        bridge: Some(root.join(".arkui-x")),
+                        config: None,
+                        android: Some(root.join(".arkui-x/android")),
+                        ios: Some(root.join(".arkui-x/ios")),
+                    }),
+                    name: "cross-demo".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: Some("com.example.cross".into()),
+                    modules: vec![ModuleInfo {
+                        name: "entry".into(),
+                        kind: ModuleKind::Entry,
+                        root: root.join("entry"),
+                        targets: Vec::new(),
+                        abilities: vec!["EntryAbility".into()],
+                        device_types: Vec::new(),
+                    }],
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+                Ok(String::new())
+            }
+            fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_run_configurations(&self, _: &Path, _: &RunConfigurations) -> CoreResult<()> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        #[component]
+        fn InlineDebugHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::store::seed_plugin_editor();
+            let project = ProjectInfo {
+                arkui_x: Some(ArkUiXInfo {
+                    bridge: Some("/cross-demo/.arkui-x".into()),
+                    config: None,
+                    android: Some("/cross-demo/.arkui-x/android".into()),
+                    ios: Some("/cross-demo/.arkui-x/ios".into()),
+                }),
+                name: "cross-demo".into(),
+                root: "/cross-demo".into(),
+                bundle_name: Some("com.example.cross".into()),
+                modules: vec![ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: "/cross-demo/entry".into(),
+                    targets: Vec::new(),
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: Vec::new(),
+                }],
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            };
+            profiles::seed_profiles_for_test(
+                project,
+                RunConfigurations {
+                    items: vec![
+                        RunConfiguration {
+                            name: "HarmonyApp".into(),
+                            module_name: "entry".into(),
+                            target: BuildTarget::Hap,
+                            ..Default::default()
+                        },
+                        RunConfiguration {
+                            name: "CrossAndroid".into(),
+                            module_name: "entry".into(),
+                            target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                            ..Default::default()
+                        },
+                    ],
+                    active: 0,
+                },
+            );
+            view()
+                .size_full()
+                .flex_col()
+                .child(test_run_controls())
+                .child(crate::windows::configurations::window())
+                .child(text(|| {
+                    format!(
+                        "active={} run_tabs={} debug_tabs={}",
+                        store::selected_module_label(),
+                        store::run_output::tabs().len(),
+                        store::debug_sessions::tabs().len()
+                    )
+                }))
+        }
+
+        let saves = Arc::new(AtomicUsize::new(0));
+        let _restore = RestoreServices(crate::services::default_services());
+        let mut services = crate::services::test_services();
+        services.project = Arc::new(MockConfigProject(Arc::clone(&saves)));
+        crate::services::set_app_services(services);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<InlineDebugHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:toolbar.run_config")?;
+        app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+        assert!(app.screen().enabled("id:toolbar.debug")?);
+
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("id:toolbar.debug-config.0")?;
+        app.wait_for("id:toolbar.debug-config.1")?;
+
+        assert!(app.screen().enabled("id:toolbar.debug-config.0")?);
+        assert!(
+            app.screen()
+                .press_target("id:toolbar.debug-config.0")?
+                .is_some()
+        );
+        assert_eq!(
+            app.screen()
+                .view_style("id:toolbar.debug-config.0")?
+                .unwrap()
+                .opacity,
+            1.0
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("id:toolbar.debug-config.0"))?
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Debug")
+        );
+
+        assert!(!app.screen().enabled("id:toolbar.debug-config.1")?);
+        assert!(
+            app.screen()
+                .press_target("id:toolbar.debug-config.1")?
+                .is_none()
+        );
+        assert!(app.screen().enabled("id:toolbar.run-config.1")?);
+        assert_eq!(
+            app.screen()
+                .view_style("id:toolbar.debug-config.1")?
+                .unwrap()
+                .opacity,
+            0.35
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility(Some("id:toolbar.debug-config.1"))?
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Debug — Use Run to launch an ArkUI-X app without the HarmonyOS debugger.")
+        );
+
+        app.hover("id:toolbar.debug-config.1")?;
+        app.wait_for("Debug — Use Run to launch an ArkUI-X app without the HarmonyOS debugger.")?;
+        app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+
+        // Tab from window start past the trigger, Row 0 (select + run + debug + edit),
+        // and Row 1 (select + run); disabled Row 1 debug is skipped so Tab 8 lands
+        // directly on Row 1's edit button.
+        for _ in 0..8 {
+            app.press_key("tab")?;
+        }
+        app.press_key("return")?;
+        app.wait_for("id:configuration-name")?;
+        assert_eq!(
+            app.screen().input_text("id:configuration-name")?,
+            Some("CrossAndroid")
+        );
+        assert_eq!(saves.load(Ordering::Relaxed), 0);
+        app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
+
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("CrossAndroid")?;
+        app.press("CrossAndroid")?;
+        app.wait_for("active=CrossAndroid run_tabs=0 debug_tabs=0")?;
+        assert!(!app.screen().enabled("id:toolbar.debug")?);
+        assert_eq!(
+            app.screen()
+                .view_style("id:toolbar.debug")?
+                .unwrap()
+                .opacity,
+            0.4
+        );
+        app.hover("id:toolbar.debug")?;
+        app.wait_for("text:/Use Run to launch an ArkUI-X app without the HarmonyOS debugger/")?;
+
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("HarmonyApp")?;
+        app.press("HarmonyApp")?;
+        app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+        assert!(app.screen().enabled("id:toolbar.debug")?);
+        Ok(())
     }
 }

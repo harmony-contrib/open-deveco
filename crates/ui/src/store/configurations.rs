@@ -498,7 +498,18 @@ pub(crate) fn run_config(index: usize) {
     }
 }
 
+pub(crate) fn can_debug_config(index: usize) -> bool {
+    state().with(|s| {
+        s.profiles.items.get(index).is_some_and(|cfg| {
+            super::debug_sessions::can_launch() && super::arkui_x::target_allows_debug(cfg.target)
+        })
+    })
+}
+
 pub(crate) fn debug_config(index: usize) {
+    if !can_debug_config(index) {
+        return;
+    }
     if activate(index) {
         super::trigger_debug();
     }
@@ -1584,5 +1595,100 @@ mod tests {
         let env_err = collect(&editor, &project).unwrap_err();
         assert_eq!(env_err.field, ValidationField::EnvironmentKey(1));
         assert_eq!(env_err.field.tab(), Some(0));
+    }
+
+    #[test]
+    fn debug_config_blocks_arkui_x_rows_without_changing_active_config_or_failing_session()
+    -> Result<(), String> {
+        use open_deveco_core::arkui_x::ArkUiXTarget;
+
+        #[component]
+        fn ArkUiXDebugGuard() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            view()
+                .flex_col()
+                .child(crate::controls::primary_button("Verify Guard", || {
+                    let project = ProjectInfo {
+                        arkui_x: Some(open_deveco_core::ArkUiXInfo {
+                            bridge: Some("/cross/.arkui-x".into()),
+                            config: None,
+                            android: Some("/cross/.arkui-x/android".into()),
+                            ios: Some("/cross/.arkui-x/ios".into()),
+                        }),
+                        name: "cross".into(),
+                        root: "/cross".into(),
+                        bundle_name: Some("com.example.cross".into()),
+                        modules: vec![ModuleInfo {
+                            name: "entry".into(),
+                            kind: ModuleKind::Entry,
+                            root: "/cross/entry".into(),
+                            targets: Vec::new(),
+                            abilities: vec!["EntryAbility".into()],
+                            device_types: Vec::new(),
+                        }],
+                        products: Vec::new(),
+                        build_modes: Vec::new(),
+                    };
+                    seed_profiles_for_test(
+                        project,
+                        RunConfigurations {
+                            items: vec![
+                                RunConfiguration {
+                                    name: "HarmonyApp".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::Hap,
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "CrossAndroid".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "CrossIos".into(),
+                                    module_name: "entry".into(),
+                                    target: BuildTarget::ArkUiX(ArkUiXTarget::IosFramework),
+                                    ..Default::default()
+                                },
+                            ],
+                            active: 0,
+                        },
+                    );
+                    assert!(can_debug_config(0));
+                    assert!(!can_debug_config(1));
+                    assert!(!can_debug_config(2));
+                    assert!(!can_debug_config(9));
+                    assert!(super::super::arkui_x::allows_debug());
+                    assert_eq!(
+                        super::super::arkui_x::debug_disabled_reason(BuildTarget::Hap),
+                        None
+                    );
+                    assert_eq!(
+                        super::super::arkui_x::debug_disabled_reason(BuildTarget::ArkUiX(
+                            ArkUiXTarget::AndroidApk
+                        )),
+                        Some("cross.run_only")
+                    );
+
+                    debug_config(1);
+                    debug_config(2);
+
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert!(state().with_untracked(|s| s.job.is_none()));
+                    assert!(super::super::run_output::tabs().is_empty());
+                    assert!(super::super::debug_sessions::tabs().is_empty());
+                    assert!(error().is_none());
+                }))
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ArkUiXDebugGuard>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Guard")?;
+        app.press("Verify Guard")
     }
 }

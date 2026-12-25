@@ -362,8 +362,14 @@ pub(crate) fn active() -> Option<ArkUiXTarget> {
 pub(crate) fn allows_run() -> bool {
     !running() && active().is_none_or(|t| t.can_run())
 }
+pub(crate) fn target_allows_debug(target: BuildTarget) -> bool {
+    !running() && !matches!(target, BuildTarget::ArkUiX(_))
+}
+pub(crate) fn debug_disabled_reason(target: BuildTarget) -> Option<&'static str> {
+    matches!(target, BuildTarget::ArkUiX(_)).then_some("cross.run_only")
+}
 pub(crate) fn allows_debug() -> bool {
-    !running() && active().is_none()
+    target_allows_debug(active_target())
 }
 pub(crate) fn refresh(target: ArkUiXTarget) {
     let key = (current_project_root(), target, current_toolchain().arkui_x);
