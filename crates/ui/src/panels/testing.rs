@@ -3,7 +3,7 @@ mod history;
 mod tools;
 use super::console::{self, selection::Selection};
 use crate::{
-    controls::{button, icon_button, lucide_icon, text_field},
+    controls::{button, hint_tooltip, icon_button, lucide_icon, text_field_with_ref},
     i18n::{tr, tr_string},
     icons::Lucide,
     store::{
@@ -58,6 +58,10 @@ fn actions(id: TestId, skipped: bool) -> View {
             .disabled(disabled),
         );
     }
+    let run_id = match id.case.as_deref() {
+        Some(case) => format!("hypium.run.case.{}.{}.{}", id.module, id.suite, case),
+        None => format!("hypium.run.suite.{}.{}", id.module, id.suite),
+    };
     actions.child(
         icon_button(
             Lucide::Play,
@@ -65,7 +69,8 @@ fn actions(id: TestId, skipped: bool) -> View {
             || false,
             move || testing::run(id.clone()),
         )
-        .disabled(disabled),
+        .disabled(disabled)
+        .test_id(&run_id),
     )
 }
 fn status_key(status: TestStatus) -> &'static str {
@@ -86,6 +91,22 @@ fn status_color(status: TestStatus) -> AdaptiveColor {
 }
 
 fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
+    let search_ref = element_ref();
+    let search_focused = signal(false);
+    search_ref.on_focus_in(move || search_focused.set(true));
+    search_ref.on_focus_out(move || search_focused.set(false));
+    effect(move || {
+        if search_focused.get() && !query.with(String::is_empty) {
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| query.set(String::new()),
+            );
+        }
+    });
     super::panel_toolbar()
         .child(
             row()
@@ -129,7 +150,8 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                         || false,
                         store::cancel_active_build,
                     )
-                    .disabled(|| !testing::running()),
+                    .disabled(|| !testing::running() || store::cancelling())
+                    .test_id("hypium.stop"),
                 )
                 .child(
                     crate::controls::command_button(
@@ -168,7 +190,8 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                         || false,
                         testing::refresh,
                     )
-                    .disabled(testing::running),
+                    .disabled(testing::running)
+                    .test_id("hypium.refresh"),
                 )
                 .child(
                     icon_button(
@@ -200,7 +223,7 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                 )
                 .child(tools::recording())
                 .child(
-                    text_field()
+                    text_field_with_ref(search_ref)
                         .w(px(148.))
                         .placeholder(tr_string("testing.search"))
                         .value(move || query.get())
@@ -210,21 +233,69 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
         )
         .child(
             row()
+                .flex_wrap()
                 .child(dynamic(|| {
-                    let mut counts = row().flex_wrap().gap_2();
-                    for status in [TestStatus::Passed, TestStatus::Failed, TestStatus::Skipped] {
-                        let n = tree()
-                            .with(|s| s.results.values().filter(|r| r.status == status).count());
-                        counts = counts.child(
-                            text(SharedString::from(format!(
-                                "{} {n}",
-                                nsh_core::t!(status_key(status))
-                            )))
-                            .text_size(px(12.))
-                            .text_color(move || status_color(status)),
-                        );
-                    }
-                    counts
+                    tree().with(|s| {
+                        let counts_for = |map: &std::collections::BTreeMap<
+                            TestId,
+                            open_deveco_core::TestResult,
+                        >| {
+                            let mut counts = row().flex_wrap().gap_2();
+                            for status in
+                                [TestStatus::Passed, TestStatus::Failed, TestStatus::Skipped]
+                            {
+                                let n = map.values().filter(|r| r.status == status).count();
+                                counts = counts.child(
+                                    text(SharedString::from(format!(
+                                        "{} {n}",
+                                        nsh_core::t!(status_key(status))
+                                    )))
+                                    .text_size(px(12.))
+                                    .text_color(move || status_color(status)),
+                                );
+                            }
+                            counts
+                        };
+                        if !s.has_retained_results() {
+                            counts_for(&s.results).test_id("hypium.summary.current")
+                        } else {
+                            row()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(
+                                    row()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .test_id("hypium.summary.current")
+                                        .child(
+                                            text(SharedString::from(format!(
+                                                "{}:",
+                                                nsh_core::t!("testing.current_run")
+                                            )))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(|| theme().foreground),
+                                        )
+                                        .child(counts_for(&s.run_results)),
+                                )
+                                .child(
+                                    row()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .tooltip(hint_tooltip(tr("testing.retained_hint")))
+                                        .test_id("hypium.summary.retained")
+                                        .child(
+                                            text(SharedString::from(format!(
+                                                "{}:",
+                                                nsh_core::t!("testing.retained_total")
+                                            )))
+                                            .text_size(px(11.5))
+                                            .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(counts_for(&s.results)),
+                                )
+                        }
+                    })
                 }))
                 .child(super::hide_tool()),
         )
@@ -289,15 +360,25 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                                 .truncate()
                                 .text_color(|| theme().muted_foreground),
                             )
-                            .child(
+                            .child({
+                                let group_id = format!(
+                                    "hypium.run.group.{}.{}",
+                                    module,
+                                    if kind == TestKind::LocalTest {
+                                        "local"
+                                    } else {
+                                        "instrument"
+                                    }
+                                );
                                 icon_button(
                                     Lucide::Play,
                                     tr("testing.run_group"),
                                     || false,
                                     move || testing::run_group(module.clone(), kind),
                                 )
-                                .disabled(disabled),
-                            ),
+                                .disabled(disabled)
+                                .test_id(&group_id)
+                            }),
                     );
                 }
                 let indent = 14. * suite.parents.len().min(8) as f32;
@@ -320,7 +401,9 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                                 .gap_1()
                                 .items_center()
                                 .rounded(px(4.))
+                                .cursor_pointer()
                                 .hover(|s| s.bg(|| theme().secondary))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                                 .on_press(move || {
                                     folded.update(|set| {
                                         if !set.remove(&toggle) {
@@ -359,6 +442,7 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                     let reported = id.case.as_deref().unwrap_or(&case.name).to_owned();
                     let select = id.clone();
                     let result = t.results.get(&id);
+                    let retained = t.is_retained_result(&id);
                     let selected = t.selected.as_ref() == Some(&id);
                     let status = result
                         .map(|r| r.status)
@@ -378,15 +462,21 @@ fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement 
                         .gap_1p5()
                         .items_center()
                         .rounded(px(4.))
+                        .cursor_pointer()
                         .style_when(selected, |v| v.bg(|| theme().accent))
                         .hover(|v| v.bg(|| theme().secondary))
+                        .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
                         .on_press(move || {
                             tree().update(|t| {
                                 t.selected = Some(select.clone());
                                 t.history.close();
                                 t.show_coverage = false;
                             })
-                        })
+                        });
+                    if retained {
+                        item = item.tooltip(hint_tooltip(tr("testing.retained_result")));
+                    }
+                    item = item
                         .child(lucide_icon(icon, 13., move || {
                             color(
                                 status
@@ -499,7 +589,10 @@ fn details_for(t: &testing::Tree) -> View {
             view = view.child(
                 button()
                     .w_full()
+                    .rounded(px(4.))
+                    .cursor_pointer()
                     .hover(|s| s.bg(|| theme().secondary))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || source(path.clone(), line, 1))
                     .child(summary(
                         file.path.clone().into(),
@@ -576,11 +669,21 @@ fn details_for(t: &testing::Tree) -> View {
             );
         if let Some(r) = result {
             let status = r.status;
-            view = view.child(
+            let retained = t.is_retained_result(id);
+            let mut status_row = self::row().items_center().gap_2().child(
                 text(tr(status_key(status)))
                     .text_size(px(12.))
                     .text_color(move || status_color(status)),
             );
+            if retained {
+                status_row = status_row.child(
+                    text(tr("testing.retained_result"))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground)
+                        .test_id("hypium.details.retained"),
+                );
+            }
+            view = view.child(status_row);
             if let Some(diff) = history::comparison(r) {
                 view = view.child(diff);
             }
@@ -641,6 +744,8 @@ pub(crate) fn panel() -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .gap_1()
+                        .cursor_pointer()
+                        .tooltip(hint_tooltip(tr("debugger.console")))
                         .hover(|s| s.bg(|| theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .test_id("hypium.console")
@@ -667,8 +772,11 @@ pub(crate) fn panel() -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .gap_1()
+                        .cursor_pointer()
+                        .tooltip(hint_tooltip(tr("testing.coverage")))
                         .hover(|s| s.bg(|| theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .disabled_style(|s| s.opacity(0.4))
                         .style_when(
                             || tree().with(|s| !s.history.is_open() && s.show_coverage),
                             |s| s.bg(|| theme().accent),
@@ -687,12 +795,32 @@ pub(crate) fn panel() -> impl IntoElement {
                         }))
                         .child(text(tr("testing.coverage")).text_size(px(12.))),
                 )
-                .child(when(
-                    || tree().with(|t| t.cancelled),
-                    || text(tr("testing.cancelled")).text_size(px(12.)),
-                ))
-                .child(when(testing::running, || {
-                    text(tr("testing.running")).text_size(px(12.))
+                .child(dynamic(|| {
+                    if testing::running() {
+                        let key = if store::cancelling() {
+                            "status.build_cancelling"
+                        } else {
+                            "testing.running"
+                        };
+                        return text(tr(key))
+                            .text_size(px(12.))
+                            .text_color(crate::theme::link)
+                            .test_id("hypium.status")
+                            .into_element();
+                    }
+                    if let Some(key) = tree().with(|t| t.current_run_status()) {
+                        let color_fn: fn() -> AdaptiveColor = match key {
+                            "testing.cancelled" => crate::theme::warning,
+                            "testing.failed" => || theme().destructive,
+                            _ => crate::theme::success,
+                        };
+                        return text(tr(key))
+                            .text_size(px(12.))
+                            .text_color(color_fn)
+                            .test_id("hypium.status")
+                            .into_element();
+                    }
+                    view().into_element()
                 })),
         )
         .child(
@@ -701,6 +829,16 @@ pub(crate) fn panel() -> impl IntoElement {
         );
     pane()
         .flex_1()
+        .on_key_down(move |event: &nsh_core::KeyEvent| {
+            if matches!(event.key.as_ref(), "Escape" | "escape") {
+                let history_open = tree().with_untracked(|t| t.history.is_open());
+                if history_open {
+                    tree().update(|t| t.history.close());
+                } else if !query.get_untracked().is_empty() {
+                    query.set(String::new());
+                }
+            }
+        })
         .child(toolbar(query, failures))
         .child(when(
             || tree().with(|t| !t.error.is_empty()),

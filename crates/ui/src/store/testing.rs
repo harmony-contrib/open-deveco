@@ -26,6 +26,7 @@ pub(crate) struct Tree {
     rerun_pending: bool,
     pub suites: Vec<TestSuite>,
     pub results: BTreeMap<TestId, TestResult>,
+    pub run_results: BTreeMap<TestId, TestResult>,
     pub selected: Option<TestId>,
     pub error: String,
     pub scanning: bool,
@@ -34,6 +35,35 @@ pub(crate) struct Tree {
     pub coverage: Vec<FileCoverage>,
     pub show_coverage: bool,
     pub generation: u64,
+}
+
+impl Tree {
+    pub(crate) fn current_run_status(&self) -> Option<&'static str> {
+        if self.cancelled {
+            Some("testing.cancelled")
+        } else if !self.error.is_empty()
+            || self
+                .run_results
+                .values()
+                .any(|r| r.status == TestStatus::Failed)
+        {
+            Some("testing.failed")
+        } else if !self.run_results.is_empty() {
+            Some("testing.done")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn has_retained_results(&self) -> bool {
+        self.results
+            .keys()
+            .any(|id| !self.run_results.contains_key(id))
+    }
+
+    pub(crate) fn is_retained_result(&self, id: &TestId) -> bool {
+        self.results.contains_key(id) && !self.run_results.contains_key(id)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -491,6 +521,7 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
         s.expanded_assertion = None;
         s.coverage.clear();
         s.show_coverage = false;
+        s.run_results.clear();
         s.selected = req.targets.first().filter(|id| id.case.is_some()).cloned();
         s.results.retain(|id, _| {
             if let Some((module, kind)) = &req.group
@@ -521,7 +552,18 @@ fn start_in_project(group: Option<(String, TestKind)>, targets: Vec<TestId>, mod
     });
 }
 
-fn release_job(debug_session: Option<String>, status: &'static str) {
+fn finish_run_status(cancelled: bool, errored: bool, current_failed: bool) -> &'static str {
+    if cancelled {
+        "testing.cancelled"
+    } else if errored || current_failed {
+        "testing.failed"
+    } else {
+        "testing.done"
+    }
+}
+
+fn release_job(debug_session: Option<String>, status: &'static str, detail: Option<String>) {
+    let mut notice = None;
     state().update(|s| {
         // Discovery may run alongside a build or package operation.
         if s.activity() != Some(Activity::Tests) {
@@ -538,7 +580,22 @@ fn release_job(debug_session: Option<String>, status: &'static str) {
         }
         s.job = None;
         s.status_message = StatusText::Key(status);
+        let base = s.status_message.resolve();
+        let message = match detail.filter(|d| !d.trim().is_empty()) {
+            Some(err) if status == "testing.failed" => {
+                SharedString::from(format!("{base} · {err}"))
+            }
+            _ => base,
+        };
+        notice = Some((
+            status == "testing.done",
+            status == "testing.cancelled",
+            message,
+        ));
     });
+    if let Some((success, cancelled, message)) = notice {
+        super::notices::job(success, cancelled, message);
+    }
 }
 
 pub(super) fn poll() {
@@ -569,19 +626,37 @@ pub(super) fn poll() {
         }
         events
     });
+    let job_cancelled = super::activity() == Some(Activity::Tests) && super::cancelling();
     let mut lines = vec![];
     for event in events {
         match event {
             Update::Disconnected => {
                 let mut session = None;
-                tree().update(|s| {
-                    s.scanning = false;
-                    s.cancelled = false;
-                    s.error = nsh_core::t!("testing.disconnected");
-                    s.results.retain(|_, r| r.status != TestStatus::Running);
-                    session = s.debug_session.take();
-                });
-                release_job(session, "testing.failed");
+                let mut detail = None;
+                let status = if job_cancelled {
+                    tree().update(|s| {
+                        s.scanning = false;
+                        s.cancelled = true;
+                        s.error.clear();
+                        s.results.retain(|_, r| r.status != TestStatus::Running);
+                        s.run_results.retain(|_, r| r.status != TestStatus::Running);
+                        session = s.debug_session.take();
+                    });
+                    "testing.cancelled"
+                } else {
+                    let disconnected = nsh_core::t!("testing.disconnected");
+                    tree().update(|s| {
+                        s.scanning = false;
+                        s.cancelled = false;
+                        s.error = disconnected.clone();
+                        s.results.retain(|_, r| r.status != TestStatus::Running);
+                        s.run_results.retain(|_, r| r.status != TestStatus::Running);
+                        session = s.debug_session.take();
+                    });
+                    detail = Some(disconnected);
+                    "testing.failed"
+                };
+                release_job(session, status, detail);
             }
             Update::Discovered(result) => tree().update(|s| {
                 s.scanning = false;
@@ -605,6 +680,7 @@ pub(super) fn poll() {
                                 })
                         };
                         s.results.retain(|id, _| valid(id));
+                        s.run_results.retain(|id, _| valid(id));
                         if s.selected.as_ref().is_some_and(|id| !valid(id)) {
                             s.selected = None;
                         }
@@ -633,44 +709,65 @@ pub(super) fn poll() {
                 if result.status == TestStatus::Failed && s.selected.is_none() {
                     s.selected = Some(result.id.clone());
                 }
-                s.results.insert(result.id.clone(), result);
+                s.results.insert(result.id.clone(), result.clone());
+                s.run_results.insert(result.id.clone(), result);
             }),
             Update::Finished(result) => {
                 let mut status = "testing.done";
                 let mut debug_session = None;
+                let mut detail = None;
                 tree().update(|s| {
                     debug_session = s.debug_session.take();
                     s.results.retain(|_, r| r.status != TestStatus::Running);
+                    s.run_results.retain(|_, r| r.status != TestStatus::Running);
+                    let mut had_error = false;
                     match result {
                         Ok(report) => {
-                            if report
-                                .results
-                                .iter()
-                                .any(|r| r.status == TestStatus::Failed)
-                            {
-                                status = "testing.failed";
-                            }
                             s.history.push(&report);
                             s.evidence = report.evidence;
                             for result in report.results {
                                 if result.status != TestStatus::Running {
-                                    s.results.insert(result.id.clone(), result);
+                                    if result.status == TestStatus::Failed && s.selected.is_none() {
+                                        s.selected = Some(result.id.clone());
+                                    }
+                                    s.results.insert(result.id.clone(), result.clone());
+                                    s.run_results.insert(result.id.clone(), result);
                                 }
                             }
                             s.error = report.errors.join("\n");
-                            s.cancelled = report.cancelled;
+                            had_error = !report.errors.is_empty();
+                            s.cancelled = report.cancelled || job_cancelled;
                             s.coverage = report.coverage;
                             s.show_coverage = !s.coverage.is_empty();
                         }
-                        Err(e) => s.error = e.to_string(),
+                        Err(e) => {
+                            if job_cancelled {
+                                s.cancelled = true;
+                            } else {
+                                let message = e.to_string();
+                                s.error = if message.is_empty() {
+                                    nsh_core::t!("testing.failed")
+                                } else {
+                                    message
+                                };
+                                had_error = true;
+                            }
+                        }
                     }
-                    if s.cancelled {
-                        status = "testing.cancelled";
-                    } else if !s.error.is_empty() {
-                        status = "testing.failed";
+                    let current_failed = s
+                        .run_results
+                        .values()
+                        .any(|r| r.status == TestStatus::Failed);
+                    status = finish_run_status(
+                        s.cancelled,
+                        had_error || !s.error.is_empty(),
+                        current_failed,
+                    );
+                    if !s.error.is_empty() {
+                        detail = Some(s.error.clone());
                     }
                 });
-                release_job(debug_session, status);
+                release_job(debug_session, status, detail);
             }
         }
     }
@@ -1075,6 +1172,491 @@ mod tests {
             "The test worker stopped unexpectedly. Refresh the test tree or run the tests again.",
         )?;
         assert!(ui.screen().enabled("id:hypium.run")?);
+        Ok(())
+    }
+
+    #[test]
+    fn run_outcome_and_retention_helpers_isolate_current_run_from_stale_failures() {
+        let mut t = Tree::default();
+        assert_eq!(t.current_run_status(), None);
+        assert!(!t.has_retained_results());
+
+        let fail_a = TestId {
+            module: "entry".into(),
+            kind: TestKind::LocalTest,
+            suite: "Math".into(),
+            case: Some("fails".into()),
+        };
+        let pass_b = TestId {
+            module: "entry".into(),
+            kind: TestKind::LocalTest,
+            suite: "Math".into(),
+            case: Some("adds".into()),
+        };
+        let fail_res = TestResult {
+            id: fail_a.clone(),
+            status: TestStatus::Failed,
+            duration_ms: Some(4),
+            message: "expected 1, got 2".into(),
+            location: None,
+        };
+        let pass_res = TestResult {
+            id: pass_b.clone(),
+            status: TestStatus::Passed,
+            duration_ms: Some(2),
+            message: "ran adds".into(),
+            location: None,
+        };
+
+        // Run A fails.
+        t.results.insert(fail_a.clone(), fail_res.clone());
+        t.run_results.insert(fail_a.clone(), fail_res);
+        assert_eq!(t.current_run_status(), Some("testing.failed"));
+        assert!(!t.has_retained_results());
+        assert!(!t.is_retained_result(&fail_a));
+
+        // Subsequent single-test pass B clears run_results while retaining A.
+        t.run_results.clear();
+        t.results.insert(pass_b.clone(), pass_res.clone());
+        t.run_results.insert(pass_b.clone(), pass_res);
+        assert_eq!(t.current_run_status(), Some("testing.done"));
+        assert!(t.has_retained_results());
+        assert!(t.is_retained_result(&fail_a));
+        assert!(!t.is_retained_result(&pass_b));
+
+        // Errors override passing run_results and cancellation takes precedence over errors.
+        t.error = "device offline".into();
+        assert_eq!(t.current_run_status(), Some("testing.failed"));
+        assert_eq!(finish_run_status(false, true, false), "testing.failed");
+        t.cancelled = true;
+        assert_eq!(t.current_run_status(), Some("testing.cancelled"));
+        assert_eq!(finish_run_status(true, true, true), "testing.cancelled");
+        assert_eq!(finish_run_status(false, false, false), "testing.done");
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum MockRunBehavior {
+        Normal,
+        StreamedFailureOnly,
+        ReportErrorsOnly,
+        ServiceError,
+        WaitCancelReport,
+        WaitCancelError,
+    }
+
+    struct MultiScopeRunner {
+        behavior: Arc<std::sync::Mutex<MockRunBehavior>>,
+        fix_fails: Arc<AtomicBool>,
+        requests: Arc<std::sync::Mutex<Vec<TestRunRequest>>>,
+    }
+
+    impl TestService for MultiScopeRunner {
+        fn name(&self) -> &'static str {
+            "multi-scope-fixture"
+        }
+
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok(vec![
+                TestSuite {
+                    kind: TestKind::LocalTest,
+                    module: "entry".into(),
+                    name: "Math".into(),
+                    file: "entry/src/test/Math.test.ets".into(),
+                    line: 1,
+                    parents: vec![],
+                    skipped: false,
+                    cases: vec![
+                        TestCase {
+                            name: "fails".into(),
+                            line: 2,
+                            ..Default::default()
+                        },
+                        TestCase {
+                            name: "adds".into(),
+                            line: 4,
+                            ..Default::default()
+                        },
+                    ],
+                },
+                TestSuite {
+                    kind: TestKind::LocalTest,
+                    module: "entry".into(),
+                    name: "Extra".into(),
+                    file: "entry/src/test/Extra.test.ets".into(),
+                    line: 1,
+                    parents: vec![],
+                    skipped: false,
+                    cases: vec![TestCase {
+                        name: "fast".into(),
+                        line: 2,
+                        ..Default::default()
+                    }],
+                },
+                TestSuite {
+                    kind: TestKind::LocalTest,
+                    module: "library".into(),
+                    name: "Util".into(),
+                    file: "library/src/test/Util.test.ets".into(),
+                    line: 1,
+                    parents: vec![],
+                    skipped: false,
+                    cases: vec![TestCase {
+                        name: "helper".into(),
+                        line: 2,
+                        ..Default::default()
+                    }],
+                },
+            ])
+        }
+
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            cancel: &AtomicBool,
+            emit: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            self.requests.lock().unwrap().push(req.clone());
+            let behavior = *self.behavior.lock().unwrap();
+            match behavior {
+                MockRunBehavior::ServiceError => {
+                    return Err(open_deveco_core::CoreError::Internal(
+                        "runner crashed".into(),
+                    ));
+                }
+                MockRunBehavior::WaitCancelReport | MockRunBehavior::WaitCancelError => {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if behavior == MockRunBehavior::WaitCancelError {
+                        return Err(open_deveco_core::CoreError::Internal(
+                            "killed on stop".into(),
+                        ));
+                    }
+                    return Ok(TestRunReport {
+                        cancelled: cancel.load(std::sync::atomic::Ordering::Acquire),
+                        ..Default::default()
+                    });
+                }
+                MockRunBehavior::StreamedFailureOnly => {
+                    let id = TestId {
+                        module: "entry".into(),
+                        kind: TestKind::LocalTest,
+                        suite: "Math".into(),
+                        case: Some("adds".into()),
+                    };
+                    emit(TestEvent::Case(TestResult {
+                        id,
+                        status: TestStatus::Failed,
+                        duration_ms: Some(3),
+                        message: "streamed failure".into(),
+                        location: None,
+                    }));
+                    return Ok(TestRunReport::default());
+                }
+                MockRunBehavior::ReportErrorsOnly => {
+                    let id = TestId {
+                        module: "entry".into(),
+                        kind: TestKind::LocalTest,
+                        suite: "Math".into(),
+                        case: Some("adds".into()),
+                    };
+                    let row = TestResult {
+                        id,
+                        status: TestStatus::Passed,
+                        duration_ms: Some(3),
+                        message: "ran adds".into(),
+                        location: None,
+                    };
+                    emit(TestEvent::Case(row.clone()));
+                    return Ok(TestRunReport {
+                        results: vec![row],
+                        errors: vec!["device disconnected".into()],
+                        ..Default::default()
+                    });
+                }
+                MockRunBehavior::Normal => {}
+            }
+
+            let suites = self.discover(&req.project)?;
+            let mut report = TestRunReport::default();
+            for suite in suites {
+                if let Some((module, kind)) = &req.group
+                    && (suite.module != *module || suite.kind != *kind)
+                {
+                    continue;
+                }
+                let suite_id = suite.id(None);
+                for case in &suite.cases {
+                    let id = suite.id(Some(case));
+                    let matched = req.targets.is_empty()
+                        || req.targets.contains(&id)
+                        || req.targets.contains(&suite_id);
+                    if !matched {
+                        continue;
+                    }
+                    let failed = case.name == "fails"
+                        && !self.fix_fails.load(std::sync::atomic::Ordering::Acquire);
+                    let row = TestResult {
+                        id,
+                        status: if failed {
+                            TestStatus::Failed
+                        } else {
+                            TestStatus::Passed
+                        },
+                        duration_ms: Some(5),
+                        message: if failed {
+                            "expected 1, got 2".into()
+                        } else {
+                            format!("ran {}", case.name)
+                        },
+                        location: None,
+                    };
+                    emit(TestEvent::Case(row.clone()));
+                    report.results.push(row);
+                }
+            }
+            Ok(report)
+        }
+    }
+
+    #[component]
+    fn MultiScopeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let root = std::path::PathBuf::from("/proj/hypium-358");
+        store::seed_project_context(
+            root.clone(),
+            "Hypium358",
+            vec![
+                open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+                open_deveco_core::ModuleInfo {
+                    name: "library".into(),
+                    kind: open_deveco_core::ModuleKind::Har,
+                    root: root.join("library"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+            ],
+        );
+        state().update(|s| {
+            for file in &mut s.files {
+                file.dirty = false;
+            }
+        });
+        open();
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        text(|| {
+                            tree().with(|t| {
+                                let names = t
+                                    .run_results
+                                    .keys()
+                                    .filter_map(|id| id.case.as_deref())
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                format!("RunScope: [{names}]")
+                            })
+                        })
+                        .test_id("test.run_cases"),
+                    )
+                    .child(
+                        text(|| format!("StatusBar: {}", store::status_message()))
+                            .test_id("test.status_bar"),
+                    )
+                    .child(
+                        text(|| {
+                            store::notices::history().first().map_or_else(
+                                || "Notice: none".into(),
+                                |n| format!("Notice: {:?} | {}", n.level, n.message),
+                            )
+                        })
+                        .test_id("test.notice"),
+                    ),
+            )
+            .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn single_suite_group_error_and_cancelled_runs_ignore_stale_failures() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let behavior = Arc::new(std::sync::Mutex::new(MockRunBehavior::Normal));
+        let fix_fails = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        set_app_services(AppServices {
+            tests: Arc::new(MultiScopeRunner {
+                behavior: behavior.clone(),
+                fix_fails: fix_fails.clone(),
+                requests: requests.clone(),
+            }),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            *behavior.lock().unwrap() = MockRunBehavior::Normal;
+            fix_fails.store(false, std::sync::atomic::Ordering::Release);
+            requests.lock().unwrap().clear();
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MultiScopeHarness>());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1150.), px(640.));
+            let mut ui = Headless::start(cfg).unwrap();
+
+            ui.wait_for("text:adds")?;
+            ui.wait_for("text:fast")?;
+            ui.wait_for("text:helper")?;
+
+            // 1. Run failing test A (`fails`) individually.
+            ui.press("id:hypium.run.case.entry.Math.fails")?;
+            ui.wait_for("Notice: Error | Failed")?;
+            ui.wait_for("RunScope: [fails]")?;
+            assert!(ui.screen().shows("StatusBar: Failed"));
+            assert!(ui.screen().texts().iter().any(|t| *t == "Failed"));
+            assert!(ui.screen().enabled("id:hypium.rerun")?);
+
+            // 2. Run passing single test B (`adds`) while A stays failed in retained results.
+            ui.press("id:hypium.run.case.entry.Math.adds")?;
+            ui.wait_for("Notice: Success | Tests finished")?;
+            ui.wait_for("RunScope: [adds]")?;
+            assert!(ui.screen().shows("StatusBar: Tests finished"));
+            assert!(ui.screen().texts().iter().any(|t| *t == "Tests finished"));
+            let texts = ui.screen().texts();
+            let cur_idx = texts
+                .iter()
+                .position(|t| *t == "Current run:")
+                .expect("Current run label missing");
+            let ret_idx = texts
+                .iter()
+                .position(|t| *t == "Retained total:")
+                .expect("Retained total label missing");
+            let current_slice = &texts[cur_idx..ret_idx];
+            let retained_slice = &texts[ret_idx..];
+            assert!(
+                current_slice.iter().any(|t| *t == "Passed 1")
+                    && current_slice.iter().any(|t| *t == "Failed 0"),
+                "expected passing current-run counts, got {current_slice:?}"
+            );
+            assert!(
+                retained_slice.iter().any(|t| *t == "Passed 1")
+                    && retained_slice.iter().any(|t| *t == "Failed 1"),
+                "expected cumulative retained counts, got {retained_slice:?}"
+            );
+            assert!(ui.screen().enabled("id:hypium.rerun")?);
+
+            // Inspecting retained failed A displays the Previous run marker; B shows Current run result.
+            ui.press("text:fails")?;
+            ui.wait_for("id:hypium.details.retained")?;
+            ui.wait_for("expected 1, got 2")?;
+            ui.press("text:adds")?;
+            ui.wait_for("ran adds")?;
+            ui.wait_for_gone("id:hypium.details.retained", Duration::from_secs(1))?;
+
+            // 3. Suite scope (`Extra`) ignores stale `fails` failure.
+            ui.press("id:hypium.run.suite.entry.Extra")?;
+            ui.wait_for("RunScope: [fast]")?;
+            ui.press("text:fast")?;
+            ui.wait_for("ran fast")?;
+            assert!(ui.screen().shows("StatusBar: Tests finished"));
+            assert!(ui.screen().shows("Notice: Success | Tests finished"));
+            assert!(ui.screen().enabled("id:hypium.rerun")?);
+
+            // 4. Group scope (`library · Local Test`) ignores stale `fails` failure.
+            ui.press("id:hypium.run.group.library.local")?;
+            ui.wait_for("RunScope: [helper]")?;
+            ui.press("text:helper")?;
+            ui.wait_for("ran helper")?;
+            assert!(ui.screen().shows("StatusBar: Tests finished"));
+            assert!(ui.screen().shows("Notice: Success | Tests finished"));
+            assert!(ui.screen().enabled("id:hypium.rerun")?);
+
+            // 5. Old failed A remains individually re-runnable via Rerun Failed Tests and can pass.
+            fix_fails.store(true, std::sync::atomic::Ordering::Release);
+            ui.press("id:hypium.rerun")?;
+            ui.wait_for("RunScope: [fails]")?;
+            ui.wait_for("ran fails")?;
+            assert!(ui.screen().shows("StatusBar: Tests finished"));
+            assert!(ui.screen().shows("Notice: Success | Tests finished"));
+            assert!(!ui.screen().enabled("id:hypium.rerun")?);
+            let last_req = requests.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(last_req.targets.len(), 1);
+            assert_eq!(last_req.targets[0].case.as_deref(), Some("fails"));
+
+            // 6. Streamed-only case failure without report.results marks status Failed.
+            *behavior.lock().unwrap() = MockRunBehavior::StreamedFailureOnly;
+            ui.press("id:hypium.run")?;
+            ui.wait_for("streamed failure")?;
+            ui.wait_for("Notice: Error | Failed")?;
+            assert!(ui.screen().shows("StatusBar: Failed"));
+
+            // 7. Report errors must show Failed (never Tests finished) even when executed case passed.
+            *behavior.lock().unwrap() = MockRunBehavior::ReportErrorsOnly;
+            ui.press("id:hypium.run")?;
+            ui.wait_for("Notice: Error | Failed · device disconnected")?;
+            assert!(ui.screen().shows("StatusBar: Failed"));
+            assert!(ui.screen().shows("device disconnected"));
+
+            // 8. Service Err must show Failed (never Tests finished) and surface banner + error notice.
+            *behavior.lock().unwrap() = MockRunBehavior::ServiceError;
+            ui.press("id:hypium.run")?;
+            ui.wait_for("Notice: Error | Failed · internal error: runner crashed")?;
+            assert!(ui.screen().shows("StatusBar: Failed"));
+            assert!(ui.screen().shows("internal error: runner crashed"));
+
+            // 9. Stopping an active run with Stop must report Tests stopped (never Tests finished).
+            *behavior.lock().unwrap() = MockRunBehavior::WaitCancelReport;
+            ui.press("id:hypium.run")?;
+            ui.wait_for("StatusBar: Running tests…")?;
+            assert!(ui.screen().enabled("id:hypium.stop")?);
+            ui.press("id:hypium.stop")?;
+            ui.wait_for("StatusBar: Tests stopped")?;
+            ui.wait_for("Notice: Info | Tests stopped")?;
+            assert!(!ui.screen().shows("StatusBar: Tests finished"));
+            assert!(ui.screen().texts().iter().any(|t| *t == "Tests stopped"));
+
+            // 10. Runner returning Err while job is cancelled still reports Tests stopped.
+            *behavior.lock().unwrap() = MockRunBehavior::WaitCancelError;
+            ui.press("id:hypium.run")?;
+            ui.wait_for("StatusBar: Running tests…")?;
+            ui.press("id:hypium.stop")?;
+            ui.wait_for("StatusBar: Tests stopped")?;
+            ui.wait_for("Notice: Info | Tests stopped")?;
+            assert!(!ui.screen().shows("killed on stop"));
+
+            // 11. Esc clears active search filter cleanly.
+            ui.type_text("id:hypium.search", "fails")?;
+            ui.wait_for_gone("text:adds", Duration::from_secs(1))?;
+            ui.press_key("escape")?;
+            ui.wait_for("text:adds")?;
+        }
         Ok(())
     }
 }
