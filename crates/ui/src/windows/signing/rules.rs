@@ -158,6 +158,71 @@ fn selected_file(draft: &Obfuscation) -> Option<&str> {
         .map(String::as_str)
         .filter(|file| !file.trim().is_empty())
 }
+fn target_files(module: &open_deveco_core::ModuleInfo, selected: &str) -> [PathBuf; 2] {
+    [
+        module.root.join("build-profile.json5"),
+        module.root.join(selected),
+    ]
+}
+
+fn matching_dirty_targets_from(targets: &[PathBuf], dirty_candidates: &[PathBuf]) -> Vec<PathBuf> {
+    let normalized: Vec<PathBuf> = targets
+        .iter()
+        .map(|path| open_deveco_core::path::normalize_workspace_path(path))
+        .collect();
+    let mut matches = Vec::new();
+    for candidate in dirty_candidates {
+        let norm = open_deveco_core::path::normalize_workspace_path(candidate);
+        if normalized.iter().any(|target| target == &norm) {
+            matches.push(candidate.clone());
+        }
+    }
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+fn collect_written_targets(targets: &[PathBuf], candidates: &[PathBuf]) -> Vec<PathBuf> {
+    let normalized: Vec<PathBuf> = targets
+        .iter()
+        .map(|path| open_deveco_core::path::normalize_workspace_path(path))
+        .collect();
+    let mut out = targets.to_vec();
+    for norm in &normalized {
+        if !out.contains(norm) {
+            out.push(norm.clone());
+        }
+    }
+    for candidate in candidates {
+        let norm = open_deveco_core::path::normalize_workspace_path(candidate);
+        if normalized.iter().any(|target| target == &norm) && !out.contains(candidate) {
+            out.push(candidate.clone());
+        }
+    }
+    out
+}
+
+fn format_dirty_targets(paths: &[PathBuf], root: &std::path::Path) -> String {
+    let norm_root = open_deveco_core::path::normalize_workspace_path(root);
+    paths
+        .iter()
+        .map(|path| {
+            let norm = open_deveco_core::path::normalize_workspace_path(path);
+            let rel = norm
+                .strip_prefix(&norm_root)
+                .ok()
+                .or_else(|| path.strip_prefix(root).ok());
+            rel.map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                })
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn apply() {
     let (root, draft) = editor().with_untracked(|s| (s.root.clone(), s.draft.clone()));
     if root != store::current_project_root() || store::build_busy() {
@@ -172,14 +237,15 @@ fn apply() {
     let Some(selected) = selected_file(&draft) else {
         return fail(nsh_core::t!("release.choose_rules"));
     };
-    let files = [
-        module.root.join("build-profile.json5"),
-        module.root.join(selected),
-    ];
-    if store::has_dirty_path(|p| {
-        files.iter().any(|f| f == p) || p.file_name() == files[1].file_name()
-    }) {
-        fail(nsh_core::t!("release.save_first"));
+    let files = target_files(&module, selected);
+    let dirty_candidates: Vec<PathBuf> = store::search_candidates()
+        .into_iter()
+        .filter(|path| store::has_dirty_path(|p| p == path))
+        .collect();
+    let dirty = matching_dirty_targets_from(&files, &dirty_candidates);
+    if !dirty.is_empty() {
+        let names = format_dirty_targets(&dirty, &root);
+        fail(nsh_core::t!("release.dirty_targets", files = names));
         return;
     }
     match app_services().project.save_obfuscation(&root, &draft) {
@@ -193,7 +259,8 @@ fn apply() {
                 s.message = nsh_core::t!("release.saved");
                 s.failed = false;
             });
-            store::files_written(&files)
+            let written = collect_written_targets(&files, &store::search_candidates());
+            store::files_written(&written)
         }
     }
 }
@@ -247,6 +314,10 @@ fn scenario(rows: Rows, index: usize, expanded: Signal<bool>) -> View {
                 .h(px(24.))
                 .items_center()
                 .justify_center()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(1.5)).outline_color(|| theme().ring))
                 .on_press(toggle)
                 .child(lucide_icon(
                     move || {
@@ -288,6 +359,8 @@ fn scenario(rows: Rows, index: usize, expanded: Signal<bool>) -> View {
         .flex_1()
         .min_w(px(0.))
         .gap_1p5()
+        .cursor_pointer()
+        .style_when(no_module, |s| s.opacity(0.55))
         .hover(|s| s.bg(|| theme().accent))
         .focus(|s| s.bg(|| theme().accent))
         .selected(checked)
@@ -536,8 +609,10 @@ pub(crate) fn rules_panel() -> impl IntoElement {
         ))
         .child(
             crate::controls::text_field()
+                .test_id("release.editor")
                 .multiline(true)
                 .readonly(no_module)
+                .style_when(no_module, |s| s.opacity(0.6))
                 .max_length(4 * 1024 * 1024)
                 .w_full()
                 .h(px(154.))
@@ -569,8 +644,10 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                     })
                 })
             })
+            .test_id("release.message")
             .px_3()
             .text_size(px(12.))
+            .whitespace_normal()
             .text_color(|| {
                 if editor().with(|s| s.failed) {
                     theme().destructive
@@ -594,12 +671,30 @@ pub(crate) fn rules_panel() -> impl IntoElement {
                     }
                 }))
                 .child(view().flex_1())
-                .child(secondary_button(tr("release.reset"), reset).disabled(no_module))
-                .child(primary_button(tr("release.apply"), apply).disabled(|| {
-                    !dirty()
-                        || store::build_busy()
-                        || editor().with(|s| selected_file(&s.draft).is_none())
-                })),
+                .child(
+                    secondary_button(tr("release.reset"), reset)
+                        .test_id("release.reset")
+                        .tooltip(crate::controls::hint_tooltip(tr("release.reset")))
+                        .disabled(|| no_module() || store::build_busy()),
+                )
+                .child(
+                    primary_button(tr("release.apply"), apply)
+                        .test_id("release.apply")
+                        .tooltip(crate::controls::hint_tooltip(|| {
+                            if store::build_busy() {
+                                SharedString::from(nsh_core::t!("release.save_first"))
+                            } else if editor().with(|s| selected_file(&s.draft).is_none()) {
+                                SharedString::from(nsh_core::t!("release.choose_rules"))
+                            } else {
+                                SharedString::from(nsh_core::t!("release.apply"))
+                            }
+                        }))
+                        .disabled(|| {
+                            !dirty()
+                                || store::build_busy()
+                                || editor().with(|s| selected_file(&s.draft).is_none())
+                        }),
+                ),
         )
         .child(when(super::whitescan::is_open, super::whitescan::modal))
 }
@@ -998,5 +1093,572 @@ mod tests {
         set(&mut value, "-compact", true);
         set(&mut value, "-compact", true);
         assert!(value.ends_with("# note\r\n-compact\r\n"));
+    }
+
+    #[test]
+    fn dirty_rules_check_targets_only_selected_module_files_by_normalized_path() {
+        let root = PathBuf::from("/proj/obf-251");
+        let entry_module = open_deveco_core::ModuleInfo {
+            name: "entry".into(),
+            kind: open_deveco_core::ModuleKind::Entry,
+            root: root.join("entry"),
+            targets: Vec::new(),
+            abilities: Vec::new(),
+            device_types: Vec::new(),
+        };
+        let targets = target_files(&entry_module, "./obfuscation-rules.txt");
+
+        let library_rules = root.join("library/obfuscation-rules.txt");
+        let library_profile = root.join("library/build-profile.json5");
+        assert!(
+            matching_dirty_targets_from(&targets, &[library_rules.clone(), library_profile])
+                .is_empty(),
+            "dirty same-named files in library module must not block entry module"
+        );
+
+        let entry_rules_nested = root.join("entry/./sub/../obfuscation-rules.txt");
+        let dirty =
+            matching_dirty_targets_from(&targets, &[library_rules, entry_rules_nested.clone()]);
+        assert_eq!(dirty, vec![entry_rules_nested.clone()]);
+        assert_eq!(
+            format_dirty_targets(&dirty, &root),
+            "entry/obfuscation-rules.txt"
+        );
+
+        let entry_profile = root.join("entry/build-profile.json5");
+        let dirty_profile =
+            matching_dirty_targets_from(&targets, std::slice::from_ref(&entry_profile));
+        assert_eq!(dirty_profile, vec![entry_profile]);
+        assert_eq!(
+            format_dirty_targets(&dirty_profile, &root),
+            "entry/build-profile.json5"
+        );
+
+        let written = collect_written_targets(
+            &targets,
+            &[
+                root.join("entry/obfuscation-rules.txt"),
+                root.join("library/obfuscation-rules.txt"),
+            ],
+        );
+        assert!(written.contains(&root.join("entry/obfuscation-rules.txt")));
+        assert!(!written.contains(&root.join("library/obfuscation-rules.txt")));
+    }
+
+    static RULES_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct MockObfuscationServices {
+        files: Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>>>,
+        saved: Arc<std::sync::Mutex<Vec<Obfuscation>>>,
+        lsp_changes: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    }
+
+    impl open_deveco_core::LspService for MockObfuscationServices {
+        fn name(&self) -> &'static str {
+            "mock-obf-lsp"
+        }
+        fn open_document(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn change_document(
+            &self,
+            path: &std::path::Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.lsp_changes.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
+        fn format_document(
+            &self,
+            _: &std::path::Path,
+            c: &str,
+        ) -> open_deveco_core::CoreResult<String> {
+            Ok(c.to_owned())
+        }
+        fn lint_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl open_deveco_core::ProjectService for MockObfuscationServices {
+        fn name(&self) -> &'static str {
+            "mock-obf-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                name: "ObfTest".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: vec![
+                    open_deveco_core::ModuleInfo {
+                        name: "entry".into(),
+                        kind: open_deveco_core::ModuleKind::Entry,
+                        root: root.join("entry"),
+                        targets: Vec::new(),
+                        abilities: Vec::new(),
+                        device_types: Vec::new(),
+                    },
+                    open_deveco_core::ModuleInfo {
+                        name: "library".into(),
+                        kind: open_deveco_core::ModuleKind::Har,
+                        root: root.join("library"),
+                        targets: Vec::new(),
+                        abilities: Vec::new(),
+                        device_types: Vec::new(),
+                    },
+                ],
+                products: Vec::new(),
+                build_modes: vec!["release".into()],
+                arkui_x: None,
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            let files = self.files.lock().unwrap();
+            let mut items = Vec::new();
+            for path in files.keys() {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let relative_path = rel.to_string_lossy().replace('\\', "/");
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let parent_relative_path = rel
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|p| p.to_string_lossy().replace('\\', "/"));
+                    let depth = relative_path.matches('/').count();
+                    items.push(open_deveco_core::ProjectTreeItem {
+                        relative_path,
+                        name,
+                        parent_relative_path,
+                        depth,
+                        is_dir: false,
+                        language: None,
+                        directory_role: None,
+                        module_kind: None,
+                        modified_ms: None,
+                    });
+                }
+            }
+            Ok(items)
+        }
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            let norm = open_deveco_core::path::normalize_workspace_path(path);
+            let files = self.files.lock().unwrap();
+            Ok(files
+                .iter()
+                .find(|(k, _)| {
+                    *k == path || open_deveco_core::path::normalize_workspace_path(k) == norm
+                })
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default())
+        }
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), content.to_owned());
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn obfuscation(
+            &self,
+            _root: &std::path::Path,
+            module: &str,
+            file: usize,
+        ) -> open_deveco_core::CoreResult<Obfuscation> {
+            Ok(Obfuscation {
+                module: module.into(),
+                build_mode: "release".into(),
+                files: vec!["./obfuscation-rules.txt".into()],
+                selected: file,
+                rules: "-keep ./src/main/ets/Api.ets\n".into(),
+                revision: format!("rev-{module}"),
+                ..Default::default()
+            })
+        }
+        fn save_obfuscation(
+            &self,
+            root: &std::path::Path,
+            draft: &Obfuscation,
+        ) -> open_deveco_core::CoreResult<Obfuscation> {
+            self.saved.lock().unwrap().push(draft.clone());
+            self.files.lock().unwrap().insert(
+                root.join(&draft.module).join("obfuscation-rules.txt"),
+                draft.rules.clone(),
+            );
+            Ok(Obfuscation {
+                revision: "rev-saved".into(),
+                ..draft.clone()
+            })
+        }
+    }
+
+    #[component]
+    fn CrossModuleDirtyHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let root = PathBuf::from("/proj/obf-251");
+        store::seed_project_context(
+            root.clone(),
+            "ObfTest",
+            vec![
+                open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+                open_deveco_core::ModuleInfo {
+                    name: "library".into(),
+                    kind: open_deveco_core::ModuleKind::Har,
+                    root: root.join("library"),
+                    targets: Vec::new(),
+                    abilities: Vec::new(),
+                    device_types: Vec::new(),
+                },
+            ],
+        );
+        store::refresh_workspace_tree();
+        let initial = Obfuscation {
+            module: "entry".into(),
+            build_mode: "release".into(),
+            files: vec!["./obfuscation-rules.txt".into()],
+            rules: "-keep ./src/main/ets/Api.ets\n".into(),
+            revision: "rev-entry".into(),
+            ..Default::default()
+        };
+        editor().set(Rules {
+            root,
+            saved: initial.clone(),
+            draft: initial,
+            ..Default::default()
+        });
+        view()
+            .w(px(760.))
+            .h(px(900.))
+            .flex_col()
+            .child(
+                row()
+                    .child(
+                        secondary_button("Dirty Library", || {
+                            store::open_diagnostic_location(
+                                PathBuf::from("/proj/obf-251/library/obfuscation-rules.txt"),
+                                1,
+                                1,
+                            );
+                            store::update_active_content("# dirty library rules\n".into());
+                            store::open_diagnostic_location(
+                                PathBuf::from("/proj/obf-251/library/build-profile.json5"),
+                                1,
+                                1,
+                            );
+                            store::update_active_content("{/* dirty library profile */}".into());
+                            store::open_diagnostic_location(
+                                PathBuf::from("/proj/obf-251/entry/obfuscation-rules.txt"),
+                                1,
+                                1,
+                            );
+                        })
+                        .test_id("obf.dirty-library"),
+                    )
+                    .child(
+                        secondary_button("Dirty Entry Rules", || {
+                            store::open_diagnostic_location(
+                                PathBuf::from("/proj/obf-251/entry/obfuscation-rules.txt"),
+                                1,
+                                1,
+                            );
+                            store::update_active_content("# unsaved entry rules\n".into());
+                        })
+                        .test_id("obf.dirty-entry-rules"),
+                    )
+                    .child(
+                        secondary_button("Save Entry Rules", || {
+                            let _ = store::save_compare_path(
+                                std::path::Path::new("/proj/obf-251/entry/obfuscation-rules.txt"),
+                                "# unsaved entry rules\n",
+                            );
+                        })
+                        .test_id("obf.save-entry-rules"),
+                    )
+                    .child(
+                        secondary_button("Dirty Entry Profile", || {
+                            store::open_diagnostic_location(
+                                PathBuf::from("/proj/obf-251/entry/build-profile.json5"),
+                                1,
+                                1,
+                            );
+                            store::update_active_content("{/* dirty entry profile */}".into());
+                        })
+                        .test_id("obf.dirty-entry-profile"),
+                    )
+                    .child(
+                        secondary_button("Save Entry Profile", || {
+                            let _ = store::save_compare_path(
+                                std::path::Path::new("/proj/obf-251/entry/build-profile.json5"),
+                                "{/* dirty entry profile */}",
+                            );
+                        })
+                        .test_id("obf.save-entry-profile"),
+                    )
+                    .child(
+                        secondary_button("Check State", || {
+                            let entry_rules =
+                                std::path::Path::new("/proj/obf-251/entry/obfuscation-rules.txt");
+                            let lib_rules =
+                                std::path::Path::new("/proj/obf-251/library/obfuscation-rules.txt");
+                            let lib_profile =
+                                std::path::Path::new("/proj/obf-251/library/build-profile.json5");
+                            assert!(!store::has_dirty_path(|p| p == entry_rules));
+                            assert!(store::has_dirty_path(|p| p == lib_rules));
+                            assert!(store::has_dirty_path(|p| p == lib_profile));
+                            assert_eq!(
+                                store::dirty_search_content(lib_rules).as_deref(),
+                                Some("# dirty library rules\n")
+                            );
+                            let synced = store::search_content(entry_rules).unwrap_or_default();
+                            assert!(
+                                synced.contains("-compact"),
+                                "expected synced entry rules, got {synced}"
+                            );
+                        })
+                        .test_id("obf.check-state"),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(rules_panel()))
+    }
+
+    #[test]
+    fn applying_entry_rules_ignores_dirty_library_same_name_file_and_blocks_dirty_entry_files()
+    -> Result<(), String> {
+        let _lock = RULES_TEST_LOCK.lock().unwrap();
+        struct Restore(open_deveco_core::AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+        let _restore = Restore(crate::services::app_services());
+        let root = PathBuf::from("/proj/obf-251");
+        let initial_files = std::collections::BTreeMap::from([
+            (
+                root.join("entry/build-profile.json5"),
+                "{buildOptionSet:[{name:'release'}]}".into(),
+            ),
+            (
+                root.join("entry/obfuscation-rules.txt"),
+                "-keep ./src/main/ets/Api.ets\n".into(),
+            ),
+            (
+                root.join("library/build-profile.json5"),
+                "{buildOptionSet:[{name:'release'}]}".into(),
+            ),
+            (
+                root.join("library/obfuscation-rules.txt"),
+                "-keep ./src/main/ets/Lib.ets\n".into(),
+            ),
+        ]);
+        let files = Arc::new(std::sync::Mutex::new(initial_files.clone()));
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let lsp_changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mock = Arc::new(MockObfuscationServices {
+            files: files.clone(),
+            saved: saved.clone(),
+            lsp_changes: lsp_changes.clone(),
+        });
+        let mut services = crate::services::test_services();
+        services.project = mock.clone();
+        services.lsp = mock;
+        crate::services::set_app_services(services);
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            *files.lock().unwrap() = initial_files.clone();
+            saved.lock().unwrap().clear();
+            lsp_changes.lock().unwrap().clear();
+            let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                CrossModuleDirtyHarness,
+            >());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(760.), px(900.));
+            let mut app = nsh_testing::Headless::start(cfg).unwrap();
+
+            app.wait_for("id:obf.dirty-library")?;
+            app.wait_for("id:release.apply")?;
+            assert!(!app.screen().enabled("id:release.apply")?);
+
+            app.press("id:obf.dirty-library")?;
+            lsp_changes.lock().unwrap().clear();
+            app.press("id:release.compact")?;
+            assert!(app.screen().enabled("id:release.apply")?);
+            app.press("id:release.apply")?;
+            app.wait_for("Release rules saved")?;
+            assert_eq!(saved.lock().unwrap().len(), 1);
+            assert_eq!(saved.lock().unwrap()[0].module, "entry");
+
+            app.press("id:obf.check-state")?;
+            assert!(
+                lsp_changes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.ends_with("entry/obfuscation-rules.txt")),
+                "expected clean entry rules buffer LSP sync"
+            );
+            assert!(
+                !lsp_changes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.ends_with("library/obfuscation-rules.txt")),
+                "dirty library rules buffer must not be overwritten"
+            );
+
+            // Dirty entry obfuscation-rules.txt must block applying entry edits.
+            app.press("id:obf.dirty-entry-rules")?;
+            app.press("id:release.filename")?;
+            app.press("id:release.apply")?;
+            app.wait_for(
+                "Save unsaved changes in entry/obfuscation-rules.txt before applying obfuscation rules.",
+            )?;
+            assert_eq!(saved.lock().unwrap().len(), 1);
+
+            // Saving entry rules unblocks, while dirty entry/build-profile.json5 still blocks.
+            app.press("id:obf.save-entry-rules")?;
+            app.press("id:obf.dirty-entry-profile")?;
+            app.press("id:release.apply")?;
+            app.wait_for(
+                "Save unsaved changes in entry/build-profile.json5 before applying obfuscation rules.",
+            )?;
+            assert_eq!(saved.lock().unwrap().len(), 1);
+
+            // Saving entry/build-profile.json5 lets Apply succeed while library remains dirty.
+            app.press("id:obf.save-entry-profile")?;
+            app.press("id:release.apply")?;
+            app.wait_for("Release rules saved")?;
+            assert_eq!(saved.lock().unwrap().len(), 2);
+            app.press("id:obf.check-state")?;
+        }
+        Ok(())
     }
 }
