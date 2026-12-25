@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::*;
-use crate::controls::{config_menu, icon_menu_check_action};
+use crate::controls::{config_menu, icon_menu_radio_action};
 use open_deveco_core::ResourceTableRow;
 
 #[cfg(test)]
@@ -239,7 +239,7 @@ fn qualifier_menu() -> impl IntoElement {
                 let label = value
                     .clone()
                     .map_or_else(tr("string_editor.all"), SharedString::from);
-                icon_menu_check_action(
+                icon_menu_radio_action(
                     move || {
                         state().with(|s| s.strings.as_ref().is_some_and(|o| o.selected == choice))
                     },

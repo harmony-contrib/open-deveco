@@ -3,7 +3,7 @@
 use crate::{
     controls::{
         GroupedTab, button, grouped_tabs, hint_tooltip, icon_button, icon_menu,
-        icon_menu_check_action, menu_action, primary_button, secondary_button, with_context_menu,
+        icon_menu_radio_action, menu_action, primary_button, secondary_button, with_context_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -223,7 +223,7 @@ impl Tabs {
                     ));
                 }
                 for id in ids {
-                    menu = menu.child(icon_menu_check_action(
+                    menu = menu.child(icon_menu_radio_action(
                         move || (self.selected)() == Some(id),
                         move || (self.label)(id),
                         move || (self.select)(id),

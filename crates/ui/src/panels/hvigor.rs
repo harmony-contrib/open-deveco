@@ -2,7 +2,7 @@
 //! expansion per project window so remounting or refreshing retains it.
 use crate::{
     controls::{
-        icon_button, icon_menu_check_action, lucide_icon, popup_menu, rows::Rows, select_trigger,
+        icon_button, icon_menu_radio_action, lucide_icon, popup_menu, rows::Rows, select_trigger,
         text_field_with_ref, tool_title,
     },
     i18n::tr,
@@ -619,7 +619,7 @@ fn selector(product: bool) -> View {
                         .into_iter()
                         .map(move |name| {
                             let choice = name.clone();
-                            icon_menu_check_action(
+                            icon_menu_radio_action(
                                 move || selected() == choice,
                                 name.clone(),
                                 move || {
@@ -918,7 +918,7 @@ fn build_variants_matrix() -> impl IntoElement {
                                                 let mod_name = module.clone();
                                                 let t_val = t.clone();
                                                 let is_sel = t == selected;
-                                                crate::controls::icon_menu_check_action(
+                                                crate::controls::icon_menu_radio_action(
                                                     move || is_sel,
                                                     t,
                                                     move || {

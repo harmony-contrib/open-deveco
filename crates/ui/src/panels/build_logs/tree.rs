@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     controls::{
-        FloatingMenuItem, icon_menu_check_action, popup_menu, rows::Rows, scope_chip,
+        FloatingMenuItem, icon_menu_radio_action, popup_menu, rows::Rows, scope_chip,
         semantic_icon, show_floating_context_menu,
     },
     i18n::diagnostic_message,
@@ -613,7 +613,7 @@ fn sync_header(m: Model) -> View {
                 color(theme().muted_foreground)
             })),
     );
-    module_menu = module_menu.child(icon_menu_check_action(
+    module_menu = module_menu.child(icon_menu_radio_action(
         move || m.module.with(|selected| selected.is_none()),
         tr("build_sync.all_modules"),
         move || m.module.set(None),
@@ -621,7 +621,7 @@ fn sync_header(m: Model) -> View {
     for module in modules {
         let name = module.clone();
         let label = module.clone();
-        module_menu = module_menu.child(icon_menu_check_action(
+        module_menu = module_menu.child(icon_menu_radio_action(
             move || {
                 m.module
                     .with(|selected| selected.as_deref() == Some(name.as_str()))

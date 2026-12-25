@@ -31,7 +31,7 @@ use open_deveco_core::{
 
 use super::{tool_window, window_title_bar};
 use crate::controls::{
-    field_frame, icon_button, icon_menu_check_action, inline_input, item_background, lucide_icon,
+    field_frame, icon_button, icon_menu_radio_action, inline_input, item_background, lucide_icon,
     menu_action, modal_backdrop, modal_shell, popup_menu, primary_button, secondary_button,
     select_trigger,
 };
@@ -625,7 +625,7 @@ fn values(
                 .into_iter()
                 .map(|name| {
                     let choice = name.clone();
-                    icon_menu_check_action(
+                    icon_menu_radio_action(
                         move || selected.get() == choice,
                         name.clone(),
                         move || choose(name.clone()),

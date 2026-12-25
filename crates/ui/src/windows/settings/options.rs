@@ -1530,7 +1530,7 @@ fn inspection_rule(
             levels
                 .into_iter()
                 .map(move |(level, key)| {
-                    crate::controls::icon_menu_check_action(
+                    crate::controls::icon_menu_radio_action(
                         move || current() == Some(level),
                         tr(key),
                         move || {

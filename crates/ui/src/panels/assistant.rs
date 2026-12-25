@@ -12,7 +12,7 @@ use crate::controls::button;
 use crate::editor::CodeViewTypography;
 use crate::{
     controls::{
-        icon_button, icon_menu_check_action, inline_input, lucide_icon, popup_menu, primary_button,
+        icon_button, icon_menu_radio_action, inline_input, lucide_icon, popup_menu, primary_button,
         scope_chip, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
@@ -141,7 +141,7 @@ fn mode_menu() -> impl IntoElement {
             })),
     );
     for task in TASKS {
-        menu = menu.child(icon_menu_check_action(
+        menu = menu.child(icon_menu_radio_action(
             move || chat().with(|s| s.task == task),
             tr(ai::task_key(task)),
             move || chat().update(|s| s.task = task),

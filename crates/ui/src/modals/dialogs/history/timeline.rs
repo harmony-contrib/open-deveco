@@ -1,5 +1,7 @@
 use super::*;
-use crate::controls::{icon_menu, icon_menu_check_action, modal_layer, rows::Rows};
+use crate::controls::{
+    icon_menu, icon_menu_check_action, icon_menu_radio_action, modal_layer, rows::Rows,
+};
 use crate::editor::CodeViewTypography;
 use nsh_core::element::list;
 
@@ -812,7 +814,7 @@ pub(super) fn differences(
         ("history_tools.split", DiffInline::WordAlt),
         ("history_tools.char", DiffInline::Char),
     ] {
-        options = options.child(icon_menu_check_action(
+        options = options.child(icon_menu_radio_action(
             move || highlight.get() == mode,
             tr(key),
             move || highlight.set(mode),

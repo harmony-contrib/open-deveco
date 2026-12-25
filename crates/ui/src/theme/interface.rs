@@ -4,7 +4,7 @@ use super::{
     display::{InterfaceScale, ZOOM_LEVELS},
 };
 use crate::{
-    controls::{icon_menu_check_action, lucide_icon, option_checkbox, select_trigger_flex},
+    controls::{icon_menu_radio_action, lucide_icon, option_checkbox, select_trigger_flex},
     i18n::tr,
     icons::Lucide,
     store,
@@ -23,7 +23,7 @@ pub(crate) fn number_combo(
 ) -> impl IntoElement {
     let mut menu = combo(id, move || format!("{}{suffix}", current()).into());
     for value in values {
-        menu = menu.child(icon_menu_check_action(
+        menu = menu.child(icon_menu_radio_action(
             move || current() == value,
             format!("{value}{suffix}"),
             move || choose(value),

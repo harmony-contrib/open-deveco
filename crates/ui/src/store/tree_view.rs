@@ -2313,6 +2313,76 @@ mod tests {
         app.wait_for_gone("id:module-load-dialog", timeout)
     }
 
+    #[test]
+    fn project_options_expose_checkbox_radio_and_plain_menu_roles() -> Result<(), String> {
+        use nsh_core::Checked;
+
+        let mut app = start_tree_options();
+        let timeout = std::time::Duration::from_secs(1);
+        app.wait_for("Scratches and Consoles")?;
+        app.press("label:Project View Options")?;
+        app.wait_for("role:menuitemcheckbox[Show Members]")?;
+        assert_eq!(
+            app.screen().count("role:menuitemcheckbox[Show Members]")?,
+            1
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[Show Members]")?
+                .checked,
+            Some(Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Sort by Name]")?
+                .checked,
+            Some(Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Sort by Type]")?
+                .checked,
+            Some(Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitem[Load / Unload Modules...]")?
+                .checked,
+            None
+        );
+
+        for _ in 0..4 {
+            app.press_key("down")?;
+        }
+        app.press_key("space")?;
+        app.wait_for_gone("role:menuitemcheckbox[Show Members]", timeout)?;
+        app.press("label:Project View Options")?;
+        app.wait_for("role:menuitemcheckbox[Show Members]")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[Show Members]")?
+                .checked,
+            Some(Checked::True)
+        );
+        app.press("role:menuitemradio[Sort by Type]")?;
+        app.wait_for_gone("role:menuitemradio[Sort by Type]", timeout)?;
+        app.press("label:Project View Options")?;
+        app.wait_for("role:menuitemradio[Sort by Type]")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Sort by Type]")?
+                .checked,
+            Some(Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemradio[Sort by Name]")?
+                .checked,
+            Some(Checked::False)
+        );
+        Ok(())
+    }
+
     #[component]
     fn UnloadedModuleHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();

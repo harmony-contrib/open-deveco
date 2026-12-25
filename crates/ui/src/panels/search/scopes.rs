@@ -1,7 +1,7 @@
 //! Project-scoped filters shared by Find in Files and TODO.
 use super::*;
 use crate::controls::{
-    button, config_menu, icon_menu, icon_menu_check_action, menu_action, option_checkbox,
+    button, config_menu, icon_menu, icon_menu_radio_action, menu_action, option_checkbox,
 };
 use open_deveco_core::model::SearchScope;
 use std::path::Path;
@@ -196,7 +196,7 @@ pub(crate) fn scope_selector(
                 .map(move |entry| {
                     let value = entry.clone();
                     let label = entry.clone();
-                    icon_menu_check_action(
+                    icon_menu_radio_action(
                         move || get() == value,
                         move || label.label(),
                         move || set(entry.clone()),

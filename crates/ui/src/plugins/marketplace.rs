@@ -15,8 +15,8 @@ use super::{
 };
 use crate::{
     controls::{
-        button, icon_menu_check_action, icon_menu_with_state, menu_action, menu_divider,
-        primary_button, secondary_button,
+        button, icon_menu_check_action, icon_menu_radio_action, icon_menu_with_state, menu_action,
+        menu_divider, primary_button, secondary_button,
     },
     i18n::tr,
     icons::Lucide,

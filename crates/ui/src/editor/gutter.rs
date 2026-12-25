@@ -588,13 +588,9 @@ pub(crate) fn sticky_menu_items() -> Vec<crate::controls::FloatingMenuItem> {
     )];
     let levels = (1..=10u8)
         .map(|value| {
-            FloatingMenuItem::action(
-                (value == max).then_some(Lucide::Check),
-                value.to_string(),
-                None,
-                false,
-                move || store::set_sticky_lines_max(value),
-            )
+            FloatingMenuItem::radio(value == max, value.to_string(), None, false, move || {
+                store::set_sticky_lines_max(value)
+            })
         })
         .collect();
     items.push(FloatingMenuItem::submenu(

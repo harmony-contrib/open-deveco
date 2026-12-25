@@ -337,7 +337,8 @@ fn assembly_menu_items(row: AssemblyRow, visible: String) -> Vec<FloatingMenuIte
             move || copy_debug(instruction.clone()),
         ),
         FloatingMenuItem::divider(),
-        FloatingMenuItem::action(
+        FloatingMenuItem::toggle(
+            has_breakpoint,
             Some(if has_breakpoint {
                 Lucide::SquareCheck
             } else {
@@ -355,7 +356,8 @@ fn assembly_menu_items(row: AssemblyRow, visible: String) -> Vec<FloatingMenuIte
             !paused(),
             move || store::set_execution_point_to_address(execution.clone()),
         ),
-        FloatingMenuItem::action(
+        FloatingMenuItem::toggle(
+            interleaved,
             Some(if interleaved {
                 Lucide::SquareCheck
             } else {
@@ -859,7 +861,7 @@ fn register_row(
         store::RegisterBase::Binary,
     ] {
         items.push(
-            icon_menu_check_action(
+            icon_menu_radio_action(
                 move || store::register_base() == mode,
                 tr(mode.label()),
                 move || store::set_register_base(mode),

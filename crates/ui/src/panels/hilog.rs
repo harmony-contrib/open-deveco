@@ -8,8 +8,8 @@ use open_deveco_core::{DeviceState, HiLogLevel};
 
 use crate::controls::{
     FloatingMenuItem, config_menu, icon_button, icon_menu, icon_menu_action,
-    icon_menu_check_action, menu_divider, modal_backdrop, modal_shell, primary_button, scope_chip,
-    secondary_button, secondary_icon_button, text_field,
+    icon_menu_check_action, icon_menu_radio_action, menu_divider, modal_backdrop, modal_shell,
+    primary_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -41,7 +41,7 @@ fn device_picker(narrow: Signal<bool>) -> impl IntoElement {
                     .map(|d| {
                         let label = store::device_label(&d.name, &d.id);
                         let id = d.id.clone();
-                        icon_menu_check_action(
+                        icon_menu_radio_action(
                             move || selected.with(|target| target.as_ref() == Some(&id)),
                             label,
                             move || store::select_hilog_device(d.id.clone()),

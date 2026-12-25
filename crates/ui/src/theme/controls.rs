@@ -2,7 +2,7 @@
 use super::preferences as prefs;
 use crate::{
     controls::{
-        icon_menu, icon_menu_action, icon_menu_check_action, lucide_icon, menu_divider,
+        icon_menu, icon_menu_action, icon_menu_radio_action, lucide_icon, menu_divider,
         option_checkbox, popup_menu,
     },
     i18n::tr,
@@ -145,14 +145,11 @@ fn themes(settings: bool) -> impl IntoElement {
     let selected = computed(move || selected_mode(settings));
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
         let active = move || selected.get() == Some(mode);
-        menu = menu.child(
-            icon_menu_check_action(active, tr(mode_key(mode)), move || {
-                choose_mode(settings, mode)
-            })
-            .role(AccessibilityRole::MenuItemRadio)
-            .accessibility_label(tr(mode_key(mode)))
-            .checked(move || Some(active())),
-        );
+        menu = menu.child(icon_menu_radio_action(
+            active,
+            tr(mode_key(mode)),
+            move || choose_mode(settings, mode),
+        ));
     }
     menu = menu.child(each(
         || {
@@ -169,7 +166,7 @@ fn themes(settings: bool) -> impl IntoElement {
                     && item.with(|(id, _)| plugin(settings).as_ref() == Some(id))
             };
             let label = move || item.with(|(_, name)| SharedString::from(name.clone()));
-            icon_menu_check_action(active, label, move || {
+            icon_menu_radio_action(active, label, move || {
                 let id = item.with_untracked(|(id, _)| id.clone());
                 prefs::choose(
                     settings,
@@ -177,9 +174,6 @@ fn themes(settings: bool) -> impl IntoElement {
                     Some(id),
                 );
             })
-            .role(AccessibilityRole::MenuItemRadio)
-            .accessibility_label(label)
-            .checked(move || Some(active()))
         },
     ));
     menu.child(menu_divider()).child(icon_menu_action(
@@ -224,7 +218,7 @@ fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
         ColorScheme::Dark,
         ColorScheme::HighContrast,
     ] {
-        menu = menu.child(icon_menu_check_action(
+        menu = menu.child(icon_menu_radio_action(
             move || {
                 let cur = current(settings);
                 if terminal {
@@ -294,12 +288,12 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                 }))
                 .child(when(sync, move || {
                     icon_menu(Lucide::Settings, "appearance.preferred", 26.)
-                        .child(icon_menu_check_action(
+                        .child(icon_menu_radio_action(
                             move || !current(settings).contrast_at_night,
                             tr("appearance.night_dark"),
                             move || adjust(settings, |p| p.contrast_at_night = false),
                         ))
-                        .child(icon_menu_check_action(
+                        .child(icon_menu_radio_action(
                             move || current(settings).contrast_at_night,
                             tr("appearance.night_contrast"),
                             move || adjust(settings, |p| p.contrast_at_night = true),

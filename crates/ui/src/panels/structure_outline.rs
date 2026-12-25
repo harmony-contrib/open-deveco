@@ -432,4 +432,60 @@ mod tests {
         app.wait_for("cursor=6:3")?;
         Ok(())
     }
+
+    #[test]
+    fn structure_options_expose_checkbox_state_and_keyboard_toggle() -> Result<(), String> {
+        use nsh_core::Checked;
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(360.), px(430.));
+        let mut app = Headless::start(config).expect("start structure");
+        app.wait_for("id:structure.node:1")?;
+        app.press("结构视图选项")?;
+        app.wait_for("role:menuitemcheckbox[按字母排序]")?;
+        assert_eq!(app.screen().count("role:menuitemcheckbox[按字母排序]")?, 1);
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[按字母排序]")?
+                .checked,
+            Some(Checked::False)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[按类型分组]")?
+                .checked,
+            Some(Checked::True)
+        );
+        app.press_key("down")?;
+        app.press_key("space")?;
+        app.wait_for_gone(
+            "role:menuitemcheckbox[按字母排序]",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("结构视图选项")?;
+        app.wait_for("role:menuitemcheckbox[按字母排序]")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[按字母排序]")?
+                .checked,
+            Some(Checked::True)
+        );
+        app.press_key("down")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for_gone(
+            "role:menuitemcheckbox[按类型分组]",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("结构视图选项")?;
+        app.wait_for("role:menuitemcheckbox[按类型分组]")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox[按类型分组]")?
+                .checked,
+            Some(Checked::False)
+        );
+        Ok(())
+    }
 }

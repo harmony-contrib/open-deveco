@@ -2,8 +2,8 @@
 //! the same actions, enabled state, checkmarks and keyboard shortcuts.
 use super::*;
 use crate::controls::{
-    app_icon, context_submenu_with_state, icon_menu_action, icon_menu_with_state, menu_divider,
-    top_menu_with_state,
+    app_icon, context_submenu_with_check, context_submenu_with_state, icon_menu_action,
+    icon_menu_with_state, menu_divider, top_menu_with_state,
 };
 use crate::icons::Lucide;
 use nsh_core::element::desktop::perform_menu_role;
@@ -17,6 +17,7 @@ pub(crate) struct Item {
     shortcut: Option<String>,
     editor_only: bool,
     checked: Option<bool>,
+    radio: bool,
     disabled: bool,
     detail: Option<String>,
     run: Option<Box<dyn Fn()>>,
@@ -79,6 +80,10 @@ impl Item {
     }
     pub(super) fn checked(mut self, value: bool) -> Self {
         self.checked = Some(value);
+        self
+    }
+    pub(super) fn radio(mut self) -> Self {
+        self.radio = true;
         self
     }
     pub(super) fn shortcut(mut self, key: &str, editor_only: bool) -> Self {
@@ -158,61 +163,105 @@ impl Item {
             return menu_divider().into_element();
         }
         let disabled = self.disabled_or_empty();
-        if let Some(detail) = self.detail.clone() {
-            let checked = self.checked.unwrap_or(false).then_some(Lucide::Check);
-            let run = self.run;
-            let role = self.role;
-            return crate::controls::icon_menu_action_detail(
-                checked,
-                SharedString::from(self.label),
-                SharedString::from(detail),
-                move || {
-                    if disabled {
-                        return;
-                    }
-                    if let Some(role) = role {
-                        perform_menu_role(role);
-                    } else if let Some(run) = &run {
-                        run();
-                    }
-                },
-            )
-            .disabled(disabled)
-            .into_element();
-        }
-        if !self.children.is_empty() {
-            return context_submenu_with_state(
-                self.checked.unwrap_or(false).then_some(Lucide::Check),
-                SharedString::from(self.label),
-                self.children
-                    .into_iter()
-                    .map(move |item| item.disabled(disabled).custom()),
-                disabled,
-            )
-            .into_element();
-        }
-        let shortcut = self.shortcut.map(|key| key_label(&key).into()).or_else(|| {
-            self.role?
-                .shortcut(nsh_core::element::apple_keys())
-                .map(|shortcut| shortcut.label_for(nsh_core::element::os()).into())
-        });
-        icon_menu_action(
-            self.checked.unwrap_or(false).then_some(Lucide::Check),
-            SharedString::from(self.label),
+        let Item {
+            label,
+            role,
             shortcut,
-            move || {
+            checked,
+            radio,
+            detail,
+            run,
+            children,
+            ..
+        } = self;
+        let label = SharedString::from(label);
+        if let Some(detail) = detail {
+            let detail = SharedString::from(detail);
+            let activate = move || {
                 if disabled {
                     return;
                 }
-                if let Some(role) = self.role {
+                if let Some(role) = role {
                     perform_menu_role(role);
-                } else if let Some(run) = &self.run {
+                } else if let Some(run) = &run {
                     run();
                 }
-            },
-        )
-        .disabled(disabled)
-        .into_element()
+            };
+            let item = match checked {
+                Some(checked) if radio => crate::controls::icon_menu_radio_action_detail(
+                    move || checked,
+                    label,
+                    detail,
+                    activate,
+                ),
+                Some(checked) => crate::controls::icon_menu_check_action_detail(
+                    move || checked,
+                    label,
+                    detail,
+                    activate,
+                ),
+                None => crate::controls::icon_menu_action_detail(None, label, detail, activate),
+            };
+            return item.disabled(disabled).into_element();
+        }
+        if !children.is_empty() {
+            let items = children
+                .into_iter()
+                .map(move |item| item.disabled(disabled).custom());
+            return match checked {
+                Some(active) => context_submenu_with_check(
+                    active.then_some(Lucide::Check),
+                    active,
+                    radio,
+                    label,
+                    items,
+                    disabled,
+                )
+                .into_element(),
+                None => context_submenu_with_state(None, label, items, disabled).into_element(),
+            };
+        }
+        let shortcut = shortcut.map(|key| key_label(&key).into()).or_else(|| {
+            role?
+                .shortcut(nsh_core::element::apple_keys())
+                .map(|shortcut| shortcut.label_for(nsh_core::element::os()).into())
+        });
+        let activate = move || {
+            if disabled {
+                return;
+            }
+            if let Some(role) = role {
+                perform_menu_role(role);
+            } else if let Some(run) = &run {
+                run();
+            }
+        };
+        let item = match (checked, radio, shortcut) {
+            (Some(checked), true, Some(shortcut)) => {
+                crate::controls::icon_menu_radio_action_with_shortcut(
+                    move || checked,
+                    label,
+                    shortcut,
+                    activate,
+                )
+            }
+            (Some(checked), true, None) => {
+                crate::controls::icon_menu_radio_action(move || checked, label, activate)
+            }
+            (Some(checked), false, Some(shortcut)) => {
+                crate::controls::icon_menu_check_action_with_shortcut(
+                    move || checked,
+                    label,
+                    shortcut,
+                    activate,
+                )
+            }
+            (Some(checked), false, None) => {
+                crate::controls::icon_menu_check_action(move || checked, label, activate)
+            }
+            (None, _, shortcut) => icon_menu_action(None, label, shortcut, activate),
+        };
+        item.disabled(disabled).into_element()
     }
 }
 
