@@ -6,14 +6,15 @@ use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{BuildTarget, Deployment};
 
 use crate::controls::{
-    button, icon_button, icon_menu_action, lucide_icon, menu_action, option_checkbox, popup_menu,
-    primary_button, secondary_button, secondary_icon_button, select_trigger, text_field,
+    button, icon_button, icon_menu_action, icon_menu_radio_action, lucide_icon, menu_action,
+    option_checkbox, popup_menu, primary_button, secondary_button, secondary_icon_button,
+    select_trigger, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store::{
     self,
-    configurations::{self as profiles, Field},
+    configurations::{self as profiles, Field, ValidationField},
 };
 
 pub(crate) fn window() -> impl IntoElement {
@@ -64,18 +65,84 @@ fn content() -> impl IntoElement {
         .child(when(
             || profiles::error().is_some(),
             || {
-                text(|| profiles::error().unwrap_or_default())
+                view()
+                    .test_id("run-config-error")
+                    .w_full()
                     .px_4()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(|| theme().destructive)
+                    .py_1p5()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().destructive.opacity(0.08))
+                    .child(lucide_icon(Lucide::CircleX, 13., || {
+                        color(theme().destructive)
+                    }))
+                    .child(
+                        text(|| profiles::error().unwrap_or_default())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive),
+                    )
             },
         ))
         .child(footer())
 }
 
+fn attach_validation_focus(anchor: ElementRef, field: ValidationField) {
+    effect(move || {
+        if let Some(issue) = profiles::active_issue()
+            && issue.field == field
+            && issue.focus_pending
+        {
+            let nonce = issue.nonce;
+            nsh_core::element::after_render(move || {
+                if profiles::take_focus(nonce) {
+                    anchor.reveal(
+                        nsh_core::RevealOptions::default()
+                            .vertical(nsh_core::ScrollAlignment::Nearest),
+                    );
+                    anchor.focus();
+                }
+            });
+        }
+    });
+}
+
+fn form_text_field() -> nsh_core::element::Input {
+    text_field().hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
+}
+
+fn validated_text_field(field: ValidationField) -> nsh_core::element::Input {
+    let anchor = element_ref();
+    attach_validation_focus(anchor, field);
+    let invalid = move || profiles::is_field_invalid(field);
+    crate::controls::text_field_with_ref(anchor)
+        .style_when(invalid, |s| s.border_color(|| theme().destructive))
+        .hover(move |s| {
+            s.border_color(move || {
+                if invalid() {
+                    theme().destructive
+                } else {
+                    theme().ring.opacity(0.65)
+                }
+            })
+        })
+        .focus(move |s| {
+            s.border_color(move || {
+                if invalid() {
+                    theme().destructive
+                } else {
+                    theme().ring
+                }
+            })
+        })
+}
+
 fn details() -> impl IntoElement {
-    let selected = signal(0usize);
+    let selected = profiles::active_tab;
     let tabs = [
         "run_config.general",
         "run_config.debugger",
@@ -107,7 +174,7 @@ fn details() -> impl IntoElement {
                         .min_w(px(156.))
                         .child(text(tr("run_config.name")).text_size(px(13.)))
                         .child(
-                            text_field()
+                            validated_text_field(ValidationField::Name)
                                 .test_id("configuration-name")
                                 .flex_1()
                                 .min_w(px(60.))
@@ -141,13 +208,14 @@ fn details() -> impl IntoElement {
                 .border_b_1()
                 .border_color(|| theme().border)
                 .children(tabs.into_iter().enumerate().map(move |(index, key)| {
-                    let current = move || selected.get() == index;
+                    let current = move || selected() == index;
                     button()
                         .test_id(key)
                         .flex_shrink_0()
                         .max_w(relative(1.))
                         .selected(current)
-                        .on_press(move || selected.set(index))
+                        .on_press(move || profiles::select_tab(index))
+                        .cursor_pointer()
                         .h(px(36.))
                         .px_2p5()
                         .items_center()
@@ -169,16 +237,10 @@ fn details() -> impl IntoElement {
                         .into_element()
                 })),
         )
-        .child(when(move || selected.get() == 0, || page(pages::general())))
-        .child(when(
-            move || selected.get() == 1,
-            || page(pages::debugger()),
-        ))
-        .child(when(move || selected.get() == 2, || page(pages::multi())))
-        .child(when(
-            move || selected.get() == 3,
-            || page(pages::diagnostics()),
-        ))
+        .child(when(move || selected() == 0, || page(pages::general())))
+        .child(when(move || selected() == 1, || page(pages::debugger())))
+        .child(when(move || selected() == 2, || page(pages::multi())))
+        .child(when(move || selected() == 3, || page(pages::diagnostics())))
 }
 
 fn page(body: impl IntoElement) -> impl IntoElement {
@@ -270,6 +332,7 @@ fn sidebar() -> impl IntoElement {
         .child(
             button()
                 .on_press(move || expanded.set(!expanded.get()))
+                .cursor_pointer()
                 .w_full()
                 .flex_row()
                 .items_center()
@@ -314,9 +377,22 @@ fn sidebar() -> impl IntoElement {
                             let i = item.get_untracked().0;
                             let kind = item.get_untracked().2;
                             let selected = move || rows.get().0 == i;
+                            let anchor = element_ref();
+                            effect(move || {
+                                if selected() {
+                                    nsh_core::element::after_render(move || {
+                                        anchor.reveal(
+                                            nsh_core::RevealOptions::default()
+                                                .vertical(nsh_core::ScrollAlignment::Nearest),
+                                        );
+                                    });
+                                }
+                            });
                             button()
+                                .element_ref(&anchor)
                                 .selected(selected)
                                 .on_press(move || profiles::select(i))
+                                .cursor_pointer()
                                 .w_full()
                                 .h(px(24.))
                                 .flex_row()
@@ -386,6 +462,7 @@ fn sidebar() -> impl IntoElement {
                     .child(
                         button()
                             .on_press(move || hot.set(!hot.get()))
+                            .cursor_pointer()
                             .w_full()
                             .h(px(26.))
                             .px_1()
@@ -487,6 +564,13 @@ fn indented(content: impl IntoElement) -> View {
 fn trigger(key: &'static str, label: impl Fn() -> String + 'static) -> View {
     let anchor = element_ref();
     crate::controls::viewport::reveal_field(anchor);
+    if key == "run_config.product" {
+        attach_validation_focus(anchor, ValidationField::Variant);
+    }
+    let invalid = move || {
+        matches!(key, "run_config.product" | "run_config.target")
+            && profiles::is_field_invalid(ValidationField::Variant)
+    };
     select_trigger()
         .element_ref(&anchor)
         .w(px(248.))
@@ -494,6 +578,16 @@ fn trigger(key: &'static str, label: impl Fn() -> String + 'static) -> View {
         .h(px(28.))
         .label(tr(key))
         .test_id(key)
+        .style_when(invalid, |s| s.border_color(|| theme().destructive))
+        .hover(move |s| {
+            s.bg(|| theme().accent).border_color(move || {
+                if invalid() {
+                    theme().destructive
+                } else {
+                    theme().ring.opacity(0.65)
+                }
+            })
+        })
         .child(
             text(label)
                 .flex_1()
@@ -509,7 +603,7 @@ fn trigger(key: &'static str, label: impl Fn() -> String + 'static) -> View {
 
 fn picker(key: &'static str, field: Field) -> View {
     let options = computed(move || profiles::options(field));
-    let label = move || {
+    let current = move || {
         let c = profiles::draft().config;
         match field {
             Field::Module => c.module_name,
@@ -522,13 +616,20 @@ fn picker(key: &'static str, field: Field) -> View {
     row(
         key,
         popup_menu()
-            .trigger(trigger(key, label))
+            .trigger(trigger(key, current))
             .child(dynamic(move || {
                 options
                     .get()
                     .into_iter()
                     .map(|v| {
-                        menu_action(v.clone(), move || profiles::set(field, &v)).into_element()
+                        let value = v.clone();
+                        let active = v.clone();
+                        icon_menu_radio_action(
+                            move || current() == active,
+                            v,
+                            move || profiles::set(field, &value),
+                        )
+                        .into_element()
                     })
                     .collect::<Vec<_>>()
             })),
@@ -620,7 +721,7 @@ fn footer() -> impl IntoElement {
                     )
             },
         ))
-        .child(secondary_button(tr("modals.cancel"), profiles::close))
+        .child(secondary_button(tr("modals.cancel"), profiles::close).test_id("cancel-profile"))
         .child(
             secondary_button(tr("settings.apply"), || {
                 profiles::apply(false);
@@ -633,6 +734,7 @@ fn footer() -> impl IntoElement {
             primary_button(tr("modals.ok"), || {
                 profiles::apply(true);
             })
+            .test_id("ok-profile")
             .min_w(px(72.)),
         )
 }
@@ -915,5 +1017,407 @@ mod tests {
         app.press("Open")?;
         app.wait_for("运行/调试配置")?;
         app.wait_for_gone("entry (2)", Duration::from_secs(1))
+    }
+
+    struct MemoryProjectService {
+        saved: std::sync::Arc<std::sync::Mutex<Vec<open_deveco_core::RunConfigurations>>>,
+    }
+
+    impl open_deveco_core::ProjectService for MemoryProjectService {
+        fn name(&self) -> &'static str {
+            "memory-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: root.to_path_buf(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_run_configurations(
+            &self,
+            _: &std::path::Path,
+            profiles: &open_deveco_core::RunConfigurations,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.saved.lock().unwrap().push(profiles.clone());
+            Ok(())
+        }
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn install_memory_project() -> (
+        RestoreServices,
+        std::sync::Arc<std::sync::Mutex<Vec<open_deveco_core::RunConfigurations>>>,
+    ) {
+        let old = crate::services::app_services();
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(MemoryProjectService {
+                saved: saved.clone(),
+            }),
+            ..old.clone()
+        });
+        (RestoreServices(old), saved)
+    }
+
+    #[component]
+    fn DeployModeDialogHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            let project = open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: "demo".into(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: vec![open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: "entry".into(),
+                    targets: vec![open_deveco_core::ModuleTargetInfo {
+                        name: "default".into(),
+                        apply_to_products: vec!["default".into()],
+                    }],
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: vec![],
+                }],
+                products: vec![open_deveco_core::ProductInfo {
+                    name: "default".into(),
+                    ..Default::default()
+                }],
+                build_modes: vec!["debug".into(), "release".into()],
+            };
+            let primary = open_deveco_core::RunConfiguration {
+                name: "entry".into(),
+                deployment: Deployment::InstallAndLaunch,
+                install_args: vec!["-g".into()],
+                launch_args: vec!["--ps".into(), "key".into(), "val".into()],
+                ..Default::default()
+            };
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![primary],
+                    active: 0,
+                },
+            );
+            profiles::open();
+        });
+        view().size_full().child(when(profiles::is_open, content))
+    }
+
+    #[test]
+    fn launch_only_saves_despite_hidden_invalid_install_flags_and_focuses_on_return()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DeployModeDialogHarness>());
+        config.viewport = Size::new(px(960.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:run-config-install-flags")?;
+        app.wait_for("id:run-config-launch-flags")?;
+        assert!(!app.screen().enabled("id:apply-profile")?);
+
+        app.clear("id:run-config-install-flags")?;
+        app.type_text("id:run-config-install-flags", "-u 'unclosed")?;
+        assert!(app.screen().enabled("id:apply-profile")?);
+        app.press("id:apply-profile")?;
+        app.wait_for("Close all quotes in Install Flags.")?;
+        app.press_key("a")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-u 'uncloseda")
+        );
+        app.press_key("backspace")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-u 'unclosed")
+        );
+
+        app.press("id:run_config.deploy")?;
+        app.wait_for("Launch installed app")?;
+        app.press("Launch installed app")?;
+        app.wait_for_gone("id:run-config-install-flags", gone)?;
+        app.wait_for_gone("Installation Options", gone)?;
+        app.wait_for_gone("id:run-config-error", gone)?;
+
+        app.press("id:apply-profile")?;
+        assert!(!app.screen().enabled("id:apply-profile")?);
+        assert!(app.screen().layout("id:run-config-error")?.is_none());
+        {
+            let recorded = saved.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].items[0].deployment, Deployment::LaunchOnly);
+            assert_eq!(recorded[0].items[0].install_args, vec!["-g"]);
+        }
+
+        app.press("id:run_config.deploy")?;
+        app.wait_for("Default Ability")?;
+        app.press("Default Ability")?;
+        app.wait_for("id:run-config-install-flags")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-u 'unclosed")
+        );
+
+        app.press("id:run_config.debugger")?;
+        app.wait_for("id:run_config.port")?;
+        app.press("id:ok-profile")?;
+        app.wait_for("id:run-config-install-flags")?;
+        app.wait_for("Close all quotes in Install Flags.")?;
+        app.press_key("a")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-install-flags")?,
+            Some("-u 'uncloseda")
+        );
+
+        app.clear("id:run-config-install-flags")?;
+        app.type_text("id:run-config-install-flags", "-u 200")?;
+        app.press("id:apply-profile")?;
+        assert!(!app.screen().enabled("id:apply-profile")?);
+
+        app.clear("id:run-config-install-flags")?;
+        app.type_text("id:run-config-install-flags", "'still-bad")?;
+        app.press("id:run_config.deploy")?;
+        app.wait_for("Launch installed app")?;
+        app.press("Launch installed app")?;
+        app.wait_for_gone("id:run-config-install-flags", gone)?;
+
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        let recorded = saved.lock().unwrap();
+        let last = recorded.last().unwrap();
+        assert_eq!(last.items[0].deployment, Deployment::LaunchOnly);
+        assert_eq!(last.items[0].install_args, vec!["-u", "200"]);
+        Ok(())
+    }
+
+    #[test]
+    fn install_only_saves_despite_hidden_invalid_launch_flags_and_preserves_draft()
+    -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DeployModeDialogHarness>());
+        config.viewport = Size::new(px(960.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        app.wait_for("id:run-config-launch-flags")?;
+        app.clear("id:run-config-launch-flags")?;
+        app.type_text("id:run-config-launch-flags", "--ps 'unclosed")?;
+        app.press("id:apply-profile")?;
+        app.wait_for("Close all quotes in Launch flags.")?;
+        app.press_key("a")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-launch-flags")?,
+            Some("--ps 'uncloseda")
+        );
+        app.press_key("backspace")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-launch-flags")?,
+            Some("--ps 'unclosed")
+        );
+
+        app.press("id:run_config.deploy")?;
+        app.wait_for("Install only")?;
+        app.press("Install only")?;
+        app.wait_for_gone("id:run-config-launch-flags", gone)?;
+        app.wait_for_gone("id:run-config-error", gone)?;
+
+        app.press("id:apply-profile")?;
+        assert!(!app.screen().enabled("id:apply-profile")?);
+        assert!(app.screen().layout("id:run-config-error")?.is_none());
+        {
+            let recorded = saved.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].items[0].deployment, Deployment::InstallOnly);
+            assert_eq!(recorded[0].items[0].launch_args, vec!["--ps", "key", "val"]);
+        }
+
+        app.press("id:run_config.deploy")?;
+        app.wait_for("Default Ability")?;
+        app.press("Default Ability")?;
+        app.wait_for("id:run-config-launch-flags")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-launch-flags")?,
+            Some("--ps 'unclosed")
+        );
+
+        app.clear("id:run-config-launch-flags")?;
+        app.type_text("id:run-config-launch-flags", "--ps env next")?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:ok-profile", gone)?;
+        let recorded = saved.lock().unwrap();
+        let last = recorded.last().unwrap();
+        assert_eq!(last.items[0].deployment, Deployment::InstallAndLaunch);
+        assert_eq!(last.items[0].launch_args, vec!["--ps", "env", "next"]);
+        Ok(())
+    }
+
+    #[test]
+    fn active_validation_switches_tab_expands_environment_and_focuses_field() -> Result<(), String>
+    {
+        let (_guard, _saved) = install_memory_project();
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DeployModeDialogHarness>());
+        config.viewport = Size::new(px(960.), px(520.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:run_config.debugger")?;
+        app.press("id:run_config.debugger")?;
+        app.wait_for("id:run_config.port")?;
+        app.clear("id:run_config.port")?;
+
+        app.press("id:run_config.general")?;
+        app.wait_for("id:run-config-build-flags")?;
+        app.press("id:apply-profile")?;
+        app.wait_for("id:run_config.port")?;
+        app.wait_for("Enter a port number between 1 and 65535.")?;
+        let port_bounds = app.screen().layout("id:run_config.port")?.unwrap().bounds;
+        assert!(
+            port_bounds.origin.y >= px(0.)
+                && port_bounds.origin.y + port_bounds.size.height <= px(520.)
+        );
+        app.press_key("8")?;
+        assert_eq!(app.screen().input_text("id:run_config.port")?, Some("8"));
+
+        app.clear("id:run_config.port")?;
+        app.type_text("id:run_config.port", "8080")?;
+        app.press("id:run_config.general")?;
+        app.wait_for("Environment Variables")?;
+        app.press("Environment Variables")?;
+        app.wait_for("Add Variable")?;
+        app.press("Add Variable")?;
+        app.wait_for("id:run-config-env-key-0")?;
+        app.press("Environment Variables")?;
+        app.wait_for_gone("id:run-config-env-key-0", Duration::from_secs(1))?;
+
+        app.press("id:apply-profile")?;
+        app.wait_for("id:run-config-env-key-0")?;
+        app.wait_for("Use unique, non-empty variable names with letters, digits and underscores.")?;
+        app.press_key("a")?;
+        assert_eq!(
+            app.screen().input_text("id:run-config-env-key-0")?,
+            Some("a")
+        );
+        Ok(())
     }
 }
