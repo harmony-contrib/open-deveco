@@ -778,6 +778,7 @@ fn switching_apps_cancels_the_provider_and_discards_late_errors() {
             kind: Job::Report,
             receiver: Arc::new(Mutex::new(rx)),
             cancel: cancel.clone(),
+            report: None,
         }),
         ..Default::default()
     };
@@ -900,6 +901,7 @@ fn a_range_change_never_cancels_other_cloud_work() {
             kind: Job::Account,
             receiver: Arc::new(Mutex::new(mpsc::channel().1)),
             cancel: cancel.clone(),
+            report: None,
         }),
         faults: Report::Ready(Vec::new()),
         ..Default::default()
@@ -1041,6 +1043,7 @@ fn revoking_upload_during_account_check_or_first_mapping_blocks_later_requests()
                 kind: Job::AutomaticMapping,
                 receiver: Arc::new(Mutex::new(mpsc::channel().1)),
                 cancel: cancel.clone(),
+                report: None,
             }),
             ..Default::default()
         };
@@ -1076,6 +1079,7 @@ fn revoking_upload_preserves_other_cloud_work() {
             kind: Job::Account,
             receiver: Arc::new(Mutex::new(mpsc::channel().1)),
             cancel: cancel.clone(),
+            report: None,
         }),
         ..Default::default()
     };
@@ -1538,6 +1542,196 @@ fn requestor_error_banner_and_hover_feedback_work_in_light_and_dark_themes() -> 
         ui.press("id:cloud.requestor.function.world")?;
         ui.wait_for_gone("id:cloud.requestor-error", Duration::from_secs(1))?;
         assert_eq!(ui.screen().count("process failed: Invocation failed")?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn report_cache_distinguishes_unrequested_failed_empty_and_ready_per_app_and_range() {
+    let mut s = State {
+        app: Some(app()),
+        fault_range: 1,
+        ..Default::default()
+    };
+    assert!(s.needs_report());
+    let key_7 = ReportKey {
+        app_id: "sample".into(),
+        days: 7,
+    };
+    let key_30 = ReportKey {
+        app_id: "sample".into(),
+        days: 30,
+    };
+    // Loading on 7d and cancelling via range switch to 30d does not leave 7d stuck in Loading.
+    s.fault_cache.insert(key_7.clone(), Report::Loading);
+    s.faults = Report::Loading;
+    s.operation = Some(Operation {
+        kind: Job::Report,
+        receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+        cancel: Arc::new(AtomicBool::new(false)),
+        report: Some(ReportTarget {
+            app_id: "sample".into(),
+            days: 7,
+            metrics: false,
+        }),
+    });
+    s.set_range(2);
+    assert!(!s.fault_cache.contains_key(&key_7));
+    assert!(s.needs_report());
+
+    // Genuine empty response for 30d prevents looping while 7d remains unrequested.
+    s.fault_cache
+        .insert(key_30.clone(), Report::Ready(Vec::new()));
+    s.faults = Report::Ready(Vec::new());
+    assert!(!s.needs_report());
+
+    // Switch to Metrics (1d), change Metrics range, and return to Faults (7d vs 30d).
+    s.category = 4;
+    assert!(s.needs_report());
+    s.set_range(2);
+    assert!(s.needs_report());
+    s.category = 0;
+    assert!(!s.needs_report());
+    s.set_range(1);
+    assert!(s.needs_report());
+
+    // Failed state is cached per (app, range, kind) and does not loop on revisit.
+    s.set_range(0);
+    let key_1 = ReportKey {
+        app_id: "sample".into(),
+        days: 1,
+    };
+    s.fault_cache
+        .insert(key_1, Report::Failed("Access denied".into()));
+    s.faults = Report::Failed("Access denied".into());
+    assert!(!s.needs_report());
+    s.set_range(2);
+    assert!(matches!(s.faults, Report::Ready(ref rows) if rows.is_empty()));
+    s.set_range(0);
+    assert!(matches!(s.faults, Report::Failed(ref msg) if msg == "Access denied"));
+    assert!(!s.needs_report());
+}
+
+#[test]
+fn switching_range_on_metrics_then_returning_to_faults_fetches_missing_and_keeps_empty()
+-> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("Show operation reports")?;
+    ui.wait_for("Unexpected error")?;
+
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("60 fps")?;
+
+    // Switch to Maps on Metrics and change the Metrics range to Last Month (30d).
+    ui.press("id:cloud.apps >> nth=1")?;
+    ui.press("Maps · org.maps")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for_gone("Last 24 Hours", Duration::from_secs(1))?;
+    ui.wait_for("30 fps")?;
+
+    // Switching back to Crash must fetch the missing (maps, 7d) faults automatically.
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("Maps crash")?;
+    assert_eq!(ui.screen().count("No Data")?, 0);
+
+    // Genuine empty response on (maps, 1d) shows No Data and never loops when revisiting.
+    ui.press("id:cloud.days")?;
+    ui.press("Last 24 Hours")?;
+    ui.wait_for_gone("Last Week", Duration::from_secs(1))?;
+    ui.wait_for("No Data >> nth=1")?;
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.days")?;
+    ui.press("Last 24 Hours")?;
+    ui.wait_for_gone("Last Month", Duration::from_secs(1))?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("No Data >> nth=1")?;
+
+    // Failed state on (maps, 30d) shows Retry and does not loop until Retry is pressed.
+    ui.press("id:cloud.days")?;
+    ui.press("Last Month")?;
+    ui.wait_for_gone("Last 24 Hours", Duration::from_secs(1))?;
+    ui.wait_for("id:cloud.report-error")?;
+    ui.wait_for("process failed: Access denied")?;
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("30 fps")?;
+    ui.press("id:cloud.crash")?;
+    ui.wait_for("id:cloud.retry")?;
+    let (waiting, release) = pause(&backend, Step::Report);
+    ui.press("id:cloud.retry")?;
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    ui.wait_for("id:cloud.report-loading")?;
+    release.send(()).unwrap();
+    ui.wait_for("id:cloud.report-error")?;
+
+    assert_eq!(
+        *backend.queries.lock().unwrap(),
+        [
+            ("sample".into(), 7, "faults"),
+            ("sample".into(), 1, "metrics"),
+            ("maps".into(), 1, "metrics"),
+            ("maps".into(), 30, "metrics"),
+            ("maps".into(), 7, "faults"),
+            ("maps".into(), 1, "faults"),
+            ("maps".into(), 30, "faults"),
+            ("maps".into(), 30, "faults"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn operation_analyzer_hover_and_error_states_work_in_light_and_dark_themes() -> Result<(), String> {
+    for scheme in [
+        nsh_core::platform::ColorScheme::Light,
+        nsh_core::platform::ColorScheme::Dark,
+    ] {
+        let original = app_services();
+        let restore = Restore(original.clone());
+        let build = Arc::new(Mock::default());
+        set_app_services(AppServices {
+            build: build.clone(),
+            profiler: build.clone(),
+            ..original
+        });
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        cfg.environment.color_scheme = scheme;
+        cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("id:cloud.connect")?;
+        ui.press("id:cloud.connect")?;
+        ui.wait_for("Offline")?;
+        ui.press("id:cloud.apps")?;
+        ui.press("Maps · org.maps")?;
+        ui.press("Show operation reports")?;
+        ui.wait_for("Maps crash")?;
+
+        let idle = ui
+            .screen()
+            .view_style("id:cloud.days")?
+            .unwrap()
+            .background_color;
+        ui.hover("id:cloud.days")?;
+        let hovered = ui
+            .screen()
+            .view_style("id:cloud.days")?
+            .unwrap()
+            .background_color;
+        assert_ne!(idle, hovered);
+
+        ui.press("id:cloud.days")?;
+        ui.press("Last Month")?;
+        ui.wait_for("id:cloud.report-error")?;
+        ui.wait_for("id:cloud.retry")?;
+        drop(restore);
     }
     Ok(())
 }

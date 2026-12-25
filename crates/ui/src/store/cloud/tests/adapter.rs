@@ -239,6 +239,7 @@ fn switching_adapters_only_invalidates_account_bound_work() {
                 kind,
                 receiver: Arc::new(Mutex::new(mpsc::channel().1)),
                 cancel: cancel.clone(),
+                report: None,
             }),
             ..Default::default()
         };
