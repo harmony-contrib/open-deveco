@@ -1420,4 +1420,159 @@ mod tests {
         );
         Ok(())
     }
+
+    #[component]
+    fn WebViewDeployHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            let project = open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "Demo".into(),
+                root: "demo".into(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: vec![open_deveco_core::ModuleInfo {
+                    name: "entry".into(),
+                    kind: open_deveco_core::ModuleKind::Entry,
+                    root: "entry".into(),
+                    targets: vec![open_deveco_core::ModuleTargetInfo {
+                        name: "default".into(),
+                        apply_to_products: vec!["default".into()],
+                    }],
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: vec![],
+                }],
+                products: vec![open_deveco_core::ProductInfo {
+                    name: "default".into(),
+                    ..Default::default()
+                }],
+                build_modes: vec!["debug".into(), "release".into()],
+            };
+            let primary = open_deveco_core::RunConfiguration {
+                name: "entry".into(),
+                deployment: Deployment::InstallAndLaunch,
+                auto_webview: false,
+                ..Default::default()
+            };
+            profiles::seed_profiles_for_test(
+                project,
+                open_deveco_core::RunConfigurations {
+                    items: vec![primary],
+                    active: 0,
+                },
+            );
+            profiles::open();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button("ReopenConfig", profiles::open))
+            .child(when(profiles::is_open, content))
+    }
+
+    #[test]
+    fn webview_option_follows_launch_only_install_only_and_theme_states() -> Result<(), String> {
+        let tip = "Automatically forward WebView DevTools ports when launching this application.";
+        let gone = Duration::from_secs(1);
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let (_guard, saved) = install_memory_project();
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<WebViewDeployHarness>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(960.), px(900.));
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:run-config-auto-webview")?;
+            let initial = app
+                .screen()
+                .accessibility(Some("id:run-config-auto-webview"))?
+                .ok_or_else(|| "auto webview checkbox accessibility should exist".to_owned())?;
+            assert_eq!(initial.checked, Some(nsh_core::Checked::False));
+            assert_eq!(initial.description.as_deref(), Some(tip));
+
+            let idle_bg = app
+                .screen()
+                .view_style("id:run-config-auto-webview")?
+                .unwrap()
+                .background_color;
+            app.hover("id:run-config-auto-webview")?;
+            let hovered_bg = app
+                .screen()
+                .view_style("id:run-config-auto-webview")?
+                .unwrap()
+                .background_color;
+            assert_ne!(idle_bg, hovered_bg);
+
+            app.press("id:run-config-auto-webview")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:run-config-auto-webview")?
+                    .checked,
+                Some(nsh_core::Checked::True)
+            );
+            app.press("id:apply-profile")?;
+            assert!(saved.lock().unwrap().last().unwrap().items[0].auto_webview);
+
+            // Switching to LaunchOnly hides Installation Options but keeps Auto WebView Debug
+            // visible so users can inspect and turn it off before saving or launching.
+            app.press("id:run_config.deploy")?;
+            app.wait_for("Launch installed app")?;
+            app.press("Launch installed app")?;
+            app.wait_for_gone("Installation Options", gone)?;
+            app.wait_for("id:run-config-auto-webview")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:run-config-auto-webview")?
+                    .checked,
+                Some(nsh_core::Checked::True)
+            );
+
+            app.press("id:ok-profile")?;
+            app.wait_for_gone("id:run-config-auto-webview", gone)?;
+            app.press("ReopenConfig")?;
+            app.wait_for("id:run-config-auto-webview")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:run-config-auto-webview")?
+                    .checked,
+                Some(nsh_core::Checked::True)
+            );
+
+            app.press("id:run-config-auto-webview")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:run-config-auto-webview")?
+                    .checked,
+                Some(nsh_core::Checked::False)
+            );
+            app.press("id:ok-profile")?;
+            app.wait_for_gone("id:run-config-auto-webview", gone)?;
+            {
+                let recorded = saved.lock().unwrap();
+                let last = recorded.last().unwrap();
+                assert_eq!(last.items[0].deployment, Deployment::LaunchOnly);
+                assert!(!last.items[0].auto_webview);
+            }
+
+            // Switching to InstallOnly shows Installation Options and hides launch-only WebView.
+            app.press("ReopenConfig")?;
+            app.wait_for("id:run-config-auto-webview")?;
+            app.press("id:run_config.deploy")?;
+            app.wait_for("Install only")?;
+            app.press("Install only")?;
+            app.wait_for("Installation Options")?;
+            app.wait_for_gone("id:run-config-auto-webview", gone)?;
+            app.wait_for_gone("id:run-config-launch-flags", gone)?;
+
+            app.press_key("escape")?;
+            app.wait_for_gone("Installation Options", gone)?;
+        }
+        Ok(())
+    }
 }

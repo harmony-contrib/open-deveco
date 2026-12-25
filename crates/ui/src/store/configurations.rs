@@ -102,7 +102,7 @@ pub(crate) fn install_flags_active(config: &RunConfiguration) -> bool {
 }
 
 pub(crate) fn launch_flags_active(config: &RunConfiguration) -> bool {
-    config.target == BuildTarget::Hap && config.deployment != Deployment::InstallOnly
+    config.supports_auto_webview()
 }
 
 fn environment_active(config: &RunConfiguration) -> bool {

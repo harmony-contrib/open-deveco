@@ -20,6 +20,7 @@ use std::{
 #[derive(Default)]
 struct Fixture {
     launches: AtomicUsize,
+    launched_configs: Mutex<Vec<LaunchConfig>>,
     installed: AtomicUsize,
     stopped: Mutex<Vec<(String, String)>>,
     fail_stop: AtomicBool,
@@ -42,6 +43,7 @@ impl DeviceService for Fixture {
     }
     fn launch_ability(&self, c: &LaunchConfig) -> CoreResult<String> {
         self.launches.fetch_add(1, Ordering::Relaxed);
+        self.launched_configs.lock().unwrap().push(c.clone());
         if c.device_id == "tablet" && !self.private_logs.load(Ordering::Relaxed) {
             return Err(CoreError::ProcessFailed("launch denied".into()));
         }
@@ -593,4 +595,192 @@ fn capped_history_preserves_pins_and_active_targets() {
     assert!(sessions.get(3).unwrap().pending);
     assert!(sessions.get(4).is_none());
     assert_eq!(sessions.selected().unwrap().id, sessions.next);
+}
+
+#[component]
+fn WebViewLaunchHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "demo".into();
+        s.project.bundle_name = Some("org.example".into());
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "demo/entry".into(),
+            abilities: vec!["EntryAbility".into()],
+            targets: Vec::new(),
+            device_types: Vec::new(),
+        }];
+        s.devices = vec![DeviceInfo {
+            id: "phone".into(),
+            name: "phone".into(),
+            state: DeviceState::Online,
+            is_emulator: false,
+        }];
+        s.selected_device_id = Some("phone".into());
+        s.run_devices = None;
+        s.profiles = RunConfigurations {
+            items: vec![RunConfiguration {
+                auto_webview: true,
+                deployment: Deployment::InstallAndLaunch,
+                ..Default::default()
+            }],
+            active: 0,
+        };
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll_runtime_streams);
+    view()
+        .size_full()
+        .flex_col()
+        .child(crate::controls::secondary_button("LaunchApp", trigger_run))
+        .child(crate::controls::secondary_button(
+            "LaunchOnlyWebViewOn",
+            || {
+                state().update(|s| {
+                    let p = &mut s.profiles.items[0];
+                    p.target = BuildTarget::Hap;
+                    p.deployment = Deployment::LaunchOnly;
+                    p.auto_webview = true;
+                })
+            },
+        ))
+        .child(crate::controls::secondary_button(
+            "LaunchOnlyWebViewOff",
+            || {
+                state().update(|s| {
+                    let p = &mut s.profiles.items[0];
+                    p.target = BuildTarget::Hap;
+                    p.deployment = Deployment::LaunchOnly;
+                    p.auto_webview = false;
+                })
+            },
+        ))
+        .child(crate::controls::secondary_button(
+            "HiddenHarLaunchOnly",
+            || {
+                state().update(|s| {
+                    let p = &mut s.profiles.items[0];
+                    p.target = BuildTarget::Har;
+                    p.deployment = Deployment::LaunchOnly;
+                    p.auto_webview = true;
+                })
+            },
+        ))
+        .child(crate::controls::secondary_button(
+            "InstallOnlyWebViewOn",
+            || {
+                state().update(|s| {
+                    let p = &mut s.profiles.items[0];
+                    p.target = BuildTarget::Hap;
+                    p.deployment = Deployment::InstallOnly;
+                    p.auto_webview = true;
+                })
+            },
+        ))
+        .child(text(|| {
+            if build_busy() || stopping() {
+                "Busy"
+            } else if can_stop() && active_bottom_tab() == BottomTab::Run {
+                "Run active"
+            } else {
+                "Not launched"
+            }
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(crate::panels::run_output::panel()),
+        )
+}
+
+#[test]
+fn launch_only_forwards_auto_webview_only_when_enabled_and_suppresses_hidden_modes()
+-> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let service = Arc::new(Fixture::default());
+    set_app_services(AppServices {
+        build: service.clone(),
+        device: service.clone(),
+        ..original
+    });
+    let mut cfg =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WebViewLaunchHarness>());
+    cfg.viewport = nsh_engine::Size::new(px(980.), px(560.));
+    let mut ui = Headless::start(cfg).unwrap();
+
+    ui.wait_for("LaunchApp")?;
+    ui.press("LaunchApp")?;
+    ui.wait_for("Run active")?;
+    assert_eq!(
+        service
+            .launched_configs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.auto_webview)
+            .collect::<Vec<_>>(),
+        [true]
+    );
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+
+    ui.press("LaunchOnlyWebViewOn")?;
+    ui.press("LaunchApp")?;
+    ui.wait_for("Run active")?;
+    assert_eq!(
+        service
+            .launched_configs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.auto_webview)
+            .collect::<Vec<_>>(),
+        [true, true]
+    );
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+
+    ui.press("LaunchOnlyWebViewOff")?;
+    ui.press("LaunchApp")?;
+    ui.wait_for("Run active")?;
+    assert_eq!(
+        service
+            .launched_configs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.auto_webview)
+            .collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+
+    ui.press("HiddenHarLaunchOnly")?;
+    ui.press("LaunchApp")?;
+    ui.wait_for("Run active")?;
+    assert_eq!(
+        service
+            .launched_configs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.auto_webview)
+            .collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+    ui.press("id:run-stop")?;
+    ui.wait_for("Not launched")?;
+
+    ui.press("InstallOnlyWebViewOn")?;
+    ui.press("LaunchApp")?;
+    ui.wait_for("[phone] Installed entry")?;
+    ui.wait_for("Not launched")?;
+    assert_eq!(service.launches.load(Ordering::Relaxed), 4);
+    Ok(())
 }

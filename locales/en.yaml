@@ -413,6 +413,7 @@ run_config:
   black: "Black Coverage"
   binxo: "BinXO Check"
   webview: "Auto WebView Debug"
+  webview_tip: "Automatically forward WebView DevTools ports when launching this application."
   debug_line: "DebugLine Support"
   enable_line: "Enable DebugLine"
   hot_reload: "Hot Reload"

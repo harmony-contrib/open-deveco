@@ -413,6 +413,7 @@ run_config:
   black: "黑盒覆盖率"
   binxo: "BinXO 检查"
   webview: "自动调试 WebView"
+  webview_tip: "启动应用时自动转发 WebView DevTools 调试端口。"
   debug_line: "DebugLine 支持"
   enable_line: "启用 DebugLine"
   hot_reload: "热重载"

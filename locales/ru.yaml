@@ -413,6 +413,7 @@ run_config:
   black: "Покрытие чёрного ящика"
   binxo: "Проверка BinXO"
   webview: "Автоотладка WebView"
+  webview_tip: "Автоматически перенаправлять порты WebView DevTools при запуске приложения."
   debug_line: "DebugLine"
   enable_line: "Включить DebugLine"
   hot_reload: "Горячая перезагрузка"

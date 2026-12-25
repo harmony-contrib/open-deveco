@@ -259,6 +259,14 @@ impl RunConfiguration {
             && self.deployment != Deployment::LaunchOnly
             && self.build_backend.unwrap_or(default_backend) == BuildBackend::Hvigor
     }
+
+    pub fn supports_auto_webview(&self) -> bool {
+        self.target == BuildTarget::Hap && self.deployment != Deployment::InstallOnly
+    }
+
+    pub fn effective_auto_webview(&self) -> bool {
+        self.auto_webview && self.supports_auto_webview()
+    }
 }
 
 impl Default for RunConfiguration {
@@ -394,6 +402,40 @@ mod run_config_tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn auto_webview_requires_hap_and_launchable_deployment() {
+        for (target, deployment, auto_webview, expected_support, expected_effective) in [
+            (
+                BuildTarget::Hap,
+                Deployment::InstallAndLaunch,
+                true,
+                true,
+                true,
+            ),
+            (BuildTarget::Hap, Deployment::LaunchOnly, true, true, true),
+            (BuildTarget::Hap, Deployment::LaunchOnly, false, true, false),
+            (
+                BuildTarget::Hap,
+                Deployment::InstallOnly,
+                true,
+                false,
+                false,
+            ),
+            (BuildTarget::App, Deployment::LaunchOnly, true, false, false),
+            (BuildTarget::Har, Deployment::LaunchOnly, true, false, false),
+            (BuildTarget::Hsp, Deployment::LaunchOnly, true, false, false),
+        ] {
+            let cfg = RunConfiguration {
+                target,
+                deployment,
+                auto_webview,
+                ..Default::default()
+            };
+            assert_eq!(cfg.supports_auto_webview(), expected_support);
+            assert_eq!(cfg.effective_auto_webview(), expected_effective);
+        }
     }
 }
 

@@ -413,6 +413,7 @@ run_config:
   black: "黑箱涵蓋率"
   binxo: "BinXO 檢查"
   webview: "自動偵錯 WebView"
+  webview_tip: "啟動應用時自動轉送 WebView DevTools 偵錯連接埠。"
   debug_line: "DebugLine 支援"
   enable_line: "啟用 DebugLine"
   hot_reload: "熱重載"
