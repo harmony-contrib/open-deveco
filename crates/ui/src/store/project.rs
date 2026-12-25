@@ -2663,9 +2663,9 @@ mod tests {
             "device label must leave room for its disclosure icon: {label:?} {run:?}"
         );
         ui.press(device)?;
-        // The picker presents the device name and serial on separate lines.
+        // The picker presents the device name and serial/version on separate lines.
         ui.wait_for("Test Phone")?;
-        ui.wait_for("phone")?;
+        ui.wait_for("phone · 未知版本")?;
         ui.press("Test Phone")?;
         ui.wait_for_gone("刷新设备", timeout)?;
         ui.wait_for("Test Phone [phone]")
