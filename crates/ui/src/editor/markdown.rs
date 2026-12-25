@@ -4,16 +4,25 @@
 mod assets;
 mod scroll;
 use crate::{
-    controls::scope_chip, editor::CodeViewTypography, i18n::tr, services::app_services, store,
+    controls::{hint_tooltip, scope_chip},
+    editor::CodeViewTypography,
+    i18n::tr,
+    services::app_services,
+    store,
 };
 use assets::{inline_image, open_link};
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 use nsh_base::theme;
-use nsh_core::{LineHeight, prelude::*};
+use nsh_core::{AccessibilityRole, LineHeight, RevealOptions, ScrollAlignment, prelude::*};
 pub(super) use scroll::ScrollSync;
 use std::{
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -73,6 +82,315 @@ pub(crate) fn resolve_project_path(
     normalized.starts_with(project_root).then_some(normalized)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MarkdownLinkTarget {
+    External(String),
+    SameDocument {
+        anchor: String,
+    },
+    ProjectFile {
+        path: PathBuf,
+        anchor: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedHeading {
+    pub(super) slug: String,
+    pub(super) line: usize,
+    pub(super) start_offset: usize,
+}
+
+#[derive(Clone)]
+struct DocumentHeading {
+    slug: String,
+    start_offset: usize,
+    laid_out: Arc<AtomicBool>,
+    element: ElementRef,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AnchorRegistry {
+    headings: Stored<Vec<DocumentHeading>>,
+    sync: ScrollSync,
+}
+
+#[derive(Default, Clone, PartialEq)]
+struct PendingAnchor {
+    path: Option<PathBuf>,
+    anchor: String,
+    revision: u64,
+    set_at: Option<Instant>,
+}
+
+struct ParsedDocument {
+    root: Node,
+    headings: Vec<ParsedHeading>,
+}
+
+impl PendingAnchor {
+    fn is_valid(&self) -> bool {
+        !self.anchor.is_empty()
+            && self
+                .set_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+    }
+
+    fn is_active_for(&self, current_path: &Path, slug: &str) -> bool {
+        self.is_valid()
+            && self.anchor == slug
+            && self
+                .path
+                .as_ref()
+                .is_some_and(|target| same_document_path(target, current_path))
+    }
+}
+
+impl AnchorRegistry {
+    fn replace(self, next: Vec<DocumentHeading>) {
+        self.headings.replace(next);
+    }
+
+    fn heading_for(self, start_offset: usize) -> Option<DocumentHeading> {
+        self.headings.with(|list| {
+            list.iter()
+                .find(|h| h.start_offset == start_offset)
+                .cloned()
+        })
+    }
+
+    pub(super) fn jump(self, anchor: &str, label: &str) {
+        if anchor.is_empty() {
+            store::set_status_custom(missing_anchor_message(label));
+            return;
+        }
+        let target = self
+            .headings
+            .with(|list| list.iter().find(|h| h.slug == anchor).map(|h| h.element));
+        let Some(element) = target else {
+            store::set_status_custom(missing_anchor_message(label));
+            return;
+        };
+        self.sync.hold_anchor_scroll(Duration::from_millis(300));
+        element.reveal(
+            RevealOptions::default()
+                .vertical(ScrollAlignment::Start)
+                .animated(false),
+        );
+    }
+
+    pub(super) fn scroll_top(self) {
+        self.sync.hold_anchor_scroll(Duration::from_millis(300));
+        self.sync.preview.scroll_to(point(px(0.), px(0.)), false);
+    }
+}
+
+pub(super) fn is_external_link(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}
+
+/// Decodes UTF-8 `%XX` escapes in a URL fragment without mapping `+` to spaces.
+pub(crate) fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(hi) = (bytes[i + 1] as char).to_digit(16)
+            && let Some(lo) = (bytes[i + 2] as char).to_digit(16)
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Normalizes a clicked `#fragment` anchor for lookup against GFM heading slugs.
+pub(crate) fn normalize_anchor(fragment: &str) -> String {
+    let decoded = percent_decode(fragment.strip_prefix('#').unwrap_or(fragment));
+    let mut out = String::with_capacity(decoded.len());
+    for ch in decoded.trim().chars().flat_map(char::to_lowercase) {
+        if matches!(ch, ' ' | '\t') {
+            out.push('-');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Converts heading text into a GFM-compatible slug keeping alphanumeric Unicode characters.
+pub(crate) fn heading_slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.trim().chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            slug.push(ch);
+        } else if ch == ' ' {
+            slug.push('-');
+        }
+    }
+    slug
+}
+
+fn unique_slug(
+    base: String,
+    used: &mut HashSet<String>,
+    counts: &mut HashMap<String, usize>,
+) -> String {
+    if base.is_empty() {
+        return String::new();
+    }
+    if used.insert(base.clone()) {
+        counts.entry(base.clone()).or_insert(0);
+        return base;
+    }
+    let next = counts.entry(base.clone()).or_insert(0);
+    loop {
+        *next += 1;
+        let candidate = format!("{base}-{}", *next);
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+}
+
+fn collect_headings(
+    node: &Node,
+    used: &mut HashSet<String>,
+    counts: &mut HashMap<String, usize>,
+    out: &mut Vec<ParsedHeading>,
+) {
+    if let Node::Heading(_) = node {
+        let slug = unique_slug(heading_slug(&plain_text(node)), used, counts);
+        if !slug.is_empty() {
+            let (line, start_offset) = node
+                .position()
+                .map_or((1, 0), |p| (p.start.line, p.start.offset));
+            out.push(ParsedHeading {
+                slug,
+                line,
+                start_offset,
+            });
+        }
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_headings(child, used, counts, out);
+        }
+    }
+}
+
+fn parse_markdown_document(source: &str) -> Result<ParsedDocument, String> {
+    let mut opts = ParseOptions::gfm();
+    opts.constructs.frontmatter = true;
+    let normalized = store::format::display(SharedString::from(source.to_owned()));
+    let root = to_mdast(&normalized, &opts).map_err(|e| e.to_string())?;
+    let mut used = HashSet::new();
+    let mut counts = HashMap::new();
+    let mut headings = Vec::new();
+    collect_headings(&root, &mut used, &mut counts, &mut headings);
+    Ok(ParsedDocument { root, headings })
+}
+
+pub(super) fn find_heading_target(
+    source: &str,
+    normalized_anchor: &str,
+) -> Result<Option<(String, usize)>, String> {
+    if normalized_anchor.is_empty() {
+        return Ok(None);
+    }
+    let parsed = parse_markdown_document(source)?;
+    Ok(parsed
+        .headings
+        .into_iter()
+        .find(|heading| heading.slug == normalized_anchor)
+        .map(|heading| (heading.slug, heading.line)))
+}
+
+/// Resolves external links, same-document `#anchor` links, and in-project file links while
+/// preserving `#fragment` anchors and workspace boundary checks.
+pub(crate) fn resolve_markdown_link(
+    base_file: &Path,
+    project_root: &Path,
+    raw: &str,
+) -> Option<MarkdownLinkTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_external_link(trimmed) {
+        return Some(MarkdownLinkTarget::External(trimmed.to_owned()));
+    }
+    if let Some((before_hash, fragment)) = trimmed.split_once('#') {
+        if before_hash.trim().is_empty() {
+            return Some(MarkdownLinkTarget::SameDocument {
+                anchor: normalize_anchor(fragment),
+            });
+        }
+        let path = resolve_project_path(base_file, project_root, before_hash)?;
+        return Some(MarkdownLinkTarget::ProjectFile {
+            path,
+            anchor: Some(normalize_anchor(fragment)),
+        });
+    }
+    let path = resolve_project_path(base_file, project_root, trimmed)?;
+    Some(MarkdownLinkTarget::ProjectFile { path, anchor: None })
+}
+
+pub(super) fn same_document_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (
+        open_deveco_core::path::canonicalize_clean(a),
+        open_deveco_core::path::canonicalize_clean(b),
+    ) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+pub(super) fn missing_anchor_message(label: &str) -> String {
+    format!("{label}: {}", nsh_core::t!("markdown.anchor_missing"))
+}
+
+pub(super) fn request_pending_anchor(path: PathBuf, anchor: String) {
+    crate::projects::local::<PendingAnchor>().update(|pending| {
+        pending.path = Some(path);
+        pending.anchor = anchor;
+        pending.revision = pending.revision.wrapping_add(1);
+        pending.set_at = Some(Instant::now());
+    });
+}
+
+pub(super) fn clear_pending_anchor() {
+    crate::projects::local::<PendingAnchor>().set(PendingAnchor::default());
+}
+
+fn try_consume_pending(current_path: &Path, slug: &str, element: &ElementRef, sync: ScrollSync) {
+    if slug.is_empty() {
+        return;
+    }
+    let pending_sig = crate::projects::local::<PendingAnchor>();
+    let pending = pending_sig.get_untracked();
+    if pending.is_active_for(current_path, slug) {
+        pending_sig.set(PendingAnchor::default());
+        sync.hold_anchor_scroll(Duration::from_millis(300));
+        element.reveal(
+            RevealOptions::default()
+                .vertical(ScrollAlignment::Start)
+                .animated(false),
+        );
+    }
+}
+
 fn plain_text(node: &Node) -> String {
     let mut out = String::new();
     collect_text(node, &mut out);
@@ -96,7 +414,7 @@ fn collect_text(node: &Node, out: &mut String) {
     }
 }
 
-fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
+fn render_inline(children: &[Node], base_file: &Path, anchors: AnchorRegistry) -> AnyElement {
     let mut has_rich = false;
     for child in children {
         if matches!(
@@ -169,12 +487,31 @@ fn render_inline(children: &[Node], base_file: &Path) -> AnyElement {
             Node::Link(link) => {
                 let label = plain_text(child);
                 let url = link.url.clone();
+                let tip = link
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.is_empty())
+                    .map(|title| format!("{title} ({url})"))
+                    .unwrap_or_else(|| url.clone());
                 let base = base_file.to_path_buf();
-                text(if label.is_empty() { url.clone() } else { label })
+                let shown = if label.is_empty() { url.clone() } else { label };
+                text(shown.clone())
                     .text_size(px(13.5))
                     .underline()
                     .text_color(crate::theme::link)
-                    .on_press(move || open_link(&base, &url))
+                    .cursor_pointer()
+                    .role(AccessibilityRole::Link)
+                    .accessible(true)
+                    .focusable(true)
+                    .label(SharedString::from(shown))
+                    .hover(|s| s.opacity(0.8))
+                    .focus_visible(|s| {
+                        s.outline(px(2.))
+                            .outline_color(|| theme().ring)
+                            .rounded(px(2.))
+                    })
+                    .tooltip(hint_tooltip(SharedString::from(tip)))
+                    .on_press(move || open_link(&base, &url, anchors))
                     .into_element()
             }
             Node::Image(img) => inline_image(base_file, img),
@@ -250,7 +587,12 @@ fn render_code_block(lang: Option<&str>, code: &str) -> AnyElement {
         .into_element()
 }
 
-fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
+fn render_block(
+    node: &Node,
+    base_file: &Path,
+    anchors: AnchorRegistry,
+    depth: usize,
+) -> AnyElement {
     if depth > 16 {
         return view().into_element();
     }
@@ -263,13 +605,33 @@ fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
                 4 => 14.5,
                 _ => 13.5,
             };
-            view()
+            let mut heading = view()
                 .w_full()
                 .pt_2()
                 .pb_1()
+                .role(AccessibilityRole::Header)
                 .when(h.depth <= 2, |v| {
                     v.border_b_1().border_color(|| theme().border)
-                })
+                });
+            if let Some(info) = node
+                .position()
+                .and_then(|pos| anchors.heading_for(pos.start.offset))
+                .filter(|info| !info.slug.is_empty())
+            {
+                let slug = info.slug.clone();
+                let el = info.element;
+                let laid_out = Arc::clone(&info.laid_out);
+                let heading_path = base_file.to_path_buf();
+                let sync = anchors.sync;
+                heading = heading
+                    .test_id(&format!("markdown-heading-{slug}"))
+                    .element_ref(&info.element)
+                    .on_layout(move |_: &Bounds<Points>| {
+                        laid_out.store(true, Ordering::Release);
+                        try_consume_pending(&heading_path, &slug, &el, sync);
+                    });
+            }
+            heading
                 .child(
                     text(plain_text(node))
                         .w_full()
@@ -280,7 +642,7 @@ fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
                 )
                 .into_element()
         }
-        Node::Paragraph(p) => render_inline(&p.children, base_file),
+        Node::Paragraph(p) => render_inline(&p.children, base_file, anchors),
         Node::Code(c) => render_code_block(c.lang.as_deref(), &c.value),
         Node::Blockquote(bq) => view()
             .w_full()
@@ -294,7 +656,7 @@ fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
             .children(
                 bq.children
                     .iter()
-                    .map(|c| render_block(c, base_file, depth + 1)),
+                    .map(|c| render_block(c, base_file, anchors, depth + 1)),
             )
             .into_element(),
         Node::List(list) => view()
@@ -330,7 +692,7 @@ fn render_block(node: &Node, base_file: &Path, depth: usize) -> AnyElement {
                             item.children()
                                 .map(|cs| {
                                     cs.iter()
-                                        .map(|c| render_block(c, base_file, depth + 1))
+                                        .map(|c| render_block(c, base_file, anchors, depth + 1))
                                         .collect::<Vec<_>>()
                                 })
                                 .unwrap_or_default(),
@@ -467,26 +829,56 @@ pub(super) fn markdown_preview_view(
     let split = split.into();
     let content_h = signal(0f32);
     let view_h = signal(0f32);
+    let anchors = AnchorRegistry {
+        headings: stored(Vec::new()),
+        sync,
+    };
+    let effect_path = path.clone();
+    effect(move || {
+        let pending = crate::projects::local::<PendingAnchor>().get();
+        if !pending.is_valid() {
+            return;
+        }
+        let Some(target) = pending.path.as_ref() else {
+            return;
+        };
+        if !same_document_path(target, &effect_path) {
+            return;
+        }
+        // Prevent initial editor line jump from overriding the pending heading reveal.
+        sync.hold_anchor_scroll(Duration::from_millis(800));
+        let found = anchors.headings.with(|list| {
+            list.iter()
+                .find(|h| h.slug == pending.anchor)
+                .map(|h| (h.element, h.laid_out.load(Ordering::Acquire)))
+        });
+        if let Some((el, true)) = found {
+            clear_pending_anchor();
+            sync.hold_anchor_scroll(Duration::from_millis(300));
+            el.reveal(
+                RevealOptions::default()
+                    .vertical(ScrollAlignment::Start)
+                    .animated(false),
+            );
+        }
+    });
     effect(move || {
         sync.preview_resized(content_h.get() - view_h.get());
     });
     let content = computed(move || store::pane_content(split));
-    let document = signal_with(None::<Result<Arc<Node>, String>>, SignalEquals::Never);
+    let document = signal_with(
+        None::<Result<Arc<ParsedDocument>, String>>,
+        SignalEquals::Never,
+    );
     effect(move || {
         // A new buffer revision disposes the previous effect and its task.
         // Keep the old rendered document until the new tree is ready.
         let value = content.get();
         spawn(async move {
-            let result = blocking(move || {
-                let mut opts = ParseOptions::gfm();
-                opts.constructs.frontmatter = true;
-                to_mdast(&store::format::display(value), &opts)
-                    .map(Arc::new)
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
+            let result = blocking(move || parse_markdown_document(value.as_str()).map(Arc::new))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
             document.set(Some(result));
         });
     });
@@ -507,27 +899,40 @@ pub(super) fn markdown_preview_view(
                 .flex_col()
                 .on_layout(move |b: &Bounds<Points>| content_h.set(b.size.height.0))
                 .child(dynamic(move || match document.get() {
-                    Some(Ok(node)) => match node.as_ref() {
-                        Node::Root(root) => {
-                            sync.reset_blocks(root.children.len());
-                            view()
-                                .w_full()
-                                .flex_col()
-                                .gap_2()
-                                .children(root.children.iter().enumerate().map(|(index, c)| {
-                                    let line = c.position().map_or(1, |p| p.start.line);
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .on_layout(move |b: &Bounds<Points>| {
-                                            sync.block(index, line, b.origin.y.0);
-                                        })
-                                        .child(render_block(c, &path, 0))
-                                }))
-                                .into_element()
+                    Some(Ok(parsed)) => {
+                        let doc_headings = parsed
+                            .headings
+                            .iter()
+                            .map(|h| DocumentHeading {
+                                slug: h.slug.clone(),
+                                start_offset: h.start_offset,
+                                laid_out: Arc::new(AtomicBool::new(false)),
+                                element: element_ref(),
+                            })
+                            .collect();
+                        anchors.replace(doc_headings);
+                        match &parsed.root {
+                            Node::Root(root) => {
+                                sync.reset_blocks(root.children.len());
+                                view()
+                                    .w_full()
+                                    .flex_col()
+                                    .gap_2()
+                                    .children(root.children.iter().enumerate().map(|(index, c)| {
+                                        let line = c.position().map_or(1, |p| p.start.line);
+                                        view()
+                                            .w_full()
+                                            .flex_col()
+                                            .on_layout(move |b: &Bounds<Points>| {
+                                                sync.block(index, line, b.origin.y.0);
+                                            })
+                                            .child(render_block(c, &path, anchors, 0))
+                                    }))
+                                    .into_element()
+                            }
+                            other => render_block(other, &path, anchors, 0),
                         }
-                        other => render_block(other, &path, 0),
-                    },
+                    }
                     Some(Err(err)) => text(err)
                         .text_size(px(12.))
                         .text_color(|| theme().destructive)
@@ -638,5 +1043,656 @@ mod tests {
         app.press("Editor")?;
         app.wait_for_gone("id:markdown-preview", Duration::from_secs(1))?;
         app.wait_for("id:workspace-editor")
+    }
+
+    #[test]
+    fn resolves_markdown_links_with_anchors_and_boundary_checks() {
+        let root = Path::new("/tmp/open-deveco-md-test");
+        let base = Path::new("/tmp/open-deveco-md-test/docs/guide.md");
+        assert_eq!(
+            resolve_markdown_link(base, root, "https://example.com/docs#intro"),
+            Some(MarkdownLinkTarget::External(
+                "https://example.com/docs#intro".to_owned()
+            ))
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "#install"),
+            Some(MarkdownLinkTarget::SameDocument {
+                anchor: "install".to_owned(),
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "#%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97"),
+            Some(MarkdownLinkTarget::SameDocument {
+                anchor: "安装指南".to_owned(),
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "#Foo%20Bar"),
+            Some(MarkdownLinkTarget::SameDocument {
+                anchor: "foo-bar".to_owned(),
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "#"),
+            Some(MarkdownLinkTarget::SameDocument {
+                anchor: String::new(),
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "../README.md?raw=1#Install"),
+            Some(MarkdownLinkTarget::ProjectFile {
+                path: root.join("README.md"),
+                anchor: Some("install".to_owned()),
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "./other.md"),
+            Some(MarkdownLinkTarget::ProjectFile {
+                path: root.join("docs/other.md"),
+                anchor: None,
+            })
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "../../etc/passwd#x"),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "file:///etc/passwd#x"),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_link(base, root, "javascript:alert(1)#x"),
+            None
+        );
+        assert_eq!(resolve_markdown_link(base, root, "?raw=1#x"), None);
+        assert_eq!(resolve_markdown_link(base, root, ""), None);
+        assert_eq!(
+            resolve_markdown_link(base, Path::new("/other-project"), "guide.md#install"),
+            None
+        );
+    }
+
+    #[test]
+    fn heading_slugs_disambiguate_duplicates_and_unicode() {
+        let doc = concat!(
+            "# Install\n",
+            "Body\n",
+            "## Using `ohpm` CLI\n",
+            "Body\n",
+            "## Install\n",
+            "Body\n",
+            "## Install 1\n",
+            "Body\n",
+            "## Install\n",
+            "Body\n",
+            "## 安装指南\n",
+            "Body\n",
+            "## 安装指南\n",
+            "Body\n",
+            "> ## Quoted Section\n",
+        );
+        let parsed = parse_markdown_document(doc).expect("markdown parses");
+        let got: Vec<(String, usize)> = parsed
+            .headings
+            .into_iter()
+            .map(|h| (h.slug, h.line))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("install".to_owned(), 1),
+                ("using-ohpm-cli".to_owned(), 3),
+                ("install-1".to_owned(), 5),
+                ("install-1-1".to_owned(), 7),
+                ("install-2".to_owned(), 9),
+                ("安装指南".to_owned(), 11),
+                ("安装指南-1".to_owned(), 13),
+                ("quoted-section".to_owned(), 15),
+            ]
+        );
+        assert_eq!(
+            find_heading_target(doc, &normalize_anchor("#install-1")).unwrap(),
+            Some(("install-1".to_owned(), 5))
+        );
+        assert_eq!(
+            find_heading_target(
+                doc,
+                &normalize_anchor("#%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97")
+            )
+            .unwrap(),
+            Some(("安装指南".to_owned(), 11))
+        );
+        assert_eq!(
+            find_heading_target(doc, &normalize_anchor("#missing")).unwrap(),
+            None
+        );
+        assert_eq!(find_heading_target(doc, "").unwrap(), None);
+    }
+
+    #[component]
+    fn AnchorViewer() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        assert_ne!(crate::theme::link().light, theme().card.light);
+        assert_ne!(crate::theme::link().dark, theme().card.dark);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_dirty_project_file("GUIDE.md");
+        let mut doc = String::from(
+            "# Guide TOC\n\n\
+            - [TOC Repeat 1](#repeat)\n\
+            - [TOC Repeat 2](#repeat-1)\n\
+            - [TOC CJK Encoded](#%E5%AE%89%E8%A3%85%E6%8C%87%E5%8D%97)\n\
+            - [TOC Missing](#does-not-exist)\n\
+            - [TOC Empty](#)\n\n\
+            ## Repeat\n\n",
+        );
+        for i in 1..=32 {
+            doc.push_str(&format!(
+                "Filler paragraph number {i} for scroll testing.\n\n"
+            ));
+        }
+        doc.push_str("## Repeat\n\nSecond repeat target body.\n\n");
+        for i in 33..=56 {
+            doc.push_str(&format!("More filler paragraph {i} before unicode.\n\n"));
+        }
+        doc.push_str("## 安装指南\n\n中文章节内容。\n");
+        store::update_active_content(SharedString::from(doc));
+        let sync = ScrollSync::new(false, signal(PreviewMode::Preview));
+        view()
+            .w(Points(720.))
+            .h(Points(320.))
+            .flex_col()
+            .child(markdown_preview_view(
+                PathBuf::from("GUIDE.md"),
+                false,
+                sync,
+            ))
+            .child(text(store::status_message).test_id("anchor-status"))
+    }
+
+    #[test]
+    fn markdown_preview_toc_anchors_scroll_and_report_missing() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AnchorViewer>());
+        config.viewport = nsh_engine::Size::new(Points(720.), Points(320.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("TOC Repeat 2")?;
+        app.wait_for("id:markdown-heading-安装指南")?;
+
+        // Link parity: underline, link accessibility role, and contrast across themes.
+        let link_style = app.screen().span_style("TOC Repeat 2")?;
+        assert!(link_style.decoration.underline);
+        let a11y = app.screen().accessibility(Some("TOC Repeat 2"))?;
+        assert_eq!(
+            a11y.and_then(|node| node.role),
+            Some(AccessibilityRole::Link)
+        );
+
+        let viewport = app.screen().layout("id:markdown-preview")?.unwrap().bounds;
+        let second_before = app
+            .screen()
+            .layout("id:markdown-heading-repeat-1")?
+            .unwrap()
+            .bounds;
+        assert!(
+            second_before.top() > viewport.bottom(),
+            "second repeat should start off-screen: {second_before:?} vs {viewport:?}"
+        );
+
+        app.press("TOC Missing")?;
+        app.wait_until(
+            "show missing anchor notice",
+            std::time::Duration::from_secs(1),
+            |screen| screen.shows("#does-not-exist: Heading anchor not found."),
+        )?;
+
+        app.press("TOC Empty")?;
+        app.wait_until(
+            "show missing notice for empty fragment",
+            std::time::Duration::from_secs(1),
+            |screen| screen.shows("#: Heading anchor not found."),
+        )?;
+
+        app.press("TOC Repeat 2")?;
+        app.wait_until(
+            "scroll second duplicate heading into view",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(first) = screen.layout("id:markdown-heading-repeat").ok().flatten() else {
+                    return false;
+                };
+                let Some(second) = screen.layout("id:markdown-heading-repeat-1").ok().flatten()
+                else {
+                    return false;
+                };
+                first.bounds.bottom() <= vp.bounds.top() + px(1.)
+                    && second.bounds.top() >= vp.bounds.top() - px(1.)
+                    && second.bounds.top() < vp.bounds.bottom()
+            },
+        )?;
+
+        app.scroll("id:markdown-preview", px(-10_000.))?;
+        app.wait_until(
+            "scroll back to top where CJK link is visible",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(link) = screen.layout("TOC CJK Encoded").ok().flatten() else {
+                    return false;
+                };
+                link.bounds.top() >= vp.bounds.top() - px(1.)
+                    && link.bounds.bottom() <= vp.bounds.bottom() + px(1.)
+            },
+        )?;
+
+        app.press("TOC CJK Encoded")?;
+        app.wait_until(
+            "scroll unicode percent-encoded anchor into view",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(cjk) = screen.layout("id:markdown-heading-安装指南").ok().flatten()
+                else {
+                    return false;
+                };
+                cjk.bounds.top() >= vp.bounds.top() - px(1.)
+                    && cjk.bounds.top() < vp.bounds.bottom()
+            },
+        )
+    }
+
+    struct DiskReadProjectService(Arc<dyn open_deveco_core::ProjectService>);
+
+    impl open_deveco_core::ProjectService for DiskReadProjectService {
+        fn name(&self) -> &'static str {
+            "markdown-disk-test"
+        }
+        fn detect_project(
+            &self,
+            workspace_root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.0.detect_project(workspace_root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.0.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            project: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_recent_project(project)
+        }
+        fn load_watches(&self, root: &Path) -> open_deveco_core::CoreResult<Vec<String>> {
+            self.0.load_watches(root)
+        }
+        fn save_watches(
+            &self,
+            root: &Path,
+            watches: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_watches(root, watches)
+        }
+        fn list_project_files(
+            &self,
+            workspace_root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.0.list_project_files(workspace_root)
+        }
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|err| open_deveco_core::CoreError::Internal(err.to_string()))
+        }
+        fn write_project_file(
+            &self,
+            path: &Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.write_project_file(path, content)
+        }
+        fn rename_project_file(&self, from: &Path, to: &Path) -> open_deveco_core::CoreResult<()> {
+            self.0.rename_project_file(from, to)
+        }
+        fn create_project_entry(
+            &self,
+            root: &Path,
+            path: &Path,
+            is_dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.create_project_entry(root, path, is_dir)
+        }
+        fn delete_project_entry(
+            &self,
+            root: &Path,
+            path: &Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.delete_project_entry(root, path)
+        }
+        fn index_resources(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.0.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            path: &Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.0.extract_outline(path, content)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.0.load_toolchain_settings()
+        }
+        fn load_layouts(
+            &self,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::LayoutSettings>> {
+            self.0.load_layouts()
+        }
+        fn save_layouts(
+            &self,
+            settings: &open_deveco_core::LayoutSettings,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::LayoutSettings>> {
+            self.0.save_layouts(settings)
+        }
+        fn save_preferences(
+            &self,
+            prefs: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_preferences(prefs)
+        }
+        fn load_bookmarks(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Bookmark>> {
+            self.0.load_bookmarks(root)
+        }
+        fn save_bookmarks(
+            &self,
+            root: &Path,
+            bookmarks: &[open_deveco_core::Bookmark],
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_bookmarks(root, bookmarks)
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.0.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.0.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.0.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.save_log_level(level)
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.0.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &Path) -> open_deveco_core::CoreResult<()> {
+            self.0.watch_workspace(root)
+        }
+        fn watch_folders(&self, folders: &[PathBuf]) -> open_deveco_core::CoreResult<()> {
+            self.0.watch_folders(folders)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.0.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            root: &Path,
+            key: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.0.resolve_resource(root, key)
+        }
+    }
+
+    struct RestoreAppServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreAppServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    static CROSS_FILE_FIXTURE: std::sync::Mutex<Option<(PathBuf, PathBuf)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn CrossFileMarkdownHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let (root, readme) = CROSS_FILE_FIXTURE
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("cross-file fixture initialized");
+        store::seed_project_root(root);
+        store::open_diagnostic_location(readme, 1, 1);
+        view()
+            .w(Points(900.))
+            .h(Points(420.))
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(crate::editor::editor_pane()),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_4()
+                    .child(
+                        text(|| {
+                            store::active_file_path()
+                                .and_then(|p| {
+                                    p.file_name().map(|n| n.to_string_lossy().into_owned())
+                                })
+                                .unwrap_or_default()
+                        })
+                        .test_id("md-active-file"),
+                    )
+                    .child(
+                        text(|| format!("line:{}", store::editor_cursor_pos().0))
+                            .test_id("md-cursor-line"),
+                    )
+                    .child(text(store::status_message).test_id("md-status")),
+            )
+    }
+
+    #[test]
+    fn markdown_cross_file_links_open_at_heading_anchor_and_enforce_boundaries()
+    -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let root = open_deveco_core::path::canonicalize_clean(dir.path()).unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).map_err(|e| e.to_string())?;
+        let readme = root.join("README.md");
+        let guide = docs.join("guide.md");
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("open-deveco-outside-{}.md", std::process::id()));
+        std::fs::write(&outside, "# Secret\n\nOutside workspace.\n").map_err(|e| e.to_string())?;
+        struct CleanupOutside(PathBuf);
+        impl Drop for CleanupOutside {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup_outside = CleanupOutside(outside.clone());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("escape.md"))
+                .map_err(|e| e.to_string())?;
+        }
+
+        let mut guide_text = String::from(
+            "# Guide Home\n\n- [Self Unicode](guide.md#%E5%AE%89%E8%A3%85%E7%BB%93%E6%9D%9F)\n\n",
+        );
+        for i in 1..=35 {
+            guide_text.push_str(&format!("Guide filler block {i}.\n\n"));
+        }
+        let target_line = guide_text.bytes().filter(|&b| b == b'\n').count() + 1;
+        guide_text.push_str("## Target Section\n\nReached target section body.\n\n");
+        for i in 36..=58 {
+            guide_text.push_str(&format!("Trailing filler block {i}.\n\n"));
+        }
+        let cjk_line = guide_text.bytes().filter(|&b| b == b'\n').count() + 1;
+        guide_text.push_str("## 安装结束\n\n最终说明。\n");
+        std::fs::write(&guide, &guide_text).map_err(|e| e.to_string())?;
+
+        let readme_text = format!(
+            "# Project Home\n\n\
+            - [Open Escaped](../{}#secret)\n\
+            - [Open Symlink](escape.md#secret)\n\
+            - [Cross Missing](docs/guide.md#nonexistent)\n\
+            - [Cross Guide](docs/guide.md#target-section)\n\n\
+            ## README Tail\n\nDone.\n",
+            outside.file_name().unwrap().to_string_lossy()
+        );
+        std::fs::write(&readme, &readme_text).map_err(|e| e.to_string())?;
+
+        let original = app_services();
+        let _restore = RestoreAppServices(original.clone());
+        let mut services = original.clone();
+        services.project = Arc::new(DiskReadProjectService(original.project.clone()));
+        crate::services::set_app_services(services);
+        *CROSS_FILE_FIXTURE.lock().unwrap() = Some((root.clone(), readme.clone()));
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CrossFileMarkdownHarness>());
+        config.viewport = nsh_engine::Size::new(Points(900.), Points(420.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Cross Guide")?;
+
+        let blocked_label = "Only local files within this project folder are allowed.";
+        app.press("Open Escaped")?;
+        app.wait_until(
+            "reject traversal link outside project root",
+            std::time::Duration::from_secs(1),
+            |screen| screen.shows(blocked_label) && screen.shows("README.md"),
+        )?;
+
+        #[cfg(unix)]
+        {
+            app.press("Open Symlink")?;
+            app.wait_until(
+                "reject symlink escaping project root",
+                std::time::Duration::from_secs(1),
+                |screen| {
+                    screen.shows(
+                        "escape.md#secret: Only local files within this project folder are allowed.",
+                    ) && screen.shows("README.md")
+                },
+            )?;
+        }
+
+        app.press("Cross Missing")?;
+        app.wait_until(
+            "report missing cross-file heading anchor without leaving file",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen.shows("docs/guide.md#nonexistent: Heading anchor not found.")
+                    && screen.shows("README.md")
+            },
+        )?;
+
+        app.press("Cross Guide")?;
+        let expected_cursor = format!("line:{target_line}");
+        app.wait_until(
+            "open guide.md at heading line and scroll preview to anchor",
+            std::time::Duration::from_secs(3),
+            |screen| {
+                if !screen.shows("guide.md") || !screen.shows(&expected_cursor) {
+                    return false;
+                }
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(heading) = screen
+                    .layout("id:markdown-heading-target-section")
+                    .ok()
+                    .flatten()
+                else {
+                    return false;
+                };
+                heading.bounds.top() >= vp.bounds.top() - px(1.)
+                    && heading.bounds.top() < vp.bounds.bottom()
+            },
+        )?;
+
+        // Confirm code_editor_pane's delayed _jump_poll does not override the revealed heading.
+        app.next_change(std::time::Duration::from_millis(160))?;
+        let vp = app.screen().layout("id:markdown-preview")?.unwrap().bounds;
+        let heading = app
+            .screen()
+            .layout("id:markdown-heading-target-section")?
+            .unwrap()
+            .bounds;
+        assert!(
+            heading.top() >= vp.top() - px(1.) && heading.top() < vp.bottom(),
+            "preview drifted off anchor after split editor jump: {heading:?} vs {vp:?}"
+        );
+
+        // Self-file explicit filename with percent-encoded CJK fragment on already-open guide.md.
+        app.scroll("id:markdown-preview", px(-10_000.))?;
+        app.wait_until(
+            "scroll guide.md preview back to top link",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(link) = screen.layout("Self Unicode").ok().flatten() else {
+                    return false;
+                };
+                link.bounds.top() >= vp.bounds.top() - px(1.)
+                    && link.bounds.bottom() <= vp.bounds.bottom() + px(1.)
+            },
+        )?;
+        app.press("Self Unicode")?;
+        app.wait_until(
+            "scroll to percent-encoded unicode heading via self-file link",
+            std::time::Duration::from_secs(4),
+            |screen| {
+                let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
+                    return false;
+                };
+                let Some(cjk) = screen.layout("id:markdown-heading-安装结束").ok().flatten()
+                else {
+                    return false;
+                };
+                cjk.bounds.top() >= vp.bounds.top() - px(1.)
+                    && cjk.bounds.top() < vp.bounds.bottom()
+            },
+        )?;
+        assert!(cjk_line > target_line);
+        Ok(())
     }
 }

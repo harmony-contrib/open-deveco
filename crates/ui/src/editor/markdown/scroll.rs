@@ -43,6 +43,7 @@ struct Positions {
     preview: Axis,
     anchors: Vec<Anchor>,
     line_height: f32,
+    hold_source_until: Option<std::time::Instant>,
 }
 
 impl Positions {
@@ -81,6 +82,16 @@ impl Positions {
             return Some(ratio);
         }
         Some(((y0 + (from.y - x0) * (y1 - y0) / (x1 - x0)) / to.limit).clamp(0., 1.))
+    }
+
+    fn source_held(&mut self) -> bool {
+        match self.hold_source_until {
+            Some(until) if std::time::Instant::now() < until => true,
+            _ => {
+                self.hold_source_until = None;
+                false
+            }
+        }
     }
 
     fn moved(&mut self, source: bool, y: f32, limit: f32, linked: bool) -> Option<f32> {
@@ -152,12 +163,28 @@ impl ScrollSync {
         });
     }
 
+    pub(super) fn hold_anchor_scroll(self, duration: std::time::Duration) {
+        let until = std::time::Instant::now() + duration;
+        self.positions.with(|p| {
+            p.hold_source_until = Some(match p.hold_source_until {
+                Some(existing) if existing > until => existing,
+                _ => until,
+            });
+        });
+    }
+
     pub(in crate::editor) fn source_scrolled(self, event: &EditorEvent) {
         if let EditorEvent::Scroll(offset, content, size) = event {
             let linked = self.mode.get_untracked() == PreviewMode::Split;
-            let y = self
-                .positions
-                .with(|p| p.moved(true, offset.y.0, content.height.0 - size.height.0, linked));
+            let y = self.positions.with(|p| {
+                let held = p.source_held();
+                p.moved(
+                    true,
+                    offset.y.0,
+                    content.height.0 - size.height.0,
+                    linked && !held,
+                )
+            });
             if let Some(y) = y {
                 self.preview.scroll_to(point(px(0.), px(y)), false);
             }
@@ -168,7 +195,7 @@ impl ScrollSync {
         let linked = self.mode.get_untracked() == PreviewMode::Split;
         let y = self.positions.with(|p| {
             p.preview.limit = height.max(0.);
-            if linked {
+            if linked && !p.source_held() {
                 p.preview.follow(p.destination(true)?)
             } else {
                 None

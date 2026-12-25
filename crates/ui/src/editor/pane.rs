@@ -379,7 +379,12 @@ fn source_editor(group: GroupId) -> View {
                                             .border_l_1()
                                             .border_color(|| theme().border)
                                             .child(dynamic(move || {
-                                                if svg() {
+                                                let Some(path) = path.get() else {
+                                                    return view().into_element();
+                                                };
+                                                if MediaKind::from_path(&path)
+                                                    == Some(MediaKind::Svg)
+                                                {
                                                     return if group.is_primary() {
                                                         super::media::svg_live_preview::<false>()
                                                             .into_element()
@@ -388,9 +393,6 @@ fn source_editor(group: GroupId) -> View {
                                                             .into_element()
                                                     };
                                                 }
-                                                let Some(path) = path.get() else {
-                                                    return view().into_element();
-                                                };
                                                 super::markdown::markdown_preview_view(
                                                     path, group, scroll,
                                                 )

@@ -1,6 +1,10 @@
 //! Resolve links and decode images only within the owning workspace folder.
 //! Both canonical path checks and all file I/O run on the blocking pool.
-use super::resolve_project_path;
+use super::{
+    AnchorRegistry, MarkdownLinkTarget, clear_pending_anchor, find_heading_target,
+    is_external_link, missing_anchor_message, normalize_anchor, request_pending_anchor,
+    resolve_markdown_link, resolve_project_path, same_document_path,
+};
 use crate::{
     controls::lucide_icon, editor::media::media_root, icons::Lucide, services::app_services, store,
 };
@@ -9,15 +13,28 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use open_deveco_core::{MediaKind, MediaPreview};
 use std::path::{Path, PathBuf};
 
+fn resolve_markdown_root(folders: Vec<PathBuf>, base: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(root) = media_root(folders.clone(), base) {
+        return Some((root, base.to_path_buf()));
+    }
+    let norm_base = open_deveco_core::path::normalize_workspace_path(base);
+    let root = folders
+        .into_iter()
+        .map(|folder| open_deveco_core::path::normalize_workspace_path(&folder))
+        .filter(|folder| norm_base.starts_with(folder))
+        .max_by_key(|folder| folder.components().count())?;
+    Some((root, norm_base))
+}
+
 fn local(base: &Path, url: &str) -> Option<(PathBuf, PathBuf)> {
-    let root = media_root(untracked(store::workspace_folders), base)?;
-    let target = resolve_project_path(base, &root, url)?;
+    let (root, resolved_base) = resolve_markdown_root(untracked(store::workspace_folders), base)?;
+    let target = resolve_project_path(&resolved_base, &root, url)?;
     Some((root, target))
 }
 
 fn checked_link(root: &Path, file: &Path, blocked: String) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let target = file.canonicalize().map_err(|e| e.to_string())?;
+    let root = open_deveco_core::path::canonicalize_clean(root).map_err(|e| e.to_string())?;
+    let target = open_deveco_core::path::canonicalize_clean(file).map_err(|e| e.to_string())?;
     if target.starts_with(root) && target.is_file() {
         Ok(target)
     } else {
@@ -25,25 +42,88 @@ fn checked_link(root: &Path, file: &Path, blocked: String) -> Result<PathBuf, St
     }
 }
 
-pub(super) fn open_link(base: &Path, url: &str) {
-    let url = url.trim();
-    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-        drop(nsh_core::element::open_url(url.to_owned()));
+fn read_target_anchor(
+    open_content: Option<String>,
+    target: &Path,
+    anchor: &str,
+) -> Result<Option<(String, usize)>, String> {
+    let source = match open_content {
+        Some(text) => text,
+        None => std::fs::read_to_string(target).map_err(|e| e.to_string())?,
+    };
+    find_heading_target(&source, anchor)
+}
+
+pub(super) fn open_link(base: &Path, url: &str, anchors: AnchorRegistry) {
+    let trimmed = url.trim();
+    if is_external_link(trimmed) {
+        drop(nsh_core::element::open_url(trimmed.to_owned()));
+        return;
+    }
+    if let Some(fragment) = trimmed.strip_prefix('#') {
+        let anchor = normalize_anchor(fragment);
+        anchors.jump(&anchor, trimmed);
         return;
     }
     let blocked = nsh_core::t!("markdown.blocked_path");
-    let Some((root, file)) = local(base, url) else {
+    let Some((root, resolved_base)) =
+        resolve_markdown_root(untracked(store::workspace_folders), base)
+    else {
         store::set_status_custom(blocked);
         return;
     };
-    let label = url.to_owned();
+    let Some(MarkdownLinkTarget::ProjectFile { path: file, anchor }) =
+        resolve_markdown_link(&resolved_base, &root, trimmed)
+    else {
+        store::set_status_custom(blocked);
+        return;
+    };
+    let label = trimmed.to_owned();
+    let base_owned = base.to_path_buf();
     spawn(async move {
+        let file_lookup = file.clone();
         match blocking(move || checked_link(&root, &file, blocked))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r)
         {
-            Ok(target) => store::open_diagnostic_location(target, 1, 1),
+            Ok(target) => {
+                if same_document_path(&target, &base_owned) {
+                    match anchor {
+                        Some(anchor) => anchors.jump(&anchor, &label),
+                        None => anchors.scroll_top(),
+                    }
+                    return;
+                }
+                let Some(anchor) = anchor else {
+                    clear_pending_anchor();
+                    store::open_diagnostic_location(target, 1, 1);
+                    return;
+                };
+                if anchor.is_empty() {
+                    store::set_status_custom(missing_anchor_message(&label));
+                    return;
+                }
+                let open_content = store::search_content(&target)
+                    .or_else(|| store::search_content(&file_lookup))
+                    .map(|text| text.to_string());
+                let read_target = target.clone();
+                let anchor_lookup = anchor.clone();
+                match blocking(move || {
+                    read_target_anchor(open_content, &read_target, &anchor_lookup)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                {
+                    Ok(Some((slug, line))) => {
+                        request_pending_anchor(target.clone(), slug);
+                        store::open_diagnostic_location(target, line as u32, 1);
+                    }
+                    Ok(None) => store::set_status_custom(missing_anchor_message(&label)),
+                    Err(error) => store::set_status_custom(format!("{label}: {error}")),
+                }
+            }
             Err(error) => store::set_status_custom(format!("{label}: {error}")),
         }
     });
@@ -173,6 +253,35 @@ mod tests {
             checked_link(&docs, &alias, "blocked".into()).unwrap_err(),
             "blocked"
         );
+    }
+
+    #[test]
+    fn checked_link_returns_clean_canonical_path_and_matches_markdown_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean_root = open_deveco_core::path::canonicalize_clean(dir.path()).unwrap();
+        let docs = clean_root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let guide = docs.join("guide.md");
+        std::fs::write(&guide, "# Guide\n").unwrap();
+
+        let opened = checked_link(&clean_root, &guide, "blocked".into()).unwrap();
+        assert_eq!(opened, guide);
+        assert!(
+            !opened.to_string_lossy().starts_with(r"\\?\"),
+            "checked_link must not leak Windows verbatim prefix: {opened:?}"
+        );
+        let (root, base) = resolve_markdown_root(vec![clean_root.clone()], &opened).unwrap();
+        assert_eq!(root, clean_root);
+        assert_eq!(base, guide);
+
+        #[cfg(windows)]
+        {
+            let verbatim = PathBuf::from(format!(r"\\?\{}", guide.display()));
+            let (win_root, win_base) =
+                resolve_markdown_root(vec![clean_root.clone()], &verbatim).unwrap();
+            assert_eq!(win_root, clean_root);
+            assert_eq!(win_base, guide);
+        }
     }
 
     #[test]
