@@ -9,13 +9,21 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use open_deveco_core::{ResourceDelete, ResourceEdit, ResourceTable, ResourceTableCell};
 
-use crate::controls::{badge_pill, button, icon_button, section_header, text_field};
+use crate::controls::{
+    badge_pill, button, hint_tooltip, icon_button, lucide_icon, popup_tabs, secondary_button,
+    section_header, text_field,
+};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
 use super::shell;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirtyConflict {
+    paths: Vec<PathBuf>,
+}
 
 #[derive(Clone, Default)]
 struct MatrixState {
@@ -29,6 +37,7 @@ struct MatrixState {
     filter: String,
     busy: bool,
     message: String,
+    conflict: Option<DirtyConflict>,
     generation: u64,
 }
 
@@ -39,6 +48,7 @@ struct EditCell {
     qualifier: String,
     value: String,
     expected: Option<String>,
+    file_path: Option<PathBuf>,
 }
 
 fn state() -> Signal<MatrixState> {
@@ -58,6 +68,7 @@ struct PendingDelete {
     anchor: ElementRef,
     generation: u64,
     request: ResourceDelete,
+    file_path: Option<PathBuf>,
 }
 
 fn pending_delete() -> Signal<Option<PendingDelete>> {
@@ -146,10 +157,16 @@ fn open_mode(directory: Option<PathBuf>, kind: &str, strings: bool) {
 }
 
 fn reload() {
-    if locked() {
+    reload_internal(false);
+}
+
+fn reload_internal(preserve_drafts: bool) {
+    if if preserve_drafts { busy() } else { locked() } {
         return;
     }
-    strings::clear_selection();
+    if !preserve_drafts {
+        strings::clear_selection();
+    }
     let (Some(root), directory, dirs, kind, generation, strings) = state().with_untracked(|s| {
         (
             s.root.clone(),
@@ -165,6 +182,9 @@ fn reload() {
     state().update(|s| {
         s.busy = true;
         s.message.clear();
+        if !preserve_drafts {
+            s.conflict = None;
+        }
     });
     let project = app_services().project;
     let empty = nsh_core::t!("explorer.no_resources");
@@ -245,29 +265,421 @@ fn reload() {
     });
 }
 
-fn dirty(directory: &std::path::Path, qualifier: &str) -> bool {
-    let path = directory.join(qualifier).join("element");
-    if store::has_dirty_path(|p| p.starts_with(&path)) {
-        state().update(|s| s.message = nsh_core::t!("lookup.dirty"));
+pub(super) fn clear_feedback() {
+    state().update(|s| {
+        s.message.clear();
+        s.conflict = None;
+    });
+}
+
+fn match_element_file_content(
+    kind: &str,
+    name: Option<&str>,
+    stem: &str,
+    content: Option<&str>,
+) -> bool {
+    if stem == kind {
         return true;
     }
-    false
+    let Some(content) = content else {
+        // Without cached content, guard non-kind-specific element files conservatively.
+        return !ResourceEdit::KINDS.contains(&stem);
+    };
+    let mentions_kind = content.contains(&format!("\"{kind}\""))
+        || content.contains(&format!("'{kind}'"))
+        || content.contains(&format!("{kind}:"));
+    let mentions_name = name.is_some_and(|n| {
+        content.contains(&format!("\"{n}\"")) || content.contains(&format!("'{n}'"))
+    });
+    if ResourceEdit::KINDS.contains(&stem) {
+        mentions_kind
+    } else {
+        mentions_kind || mentions_name
+    }
+}
+
+fn is_matching_element_file(
+    raw: &std::path::Path,
+    norm: &std::path::Path,
+    element_dir: &std::path::Path,
+    kind: &str,
+    name: Option<&str>,
+) -> bool {
+    if norm.parent() != Some(element_dir) {
+        return false;
+    }
+    let Some(ext) = norm.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if !ext.eq_ignore_ascii_case("json") && !ext.eq_ignore_ascii_case("json5") {
+        return false;
+    }
+    let Some(stem) = norm.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let content = store::dirty_search_content(raw);
+    match_element_file_content(kind, name, stem, content.as_deref())
+}
+
+fn dirty_targets(
+    directory: &std::path::Path,
+    qualifier: &str,
+    kind: &str,
+    name: Option<&str>,
+    cell_file: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let element_dir = open_deveco_core::path::normalize_workspace_path(
+        &directory.join(qualifier).join("element"),
+    );
+    let exact = cell_file.map(open_deveco_core::path::normalize_workspace_path);
+    let kind_json = element_dir.join(format!("{kind}.json"));
+    let kind_json5 = element_dir.join(format!("{kind}.json5"));
+
+    let mut matches = Vec::new();
+    for candidate in store::search_candidates() {
+        if !store::has_dirty_path(|p| p == candidate) {
+            continue;
+        }
+        let norm = open_deveco_core::path::normalize_workspace_path(&candidate);
+        let is_target = exact.as_ref() == Some(&norm)
+            || norm == kind_json
+            || norm == kind_json5
+            || is_matching_element_file(&candidate, &norm, &element_dir, kind, name);
+        if is_target {
+            matches.push(candidate);
+        }
+    }
+    matches.sort();
+    matches.dedup();
+    matches
+}
+
+pub(super) fn dirty_target(
+    directory: &std::path::Path,
+    qualifier: &str,
+    kind: &str,
+    name: Option<&str>,
+    cell_file: Option<&std::path::Path>,
+) -> bool {
+    let paths = dirty_targets(directory, qualifier, kind, name, cell_file);
+    if paths.is_empty() {
+        return false;
+    }
+    state().update(|s| {
+        s.message.clear();
+        s.conflict = Some(DirtyConflict { paths });
+    });
+    true
+}
+
+fn active_conflict_paths() -> Vec<PathBuf> {
+    let stored = state().with(|s| {
+        s.conflict
+            .as_ref()
+            .map(|c| c.paths.clone())
+            .unwrap_or_default()
+    });
+    if stored.is_empty() {
+        return Vec::new();
+    }
+    // Subscribe to IdeState updates so saving or discarding in the editor clears this banner.
+    let _tabs = store::open_tabs();
+    stored
+        .into_iter()
+        .filter(|path| store::has_dirty_path(|p| p == path))
+        .collect()
+}
+
+fn format_conflict_files_with_base(paths: &[PathBuf], base: Option<&std::path::Path>) -> String {
+    let norm_base = base.map(open_deveco_core::path::normalize_workspace_path);
+    paths
+        .iter()
+        .map(|path| {
+            let norm = open_deveco_core::path::normalize_workspace_path(path);
+            let rel = norm_base
+                .as_ref()
+                .and_then(|b| norm.strip_prefix(b).ok())
+                .or_else(|| base.and_then(|b| path.strip_prefix(b).ok()));
+            rel.map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                })
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn format_conflict_files(paths: &[PathBuf]) -> String {
+    state().with_untracked(|s| {
+        let base = s.directory.as_deref().or(s.root.as_deref());
+        format_conflict_files_with_base(paths, base)
+    })
+}
+
+fn can_save_conflict(paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| store::dirty_search_content(path).is_some())
+}
+
+fn save_conflict_files() {
+    if busy() {
+        return;
+    }
+    let paths = active_conflict_paths();
+    if paths.is_empty() {
+        clear_feedback();
+        return;
+    }
+    let mut remaining = Vec::new();
+    let mut first_error = None;
+    for path in paths {
+        let Some(text) = store::dirty_search_content(&path) else {
+            remaining.push(path);
+            continue;
+        };
+        if let Err(err) = store::save_compare_path(&path, &text) {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+            remaining.push(path);
+        }
+    }
+    state().update(|s| {
+        s.conflict = (!remaining.is_empty()).then_some(DirtyConflict { paths: remaining });
+        s.message = first_error.unwrap_or_default();
+    });
+    if active_conflict_paths().is_empty() && state().with_untracked(|s| s.message.is_empty()) {
+        reload_internal(true);
+    }
+}
+
+fn open_conflict_file() {
+    if let Some(path) = active_conflict_paths().into_iter().next() {
+        store::open_diagnostic_location(path, 1, 1);
+    }
+}
+
+fn compact_banner_action(
+    icon: Lucide,
+    label: impl IntoReactive<SharedString>,
+    hint: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .on_press(on_press)
+        .tooltip(hint_tooltip(hint))
+        .h(px(24.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .bg(|| theme().secondary)
+        .border_1()
+        .border_color(|| crate::theme::role("button-border"))
+        .hover(|s| s.bg(|| theme().accent))
+        .active(|s| s.bg(|| theme().sidebar_primary))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(lucide_icon(icon, 12.5, || {
+            color(theme().secondary_foreground)
+        }))
+        .child(
+            text(label)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().secondary_foreground),
+        )
+}
+
+pub(super) fn conflict_banner() -> impl IntoElement {
+    let owner = tabs::owner();
+    let save_owner = owner;
+    let dismiss_owner = owner;
+    let conflicts = computed(active_conflict_paths);
+    when(
+        move || !conflicts.get().is_empty(),
+        move || {
+            let paths = conflicts.get();
+            let files = format_conflict_files(&paths);
+            let prompt = nsh_core::t!("media.table_dirty", files = files);
+            let saveable = can_save_conflict(&paths);
+            view()
+                .test_id("resource-table.conflict-banner")
+                .w_full()
+                .min_w(px(0.0))
+                .px_2p5()
+                .py_1p5()
+                .flex_col()
+                .gap_1p5()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(|| crate::theme::warning().opacity(0.35))
+                .bg(|| crate::theme::warning().opacity(0.10))
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(lucide_icon(Lucide::TriangleExclamationPoint, 14.0, || {
+                            color(crate::theme::warning())
+                        }))
+                        .child(
+                            text(prompt)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.0))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::X,
+                                tr("editor.banner.dismiss"),
+                                || false,
+                                move || dismiss_owner.run(clear_feedback),
+                            )
+                            .test_id("resource-table.conflict-dismiss")
+                            .disabled(busy),
+                        ),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            compact_banner_action(
+                                Lucide::Save,
+                                tr("media.table_save_editor"),
+                                tr("media.table_save_editor_hint"),
+                                move || save_owner.run(save_conflict_files),
+                            )
+                            .test_id("resource-table.conflict-save")
+                            .disabled(move || busy() || !saveable),
+                        )
+                        .child(
+                            compact_banner_action(
+                                Lucide::FileCode,
+                                tr("media.table_open_file"),
+                                tr("media.table_open_file_hint"),
+                                open_conflict_file,
+                            )
+                            .test_id("resource-table.conflict-open")
+                            .disabled(busy),
+                        ),
+                )
+        },
+    )
+}
+
+pub(super) fn error_banner() -> impl IntoElement {
+    let owner = tabs::owner();
+    when(
+        || state().with(|s| !s.message.is_empty()),
+        move || {
+            view()
+                .test_id("resource-table.error-banner")
+                .w_full()
+                .min_w(px(0.0))
+                .px_2p5()
+                .py_1p5()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(|| theme().destructive.opacity(0.35))
+                .bg(|| theme().destructive.opacity(0.10))
+                .child(lucide_icon(Lucide::CircleX, 14.0, || {
+                    color(theme().destructive)
+                }))
+                .child(
+                    text(|| state().with(|s| s.message.clone()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("editor.banner.dismiss"),
+                        || false,
+                        move || owner.run(clear_feedback),
+                    )
+                    .test_id("resource-table.error-dismiss")
+                    .disabled(busy),
+                )
+        },
+    )
+}
+
+fn collect_written_paths(path: &std::path::Path, candidates: &[PathBuf]) -> Vec<PathBuf> {
+    let target = open_deveco_core::path::normalize_workspace_path(path);
+    let mut out = vec![path.to_path_buf()];
+    if target != path {
+        out.push(target.clone());
+    }
+    for candidate in candidates {
+        if open_deveco_core::path::normalize_workspace_path(candidate) == target
+            && !out.contains(candidate)
+        {
+            out.push(candidate.clone());
+        }
+    }
+    out
+}
+
+fn written_paths(path: &std::path::Path) -> Vec<PathBuf> {
+    let candidates = store::search_candidates();
+    collect_written_paths(path, &candidates)
 }
 
 fn start_edit(directory: PathBuf, row: &str, qualifier: &str, cell: Option<&ResourceTableCell>) {
     if locked() {
         return;
     }
+    clear_feedback();
     editing_signal().set(Some(EditCell {
         directory,
         name: row.to_owned(),
         qualifier: qualifier.to_owned(),
         value: cell.and_then(|c| c.value.clone()).unwrap_or_default(),
         expected: cell.and_then(|c| c.value.clone()),
+        file_path: cell.and_then(|c| c.file_path.clone()),
     }));
 }
 
+pub(super) fn cancel_edit() {
+    if busy() {
+        return;
+    }
+    editing_signal().set(None);
+    clear_feedback();
+}
+
+fn can_save_edit() -> bool {
+    !busy()
+        && editing_signal().with(|e| {
+            e.as_ref().is_some_and(|edit| {
+                state().with(|s| s.kind == "string") || !edit.value.trim().is_empty()
+            })
+        })
+}
+
 fn save_edit() {
+    if !can_save_edit() {
+        return;
+    }
     let Some(edit) = editing_signal().with_untracked(Clone::clone) else {
         return;
     };
@@ -275,18 +687,24 @@ fn save_edit() {
     let Some(root) = root else {
         return;
     };
+    if dirty_target(
+        &edit.directory,
+        &edit.qualifier,
+        &kind,
+        Some(&edit.name),
+        edit.file_path.as_deref(),
+    ) {
+        return;
+    }
     let request = ResourceEdit {
         directory: edit.directory.clone(),
         qualifier: edit.qualifier.clone(),
-        kind: kind.clone(),
+        kind,
         name: edit.name.clone(),
         expected: edit.expected.clone(),
         value: edit.value.clone(),
     };
     let project = app_services().project;
-    if dirty(&request.directory, &request.qualifier) {
-        return;
-    }
     write_cell(Some(edit), false, move || {
         project.upsert_resource(&root, &request)
     });
@@ -302,6 +720,7 @@ fn ask_delete(
     if locked() {
         return;
     }
+    clear_feedback();
     let pending = state().with_untracked(|s| PendingDelete {
         anchor,
         generation: s.generation,
@@ -312,23 +731,32 @@ fn ask_delete(
             name: name.to_owned(),
             expected: cell.value.clone(),
         },
+        file_path: cell.file_path.clone(),
     });
     pending_delete().set(Some(pending));
 }
 
 fn cancel_delete() {
+    if busy() {
+        return;
+    }
     let pending = pending_delete().get_untracked();
     pending_delete().set(None);
+    clear_feedback();
     if let Some(p) = pending {
         crate::projects::after_render(move || p.anchor.focus());
     }
 }
 
 fn delete_cell() {
+    if busy() {
+        return;
+    }
     let pending = pending_delete();
     let Some(PendingDelete {
         generation,
         request,
+        file_path,
         ..
     }) = pending.get_untracked()
     else {
@@ -341,14 +769,49 @@ fn delete_cell() {
     }) else {
         return;
     };
-    let project = app_services().project;
-    pending.set(None);
-    if dirty(&request.directory, &request.qualifier) {
+    if dirty_target(
+        &request.directory,
+        &request.qualifier,
+        &request.kind,
+        Some(&request.name),
+        file_path.as_deref(),
+    ) {
         return;
     }
+    let project = app_services().project;
+    pending.set(None);
     write_cell(None, false, move || {
         project.delete_resource(&root, &request)
     });
+}
+
+fn destructive_confirm_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let foreground = || crate::theme::role("destructive-foreground");
+    let background = || theme().destructive;
+    button()
+        .on_press(on_press)
+        .min_h(px(28.0))
+        .py_1()
+        .px_3()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .bg(background)
+        .hover(move |s| s.bg(move || crate::theme::action_fill(background(), foreground(), 0.08)))
+        .active(move |s| s.bg(move || crate::theme::action_fill(background(), foreground(), 0.16)))
+        .disabled_style(|s| s.opacity(0.4))
+        .child(
+            text(label)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(foreground),
+        )
 }
 
 fn confirmation(p: PendingDelete) -> impl IntoElement {
@@ -356,7 +819,11 @@ fn confirmation(p: PendingDelete) -> impl IntoElement {
     // even after the transient confirmation controls have gone away.
     let owner = tabs::owner();
     let cancel = move || owner.run(cancel_delete);
+    let cancel_ref = element_ref();
+    let delete_ref = element_ref();
+    popup_tabs(vec![cancel_ref, delete_ref]);
     crate::modals::dismiss_on_escape(cancel);
+    crate::projects::after_render(move || cancel_ref.focus());
     let prompt = nsh_core::t!(
         "media.table_delete",
         name = p.request.name,
@@ -364,25 +831,30 @@ fn confirmation(p: PendingDelete) -> impl IntoElement {
     );
     crate::controls::modal_backdrop(
         tr("modals.delete_title"),
-        crate::controls::modal_shell(360.)
+        crate::controls::modal_shell(420.)
             .text_color(|| theme().foreground)
             .child(text(tr("modals.delete_title")).font_weight(FontWeight::SEMIBOLD))
             .child(text(prompt).w_full().text_size(px(13.)))
+            .child(conflict_banner())
+            .child(error_banner())
             .child(
                 view()
                     .flex_row()
                     .justify_end()
                     .gap_2()
-                    .child(crate::controls::secondary_button(
-                        tr("modals.cancel"),
-                        cancel,
-                    ))
                     .child(
-                        crate::controls::primary_button(tr("modals.delete"), move || {
+                        secondary_button(tr("modals.cancel"), cancel)
+                            .element_ref(&cancel_ref)
+                            .test_id("resource-table.cancel-delete")
+                            .disabled(busy),
+                    )
+                    .child(
+                        destructive_confirm_button(tr("modals.delete"), move || {
                             owner.run(delete_cell)
                         })
+                        .element_ref(&delete_ref)
                         .test_id("resource-table.confirm-delete")
-                        .bg(|| theme().destructive),
+                        .disabled(busy),
                     ),
             ),
     )
@@ -404,6 +876,7 @@ fn write_cell(
         state().update(|s| {
             s.busy = true;
             s.message.clear();
+            s.conflict = None;
         });
         tabs::background(
             move |_| write().map_err(|e| e.to_string()),
@@ -416,7 +889,8 @@ fn write_cell(
                         if add_column {
                             store::refresh_workspace_tree();
                         } else {
-                            store::files_written(std::slice::from_ref(&path));
+                            let paths = written_paths(&path);
+                            store::files_written(&paths);
                         }
                         if tools::creating() {
                             tools::clear();
@@ -515,6 +989,7 @@ fn search_field() -> impl IntoElement {
     text_field()
         .test_id("resource-table.filter")
         .disabled(locked)
+        .disabled_style(|s| s.opacity(0.5))
         .min_w(px(112.))
         .flex_1()
         .placeholder(tr_string("media.table_search"))
@@ -553,6 +1028,23 @@ fn generic_controls() -> View {
                 .border_b_1()
                 .border_color(|| theme().border)
                 .child(search_field())
+                .child(when(
+                    || state().with(|s| !s.filter.is_empty()),
+                    || {
+                        icon_button(
+                            Lucide::X,
+                            tr("modals.cancel"),
+                            || false,
+                            || {
+                                if !locked() {
+                                    state().update(|s| s.filter.clear());
+                                }
+                            },
+                        )
+                        .test_id("resource-table.clear-filter")
+                        .disabled(locked)
+                    },
+                ))
                 .child(refresh_button())
                 .child(when(
                     || state().with(|s| s.busy),
@@ -580,6 +1072,11 @@ fn generic_controls() -> View {
         ))
 }
 
+fn modal_open() -> bool {
+    pending_delete().with(Option::is_some)
+        || (tools::creating() && state().with(|s| s.strings.is_some()))
+}
+
 fn content() -> AnyElement {
     if tabs::session().is_none() {
         crate::modals::dismiss_on_escape(|| {
@@ -589,7 +1086,7 @@ fn content() -> AnyElement {
                 if tools::creating() {
                     tools::cancel();
                 } else if editing_signal().with_untracked(Option::is_some) {
-                    editing_signal().set(None);
+                    cancel_edit();
                 } else if strings::name_filter() {
                     strings::close_filter();
                 } else {
@@ -609,14 +1106,17 @@ fn content() -> AnyElement {
         .child(when(|| state().with(|s| s.strings.is_some()), strings::toolbar)
             .otherwise(generic_controls))
         .child(when(
-            || state().with(|s| !s.message.is_empty()),
+            || !modal_open(),
             || {
-                text(|| state().with(|s| s.message.clone()))
+                view()
                     .w_full()
+                    .min_w(px(0.0))
                     .px_3()
                     .py_1()
-                    .text_color(|| theme().destructive)
-                    .text_size(px(12.0))
+                    .flex_col()
+                    .gap_1()
+                    .child(conflict_banner())
+                    .child(error_banner())
             },
         ))
         .child(dynamic(move || {
@@ -663,8 +1163,10 @@ fn content() -> AnyElement {
                         .py_1p5()
                         .border_l_1()
                         .border_color(|| theme().border)
+                        .tooltip(hint_tooltip(SharedString::from(q.clone())))
                         .child(
                             text(SharedString::from(q.clone()))
+                                .truncate()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(|| theme().muted_foreground),
@@ -697,14 +1199,21 @@ fn content() -> AnyElement {
                                 .items_center()
                                 .border_b_1()
                                 .border_color(|| theme().border.opacity(0.5))
+                                .hover(|s| s.bg(|| theme().accent.opacity(0.28)))
                                 .child(
-                                    view().w(px(140.0)).flex_shrink_0().px_2().py_1().child(
-                                        text(SharedString::from(row.name.clone()))
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(|| theme().foreground),
-                                    ),
+                                    view()
+                                        .w(px(140.0))
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py_1()
+                                        .tooltip(hint_tooltip(SharedString::from(row.name.clone())))
+                                        .child(
+                                            text(SharedString::from(row.name.clone()))
+                                                .truncate()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(|| theme().foreground),
+                                        ),
                                 );
                             if is_strings {
                                 line=line.child(strings::folder_cell(&directory));
@@ -759,6 +1268,7 @@ fn content() -> AnyElement {
                                             ))
                                             .auto_focus(true)
                                             .disabled(busy)
+                                            .disabled_style(|s| s.opacity(0.5))
                                             .min_w(px(112.))
                                             .flex_1()
                                             .value(|| {
@@ -781,17 +1291,17 @@ fn content() -> AnyElement {
                                     .child(
                                         icon_button(Lucide::Check, tr("lookup.save"), || false, save_edit)
                                             .test_id(&format!("resource-table.save:{edit_name}:{edit_qualifier}"))
-                                            .disabled(busy),
+                                            .disabled(|| !can_save_edit()),
                                     )
                                     .child(
                                         icon_button(
                                             Lucide::X,
                                             tr("modals.cancel"),
                                             || false,
-                                            move || {
-                                                editing_signal().set(None);
-                                            },
-                                        ).disabled(busy),
+                                            cancel_edit,
+                                        )
+                                        .test_id(&format!("resource-table.cancel:{edit_name}:{edit_qualifier}"))
+                                        .disabled(busy),
                                     )
                                 };
                                 let dir = directory.clone();
@@ -819,10 +1329,11 @@ fn content() -> AnyElement {
                                             .when(color_cell, |v| v.child(color_swatch(&value)))
                                             .child(match &display_cell {
                                                 Some(cell) if is_strings=> strings::editable_value(dir.clone(),display_name.clone(),cell.clone(),value).into_element(),
-                                                _=> text(SharedString::from(value))
+                                                _=> text(SharedString::from(value.clone()))
                                                     .flex_1()
                                                     .min_w(px(0.0))
                                                     .truncate()
+                                                    .tooltip(hint_tooltip(SharedString::from(value)))
                                                     .text_size(px(12.0))
                                                     .text_color(|| theme().foreground).into_element(),
                                             })
@@ -861,12 +1372,18 @@ fn content() -> AnyElement {
                                         let edit_qualifier = display_qualifier.clone();
                                         let cell_for_edit = display_cell.clone();
                                         let for_edit = dir.clone();
+                                        let missing_hint = nsh_core::t!(
+                                            "media.table_add_translation",
+                                            qualifier = display_qualifier.clone()
+                                        );
                                         button()
                                             .disabled(locked)
-                                            .disabled_style(|s|s.opacity(0.45))
+                                            .disabled_style(|s| s.opacity(0.45))
+                                            .cursor_pointer()
                                             .rounded(px(4.))
                                             .px_1()
-                                            .hover(|s|s.bg(||theme().accent))
+                                            .hover(|s| s.bg(|| theme().accent))
+                                            .tooltip(hint_tooltip(SharedString::from(missing_hint)))
                                             .on_press(move || {
                                                 start_edit(
                                                     for_edit.clone(),
@@ -908,6 +1425,7 @@ fn content() -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn parses_color_swatches() {
@@ -922,13 +1440,68 @@ mod tests {
         assert!(parse_color("#ff0000").light != parse_color("#00ff00").light);
         assert_eq!(parse_color("bogus"), AdaptiveColor::TRANSPARENT);
     }
+
+    #[test]
+    fn written_paths_includes_normalized_and_candidate_variants() {
+        let written = Path::new("/proj/entry/src/main/resources/base/element/string.json");
+        let candidate =
+            PathBuf::from("/proj/entry/src/main/../main/resources/base/element/string.json");
+        let unrelated = PathBuf::from("/proj/entry/src/main/resources/en_US/element/string.json");
+        let resolved = collect_written_paths(written, &[candidate.clone(), unrelated.clone()]);
+        assert!(resolved.contains(&written.to_path_buf()));
+        assert!(resolved.contains(&candidate));
+        assert!(!resolved.contains(&unrelated));
+    }
+
+    #[test]
+    fn conflict_filename_formats_relative_to_resources_directory() {
+        let dir = PathBuf::from("/proj/entry/src/main/resources");
+        let paths = vec![
+            dir.join("base/element/string.json"),
+            dir.join("en_US/element/string.json"),
+        ];
+        assert_eq!(
+            format_conflict_files_with_base(&paths, Some(&dir)),
+            "base/element/string.json, en_US/element/string.json"
+        );
+    }
+
+    #[test]
+    fn element_file_matching_skips_unrelated_kind_files_and_flags_custom_targets() {
+        assert!(!match_element_file_content(
+            "string",
+            Some("title"),
+            "color",
+            Some(r##"{"color":[{"name":"accent","value":"#FF007DFF"}]}"##),
+        ));
+        assert!(match_element_file_content(
+            "string",
+            Some("title"),
+            "custom",
+            Some(r#"{"string":[{"name":"title","value":"Title"}]}"#),
+        ));
+        assert!(match_element_file_content(
+            "float",
+            Some("gap"),
+            "float",
+            None,
+        ));
+        assert!(!match_element_file_content(
+            "string",
+            Some("title"),
+            "float",
+            Some(r#"{"float":[{"name":"gap","value":"12vp"}]}"#),
+        ));
+    }
 }
 
 #[cfg(test)]
 mod headless_tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
+    use nsh_core::platform::ColorScheme;
     use nsh_engine::{EngineConfig, Points, Size};
     use nsh_testing::Headless;
     use open_deveco_core::{
@@ -960,6 +1533,10 @@ mod headless_tests {
         writes: Arc<Mutex<Vec<ResourceEdit>>>,
         deletes: Arc<Mutex<Vec<ResourceDelete>>>,
         rows: Vec<ResourceTableRow>,
+        color_rows: Vec<ResourceTableRow>,
+        files: Arc<Mutex<BTreeMap<PathBuf, String>>>,
+        lsp_changes: Arc<Mutex<Vec<(PathBuf, String)>>>,
+        resource_index_updates: Arc<Mutex<Vec<usize>>>,
         added: Mutex<Vec<String>>,
         extra_set: bool,
     }
@@ -970,6 +1547,19 @@ mod headless_tests {
         }
         fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
             Ok(())
+        }
+        fn change_document(&self, path: &Path, _: LanguageId, text: &str) -> CoreResult<()> {
+            self.lsp_changes
+                .lock()
+                .unwrap()
+                .push((path.to_path_buf(), text.to_owned()));
+            Ok(())
+        }
+        fn update_resource_index(&self, resources: Vec<ResourceEntry>) {
+            self.resource_index_updates
+                .lock()
+                .unwrap()
+                .push(resources.len());
         }
         fn format_document(&self, _: &Path, c: &str) -> CoreResult<String> {
             Ok(c.to_owned())
@@ -1000,13 +1590,50 @@ mod headless_tests {
         fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
             Ok(())
         }
-        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-            Ok(Vec::new())
+        fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            let files = self.files.lock().unwrap();
+            let mut items = Vec::new();
+            for path in files.keys() {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let relative_path = rel.to_string_lossy().replace('\\', "/");
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let parent_relative_path = rel
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|p| p.to_string_lossy().replace('\\', "/"));
+                    let depth = relative_path.matches('/').count();
+                    items.push(ProjectTreeItem {
+                        relative_path,
+                        name,
+                        parent_relative_path,
+                        depth,
+                        is_dir: false,
+                        language: None,
+                        directory_role: None,
+                        module_kind: None,
+                        modified_ms: None,
+                    });
+                }
+            }
+            Ok(items)
         }
-        fn read_project_file(&self, _: &Path) -> CoreResult<String> {
-            Ok(String::new())
+        fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+            Ok(self
+                .files
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or_default())
         }
-        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+        fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+            let mut files = self.files.lock().unwrap();
+            if !files.is_empty() || files.contains_key(path) {
+                files.insert(path.to_path_buf(), content.to_owned());
+            }
             Ok(())
         }
         fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
@@ -1019,7 +1646,34 @@ mod headless_tests {
             Ok(())
         }
         fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
-            Ok(Vec::new())
+            let files = self.files.lock().unwrap();
+            let mut out = Vec::new();
+            for (path, content) in files.iter() {
+                if path.extension().and_then(|e| e.to_str()) == Some("json")
+                    && path.parent().is_some_and(|p| p.ends_with("element"))
+                {
+                    let qualifier = path
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "base".into());
+                    out.push(ResourceEntry {
+                        module_name: "entry".into(),
+                        kind: path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "string".into()),
+                        name: "title".into(),
+                        resource_expr: "$r('app.string.title')".into(),
+                        value: content.clone(),
+                        qualifier,
+                        file_path: path.clone(),
+                        line: 1,
+                    });
+                }
+            }
+            Ok(out)
         }
         fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
             Ok(Vec::new())
@@ -1072,20 +1726,45 @@ mod headless_tests {
         }
         fn upsert_resource(&self, _: &Path, edit: &ResourceEdit) -> CoreResult<PathBuf> {
             self.writes.lock().unwrap().push(edit.clone());
-            Ok(PathBuf::from(format!(
-                "/proj/entry/src/main/resources/{}/element/{}.json",
-                edit.qualifier, edit.kind
-            )))
+            let path = edit
+                .directory
+                .join(&edit.qualifier)
+                .join("element")
+                .join(format!("{}.json", edit.kind));
+            {
+                let mut files = self.files.lock().unwrap();
+                if !files.is_empty() {
+                    files.insert(
+                        path.clone(),
+                        format!(
+                            "{{\"{}\":[{{\"name\":\"{}\",\"value\":\"{}\"}}]}}",
+                            edit.kind, edit.name, edit.value
+                        ),
+                    );
+                }
+            }
+            Ok(path)
         }
         fn delete_resource(&self, _: &Path, item: &ResourceDelete) -> CoreResult<PathBuf> {
             self.deletes.lock().unwrap().push(item.clone());
-            Ok(PathBuf::from(
-                "/proj/entry/src/main/resources/en_US/element/string.json",
-            ))
+            let path = item
+                .directory
+                .join(&item.qualifier)
+                .join("element")
+                .join(format!("{}.json", item.kind));
+            {
+                let mut files = self.files.lock().unwrap();
+                if !files.is_empty() {
+                    files.insert(path.clone(), format!("{{\"{}\":[]}}", item.kind));
+                }
+            }
+            Ok(path)
         }
         fn resource_table(&self, root: &Path, dir: &Path, kind: &str) -> CoreResult<ResourceTable> {
             let mut rows = if kind == "string" {
                 self.rows.clone()
+            } else if kind == "color" {
+                self.color_rows.clone()
             } else {
                 Vec::new()
             };
@@ -1101,7 +1780,7 @@ mod headless_tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|e| e.directory == dir)
+                .filter(|e| e.directory == dir && e.kind == kind)
             {
                 if let Some(cell) = rows
                     .iter_mut()
@@ -1109,6 +1788,28 @@ mod headless_tests {
                     .and_then(|row| row.cells.iter_mut().find(|c| c.qualifier == edit.qualifier))
                 {
                     cell.value = Some(edit.value.clone());
+                } else {
+                    let mut new_cells = columns
+                        .iter()
+                        .map(|q| ResourceTableCell {
+                            qualifier: q.clone(),
+                            value: (q == &edit.qualifier).then(|| edit.value.clone()),
+                            file_path: None,
+                            line: 0,
+                        })
+                        .collect::<Vec<_>>();
+                    if !columns.contains(&edit.qualifier) {
+                        new_cells.push(ResourceTableCell {
+                            qualifier: edit.qualifier.clone(),
+                            value: Some(edit.value.clone()),
+                            file_path: None,
+                            line: 0,
+                        });
+                    }
+                    rows.push(ResourceTableRow {
+                        name: edit.name.clone(),
+                        cells: new_cells,
+                    });
                 }
             }
             for item in self
@@ -1116,7 +1817,7 @@ mod headless_tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|e| e.directory == dir)
+                .filter(|e| e.directory == dir && e.kind == kind)
             {
                 if let Some(cell) = rows
                     .iter_mut()
@@ -1404,6 +2105,10 @@ mod headless_tests {
             deletes: deletes.clone(),
             added: Mutex::default(),
             extra_set: strings,
+            color_rows: Vec::new(),
+            files: Default::default(),
+            lsp_changes: Default::default(),
+            resource_index_updates: Default::default(),
             rows: vec![
                 ResourceTableRow {
                     name: "title".into(),
@@ -1619,6 +2324,459 @@ mod headless_tests {
         app.press_key("escape")?;
         app.wait_for_gone(
             "id:resource-table.filter",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[component]
+    fn DirtyMatrixHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_project_context(PathBuf::from("/proj"), "TableTest", Vec::new());
+        store::refresh_workspace_tree();
+        let active_summary = move || {
+            store::active_file_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        };
+        view()
+            .w(px(960.0))
+            .h(px(620.0))
+            .flex_col()
+            .child(
+                button()
+                    .test_id("dirty.open-matrix")
+                    .on_press(|| {
+                        open(
+                            Some(PathBuf::from("/proj/entry/src/main/resources")),
+                            "string",
+                        );
+                    })
+                    .child("Open Matrix"),
+            )
+            .child(
+                button()
+                    .test_id("dirty.open-strings")
+                    .on_press(|| tabs::open(false, PathBuf::from("/proj/entry/src/main/resources")))
+                    .child("Open Strings"),
+            )
+            .child(
+                button()
+                    .test_id("dirty.seed-base-dirty")
+                    .on_press(|| {
+                        store::open_diagnostic_location(
+                            PathBuf::from(
+                                "/proj/entry/src/main/resources/base/element/string.json",
+                            ),
+                            1,
+                            1,
+                        );
+                        store::update_active_content(
+                            r#"{"string":[{"name":"app_name","value":"Dirty Editor"}]}"#.into(),
+                        );
+                    })
+                    .child("Dirty Base String"),
+            )
+            .child(
+                button()
+                    .test_id("dirty.seed-unrelated-dirty")
+                    .on_press(|| {
+                        store::open_diagnostic_location(
+                            PathBuf::from(
+                                "/proj/entry/src/main/resources/base/element/string.json",
+                            ),
+                            1,
+                            1,
+                        );
+                        for (path, body) in [
+                            (
+                                "/proj/entry/src/main/resources/base/element/color.json",
+                                r##"{"color":[{"name":"accent","value":"#FF112233"}]}"##,
+                            ),
+                            (
+                                "/proj/entry/src/main/resources/en_US/element/string.json",
+                                r#"{"string":[{"name":"title","value":"Dirty EN"}]}"#,
+                            ),
+                            (
+                                "/proj/entry/src/main/ets/pages/Index.ets",
+                                "struct DirtyPage {}",
+                            ),
+                        ] {
+                            store::open_diagnostic_location(PathBuf::from(path), 1, 1);
+                            store::update_active_content(body.into());
+                        }
+                    })
+                    .child("Dirty Unrelated"),
+            )
+            .child(
+                button()
+                    .test_id("dirty.check-state")
+                    .on_press(|| {
+                        let base =
+                            Path::new("/proj/entry/src/main/resources/base/element/string.json");
+                        let color =
+                            Path::new("/proj/entry/src/main/resources/base/element/color.json");
+                        let en_us =
+                            Path::new("/proj/entry/src/main/resources/en_US/element/string.json");
+                        let ets = Path::new("/proj/entry/src/main/ets/pages/Index.ets");
+                        assert!(
+                            !store::has_dirty_path(|p| p == base),
+                            "base should be clean"
+                        );
+                        assert!(store::has_dirty_path(|p| p == color), "color draft kept");
+                        assert!(store::has_dirty_path(|p| p == en_us), "en_US draft kept");
+                        assert!(store::has_dirty_path(|p| p == ets), "Index.ets draft kept");
+                        assert_eq!(
+                            store::dirty_search_content(color).as_deref(),
+                            Some(r##"{"color":[{"name":"accent","value":"#FF112233"}]}"##)
+                        );
+                        assert_eq!(
+                            store::dirty_search_content(en_us).as_deref(),
+                            Some(r#"{"string":[{"name":"title","value":"Dirty EN"}]}"#)
+                        );
+                        assert_eq!(
+                            store::dirty_search_content(ets).as_deref(),
+                            Some("struct DirtyPage {}")
+                        );
+                        let synced = store::search_content(base).unwrap_or_default();
+                        assert!(
+                            synced.contains("Synced Title"),
+                            "expected synced base string.json, got {synced}"
+                        );
+                    })
+                    .child("Verify Sync State"),
+            )
+            .child(text(move || format!("Active: {}", active_summary())).test_id("dirty.active"))
+            .child(tabs::strip(false))
+            .child(tabs::pane(false))
+            .child(crate::windows::resources::table_window())
+    }
+
+    fn seed_mock_files() -> Arc<Mutex<BTreeMap<PathBuf, String>>> {
+        let mut map = BTreeMap::new();
+        map.insert(
+            PathBuf::from("/proj/entry/src/main/resources/base/element/string.json"),
+            r#"{"string":[{"name":"title","value":"Title"}]}"#.into(),
+        );
+        map.insert(
+            PathBuf::from("/proj/entry/src/main/resources/en_US/element/string.json"),
+            r#"{"string":[{"name":"title","value":"EN Title"}]}"#.into(),
+        );
+        map.insert(
+            PathBuf::from("/proj/entry/src/main/resources/base/element/color.json"),
+            r##"{"color":[{"name":"accent","value":"#FF007DFF"}]}"##.into(),
+        );
+        map.insert(
+            PathBuf::from("/proj/entry/src/main/resources/base/element/float.json"),
+            r#"{"float":[{"name":"gap","value":"12vp"}]}"#.into(),
+        );
+        map.insert(
+            PathBuf::from("/proj/entry/src/main/ets/pages/Index.ets"),
+            "@Entry @Component struct Index {}".into(),
+        );
+        Arc::new(Mutex::new(map))
+    }
+
+    fn build_mock(
+        files: Arc<Mutex<BTreeMap<PathBuf, String>>>,
+    ) -> (
+        Arc<MockProject>,
+        Arc<Mutex<Vec<ResourceEdit>>>,
+        Arc<Mutex<Vec<ResourceDelete>>>,
+        Arc<Mutex<Vec<(PathBuf, String)>>>,
+        Arc<Mutex<Vec<usize>>>,
+    ) {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let deletes = Arc::new(Mutex::new(Vec::new()));
+        let lsp_changes = Arc::new(Mutex::new(Vec::new()));
+        let resource_index_updates = Arc::new(Mutex::new(Vec::new()));
+        let string_cells = |values: [Option<&str>; 3]| {
+            ["base", "zh_CN", "en_US"]
+                .into_iter()
+                .zip(values)
+                .map(|(q, value)| ResourceTableCell {
+                    qualifier: q.to_owned(),
+                    value: value.map(str::to_owned),
+                    file_path: value.map(|_| {
+                        PathBuf::from(format!(
+                            "/proj/entry/src/main/resources/{q}/element/string.json"
+                        ))
+                    }),
+                    line: 1,
+                })
+                .collect::<Vec<_>>()
+        };
+        let color_cells = ["base", "zh_CN", "en_US"]
+            .into_iter()
+            .map(|q| ResourceTableCell {
+                qualifier: q.to_owned(),
+                value: (q == "base").then(|| "#FF007DFF".into()),
+                file_path: (q == "base").then(|| {
+                    PathBuf::from("/proj/entry/src/main/resources/base/element/color.json")
+                }),
+                line: 1,
+            })
+            .collect::<Vec<_>>();
+        let mock = Arc::new(MockProject {
+            writes: writes.clone(),
+            deletes: deletes.clone(),
+            added: Mutex::default(),
+            extra_set: false,
+            files,
+            lsp_changes: lsp_changes.clone(),
+            resource_index_updates: resource_index_updates.clone(),
+            rows: vec![ResourceTableRow {
+                name: "title".into(),
+                cells: string_cells([Some("Title"), Some("标题"), Some("EN Title")]),
+            }],
+            color_rows: vec![ResourceTableRow {
+                name: "accent".into(),
+                cells: color_cells,
+            }],
+        });
+        (mock, writes, deletes, lsp_changes, resource_index_updates)
+    }
+
+    fn install_mock(prev: &AppServices, mock: Arc<MockProject>) {
+        set_app_services(AppServices {
+            ai: None,
+            tests: prev.tests.clone(),
+            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+            syntax: Arc::new(open_deveco_core::NoSyntax),
+            lsp: mock.clone(),
+            project: mock.clone(),
+            sdk: mock.clone(),
+            build: mock.clone(),
+            device: mock.clone(),
+            dap: mock.clone(),
+            preview: mock.clone(),
+            profiler: mock.clone(),
+            terminal: mock.clone(),
+            log: mock.clone(),
+            cj: Arc::new(MockLang(LanguageId::Cangjie, "mock-cj")),
+            rs: Arc::new(MockLang(LanguageId::Rust, "mock-rs")),
+            cpp: Arc::new(MockLang(LanguageId::Cpp, "mock-cpp")),
+        });
+    }
+
+    #[test]
+    fn dirty_target_aborts_edit_add_and_delete_preserves_drafts_and_resolves_via_banner()
+    -> Result<(), String> {
+        let _lock = TABLE_TEST_LOCK.lock().unwrap();
+        let prev = app_services();
+        let _restore = Restore(prev.clone());
+        let files = seed_mock_files();
+        let (mock, writes, deletes, _, _) = build_mock(files.clone());
+        install_mock(&prev, mock);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.color_scheme = ColorScheme::Dark;
+        config.viewport = Size::new(Points(980.0), Points(640.0));
+        let mut app = Headless::start(config).expect("dirty matrix harness should start");
+
+        app.wait_for("id:dirty.seed-base-dirty")?;
+        app.press("id:dirty.seed-base-dirty")?;
+        app.press("id:dirty.open-matrix")?;
+        app.wait_for("Resource Matrix")?;
+
+        // 1. Delete while target string.json is dirty -> abort write, preserve modal, show banner.
+        app.press("id:resource-table.delete:title:base")?;
+        app.wait_for("id:resource-table.confirm-delete")?;
+        let confirm_idle = app
+            .screen()
+            .view_style("id:resource-table.confirm-delete")?
+            .unwrap()
+            .background_color;
+        app.hover("id:resource-table.confirm-delete")?;
+        let confirm_hover = app
+            .screen()
+            .view_style("id:resource-table.confirm-delete")?
+            .unwrap()
+            .background_color;
+        assert_ne!(confirm_idle, confirm_hover);
+        app.press("id:resource-table.confirm-delete")?;
+        app.wait_for("id:resource-table.conflict-banner")?;
+        app.wait_for("base/element/string.json")?;
+        assert!(deletes.lock().unwrap().is_empty());
+        assert_eq!(app.screen().count("id:resource-table.confirm-delete")?, 1);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.confirm-delete",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // 2. Add key while target base/element/string.json is dirty -> abort write, preserve draft.
+        app.press("id:resource-table.new-key")?;
+        app.type_text("id:resource-table.new-name", "subtitle")?;
+        app.type_text("id:resource-table.new-value", "Draft Subtitle")?;
+        app.press("id:resource-table.create")?;
+        app.wait_for("id:resource-table.conflict-banner")?;
+        assert!(writes.lock().unwrap().is_empty());
+        assert_eq!(app.screen().count("id:resource-table.new-name")?, 1);
+        assert_eq!(app.screen().count("id:resource-table.new-value")?, 1);
+        app.press("id:resource-table.cancel-create")?;
+        app.wait_for_gone(
+            "id:resource-table.new-name",
+            std::time::Duration::from_secs(1),
+        )?;
+
+        // 3. Edit cell while target string.json is dirty -> abort write, preserve draft, resolve via Save Editor.
+        app.press("id:resource-table.change:title:base")?;
+        let edit_id = "id:resource-table.edit:title:base";
+        app.wait_for(edit_id)?;
+        app.clear(edit_id)?;
+        app.type_text(edit_id, "Draft Base Title")?;
+        app.press("id:resource-table.save:title:base")?;
+        app.wait_for("id:resource-table.conflict-banner")?;
+        assert!(writes.lock().unwrap().is_empty());
+        assert_eq!(app.screen().count(edit_id)?, 1);
+
+        // Save the dirty editor buffer from the actionable warning banner, preserving Matrix draft.
+        app.press("id:resource-table.conflict-save")?;
+        app.wait_for_gone(
+            "id:resource-table.conflict-banner",
+            std::time::Duration::from_secs(2),
+        )?;
+        assert_eq!(app.screen().count(edit_id)?, 1);
+        assert!(
+            files
+                .lock()
+                .unwrap()
+                .get(Path::new(
+                    "/proj/entry/src/main/resources/base/element/string.json"
+                ))
+                .is_some_and(|text| text.contains("Dirty Editor"))
+        );
+
+        // Now saving the preserved Matrix draft succeeds cleanly.
+        app.press("id:resource-table.save:title:base")?;
+        app.wait_for_gone(edit_id, std::time::Duration::from_secs(3))?;
+        app.wait_for("Draft Base Title")?;
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(writes.lock().unwrap()[0].value, "Draft Base Title");
+
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.filter",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn clean_target_syncs_editor_and_lsp_without_touching_unrelated_dirty_drafts()
+    -> Result<(), String> {
+        let _lock = TABLE_TEST_LOCK.lock().unwrap();
+        let prev = app_services();
+        let _restore = Restore(prev.clone());
+        let files = seed_mock_files();
+        let (mock, writes, _, lsp_changes, resource_index_updates) = build_mock(files);
+        install_mock(&prev, mock);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.color_scheme = ColorScheme::Light;
+        config.viewport = Size::new(Points(980.0), Points(640.0));
+        let mut app = Headless::start(config).expect("clean sync harness should start");
+
+        app.wait_for("id:dirty.seed-unrelated-dirty")?;
+        app.press("id:dirty.seed-unrelated-dirty")?;
+        app.press("id:dirty.open-matrix")?;
+        app.wait_for("Resource Matrix")?;
+
+        // Base string.json is clean while color.json, en_US/string.json, and Index.ets are dirty.
+        app.press("id:resource-table.change:title:base")?;
+        let edit_id = "id:resource-table.edit:title:base";
+        app.wait_for(edit_id)?;
+        app.clear(edit_id)?;
+        app.type_text(edit_id, "Synced Title")?;
+        app.press("id:resource-table.save:title:base")?;
+        app.wait_for_gone(edit_id, std::time::Duration::from_secs(3))?;
+        app.wait_for("Synced Title")?;
+        assert_eq!(writes.lock().unwrap().len(), 1);
+
+        // Verify base/element/string.json synced to editor buffer and LSP while unrelated drafts stayed dirty.
+        app.press("id:dirty.check-state")?;
+        assert!(
+            lsp_changes.lock().unwrap().iter().any(|(path, text)| {
+                path.ends_with("base/element/string.json") && text.contains("Synced Title")
+            }),
+            "expected LSP change_document for clean target"
+        );
+        assert!(
+            !resource_index_updates.lock().unwrap().is_empty(),
+            "expected LSP resource index refresh"
+        );
+
+        // Switch to color kind: empty non-string disables Save, and dirty color.json blocks saving.
+        app.press("id:resource-table.type:color")?;
+        app.wait_for("#FF007DFF")?;
+        app.press("id:resource-table.change:accent:base")?;
+        let color_edit = "id:resource-table.edit:accent:base";
+        app.wait_for(color_edit)?;
+        app.clear(color_edit)?;
+        assert!(!app.screen().enabled("id:resource-table.save:accent:base")?);
+        app.type_text(color_edit, "#FF334455")?;
+        assert!(app.screen().enabled("id:resource-table.save:accent:base")?);
+        app.press("id:resource-table.save:accent:base")?;
+        app.wait_for("id:resource-table.conflict-banner")?;
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        app.press("id:resource-table.conflict-open")?;
+        app.wait_for("Active: /proj/entry/src/main/resources/base/element/color.json")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn string_editor_dirty_add_key_and_keyboard_states_work() -> Result<(), String> {
+        let _lock = TABLE_TEST_LOCK.lock().unwrap();
+        let prev = app_services();
+        let _restore = Restore(prev.clone());
+        let files = seed_mock_files();
+        let (mock, writes, _, _, _) = build_mock(files);
+        install_mock(&prev, mock);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DirtyMatrixHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.color_scheme = ColorScheme::Dark;
+        config.viewport = Size::new(Points(980.0), Points(640.0));
+        let mut app = Headless::start(config).expect("string editor harness should start");
+
+        app.wait_for("id:dirty.seed-base-dirty")?;
+        app.press("id:dirty.seed-base-dirty")?;
+        app.press("id:dirty.open-strings")?;
+        app.wait_for("id:string-editor.page")?;
+
+        // Hover and Enter activation on string cell.
+        let cell_id = "id:string-editor.value:src/main/resources:title:base";
+        app.wait_for(cell_id)?;
+        let cell_idle = app.screen().view_style(cell_id)?.unwrap().background_color;
+        app.hover(cell_id)?;
+        let cell_hover = app.screen().view_style(cell_id)?.unwrap().background_color;
+        assert_ne!(cell_idle, cell_hover);
+        app.press(cell_id)?;
+        app.press_key("enter")?;
+        let inline_edit = "id:resource-table.edit:src/main/resources:title:base";
+        app.wait_for(inline_edit)?;
+        app.press_key("escape")?;
+        app.wait_for_gone(inline_edit, std::time::Duration::from_secs(1))?;
+
+        // Add key modal in String Editor shows actionable conflict banner when base/string.json is dirty.
+        app.press("id:resource-table.new-key")?;
+        app.type_text("id:resource-table.new-name", "greeting")?;
+        app.type_text("id:resource-table.new-value", "Hello")?;
+        app.press("id:resource-table.create")?;
+        app.wait_for("id:resource-table.conflict-banner")?;
+        assert!(writes.lock().unwrap().is_empty());
+        assert_eq!(app.screen().count("id:resource-table.new-name")?, 1);
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:resource-table.new-name",
             std::time::Duration::from_secs(1),
         )?;
         Ok(())

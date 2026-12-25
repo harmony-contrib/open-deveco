@@ -29,7 +29,7 @@ pub(super) fn cancel() {
     }
     let creation = draft().get_untracked();
     clear();
-    state().update(|s| s.message.clear());
+    clear_feedback();
     if let Some(c) = creation {
         crate::projects::after_render(move || c.anchor.focus());
     }
@@ -64,7 +64,7 @@ fn save() {
         write_cell(None, true, move || {
             service.add_resource_qualifier(&root, &directory, &name)
         });
-    } else if !dirty(&directory, "base") {
+    } else if !dirty_target(&directory, "base", &kind, Some(&name), None) {
         let request = ResourceEdit {
             directory,
             kind,
@@ -91,6 +91,8 @@ fn switch(directory: Option<PathBuf>, kind: Option<&str>) {
             s.kind = k.into();
         }
         s.table = None;
+        s.message.clear();
+        s.conflict = None;
         s.generation += 1;
         s.filter.clear();
     });
@@ -149,7 +151,10 @@ pub(super) fn add(column: bool) -> impl IntoElement {
         let Some(directory) = state().with_untracked(|s| s.directory.clone()) else {
             return;
         };
-        state().update(|s| s.message.clear());
+        state().update(|s| {
+            s.message.clear();
+            s.conflict = None;
+        });
         draft().set(Some(Creation {
             column,
             directory,
@@ -284,6 +289,7 @@ fn target_folder() -> Option<impl IntoElement> {
         .into_iter()
         .map(|p| {
             menu_action(strings::folder(&p), move || {
+                clear_feedback();
                 draft().update(|d| {
                     if let Some(c) = d {
                         c.directory = p.clone()
@@ -322,6 +328,7 @@ pub(super) fn form() -> View {
                 .test_id("resource-table.new-name")
                 .auto_focus(true)
                 .disabled(busy)
+                .disabled_style(|s| s.opacity(0.5))
                 .min_w(px(130.))
                 .flex_1()
                 .placeholder(tr_string(if column {
@@ -344,6 +351,7 @@ pub(super) fn form() -> View {
             text_field()
                 .test_id("resource-table.new-value")
                 .disabled(busy)
+                .disabled_style(|s| s.opacity(0.5))
                 .min_w(px(180.))
                 .flex_1()
                 .placeholder(tr_string("resource_tools.base_value"))
@@ -594,6 +602,7 @@ pub(super) fn string_form() -> View {
                 .test_id("resource-table.new-name")
                 .auto_focus(true)
                 .disabled(busy)
+                .disabled_style(|s| s.opacity(0.5))
                 .flex_1()
                 .value(|| draft().with(|d| d.as_ref().map(|c| c.name.clone()).unwrap_or_default()))
                 .on_change(|v: &str| {
@@ -612,6 +621,7 @@ pub(super) fn string_form() -> View {
                 text_field()
                     .test_id("resource-table.new-value")
                     .disabled(busy)
+                    .disabled_style(|s| s.opacity(0.5))
                     .flex_1()
                     .value(|| {
                         draft().with(|d| d.as_ref().map(|c| c.value.clone()).unwrap_or_default())
@@ -646,19 +656,19 @@ pub(super) fn string_form() -> View {
             .text_color(|| theme().foreground)
             .child(text(title).font_weight(FontWeight::SEMIBOLD))
             .child(scroll().w_full().flex_1().min_h(px(0.)).child(fields))
-            .child(
-                text(move || {
-                    if !column
+            .child(when(
+                move || {
+                    !column
                         && draft().with(|d| d.as_ref().is_some_and(|c| c.name.trim().is_empty()))
-                    {
-                        nsh_core::t!("string_editor.required")
-                    } else {
-                        state().with(|s| s.message.clone())
-                    }
-                })
-                .text_size(px(12.))
-                .text_color(|| theme().destructive),
-            )
+                },
+                || {
+                    text(tr("string_editor.required"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().destructive)
+                },
+            ))
+            .child(conflict_banner())
+            .child(error_banner())
             .child(
                 view()
                     .w_full()
