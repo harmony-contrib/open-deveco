@@ -313,6 +313,43 @@ pub(crate) fn signature() -> impl IntoElement {
 
 pub fn workspace_symbol_modal() -> impl IntoElement {
     super::dismiss_on_escape(store::close_workspace_symbol_modal);
+    let selected = signal(0usize);
+    let results_len = computed(move || store::workspace_symbol_results().len());
+    let active_index = move || selected.get().min(results_len.get().saturating_sub(1));
+    let jump_selected = move || {
+        let len = results_len.get_untracked();
+        if len > 0 {
+            store::jump_to_workspace_symbol(selected.get_untracked().min(len - 1));
+        }
+    };
+    // Clamp selection if results shrink without editing the query (e.g., background refresh).
+    effect(move || {
+        let max = results_len.get().saturating_sub(1);
+        if selected.get_untracked() > max {
+            selected.set(max);
+        }
+    });
+    for (key, forward) in [("up", false), ("down", true)] {
+        nsh_core::element::on_key_with(
+            key,
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                repeat: true,
+                ..Default::default()
+            },
+            move |_| {
+                let len = results_len.get_untracked();
+                if len == 0 {
+                    return;
+                }
+                let current = selected.get_untracked().min(len - 1);
+                let next = (current + if forward { 1 } else { len - 1 }) % len;
+                selected.set(next);
+            },
+        );
+    }
+    popup_key("enter", jump_selected);
     modal_layer(
         tr("modals.workspace_symbol_title"),
         140,
@@ -329,18 +366,23 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                 text_field()
                     .test_id("workspace-symbol-query")
                     .auto_focus(true)
+                    .submit_behavior(SubmitBehavior::Submit)
                     .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
-                    .on_submit(|_: &str| store::jump_to_workspace_symbol(0))
+                    .on_submit(move |_: &str| jump_selected())
                     .w_full()
                     .h(px(32.0))
                     .value(store::workspace_symbol_query)
-                    .on_change(move |val: &str| store::set_workspace_symbol_query(val.to_owned()))
+                    .on_change(move |val: &str| {
+                        selected.set(0);
+                        store::set_workspace_symbol_query(val.to_owned());
+                    })
                     .placeholder(tr_string("modals.workspace_symbol_placeholder")),
             )
             .child(when(
-                move || store::workspace_symbol_results().is_empty(),
+                move || results_len.get() == 0,
                 || {
                     text(tr("modals.workspace_symbol_empty"))
+                        .test_id("workspace-symbol-empty")
                         .text_size(px(12.0))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground)
@@ -373,8 +415,22 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             location.full.clone(),
                         )
                     },
-                    |item, _| {
+                    move |item, _| {
                         let (idx, symbol, location) = item.get_untracked();
+                        let is_selected = move || active_index() == idx;
+                        let detail_color = move || {
+                            if is_selected() {
+                                theme().sidebar_primary_foreground.opacity(0.82)
+                            } else {
+                                theme().muted_foreground
+                            }
+                        };
+                        let row = element_ref();
+                        effect(move || {
+                            if is_selected() {
+                                row.reveal(Default::default());
+                            }
+                        });
                         let container = symbol
                             .container
                             .as_deref()
@@ -401,7 +457,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                     .truncate()
                                     .text_size(px(12.))
                                     .line_height(LineHeight::Normal)
-                                    .text_color(|| theme().muted_foreground),
+                                    .text_color(detail_color),
                             );
                         }
                         loc = loc.child(
@@ -409,10 +465,12 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                 .flex_shrink_0()
                                 .text_size(px(12.))
                                 .line_height(LineHeight::Normal)
-                                .text_color(|| theme().muted_foreground),
+                                .text_color(detail_color),
                         );
                         crate::controls::button()
+                            .element_ref(&row)
                             .test_id(&format!("workspace-symbol-row-{idx}"))
+                            .selected(is_selected)
                             .accessibility_label(SharedString::from(a11y_label))
                             .tooltip(crate::controls::hint_tooltip(SharedString::from(
                                 location.full,
@@ -427,7 +485,13 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             .px_2()
                             .py_1p5()
                             .rounded(px(3.0))
-                            .hover(|s| s.bg(move || theme().accent))
+                            .bg(move || crate::controls::item_background(is_selected(), false))
+                            .hover(move |s| {
+                                s.bg(move || crate::controls::item_background(is_selected(), true))
+                            })
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .on_press(move || store::jump_to_workspace_symbol(idx))
                             .child(crate::controls::semantic_icon(
                                 crate::icons::symbol_icon(symbol.kind),
@@ -448,7 +512,13 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                             .text_left()
                                             .text_size(px(12.5))
                                             .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().popover_foreground),
+                                            .text_color(move || {
+                                                if is_selected() {
+                                                    theme().sidebar_primary_foreground
+                                                } else {
+                                                    theme().popover_foreground
+                                                }
+                                            }),
                                     )
                                     .when_some(container, |v, c| {
                                         v.child(
@@ -458,7 +528,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                                 .truncate()
                                                 .text_size(px(11.5))
                                                 .line_height(LineHeight::Normal)
-                                                .text_color(|| theme().muted_foreground),
+                                                .text_color(detail_color),
                                         )
                                     }),
                             )
@@ -488,9 +558,11 @@ mod tests {
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct SymbolProvider {
         symbols: Vec<WorkspaceSymbol>,
+        limit: Arc<AtomicUsize>,
     }
 
     impl LspService for SymbolProvider {
@@ -508,10 +580,12 @@ mod tests {
         }
         fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
             let needle = query.trim().to_ascii_lowercase();
+            let limit = self.limit.load(Ordering::Relaxed);
             Ok(self
                 .symbols
                 .iter()
                 .filter(|s| needle.is_empty() || s.name.to_ascii_lowercase().contains(&needle))
+                .take(limit)
                 .cloned()
                 .collect())
         }
@@ -574,6 +648,7 @@ mod tests {
                     range,
                 },
             ],
+            limit: Arc::new(AtomicUsize::new(usize::MAX)),
         };
         set_app_services(AppServices {
             lsp: Arc::new(provider),
@@ -589,6 +664,14 @@ mod tests {
             init_i18n(LanguageOption::En);
             crate::plugins::initialize();
             let root = project_root();
+            let mut files = vec![file_a(), file_b()];
+            if let Ok(symbols) = app_services().lsp.workspace_symbols("") {
+                for symbol in symbols {
+                    if !files.contains(&symbol.file) {
+                        files.push(symbol.file);
+                    }
+                }
+            }
             store::seed_workspace_symbol_fixture(
                 root.clone(),
                 vec![
@@ -609,9 +692,18 @@ mod tests {
                         device_types: Vec::new(),
                     },
                 ],
-                vec![file_a(), file_b()],
+                files,
             );
         });
+        nsh_core::element::on_key_with(
+            "f5",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::Always,
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..Default::default()
+            },
+            move |_| store::set_workspace_symbol_query(store::workspace_symbol_query()),
+        );
         view()
             .size_full()
             .flex_col()
@@ -652,16 +744,20 @@ mod tests {
         app.wait_for("(FeatureStage)")?;
         app.wait_for("text:Index.ets:10")?;
 
-        let row_bg = |app: &Headless| {
+        let row_bg = |app: &Headless, selector: &str| {
             app.screen()
-                .view_style("id:workspace-symbol-row-0")
+                .view_style(selector)
                 .ok()
                 .flatten()
                 .and_then(|s| s.background_color)
         };
-        let idle_bg = row_bg(&app);
-        app.hover("id:workspace-symbol-row-0")?;
-        let hover_bg = row_bg(&app);
+        assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+        assert!(!app.screen().selected("id:workspace-symbol-row-1")?);
+        let selected_bg = row_bg(&app, "id:workspace-symbol-row-0");
+        let idle_bg = row_bg(&app, "id:workspace-symbol-row-1");
+        assert_ne!(selected_bg, idle_bg);
+        app.hover("id:workspace-symbol-row-1")?;
+        let hover_bg = row_bg(&app, "id:workspace-symbol-row-1");
         assert_ne!(idle_bg, hover_bg);
 
         let row0 = app
@@ -695,5 +791,132 @@ mod tests {
         app.wait_for("id:workspace-symbol-modal")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:workspace-symbol-modal", gone)
+    }
+
+    fn install_many_symbol_provider(count: usize) -> (RestoreServices, Arc<AtomicUsize>) {
+        let old = app_services();
+        let range = TextRange {
+            start: TextPosition { line: 3, column: 1 },
+            end: TextPosition {
+                line: 3,
+                column: 10,
+            },
+        };
+        let limit = Arc::new(AtomicUsize::new(usize::MAX));
+        let symbols = (0..count)
+            .map(|i| {
+                let file = if i % 2 == 0 { file_a() } else { file_b() };
+                let label = if i % 2 == 0 { "Alpha" } else { "Beta" };
+                WorkspaceSymbol {
+                    name: format!("{label}{i:02}"),
+                    kind: CompletionKind::Function,
+                    container: Some(format!("Group{}", i / 4)),
+                    file: file.parent().unwrap().join(format!("Sym{i:02}.ets")),
+                    range,
+                }
+            })
+            .collect();
+        set_app_services(AppServices {
+            lsp: Arc::new(SymbolProvider {
+                symbols,
+                limit: limit.clone(),
+            }),
+            ..old.clone()
+        });
+        (RestoreServices(old), limit)
+    }
+
+    #[test]
+    fn keyboard_navigation_scrolls_clamps_and_jumps_while_input_keeps_focus() -> Result<(), String>
+    {
+        let (_guard, limit) = install_many_symbol_provider(16);
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<WorkspaceSymbolHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(900.), px(640.));
+        let mut app = Headless::start(config).unwrap();
+        let gone = Duration::from_secs(1);
+
+        // 1. Open modal with overflowing 16-row list, wrap upward onto off-screen row 15 and confirm Command::Reveal.
+        app.wait_for("Open Symbols")?;
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-row-15")?;
+        assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+        assert!(!app.screen().selected("id:workspace-symbol-row-15")?);
+
+        app.clear_commands();
+        app.press_key("up")?;
+        assert!(!app.screen().selected("id:workspace-symbol-row-0")?);
+        assert!(app.screen().selected("id:workspace-symbol-row-15")?);
+        let last_id = app.screen().id("id:workspace-symbol-row-15")?;
+        assert!(
+            app.screen()
+                .commands()
+                .iter()
+                .any(|(id, cmd)| { *id == last_id && matches!(cmd, nsh_core::Command::Reveal(_)) })
+        );
+
+        // Wrap back down to row 0, then move Down to row 1 while query input retains focus.
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:workspace-symbol-row-1")?);
+        app.press_char("Beta")?;
+        app.wait_until("filtered query", gone, |screen| {
+            screen.input_field_text("id:workspace-symbol-query") == Ok(Some("Beta"))
+        })?;
+        app.wait_for("Beta01")?;
+        app.wait_for_gone("Alpha00", gone)?;
+
+        // 2. Select non-first item ("Beta03", index 1) via Down + Enter.
+        app.press_key("down")?;
+        assert!(app.screen().selected("id:workspace-symbol-row-1")?);
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleB/src/main/ets/pages/Sym03.ets")?;
+
+        // 3. Narrow filtered query while a later row is selected, then shrink results in-place without input edits.
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-row-5")?;
+        for _ in 0..5 {
+            app.press_key("down")?;
+        }
+        assert!(app.screen().selected("id:workspace-symbol-row-5")?);
+
+        // Typing narrows the list and resets cleanly to row 0.
+        app.press_char("Alpha")?;
+        app.wait_for_gone("Beta01", gone)?;
+        assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+
+        // Move to row 5 ("Alpha10"), then shrink results from 8 down to 2 without editing input -> clamps to row 1 ("Alpha02").
+        for _ in 0..5 {
+            app.press_key("down")?;
+        }
+        assert!(app.screen().selected("id:workspace-symbol-row-5")?);
+        limit.store(2, Ordering::Relaxed);
+        app.press_key("f5")?;
+        app.wait_for_gone("id:workspace-symbol-row-2", gone)?;
+        assert!(app.screen().selected("id:workspace-symbol-row-1")?);
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleA/src/main/ets/pages/Sym02.ets")?;
+
+        // 4. Empty results: Up/Down/Enter do not close or lose focus; Esc closes cleanly.
+        app.press("Open Symbols")?;
+        app.wait_for("id:workspace-symbol-query")?;
+        app.type_text("id:workspace-symbol-query", "DoesNotExist")?;
+        app.wait_for("id:workspace-symbol-empty")?;
+        app.press_key("down")?;
+        app.press_key("up")?;
+        app.press_key("enter")?;
+        assert!(app.screen().matches("id:workspace-symbol-modal")?);
+        app.press_char("x")?;
+        app.wait_until("input kept focus on empty Enter", gone, |screen| {
+            screen
+                .input_field_text("id:workspace-symbol-query")
+                .is_ok_and(|t| t.is_some_and(|s| s.ends_with('x')))
+        })?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        app.wait_for("Active /workspace/demo/moduleA/src/main/ets/pages/Sym02.ets")
     }
 }
