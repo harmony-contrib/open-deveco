@@ -3410,6 +3410,8 @@ attach:
   paused: "Приостановлено"
   native: "Нативный код"
   arkts: "ArkTS"
+  session_active: "Сначала остановите текущий сеанс отладки"
+  busy_task: "Дождитесь завершения текущей задачи"
 
 build_sync:
   issues_only: "Только предупреждения"

@@ -69,7 +69,17 @@ fn close() {
     })
 }
 pub(crate) fn open() {
-    if store::build_busy() || store::debug_active() {
+    if store::debug_active() {
+        store::set_status_custom(nsh_core::t!("attach.session_active"));
+        return;
+    }
+    if store::build_busy() {
+        let label = store::progress_label();
+        if label.is_empty() {
+            store::set_status_custom(nsh_core::t!("attach.busy_task"));
+        } else {
+            store::set_status_custom(label);
+        }
         return;
     }
     let (bundle, mode) = store::attach_defaults();
@@ -431,7 +441,9 @@ fn content() -> View {
                     row()
                         .w_full()
                         .justify_end()
-                        .child(secondary_button(tr("modals.cancel"), close))
+                        .child(
+                            secondary_button(tr("modals.cancel"), close).test_id("attach.cancel"),
+                        )
                         .child(
                             primary_button(tr("attach.action"), attach)
                                 .test_id("attach.go")

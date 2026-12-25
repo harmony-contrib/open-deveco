@@ -3410,6 +3410,8 @@ attach:
   paused: "Paused"
   native: "Native"
   arkts: "ArkTS"
+  session_active: "Stop the active debug session first"
+  busy_task: "Wait for the active task to finish"
 
 build_sync:
   issues_only: "Warnings Only"
