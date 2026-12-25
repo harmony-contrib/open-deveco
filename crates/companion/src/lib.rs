@@ -464,11 +464,51 @@ mod tests {
         let handle = std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
                 use std::io::{Read, Write};
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
                 let mut buf = [0u8; 512];
-                let _ = stream.read(&mut buf);
+                let mut body_start = None;
+                let mut expected_len = None;
+                loop {
+                    let reached_end = body_start
+                        .zip(expected_len)
+                        .is_some_and(|(start, len)| raw.len() >= start + len);
+                    if reached_end {
+                        break;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if body_start.is_none()
+                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let start = pos + 4;
+                                body_start = Some(start);
+                                let headers = String::from_utf8_lossy(&raw[..pos]);
+                                let content_length = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        if name.trim().eq_ignore_ascii_case("content-length") {
+                                            value.trim().parse::<usize>().ok()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(0);
+                                expected_len = Some(content_length);
+                            }
+                        }
+                    }
+                }
                 let _ = stream.write_all(
                     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
             }
         });
         let rejected = client
