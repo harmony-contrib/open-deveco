@@ -660,6 +660,7 @@ pub(crate) fn window() -> impl IntoElement {
                                 ))
                                 .child(
                                     primary_button(tr("samples.finish"), finish)
+                                        .test_id("samples.finish")
                                         .tooltip(crate::controls::hint_tooltip(finish_hint))
                                         .accessibility_description(finish_hint)
                                         .disabled(move || {
@@ -1088,11 +1089,13 @@ mod tests {
             // Empty and quote-only inputs disable Finish with an accessible reason.
             for empty in ["", "\"\"", "''"] {
                 set_destination(&mut app, empty)?;
-                assert!(!app.screen().enabled("Finish")?);
+                assert!(!app.screen().enabled("id:samples.finish")?);
                 app.wait_for("id:samples-disabled-reason")?;
                 app.wait_for(required_msg)?;
                 assert_eq!(
-                    app.screen().accessibility_description("Finish")?.as_deref(),
+                    app.screen()
+                        .accessibility_description("id:samples.finish")?
+                        .as_deref(),
                     Some(required_msg)
                 );
             }
