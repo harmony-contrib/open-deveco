@@ -683,12 +683,11 @@ impl Draft {
             {
                 return Some("scaffold.invalid_worker");
             }
-        } else if self.kind != Kind::Intent {
-            if let Err(err) =
+        } else if self.kind != Kind::Intent
+            && let Err(err) =
                 open_deveco_core::validate_scaffold_identifier_for(name, self.identifier_kind())
-            {
-                return Some(identifier_error_key(err));
-            }
+        {
+            return Some(identifier_error_key(err));
         }
         if self.kind == Kind::Intent {
             if !name.starts_with(|c: char| c.is_ascii_uppercase())
