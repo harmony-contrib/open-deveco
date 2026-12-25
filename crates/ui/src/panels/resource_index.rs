@@ -1086,6 +1086,7 @@ mod tests {
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = nsh_engine::Size::new(px(980.), px(640.));
         let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("id:resource.kind:string")?;
 
         for kind in ["string", "color", "float"] {
             app.press(&format!("id:resource.kind:{kind}"))?;

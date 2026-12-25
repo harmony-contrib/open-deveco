@@ -2872,6 +2872,7 @@ mod headless_tests {
         config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = Size::new(Points(980.0), Points(640.0));
         let mut app = Headless::start(config).expect("category gate harness should start");
+        app.wait_for("id:gate.open:media")?;
 
         for unsupported in ["media", "rawfile", "profile", "other"] {
             app.press(&format!("id:gate.open:{unsupported}"))?;
