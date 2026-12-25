@@ -915,6 +915,7 @@ scaffold:
   no_matches: "No matching templates."
   no_module: "No compatible module. Create an entry or feature module first."
   invalid_name: "Start with a letter and use only Latin letters, digits and underscores."
+  reserved_name: "Cannot use a reserved keyword or framework symbol as the identifier."
   duplicate: "A module with this name already exists."
   invalid_dir: "Enter a relative directory without parent references."
   required: "Select a device and product and enter a target name."

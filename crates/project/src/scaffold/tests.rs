@@ -1250,3 +1250,58 @@ fn agent_and_agent_ui_extensions_register_profiles_and_pages() {
             .any(|src| src == "extensions/pages/WeatherAgentUIPage")
     );
 }
+
+#[test]
+fn reserved_scaffold_identifiers_are_rejected_and_valid_names_succeed() {
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+
+    for bad in ["class", "Component", "Entry", "default", "UIAbility"] {
+        let page = NewPageConfig {
+            module: "entry".into(),
+            kind: PageKind::Page,
+            name: bad.into(),
+            directory: "pages".into(),
+        };
+        assert!(
+            manager.add_page(root, &page).is_err(),
+            "expected reserved identifier rejection for page {bad}"
+        );
+        let component = NewPageConfig {
+            kind: PageKind::Component,
+            directory: "components".into(),
+            ..page
+        };
+        assert!(
+            manager.add_page(root, &component).is_err(),
+            "expected reserved identifier rejection for component {bad}"
+        );
+    }
+
+    let builder_nav = NewPageConfig {
+        module: "entry".into(),
+        kind: PageKind::Navigation,
+        name: "Builder".into(),
+        directory: "pages".into(),
+    };
+    assert!(manager.add_page(root, &builder_nav).is_err());
+
+    let valid_page = NewPageConfig {
+        module: "entry".into(),
+        kind: PageKind::Page,
+        name: "CheckoutPage".into(),
+        directory: "pages".into(),
+    };
+    let created_page = manager.add_page(root, &valid_page).unwrap();
+    assert!(created_page.file.is_file());
+
+    let valid_component = NewPageConfig {
+        module: "entry".into(),
+        kind: PageKind::Component,
+        name: "UserBadge".into(),
+        directory: "components".into(),
+    };
+    let created_component = manager.add_page(root, &valid_component).unwrap();
+    assert!(created_component.file.is_file());
+}

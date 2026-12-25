@@ -151,3 +151,183 @@ impl ProjectSdkVersion {
         n.parse().ok()
     }
 }
+
+/// ArkTS keywords and framework base identifiers reserved by Stage scaffolding.
+pub const RESERVED_SCAFFOLD_IDENTIFIERS: &[&str] = &[
+    "default",
+    "class",
+    "struct",
+    "import",
+    "export",
+    "function",
+    "new",
+    "return",
+    "var",
+    "let",
+    "const",
+    "this",
+    "extends",
+    "enum",
+    "interface",
+    "static",
+    "super",
+    "null",
+    "true",
+    "false",
+    "AbilityStage",
+    "NavDestination",
+    "UIAbility",
+    "FormExtensionAbility",
+    "Component",
+    "Entry",
+];
+
+/// Scaffold target category for identifier and template-symbol conflict checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaffoldIdentifierKind {
+    Standard,
+    NavigationPage,
+    StartupTask,
+    ExtensionAbility(super::ExtensionAbilityTemplateKind),
+}
+
+/// Failure reason returned when validating a scaffold identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaffoldIdentifierError {
+    InvalidFormat,
+    ReservedKeyword,
+}
+
+/// Validate a Stage scaffold identifier against format rules and reserved ArkTS/template symbols.
+pub fn validate_scaffold_identifier(name: &str) -> Result<(), ScaffoldIdentifierError> {
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(ScaffoldIdentifierError::InvalidFormat);
+    }
+    if RESERVED_SCAFFOLD_IDENTIFIERS.contains(&name) {
+        return Err(ScaffoldIdentifierError::ReservedKeyword);
+    }
+    Ok(())
+}
+
+/// Validate a scaffold identifier including template-specific imported symbol conflicts.
+pub fn validate_scaffold_identifier_for(
+    name: &str,
+    kind: ScaffoldIdentifierKind,
+) -> Result<(), ScaffoldIdentifierError> {
+    validate_scaffold_identifier(name)?;
+    match kind {
+        ScaffoldIdentifierKind::Standard => Ok(()),
+        ScaffoldIdentifierKind::NavigationPage => {
+            if matches!(name, "Builder" | "Object" | "Text") {
+                return Err(ScaffoldIdentifierError::ReservedKeyword);
+            }
+            Ok(())
+        }
+        ScaffoldIdentifierKind::StartupTask => {
+            if name.len() < 2 {
+                return Err(ScaffoldIdentifierError::InvalidFormat);
+            }
+            if matches!(
+                name,
+                "StartupTask"
+                    | "StartupConfigEntry"
+                    | "AppStartupConfig"
+                    | "common"
+                    | "Promise"
+                    | "Object"
+            ) {
+                return Err(ScaffoldIdentifierError::ReservedKeyword);
+            }
+            Ok(())
+        }
+        ScaffoldIdentifierKind::ExtensionAbility(extension) => {
+            if name == extension.class_name()
+                || matches!(
+                    name,
+                    "Want"
+                        | "UIExtensionContentSession"
+                        | "workScheduler"
+                        | "LocalStorage"
+                        | "common"
+                )
+            {
+                return Err(ScaffoldIdentifierError::ReservedKeyword);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaffold_identifier_rules_reject_invalid_formats_and_reserved_symbols() {
+        assert_eq!(validate_scaffold_identifier("HomePage"), Ok(()),);
+        assert_eq!(validate_scaffold_identifier("User_1"), Ok(()),);
+        assert_eq!(
+            validate_scaffold_identifier(""),
+            Err(ScaffoldIdentifierError::InvalidFormat)
+        );
+        assert_eq!(
+            validate_scaffold_identifier("1Page"),
+            Err(ScaffoldIdentifierError::InvalidFormat)
+        );
+        assert_eq!(
+            validate_scaffold_identifier("_Page"),
+            Err(ScaffoldIdentifierError::InvalidFormat)
+        );
+        assert_eq!(
+            validate_scaffold_identifier("my-page"),
+            Err(ScaffoldIdentifierError::InvalidFormat)
+        );
+        for reserved in ["class", "Component", "Entry", "default", "UIAbility"] {
+            assert_eq!(
+                validate_scaffold_identifier(reserved),
+                Err(ScaffoldIdentifierError::ReservedKeyword),
+                "expected reserved rejection for {reserved}"
+            );
+        }
+    }
+
+    #[test]
+    fn scaffold_identifier_kind_enforces_template_specific_conflicts() {
+        assert_eq!(
+            validate_scaffold_identifier_for("Builder", ScaffoldIdentifierKind::Standard),
+            Ok(())
+        );
+        assert_eq!(
+            validate_scaffold_identifier_for("Builder", ScaffoldIdentifierKind::NavigationPage),
+            Err(ScaffoldIdentifierError::ReservedKeyword)
+        );
+        assert_eq!(
+            validate_scaffold_identifier_for("A", ScaffoldIdentifierKind::StartupTask),
+            Err(ScaffoldIdentifierError::InvalidFormat)
+        );
+        assert_eq!(
+            validate_scaffold_identifier_for("Promise", ScaffoldIdentifierKind::StartupTask),
+            Err(ScaffoldIdentifierError::ReservedKeyword)
+        );
+        assert_eq!(
+            validate_scaffold_identifier_for(
+                "Want",
+                ScaffoldIdentifierKind::ExtensionAbility(
+                    super::super::ExtensionAbilityTemplateKind::EmbeddedUi
+                )
+            ),
+            Err(ScaffoldIdentifierError::ReservedKeyword)
+        );
+        assert_eq!(
+            validate_scaffold_identifier_for(
+                "BackupExtensionAbility",
+                ScaffoldIdentifierKind::ExtensionAbility(
+                    super::super::ExtensionAbilityTemplateKind::Backup
+                )
+            ),
+            Err(ScaffoldIdentifierError::ReservedKeyword)
+        );
+    }
+}

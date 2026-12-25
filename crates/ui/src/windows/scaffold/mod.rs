@@ -564,6 +564,103 @@ impl Draft {
         })
     }
 
+    fn identifier_kind(&self) -> open_deveco_core::ScaffoldIdentifierKind {
+        if self.step == Step::Ability {
+            return open_deveco_core::ScaffoldIdentifierKind::Standard;
+        }
+        match self.kind {
+            Kind::Navigation | Kind::MapPage | Kind::PaymentPage | Kind::IapPage => {
+                open_deveco_core::ScaffoldIdentifierKind::NavigationPage
+            }
+            Kind::Startup => open_deveco_core::ScaffoldIdentifierKind::StartupTask,
+            Kind::Extension => {
+                open_deveco_core::ScaffoldIdentifierKind::ExtensionAbility(self.extension)
+            }
+            _ => open_deveco_core::ScaffoldIdentifierKind::Standard,
+        }
+    }
+
+    fn field_invalid(&self, key: &'static str) -> bool {
+        let Some(err) = self.error_key() else {
+            return false;
+        };
+        match err {
+            "scaffold.invalid_name"
+            | "scaffold.reserved_name"
+            | "scaffold.duplicate"
+            | "scaffold.invalid_worker"
+            | "project_wizard.duplicate_page" => {
+                if self.kind.is_widget() {
+                    return match key {
+                        "widget.name" => {
+                            !self.name.is_empty()
+                                && (self.name.len() > 127
+                                    || open_deveco_core::validate_scaffold_identifier(&self.name)
+                                        .is_err())
+                        }
+                        "scaffold.ability_name" => {
+                            !self.ability_name.is_empty()
+                                && open_deveco_core::validate_scaffold_identifier(
+                                    &self.ability_name,
+                                )
+                                .is_err()
+                        }
+                        _ => false,
+                    };
+                }
+                let active_name = if self.step == Step::Ability {
+                    (!self.ability_name.is_empty()).then_some("scaffold.ability_name")
+                } else if !self.name.is_empty() {
+                    Some(match self.kind {
+                        Kind::Module => "scaffold.module_name",
+                        Kind::Worker => "scaffold.worker_name",
+                        Kind::Startup => "scaffold.task_name",
+                        Kind::Napi => "new_menu.napi_name",
+                        Kind::AvSession => "new_menu.avsession_name",
+                        Kind::Ability | Kind::Form | Kind::Extension => "scaffold.ability_name",
+                        _ => "run_config.name",
+                    })
+                } else {
+                    None
+                };
+                active_name == Some(key)
+            }
+            "scaffold.invalid_intent" => match key {
+                "scaffold.intent_name" => {
+                    !self.name.is_empty()
+                        && (!self.name.starts_with(|c: char| c.is_ascii_uppercase())
+                            || self.name.len() < 2
+                            || !self.name.bytes().all(|b| b.is_ascii_alphanumeric()))
+                }
+                "scaffold.version" => {
+                    self.version.split('.').count() != 3
+                        || self
+                            .version
+                            .split('.')
+                            .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
+                }
+                _ => false,
+            },
+            "scaffold.invalid_dir" => matches!(key, "scaffold.directory" | "scaffold.parent"),
+            "project_wizard.invalid_dependencies" => key == "project_wizard.dependencies",
+            "scaffold.invalid_params" => match key {
+                "scaffold.inputs" => params(&self.inputs).is_none(),
+                "scaffold.outputs" => params(&self.outputs).is_none(),
+                _ => false,
+            },
+            "scaffold.required" => {
+                key == "run_config.target"
+                    && (self.target.trim().is_empty()
+                        || !self
+                            .target
+                            .trim()
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+            }
+            _ => false,
+        }
+    }
+
     fn error_key(&self) -> Option<&'static str> {
         if self.kind.is_widget() {
             return self.widget_error();
@@ -579,20 +676,24 @@ impl Draft {
         } else {
             &self.name
         };
-        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || self.kind == Kind::Worker && name.len() > 31
-        {
-            return Some(if self.kind == Kind::Worker {
-                "scaffold.invalid_worker"
-            } else {
-                "scaffold.invalid_name"
-            });
+        if self.kind == Kind::Worker {
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || name.len() > 31
+            {
+                return Some("scaffold.invalid_worker");
+            }
+        } else if self.kind != Kind::Intent {
+            if let Err(err) =
+                open_deveco_core::validate_scaffold_identifier_for(name, self.identifier_kind())
+            {
+                return Some(identifier_error_key(err));
+            }
         }
         if self.kind == Kind::Intent {
             if !name.starts_with(|c: char| c.is_ascii_uppercase())
                 || name.len() < 2
-                || name.contains('_')
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric())
                 || self.domain.trim().is_empty()
                 || self.ability_name.trim().is_empty()
                 || self.version.split('.').count() != 3
@@ -809,6 +910,13 @@ impl Draft {
     }
 }
 
+fn identifier_error_key(err: open_deveco_core::ScaffoldIdentifierError) -> &'static str {
+    match err {
+        open_deveco_core::ScaffoldIdentifierError::InvalidFormat => "scaffold.invalid_name",
+        open_deveco_core::ScaffoldIdentifierError::ReservedKeyword => "scaffold.reserved_name",
+    }
+}
+
 fn params(source: &str) -> Option<Vec<serde_json::Value>> {
     serde_json::from_str::<Vec<serde_json::Value>>(source)
         .ok()
@@ -987,14 +1095,20 @@ fn content(kind: Kind) -> impl IntoElement {
                     move || !error.get().is_empty(),
                     move || {
                         view()
+                            .flex_shrink_0()
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(crate::controls::lucide_icon(Lucide::CircleX, 16., || {
-                                color(theme().destructive)
-                            }))
+                            .child(view().flex_shrink_0().child(crate::controls::lucide_icon(
+                                Lucide::CircleX,
+                                16.,
+                                || color(theme().destructive),
+                            )))
                             .child(
                                 text(move || error.get())
+                                    .test_id("scaffold-error")
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .text_size(px(12.))
                                     .text_color(|| theme().destructive),
                             )

@@ -43,11 +43,11 @@ pub(super) fn extension(
     har: bool,
 ) -> CoreResult<String> {
     let class = kind.class_name();
-    if class == name
-        || matches!(
-            name,
-            "Want" | "UIExtensionContentSession" | "workScheduler" | "LocalStorage" | "common"
-        )
+    if open_deveco_core::validate_scaffold_identifier_for(
+        name,
+        open_deveco_core::ScaffoldIdentifierKind::ExtensionAbility(kind),
+    )
+    .is_err()
     {
         return Err(invalid("Class conflicts with a template import"));
     }
@@ -250,16 +250,11 @@ pub(crate) fn add_startup_task(
     identifier(name)?;
     let src = format!("./ets/startup/{name}.ets");
     if src.len() > 127
-        || name.len() < 2
-        || matches!(
-            name.as_str(),
-            "StartupTask"
-                | "StartupConfigEntry"
-                | "AppStartupConfig"
-                | "common"
-                | "Promise"
-                | "Object"
+        || open_deveco_core::validate_scaffold_identifier_for(
+            name,
+            open_deveco_core::ScaffoldIdentifierKind::StartupTask,
         )
+        .is_err()
     {
         return Err(invalid("Invalid startup task name"));
     }

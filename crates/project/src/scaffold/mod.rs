@@ -24,38 +24,7 @@ fn invalid(msg: impl Into<String>) -> CoreError {
 }
 
 fn identifier(name: &str) -> CoreResult<()> {
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        || matches!(
-            name,
-            "default"
-                | "class"
-                | "struct"
-                | "import"
-                | "export"
-                | "function"
-                | "new"
-                | "return"
-                | "var"
-                | "let"
-                | "const"
-                | "this"
-                | "extends"
-                | "enum"
-                | "interface"
-                | "static"
-                | "super"
-                | "null"
-                | "true"
-                | "false"
-                | "AbilityStage"
-                | "NavDestination"
-                | "UIAbility"
-                | "FormExtensionAbility"
-                | "Component"
-                | "Entry"
-        )
-    {
+    if open_deveco_core::validate_scaffold_identifier(name).is_err() {
         return Err(invalid(format!("Invalid identifier: {name}")));
     }
     Ok(())
@@ -200,7 +169,11 @@ pub(super) fn add_page_with_task(
     if matches!(
         c.kind,
         PageKind::Navigation | PageKind::Map | PageKind::Payment | PageKind::Iap
-    ) && matches!(c.name.as_str(), "Builder" | "Object" | "Text")
+    ) && open_deveco_core::validate_scaffold_identifier_for(
+        &c.name,
+        open_deveco_core::ScaffoldIdentifierKind::NavigationPage,
+    )
+    .is_err()
     {
         return Err(invalid(
             "Navigation component conflicts with an ArkUI template symbol",

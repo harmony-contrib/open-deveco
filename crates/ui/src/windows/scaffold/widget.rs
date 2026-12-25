@@ -131,13 +131,13 @@ impl Draft {
         {
             return Some("scaffold.standalone_module");
         }
-        if self.name.len() > 127
-            || [&self.name, &self.ability_name].iter().any(|s| {
-                !s.starts_with(|c: char| c.is_ascii_alphabetic())
-                    || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-        {
+        if self.name.len() > 127 {
             return Some("scaffold.invalid_name");
+        }
+        for s in [&self.name, &self.ability_name] {
+            if let Err(err) = open_deveco_core::validate_scaffold_identifier(s) {
+                return Some(super::identifier_error_key(err));
+            }
         }
         if !(1..=30).contains(&self.widget.display_name.trim().chars().count())
             || !(1..=255).contains(&self.widget.description.trim().chars().count())

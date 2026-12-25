@@ -43,9 +43,8 @@ fn directory_input(key: &'static str) -> View {
             .items_center()
             .gap_2()
             .child(
-                text_field()
+                validated_field(key)
                     .flex_1()
-                    .test_id(key)
                     .h(px(28.))
                     .value(|| draft().with(|d| d.directory.clone()))
                     .on_change(|v: &str| change(|d| d.directory = v.into()))
@@ -64,6 +63,31 @@ fn directory_input(key: &'static str) -> View {
     )
 }
 
+fn validated_field(key: &'static str) -> nsh_base::Input {
+    let invalid = move || draft().with(|d| d.field_invalid(key));
+    text_field()
+        .test_id(key)
+        .style_when(invalid, |s| s.border_color(|| theme().destructive))
+        .hover(move |s| {
+            s.border_color(move || {
+                if invalid() {
+                    theme().destructive
+                } else {
+                    theme().ring.opacity(0.65)
+                }
+            })
+        })
+        .focus(move |s| {
+            s.border_color(move || {
+                if invalid() {
+                    theme().destructive
+                } else {
+                    theme().ring
+                }
+            })
+        })
+}
+
 pub(super) fn input(
     key: &'static str,
     focus: bool,
@@ -72,9 +96,8 @@ pub(super) fn input(
 ) -> View {
     form_row(
         key,
-        text_field()
+        validated_field(key)
             .w_full()
-            .test_id(key)
             .h(px(28.))
             .auto_focus(focus)
             .value(move || draft().with(|d| value(d).to_owned()))

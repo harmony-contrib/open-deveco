@@ -915,6 +915,7 @@ scaffold:
   no_matches: "找不到符合的範本。"
   no_module: "目前沒有適用的模組，請先建立 Entry 或 Feature 模組。"
   invalid_name: "名稱須以英文字母開頭，僅可包含英文字母、數字和底線。"
+  reserved_name: "無法使用保留關鍵字或架構內建符號作為名稱。"
   duplicate: "同名模組已存在。"
   invalid_dir: "請輸入相對目錄，不可使用上層路徑。"
   required: "請至少選取一種裝置和一個 Product，並填寫 Target 名稱。"
