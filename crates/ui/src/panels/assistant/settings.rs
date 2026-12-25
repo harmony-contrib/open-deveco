@@ -1,19 +1,28 @@
 use super::*;
+use crate::controls::hint_tooltip;
 use open_deveco_core::ai::{AiSettings, CredentialState, CredentialStatus, McpTool, Provider};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-fn field(key: &'static str, value: Signal<String>) -> View {
+fn field_with_change(
+    key: &'static str,
+    value: Signal<String>,
+    on_edit: impl Fn(&str) + 'static,
+) -> View {
     col().gap_1().child(label(tr(key))).child(
         text_field()
             .w_full()
             .test_id(key)
             .masked(matches!(key, "ai.key" | "ai.mcp_key"))
             .value(move || value.get())
-            .on_change(move |v: &str| value.set(v.to_owned())),
+            .on_change(on_edit),
     )
+}
+
+fn field(key: &'static str, value: Signal<String>) -> View {
+    field_with_change(key, value, move |v: &str| value.set(v.to_owned()))
 }
 
 pub(crate) fn settings() -> impl IntoElement {
@@ -469,7 +478,81 @@ impl Drop for ToolRequest {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ToolCallSnapshot {
+    tool: String,
+    args: String,
+    call_id: u64,
+    input_rev: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ToolInputState<'a> {
+    tool: Option<&'a str>,
+    args: &'a str,
+    call_id: u64,
+    input_rev: u64,
+}
+
+impl ToolCallSnapshot {
+    fn matches(&self, current: ToolInputState<'_>) -> bool {
+        current.tool == Some(self.tool.as_str())
+            && self.args == current.args
+            && self.call_id == current.call_id
+            && self.input_rev == current.input_rev
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BoundToolResult {
+    snapshot: ToolCallSnapshot,
+    output: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolStaleReason {
+    AfterResult,
+    InFlightChanged,
+}
+
+fn stale_message(reason: Option<ToolStaleReason>) -> String {
+    match reason {
+        Some(ToolStaleReason::InFlightChanged) => nsh_core::t!("ai.tool_stale_in_flight"),
+        Some(ToolStaleReason::AfterResult) => nsh_core::t!("ai.tool_stale_after_run"),
+        None => String::new(),
+    }
+}
+
+fn matching_output(
+    result: Option<&BoundToolResult>,
+    current: ToolInputState<'_>,
+) -> Option<String> {
+    result.and_then(|bound| {
+        if !bound.output.is_empty() && bound.snapshot.matches(current) {
+            Some(bound.output.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn evaluate_stale_reason(
+    active: Option<&ToolCallSnapshot>,
+    bound: Option<&BoundToolResult>,
+    discarded_stale: bool,
+    current: ToolInputState<'_>,
+) -> Option<ToolStaleReason> {
+    if discarded_stale || active.is_some_and(|call| !call.matches(current)) {
+        return Some(ToolStaleReason::InFlightChanged);
+    }
+    if bound.is_some_and(|res| !res.snapshot.matches(current)) {
+        return Some(ToolStaleReason::AfterResult);
+    }
+    None
+}
+
 fn tools_for(settings: AiSettings) -> impl IntoElement {
+    let owner = Owner::current();
     let busy = signal(false);
     let pending = stored(None::<ToolRequest>);
     let begin = move || {
@@ -482,11 +565,69 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
         pending.replace(None);
         busy.set(false);
     };
-    let result = signal(String::new());
-    let succeeded = signal(false);
+    let bound_result = signal(None::<BoundToolResult>);
+    let active_call = signal(None::<ToolCallSnapshot>);
+    let status_message = signal(String::new());
+    let discarded_stale = signal(false);
     let tools = signal(Vec::<McpTool>::new());
     let selected = signal(None::<McpTool>);
     let args = signal("{}".to_owned());
+    let input_rev = signal(0_u64);
+    let call_id = signal(0_u64);
+    let bump_call = move || {
+        let mut next = 0_u64;
+        call_id.update(|id| {
+            *id = id.wrapping_add(1);
+            next = *id;
+        });
+        next
+    };
+    let set_args_and_bump = move |next: &str| {
+        if args.with_untracked(|cur| cur != next) {
+            args.set(next.to_owned());
+            input_rev.update(|rev| *rev = rev.wrapping_add(1));
+        }
+    };
+    let stale_reason = move || {
+        let sel_name = selected.with(|sel| sel.as_ref().map(|t| t.name.clone()));
+        let raw_args = args.get();
+        let current = ToolInputState {
+            tool: sel_name.as_deref(),
+            args: &raw_args,
+            call_id: call_id.get(),
+            input_rev: input_rev.get(),
+        };
+        let active = active_call.get();
+        let bound = bound_result.get();
+        evaluate_stale_reason(
+            active.as_ref(),
+            bound.as_ref(),
+            discarded_stale.get(),
+            current,
+        )
+    };
+    let current_matching_result = move || {
+        let sel_name = selected.with(|sel| sel.as_ref().map(|t| t.name.clone()));
+        let raw_args = args.get();
+        let current = ToolInputState {
+            tool: sel_name.as_deref(),
+            args: &raw_args,
+            call_id: call_id.get(),
+            input_rev: input_rev.get(),
+        };
+        bound_result.with(|bound| matching_output(bound.as_ref(), current))
+    };
+    let current_matching_result_untracked = move || {
+        let sel_name = selected.with_untracked(|sel| sel.as_ref().map(|t| t.name.clone()));
+        let raw_args = args.get_untracked();
+        let current = ToolInputState {
+            tool: sel_name.as_deref(),
+            args: &raw_args,
+            call_id: call_id.get_untracked(),
+            input_rev: input_rev.get_untracked(),
+        };
+        bound_result.with_untracked(|bound| matching_output(bound.as_ref(), current))
+    };
     let (name, address) = if settings.mcp_command.is_empty() {
         ("ai.mcp_url", settings.mcp_endpoint)
     } else {
@@ -512,48 +653,61 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                 .flex_wrap()
                 .child(
                     secondary_button(tr("ai.list"), move || {
-                        succeeded.set(false);
+                        let my_call_id = bump_call();
+                        bound_result.set(None);
+                        active_call.set(None);
+                        discarded_stale.set(false);
                         selected.set(None);
                         tools.set(vec![]);
                         let Some(service) = app_services().ai.and_then(|s| s.provider().ok())
                         else {
-                            result.set(nsh_core::t!("ai.unavailable"));
+                            status_message.set(nsh_core::t!("ai.unavailable"));
                             return;
                         };
-                        result.set(String::new());
+                        status_message.set(String::new());
                         let token = begin();
                         let cancel = token.clone();
                         spawn(async move {
                             let reply = blocking(move || service.tools(&cancel)).await;
-                            if token.load(Ordering::Acquire) {
+                            if !owner.is_live()
+                                || token.load(Ordering::Acquire)
+                                || call_id.get_untracked() != my_call_id
+                            {
                                 return;
                             }
                             finish();
                             match reply {
                                 Ok(Ok(list)) if list.is_empty() => {
-                                    result.set(nsh_core::t!("ai.mcp_empty"))
+                                    status_message.set(nsh_core::t!("ai.mcp_empty"))
                                 }
                                 Ok(Ok(list)) => tools.set(list),
-                                Ok(Err(e)) => result.set(e.to_string()),
-                                Err(e) => result.set(e.to_string()),
+                                Ok(Err(e)) => status_message.set(e.to_string()),
+                                Err(e) => status_message.set(e.to_string()),
                             }
                         });
                     })
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
                     .disabled(move || !configured || busy.get()),
                 )
                 .child(when(
                     move || busy.get(),
                     move || {
                         secondary_button(tr("modals.cancel"), move || {
+                            bump_call();
+                            active_call.set(None);
+                            bound_result.set(None);
+                            discarded_stale.set(false);
                             finish();
-                            result.set(nsh_core::t!("agent.cancelled"));
+                            status_message.set(nsh_core::t!("agent.cancelled"));
                         })
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
                         .test_id("assistant-tool-cancel")
                     },
                 ))
-                .child(secondary_button(tr("ai.configure"), || {
-                    ai::page(Page::Model)
-                })),
+                .child(
+                    secondary_button(tr("ai.configure"), || ai::page(Page::Model))
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring)),
+                ),
         )
         .child(dynamic(move || {
             let mut list = col().gap_1();
@@ -566,10 +720,13 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                         if busy.get_untracked() {
                             return;
                         }
+                        bump_call();
                         selected.set(Some(tool.clone()));
-                        succeeded.set(false);
-                        result.set(String::new());
-                        args.set("{}".into())
+                        bound_result.set(None);
+                        active_call.set(None);
+                        discarded_stale.set(false);
+                        status_message.set(String::new());
+                        set_args_and_bump("{}");
                     },
                 ));
             }
@@ -587,55 +744,171 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                                 .unwrap_or_default()
                         })
                     }))
-                    .child(field("ai.args", args))
+                    .child(field_with_change("ai.args", args, set_args_and_bump))
                     .child(
                         secondary_button(tr("ai.call"), move || {
                             let Some(tool) = selected.get_untracked() else {
                                 return;
                             };
-                            succeeded.set(false);
+                            let my_call_id = bump_call();
+                            bound_result.set(None);
+                            active_call.set(None);
+                            discarded_stale.set(false);
                             let Some(service) = app_services().ai.and_then(|s| s.provider().ok())
                             else {
-                                result.set(nsh_core::t!("ai.unavailable"));
+                                status_message.set(nsh_core::t!("ai.unavailable"));
                                 return;
                             };
                             let params = args.get_untracked();
+                            let submit_rev = input_rev.get_untracked();
+                            let snapshot = ToolCallSnapshot {
+                                tool: tool.name.clone(),
+                                args: params.clone(),
+                                call_id: my_call_id,
+                                input_rev: submit_rev,
+                            };
+                            active_call.set(Some(snapshot.clone()));
                             let token = begin();
                             let cancel = token.clone();
-                            result.set(String::new());
+                            status_message.set(String::new());
                             spawn(async move {
                                 let reply = blocking(move || {
                                     service.call_tool(&tool.name, &params, &cancel)
                                 })
                                 .await;
-                                if token.load(Ordering::Acquire) {
+                                if !owner.is_live()
+                                    || token.load(Ordering::Acquire)
+                                    || call_id.get_untracked() != my_call_id
+                                {
                                     return;
                                 }
+                                active_call.set(None);
                                 finish();
+                                let sel_name = selected
+                                    .with_untracked(|sel| sel.as_ref().map(|t| t.name.clone()));
+                                let raw_args = args.get_untracked();
+                                let still_matches = snapshot.matches(ToolInputState {
+                                    tool: sel_name.as_deref(),
+                                    args: &raw_args,
+                                    call_id: call_id.get_untracked(),
+                                    input_rev: input_rev.get_untracked(),
+                                });
+                                if !still_matches {
+                                    discarded_stale.set(true);
+                                    return;
+                                }
                                 match reply {
+                                    Ok(Ok(text)) if text.is_empty() => {}
                                     Ok(Ok(text)) => {
-                                        succeeded.set(true);
-                                        result.set(text)
+                                        bound_result.set(Some(BoundToolResult {
+                                            snapshot,
+                                            output: text,
+                                        }));
                                     }
-                                    Ok(Err(e)) => result.set(e.to_string()),
-                                    Err(e) => result.set(e.to_string()),
+                                    Ok(Err(e)) => status_message.set(e.to_string()),
+                                    Err(e) => status_message.set(e.to_string()),
                                 }
                             });
                         })
+                        .test_id("assistant-tool-call")
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
+                        .tooltip(hint_tooltip(tr("ai.call")))
                         .disabled(move || busy.get()),
                     )
             },
         ))
-        .child(label(move || result.get()))
         .child(when(
-            move || succeeded.get() && result.with(|s| !s.is_empty()),
+            move || stale_reason().is_some(),
+            move || {
+                view()
+                    .test_id("assistant-tool-stale")
+                    .accessible(true)
+                    .label(move || stale_message(stale_reason()))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(6.0))
+                    .bg(move || crate::theme::warning().opacity(0.10))
+                    .border_1()
+                    .border_color(move || crate::theme::warning().opacity(0.45))
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(lucide_icon(
+                        Lucide::TriangleExclamationPoint,
+                        12.5,
+                        move || color(crate::theme::warning()),
+                    ))
+                    .child(
+                        text(move || stale_message(stale_reason()))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
+                            .text_size(px(11.5))
+                            .line_height(nsh_core::LineHeight::Normal)
+                            .text_color(|| theme().foreground),
+                    )
+            },
+        ))
+        .child(when(
+            move || !status_message.with(String::is_empty) || bound_result.with(Option::is_some),
+            move || {
+                col()
+                    .gap_1()
+                    .child(when(
+                        move || {
+                            stale_reason() == Some(ToolStaleReason::AfterResult)
+                                && bound_result.with(Option::is_some)
+                        },
+                        move || muted(tr("ai.tool_stale_output")),
+                    ))
+                    .child(
+                        text(move || {
+                            let status = status_message.get();
+                            if !status.is_empty() {
+                                return status;
+                            }
+                            bound_result.with(|bound| {
+                                bound.as_ref().map(|r| r.output.clone()).unwrap_or_default()
+                            })
+                        })
+                        .min_w(px(0.0))
+                        .whitespace_normal()
+                        .text_size(px(12.5))
+                        .text_color(move || {
+                            if stale_reason() == Some(ToolStaleReason::AfterResult)
+                                && bound_result.with(Option::is_some)
+                            {
+                                theme().muted_foreground
+                            } else {
+                                theme().foreground
+                            }
+                        }),
+                    )
+            },
+        ))
+        .child(when(
+            move || bound_result.with(|bound| bound.as_ref().is_some_and(|r| !r.output.is_empty())),
             move || {
                 secondary_button(tr("ai.attach"), move || {
-                    chat().update(|s| {
-                        s.tool_result = result.get_untracked();
-                        s.page = Page::Chat
-                    })
+                    if let Some(output) = current_matching_result_untracked() {
+                        chat().update(|s| {
+                            s.tool_result = output;
+                            s.page = Page::Chat;
+                        });
+                    }
                 })
+                .test_id("assistant-tool-attach")
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(move || {
+                    if current_matching_result().is_none() {
+                        tr("ai.tool_attach_stale_tip")()
+                    } else {
+                        tr("ai.attach")()
+                    }
+                }))
+                .disabled(move || current_matching_result().is_none())
             },
         ))
 }
@@ -653,10 +926,19 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    struct CallGate {
+        pattern: String,
+        reached: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+
     #[derive(Default)]
     struct MockProvider {
         listed: AtomicBool,
         started: AtomicBool,
+        multi_tools: AtomicBool,
+        echo_params: AtomicBool,
+        gate: Mutex<Option<CallGate>>,
         cancelled: Mutex<Option<std::sync::mpsc::Sender<bool>>>,
         prompt: Mutex<String>,
     }
@@ -677,23 +959,53 @@ mod tests {
             if !self.listed.swap(true, Ordering::Relaxed) {
                 return Ok(vec![]);
             }
-            Ok(vec![McpTool {
+            let mut list = vec![McpTool {
                 name: "Mock tool".into(),
                 description: "A tool".into(),
                 input_schema: "{}".into(),
-            }])
+            }];
+            if self.multi_tools.load(Ordering::Acquire) {
+                list.push(McpTool {
+                    name: "Other tool".into(),
+                    description: "Another tool".into(),
+                    input_schema: "{}".into(),
+                });
+            }
+            Ok(list)
         }
 
-        fn call_tool(&self, _: &str, _: &str, cancel: &AtomicBool) -> CoreResult<String> {
+        fn call_tool(&self, tool: &str, params: &str, cancel: &AtomicBool) -> CoreResult<String> {
             self.started.store(true, Ordering::Release);
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(2));
+            let gate = self.gate.lock().unwrap().as_ref().and_then(|g| {
+                if params.contains(&g.pattern) {
+                    Some((g.reached.clone(), g.release.clone()))
+                } else {
+                    None
+                }
+            });
+            if let Some((reached, release)) = gate {
+                reached.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !release.load(Ordering::Acquire)
+                    && !cancel.load(Ordering::Acquire)
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else if !self.echo_params.load(Ordering::Acquire) {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if let Some(tx) = self.cancelled.lock().unwrap().take() {
+                    let _ = tx.send(cancel.load(Ordering::Acquire));
+                }
             }
-            if let Some(tx) = self.cancelled.lock().unwrap().take() {
-                let _ = tx.send(cancel.load(Ordering::Acquire));
+            if self.echo_params.load(Ordering::Acquire) {
+                Ok(format!("{tool}: {params}"))
+            } else {
+                Ok("Late response".into())
             }
-            Ok("Late response".into())
         }
     }
 
@@ -839,6 +1151,177 @@ mod tests {
             credential_label(CredentialStatus::Unavailable),
             "ai.key_unavailable"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn bound_tool_result_validates_tool_args_call_id_and_input_revision() {
+        let snapshot = ToolCallSnapshot {
+            tool: "Mock tool".into(),
+            args: r#"{"q":"A"}"#.into(),
+            call_id: 2,
+            input_rev: 5,
+        };
+        let bound = BoundToolResult {
+            snapshot: snapshot.clone(),
+            output: "Result A".into(),
+        };
+        let exact = ToolInputState {
+            tool: Some("Mock tool"),
+            args: r#"{"q":"A"}"#,
+            call_id: 2,
+            input_rev: 5,
+        };
+        assert_eq!(
+            matching_output(Some(&bound), exact),
+            Some("Result A".to_owned())
+        );
+        assert_eq!(
+            evaluate_stale_reason(None, Some(&bound), false, exact),
+            None
+        );
+
+        let changed_args = ToolInputState {
+            args: r#"{"q":"B"}"#,
+            input_rev: 6,
+            ..exact
+        };
+        assert_eq!(matching_output(Some(&bound), changed_args), None);
+        assert_eq!(
+            evaluate_stale_reason(None, Some(&bound), false, changed_args),
+            Some(ToolStaleReason::AfterResult)
+        );
+
+        // Reverting text without re-running keeps the previous run stale via input_rev.
+        let reverted_without_rerun = ToolInputState {
+            input_rev: 7,
+            ..exact
+        };
+        assert_eq!(matching_output(Some(&bound), reverted_without_rerun), None);
+        assert_eq!(
+            evaluate_stale_reason(None, Some(&bound), false, reverted_without_rerun),
+            Some(ToolStaleReason::AfterResult)
+        );
+
+        let changed_tool = ToolInputState {
+            tool: Some("Other tool"),
+            ..exact
+        };
+        assert_eq!(matching_output(Some(&bound), changed_tool), None);
+        assert_eq!(
+            evaluate_stale_reason(None, Some(&bound), false, changed_tool),
+            Some(ToolStaleReason::AfterResult)
+        );
+
+        let empty_bound = BoundToolResult {
+            snapshot: snapshot.clone(),
+            output: String::new(),
+        };
+        assert_eq!(matching_output(Some(&empty_bound), exact), None);
+
+        assert_eq!(
+            evaluate_stale_reason(Some(&snapshot), None, false, changed_args),
+            Some(ToolStaleReason::InFlightChanged)
+        );
+        assert_eq!(
+            evaluate_stale_reason(None, None, true, exact),
+            Some(ToolStaleReason::InFlightChanged)
+        );
+    }
+
+    #[test]
+    fn mcp_tool_binding_invalidates_stale_args_and_blocks_late_attach() -> Result<(), String> {
+        let old = crate::services::default_services();
+        let _restore = Restore(old.clone());
+        let service = Arc::new(MockService {
+            provider: Arc::new(MockProvider {
+                listed: AtomicBool::new(true),
+                multi_tools: AtomicBool::new(true),
+                echo_params: AtomicBool::new(true),
+                ..Default::default()
+            }),
+            settings: Mutex::new(AiSettings {
+                enabled: true,
+                mcp_endpoint: "https://example.invalid".into(),
+                ..Default::default()
+            }),
+        });
+        crate::services::set_app_services(AppServices {
+            ai: Some(service.clone()),
+            ..old
+        });
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsPanel>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(660.), px(1160.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("id:assistant-prompt")?;
+
+        ui.press("MCP")?;
+        ui.wait_for("text:https://example.invalid")?;
+        ui.press("List tools")?;
+        ui.wait_for("Mock tool")?;
+        ui.press("Mock tool")?;
+        ui.wait_for("id:ai.args")?;
+
+        // 1. Run with args A -> valid output A and enabled Attach.
+        ui.clear("id:ai.args")?;
+        ui.type_text("id:ai.args", r#"{"q":"A"}"#)?;
+        ui.press("id:assistant-tool-call")?;
+        ui.wait_for(r#"text:Mock tool: {"q":"A"}"#)?;
+        ui.wait_for("id:assistant-tool-attach")?;
+        assert!(ui.screen().enabled("id:assistant-tool-attach")?);
+        assert_eq!(ui.screen().count("id:assistant-tool-stale")?, 0);
+
+        // 2. Edit args A -> B without running: Attach becomes disabled and stale banner appears.
+        ui.clear("id:ai.args")?;
+        ui.type_text("id:ai.args", r#"{"q":"B"}"#)?;
+        ui.wait_for("id:assistant-tool-stale")?;
+        assert!(!ui.screen().enabled("id:assistant-tool-attach")?);
+
+        // 3. Switching to another tool clears stale output, Attach, and resets args, then switch back.
+        ui.press("Other tool")?;
+        assert_eq!(ui.screen().input_text("id:ai.args")?, Some("{}"));
+        ui.wait_for_gone("id:assistant-tool-attach", Duration::from_secs(1))?;
+        assert_eq!(ui.screen().count("id:assistant-tool-stale")?, 0);
+        ui.press("Mock tool")?;
+
+        // 4. Start call A2, edit args to B while A2 is in flight, then let A2 complete late.
+        let reached = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        *service.provider.gate.lock().unwrap() = Some(CallGate {
+            pattern: r#""q":"A2""#.into(),
+            reached: reached.clone(),
+            release: release.clone(),
+        });
+        ui.clear("id:ai.args")?;
+        ui.type_text("id:ai.args", r#"{"q":"A2"}"#)?;
+        ui.press("id:assistant-tool-call")?;
+        ui.wait_for("id:assistant-tool-cancel")?;
+        ui.wait_until(
+            "gated call entered provider",
+            Duration::from_secs(2),
+            |_| reached.load(Ordering::Acquire),
+        )?;
+        ui.clear("id:ai.args")?;
+        ui.type_text("id:ai.args", r#"{"q":"B"}"#)?;
+        ui.wait_for("id:assistant-tool-stale")?;
+        release.store(true, Ordering::Release);
+        ui.wait_for_gone("id:assistant-tool-cancel", Duration::from_secs(2))?;
+        assert!(ui.screen().enabled("id:assistant-tool-call")?);
+        ui.wait_for("id:assistant-tool-stale")?;
+        ui.wait_for_gone("id:assistant-tool-attach", Duration::from_secs(1))?;
+        assert!(!ui.screen().matches(r#"text:Mock tool: {"q":"A2"}"#)?);
+
+        // 5. Re-running with current args B succeeds, clears stale notice, and attaches B.
+        *service.provider.gate.lock().unwrap() = None;
+        ui.press("id:assistant-tool-call")?;
+        ui.wait_for(r#"text:Mock tool: {"q":"B"}"#)?;
+        ui.wait_for_gone("id:assistant-tool-stale", Duration::from_secs(1))?;
+        assert!(ui.screen().enabled("id:assistant-tool-attach")?);
+        ui.press("id:assistant-tool-attach")?;
+        ui.wait_for(r#"text:Mock tool: {"q":"B"}"#)?;
+        assert!(!ui.screen().matches(r#"text:Mock tool: {"q":"A"}"#)?);
+        assert!(!ui.screen().matches(r#"text:Mock tool: {"q":"A2"}"#)?);
         Ok(())
     }
 }
