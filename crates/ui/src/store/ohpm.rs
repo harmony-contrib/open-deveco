@@ -2099,10 +2099,14 @@ mod tests {
                     .first()
                     .map(|e| e.resolved_source.clone())
                     .unwrap_or_default();
-                let detail_src = ohpm_detail::current_package()
-                    .and_then(|(_, _, _, s)| s)
+                let (detail_src, detail_url) = ohpm_detail::current_package()
+                    .map(|(_, pkg, _, src)| {
+                        let url =
+                            detail_url_for_source(&pkg.name, pkg.id.as_deref(), src.as_deref());
+                        (src.unwrap_or_default(), url)
+                    })
                     .unwrap_or_default();
-                format!("match={match_flag} entry={entry_src} detail={detail_src}")
+                format!("match={match_flag} entry={entry_src} detail={detail_src} url={detail_url}")
             }))
             .child(primary_button("Switch to Custom B", || {
                 set_ohpm_custom_host("https://repo-b.example.test/ohpm/".into());
@@ -2111,6 +2115,7 @@ mod tests {
                 }
             }))
             .child(primary_button("Search Custom A", || {
+                ohpm_detail::close();
                 let mut pkg = package("@ohos/shared");
                 pkg.id = Some("custom-a-42".into());
                 set_ohpm_custom_host("https://repo-a.example.test/ohpm/".into());
@@ -2148,50 +2153,35 @@ mod tests {
             RegistryBindingState,
         >()))
         .unwrap();
-        app.wait_for("match=true entry=https://ohpm.openharmony.cn/ohpm/ detail=")?;
+        app.wait_for("match=true entry=https://ohpm.openharmony.cn/ohpm/ detail= url=")?;
 
         // Default -> Custom B without re-searching marks results stale and still opens Default detail.
         app.press("Switch to Custom B")?;
-        app.wait_for("match=false entry=https://ohpm.openharmony.cn/ohpm/ detail=")?;
+        app.wait_for("match=false entry=https://ohpm.openharmony.cn/ohpm/ detail= url=")?;
         app.press("Open First Entry")?;
         app.wait_for(
-            "match=false entry=https://ohpm.openharmony.cn/ohpm/ detail=https://ohpm.openharmony.cn/ohpm/",
+            "match=false entry=https://ohpm.openharmony.cn/ohpm/ detail=https://ohpm.openharmony.cn/ohpm/ url=https://ohpm.openharmony.cn/#/cn/detail/%40ohos%2Fshared",
         )?;
-        let (_, pkg, _, src) = ohpm_detail::current_package().unwrap();
-        assert_eq!(
-            detail_url_for_source(&pkg.name, pkg.id.as_deref(), src.as_deref()),
-            "https://ohpm.openharmony.cn/#/cn/detail/%40ohos%2Fshared"
-        );
 
         // Search Custom A -> switch to Custom B without re-searching -> still opens Custom A URL + ID.
         app.press("Search Custom A")?;
-        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail=")?;
+        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail= url=")?;
         app.press("Switch to Custom B")?;
-        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail=")?;
+        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail= url=")?;
         app.press("Open First Entry")?;
         app.wait_for(
-            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/",
+            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/ url=https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42",
         )?;
-        let (_, pkg, _, src) = ohpm_detail::current_package().unwrap();
-        assert_eq!(
-            detail_url_for_source(&pkg.name, pkg.id.as_deref(), src.as_deref()),
-            "https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42"
-        );
 
         // Custom A -> Default without re-searching still opens Custom A detail + ID.
         app.press("Search Custom A")?;
-        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail=")?;
+        app.wait_for("match=true entry=https://repo-a.example.test/ohpm/ detail= url=")?;
         app.press("Switch to Default")?;
-        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail=")?;
+        app.wait_for("match=false entry=https://repo-a.example.test/ohpm/ detail= url=")?;
         app.press("Open First Entry")?;
         app.wait_for(
-            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/",
+            "match=false entry=https://repo-a.example.test/ohpm/ detail=https://repo-a.example.test/ohpm/ url=https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42",
         )?;
-        let (_, pkg, _, src) = ohpm_detail::current_package().unwrap();
-        assert_eq!(
-            detail_url_for_source(&pkg.name, pkg.id.as_deref(), src.as_deref()),
-            "https://repo-a.example.test/ohpm/#/cn/detail/%40ohos%2Fshared?id=custom-a-42"
-        );
         Ok(())
     }
 }
