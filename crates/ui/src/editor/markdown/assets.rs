@@ -13,15 +13,28 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use open_deveco_core::{MediaKind, MediaPreview};
 use std::path::{Path, PathBuf};
 
+fn resolve_markdown_root(folders: Vec<PathBuf>, base: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(root) = media_root(folders.clone(), base) {
+        return Some((root, base.to_path_buf()));
+    }
+    let norm_base = open_deveco_core::path::normalize_workspace_path(base);
+    let root = folders
+        .into_iter()
+        .map(|folder| open_deveco_core::path::normalize_workspace_path(&folder))
+        .filter(|folder| norm_base.starts_with(folder))
+        .max_by_key(|folder| folder.components().count())?;
+    Some((root, norm_base))
+}
+
 fn local(base: &Path, url: &str) -> Option<(PathBuf, PathBuf)> {
-    let root = media_root(untracked(store::workspace_folders), base)?;
-    let target = resolve_project_path(base, &root, url)?;
+    let (root, resolved_base) = resolve_markdown_root(untracked(store::workspace_folders), base)?;
+    let target = resolve_project_path(&resolved_base, &root, url)?;
     Some((root, target))
 }
 
 fn checked_link(root: &Path, file: &Path, blocked: String) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let target = file.canonicalize().map_err(|e| e.to_string())?;
+    let root = open_deveco_core::path::canonicalize_clean(root).map_err(|e| e.to_string())?;
+    let target = open_deveco_core::path::canonicalize_clean(file).map_err(|e| e.to_string())?;
     if target.starts_with(root) && target.is_file() {
         Ok(target)
     } else {
@@ -53,12 +66,14 @@ pub(super) fn open_link(base: &Path, url: &str, anchors: AnchorRegistry) {
         return;
     }
     let blocked = nsh_core::t!("markdown.blocked_path");
-    let Some(root) = media_root(untracked(store::workspace_folders), base) else {
+    let Some((root, resolved_base)) =
+        resolve_markdown_root(untracked(store::workspace_folders), base)
+    else {
         store::set_status_custom(blocked);
         return;
     };
     let Some(MarkdownLinkTarget::ProjectFile { path: file, anchor }) =
-        resolve_markdown_link(base, &root, trimmed)
+        resolve_markdown_link(&resolved_base, &root, trimmed)
     else {
         store::set_status_custom(blocked);
         return;
@@ -238,6 +253,35 @@ mod tests {
             checked_link(&docs, &alias, "blocked".into()).unwrap_err(),
             "blocked"
         );
+    }
+
+    #[test]
+    fn checked_link_returns_clean_canonical_path_and_matches_markdown_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean_root = open_deveco_core::path::canonicalize_clean(dir.path()).unwrap();
+        let docs = clean_root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let guide = docs.join("guide.md");
+        std::fs::write(&guide, "# Guide\n").unwrap();
+
+        let opened = checked_link(&clean_root, &guide, "blocked".into()).unwrap();
+        assert_eq!(opened, guide);
+        assert!(
+            !opened.to_string_lossy().starts_with(r"\\?\"),
+            "checked_link must not leak Windows verbatim prefix: {opened:?}"
+        );
+        let (root, base) = resolve_markdown_root(vec![clean_root.clone()], &opened).unwrap();
+        assert_eq!(root, clean_root);
+        assert_eq!(base, guide);
+
+        #[cfg(windows)]
+        {
+            let verbatim = PathBuf::from(format!(r"\\?\{}", guide.display()));
+            let (win_root, win_base) =
+                resolve_markdown_root(vec![clean_root.clone()], &verbatim).unwrap();
+            assert_eq!(win_root, clean_root);
+            assert_eq!(win_base, guide);
+        }
     }
 
     #[test]

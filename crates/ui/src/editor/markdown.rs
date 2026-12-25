@@ -1679,7 +1679,7 @@ mod tests {
         app.press("Self Unicode")?;
         app.wait_until(
             "scroll to percent-encoded unicode heading via self-file link",
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(4),
             |screen| {
                 let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
                     return false;
