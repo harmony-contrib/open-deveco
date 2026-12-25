@@ -1648,7 +1648,7 @@ mod tests {
         app.right_click(marker)?;
         app.wait_for("Copy Line")?;
         app.press("Copy Line")?;
-        app.wait_for("status=Copied Copy Line")?;
+        app.wait_for("status=Copy requested")?;
         assert_eq!(
             app.screen().clipboard(),
             Some("\tconst token = 'UNIQUE_SEARCH_COPY_MARKER_323';  ")

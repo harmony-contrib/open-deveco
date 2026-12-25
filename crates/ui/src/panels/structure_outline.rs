@@ -389,7 +389,7 @@ mod tests {
         app.right_click("id:structure.node:0")?;
         app.wait_for("Copy Symbol Name")?;
         app.press("Copy Symbol Name")?;
-        app.wait_for("status=Copied Copy Symbol Name")?;
+        app.wait_for("status=Copy requested")?;
         assert_eq!(
             app.screen().clipboard(),
             Some("fn_UNIQUE_SYMBOL_MARKER_323")

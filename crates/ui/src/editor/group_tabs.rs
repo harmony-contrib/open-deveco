@@ -956,11 +956,11 @@ mod tests {
 
         app.wait_for("id:editor-tab-0")?;
         app.right_click("id:editor-tab-0")?;
-        app.wait_for("Copy Path")?;
-        app.hover("Copy Path")?;
+        app.wait_for("Copy Path/Reference...")?;
+        app.hover("Copy Path/Reference...")?;
         app.wait_for("Path with Line Number")?;
         app.press("Path with Line Number")?;
-        app.wait_for("status=Copied Path with Line Number")?;
+        app.wait_for("status=Copy requested")?;
         assert_eq!(
             app.screen().clipboard(),
             Some("/workspace/demo/UNIQUE_TAB_PATH_MARKER_323.ets:1")

@@ -1485,6 +1485,31 @@ fn set_clipboard_status(root: &std::path::Path, message: String) {
     });
 }
 
+fn clipboard_status_message(
+    write: nsh_core::element::ClipboardWrite,
+    label: Option<&str>,
+) -> Option<String> {
+    use nsh_core::element::ClipboardWrite;
+    match write {
+        ClipboardWrite::Failed => Some(nsh_core::t!("maintenance.copy_failed")),
+        ClipboardWrite::Requested => Some(nsh_core::t!("status.clipboard_requested")),
+        ClipboardWrite::Written => {
+            label.map(|l| format!("{}{l}", nsh_core::t!("status.copied_prefix")))
+        }
+    }
+}
+
+fn apply_clipboard_outcome(
+    root: &std::path::Path,
+    write: nsh_core::element::ClipboardWrite,
+    label: Option<&str>,
+) {
+    let Some(message) = clipboard_status_message(write, label) else {
+        return;
+    };
+    set_clipboard_status(root, message);
+}
+
 fn report_os_result(root: &std::path::Path, message: String) {
     state().update(|s| {
         if s.project.root == root {
@@ -1495,21 +1520,12 @@ fn report_os_result(root: &std::path::Path, message: String) {
 }
 
 pub(super) fn write_clipboard(value: String, label: Option<String>) {
-    use nsh_core::element::ClipboardWrite;
     let root = current_project_root();
     let result = set_clipboard_text(value);
     crate::plugins::app_owner().run(move || {
         spawn(async move {
-            let message = match result.await {
-                ClipboardWrite::Failed => nsh_core::t!("maintenance.copy_failed"),
-                ClipboardWrite::Requested => nsh_core::t!("status.clipboard_requested"),
-                ClipboardWrite::Written => {
-                    let Some(label) = label else { return };
-                    format!("{}{label}", nsh_core::t!("status.copied_prefix"))
-                }
-            };
             // Keep copied source snippets and clipboard summaries out of build logs.
-            set_clipboard_status(&root, message);
+            apply_clipboard_outcome(&root, result.await, label.as_deref());
         });
     });
 }
@@ -2694,5 +2710,78 @@ mod tab_tests {
         };
         assert!(!can_split_index(&s, 0));
         assert!(can_split_index(&s, 1));
+    }
+
+    #[test]
+    fn clipboard_written_feedback_formats_localized_action_labels_without_build_logs()
+    -> Result<(), String> {
+        use nsh_core::element::ClipboardWrite;
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ClipboardFeedbackHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::LanguageOption::En);
+            let root = PathBuf::from("/workspace/clipboard-test");
+            seed_workspace_symbol_fixture(
+                root.clone(),
+                Vec::new(),
+                vec![root.join("UNIQUE_WRITTEN_MARKER_323.ets")],
+            );
+            assert_eq!(
+                clipboard_status_message(
+                    ClipboardWrite::Written,
+                    Some(&nsh_core::t!("context.copy_line")),
+                ),
+                Some("Copied Copy Line".to_owned())
+            );
+            assert_eq!(
+                clipboard_status_message(
+                    ClipboardWrite::Written,
+                    Some(&nsh_core::t!("context.copy_symbol")),
+                ),
+                Some("Copied Copy Symbol Name".to_owned())
+            );
+            assert_eq!(
+                clipboard_status_message(
+                    ClipboardWrite::Written,
+                    Some(&nsh_core::t!("tab_menu.copy_path_line")),
+                ),
+                Some("Copied Path with Line Number".to_owned())
+            );
+            assert_eq!(
+                clipboard_status_message(ClipboardWrite::Written, None),
+                None
+            );
+            assert_eq!(
+                clipboard_status_message(ClipboardWrite::Requested, Some("ignored")),
+                Some("Copy requested".to_owned())
+            );
+            assert_eq!(
+                clipboard_status_message(ClipboardWrite::Failed, Some("ignored")),
+                Some("Copy failed. Please try again.".to_owned())
+            );
+
+            apply_clipboard_outcome(
+                &root,
+                ClipboardWrite::Written,
+                Some(&nsh_core::t!("tab_menu.copy_path_line")),
+            );
+            view()
+                .child(text(|| format!("status={}", status_message())))
+                .child(text(|| {
+                    format!(
+                        "build_count={}",
+                        super::build_output::lines(super::build_output::Page::Build).len()
+                    )
+                }))
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ClipboardFeedbackHarness>());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("status=Copied Path with Line Number")?;
+        app.wait_for("build_count=0")?;
+        Ok(())
     }
 }
