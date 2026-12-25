@@ -1588,4 +1588,78 @@ mod tests {
         assert_eq!(recorded.last(), recorded.first());
         Ok(())
     }
+
+    #[component]
+    fn SearchCopyHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+
+        view()
+            .w(px(320.0))
+            .h(px(480.0))
+            .flex_col()
+            .bg(move || theme().sidebar)
+            .child(search_panel_body())
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(text(|| {
+                let lines: Vec<_> = store::build_output::lines(store::build_output::Page::Build)
+                    .into_iter()
+                    .map(|l| l.to_string())
+                    .collect();
+                format!("build={}|{}", lines.len(), lines.join("\n"))
+            }))
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn search_copy_line_keeps_snippet_out_of_status_and_build_output() -> Result<(), String> {
+        let _lock = SEARCH_TEST_LOCK.lock().unwrap();
+        let prev = app_services();
+        let _restore = RestoreServices(prev);
+        let marker = "const token = 'UNIQUE_SEARCH_COPY_MARKER_323';";
+        let mock = Arc::new(SearchMockProject {
+            roots: Arc::new(Mutex::new(Vec::new())),
+            writes: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            matches: vec![WorkspaceSearchMatch {
+                relative_path: "entry/src/main/ets/pages/Secret.ets".to_owned(),
+                full_path: PathBuf::from("/tmp/Secret.ets"),
+                line: 4,
+                column: 15,
+                preview: marker.to_owned(),
+            }],
+        });
+        install_search_mock(mock);
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SearchCopyHarness>());
+        config.viewport = Size::new(Points(420.0), Points(540.0));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("headless search copy harness");
+
+        app.wait_for("Enter keywords to search across workspace source and config files.")?;
+        app.type_text(
+            "Search text in workspace...",
+            "UNIQUE_SEARCH_COPY_MARKER_323",
+        )?;
+        app.press("id:search.go")?;
+        app.wait_for(marker)?;
+
+        app.right_click(marker)?;
+        app.wait_for("Copy Line")?;
+        app.press("Copy Line")?;
+        app.wait_for("status=Copy requested")?;
+        assert_eq!(
+            app.screen().clipboard(),
+            Some("\tconst token = 'UNIQUE_SEARCH_COPY_MARKER_323';  ")
+        );
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|t| t.starts_with("status=") && t.contains("UNIQUE_SEARCH_COPY_MARKER_323"))
+        );
+        assert!(app.screen().shows("build=0|"));
+        Ok(())
+    }
 }
