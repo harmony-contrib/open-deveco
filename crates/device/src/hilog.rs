@@ -267,16 +267,39 @@ impl open_deveco_core::services::RunLogStream for HiLogStream {
 
 impl open_deveco_core::services::HiLogSession for HiLogStream {
     fn drain(&self) -> CoreResult<Vec<HiLogRecord>> {
-        let mut state = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if state.closed && state.entries.is_empty() {
-            return Err(CoreError::ProcessFailed(
-                state
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "hdc hilog stream closed".into()),
-            ));
+        let (closed, error, batch) = {
+            let mut state = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed && state.entries.is_empty() {
+                (true, state.error.clone(), Vec::new())
+            } else {
+                (false, None, state.take(2048))
+            }
+        };
+        if closed {
+            // Respect lock ordering: never hold `self.queue` while locking `self.child`.
+            let exit_status = {
+                let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(proc) = child.as_mut() {
+                    match proc.try_wait() {
+                        Ok(Some(status)) => {
+                            child.take();
+                            Some(status)
+                        }
+                        Ok(None) | Err(_) => None,
+                    }
+                } else {
+                    None
+                }
+            };
+            let message = match (error.filter(|s| !s.is_empty()), exit_status) {
+                (Some(err), Some(status)) if !status.success() => format!("{err} ({status})"),
+                (Some(err), _) => err,
+                (None, Some(status)) => format!("hdc hilog exited ({status})"),
+                (None, None) => "hdc hilog stream closed".into(),
+            };
+            return Err(CoreError::ProcessFailed(message));
         }
-        Ok(state.take(2048))
+        Ok(batch)
     }
 }
 
@@ -300,5 +323,48 @@ mod session_tests {
         assert!(HiLogSession::drain(&a).is_err());
         assert!(HiLogSession::drain(&b).unwrap().is_empty());
         assert_eq!(a.queue.lock().unwrap().bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_nonzero_exit_status_after_draining_buffered_logs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let hdc = dir.path().join("hdc");
+        std::fs::write(
+            &hdc,
+            "#!/bin/sh\necho '12-25 12:00:00.000 100 100 I A03d00/JSAPP: hello'\necho 'device offline' >&2\nexit 7\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hdc, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let tc = ToolchainSettings {
+            hdc_path: Some(hdc.display().to_string()),
+            ..Default::default()
+        };
+        let stream = HiLogStream::new();
+        stream.start(&tc, "dev-1", None).unwrap();
+
+        let mut received = Vec::new();
+        let mut err = None;
+        for _ in 0..100 {
+            match HiLogSession::drain(&stream) {
+                Ok(batch) => received.extend(batch),
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            !received.is_empty(),
+            "buffered log line must be drained first"
+        );
+        let msg = err.expect("expected process exit error");
+        assert!(
+            msg.contains("device offline") || msg.contains("7"),
+            "unexpected diagnostic message: {msg}"
+        );
     }
 }
