@@ -2862,6 +2862,7 @@ release:
   saved: "Release rules saved"
   pending: "Apply or reset your rule edits first."
   save_first: "Save open files and wait for the current task to finish."
+  dirty_targets: "Save unsaved changes in %{files} before applying obfuscation rules."
   product: "Product"
   mode: "Build Mode"
   info: "Product Info"

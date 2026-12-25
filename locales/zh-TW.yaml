@@ -2862,6 +2862,7 @@ release:
   saved: "發佈規則已儲存"
   pending: "請先套用或重設規則變更。"
   save_first: "請先儲存檔案並等待目前工作完成。"
+  dirty_targets: "套用混淆規則前請先儲存 %{files} 中的未儲存變更。"
   product: "產品"
   mode: "建置模式"
   info: "產品資訊"

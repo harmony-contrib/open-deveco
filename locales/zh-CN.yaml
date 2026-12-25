@@ -2862,6 +2862,7 @@ release:
   saved: "发布规则已保存"
   pending: "请先应用或重置规则更改。"
   save_first: "请先保存文件并等待当前任务完成。"
+  dirty_targets: "应用混淆规则前请先保存 %{files} 中的未保存修改。"
   product: "产品"
   mode: "构建模式"
   info: "产品信息"
