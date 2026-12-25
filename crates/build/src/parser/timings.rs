@@ -1,4 +1,6 @@
-use open_deveco_core::{BuildAnalysis, BuildTaskStatus, BuildTaskTiming, CoreError, CoreResult};
+use open_deveco_core::{
+    BuildAnalysis, BuildOutcome, BuildTaskStatus, BuildTaskTiming, CoreError, CoreResult,
+};
 use regex::Regex;
 use serde_json::Value;
 use std::{
@@ -133,7 +135,6 @@ pub(crate) fn trace(path: &Path) -> CoreResult<BuildAnalysis> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        success: true,
         ..Default::default()
     };
     if let Some(events) = json["events"].as_array() {
@@ -171,6 +172,14 @@ pub(crate) fn trace(path: &Path) -> CoreResult<BuildAnalysis> {
     }
     if report.tasks.is_empty() && report.finished.is_empty() {
         return Err(invalid("No build tasks in trace"));
+    }
+    if report.outcome == BuildOutcome::Unknown
+        && report
+            .tasks
+            .iter()
+            .any(|t| t.state == BuildTaskStatus::Failed)
+    {
+        report.outcome = BuildOutcome::Failed;
     }
     let first = report
         .tasks
@@ -218,7 +227,17 @@ fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
                     .push((string(&a["logType"]), name.chars().take(1024).collect()));
             }
         } else if a["markType"] == "history" {
-            report.success = a["state"] == "success";
+            if let Some(state) = a["state"]
+                .as_str()
+                .map(str::trim)
+                .filter(|state| !state.is_empty())
+            {
+                report.outcome = if state.eq_ignore_ascii_case("success") {
+                    BuildOutcome::Succeeded
+                } else {
+                    BuildOutcome::Failed
+                };
+            }
             report.name = name.to_owned();
             let date = &a["time"];
             let n = |k: &str| date[k].as_u64().unwrap_or_default();
@@ -467,6 +486,7 @@ mod tests {
             {"head":{"type":"mark","name":"assembleHap"},"body":{"startTime":1000000,"endTime":9000000},"additional":{"state":"success","markType":"history"}}
         ]}"#).unwrap();
         let h = history(dir.path()).unwrap();
+        assert_eq!(h[0].outcome, BuildOutcome::Succeeded);
         assert_eq!(h[0].elapsed_ms, 8);
         assert_eq!(h[0].tasks[0].elapsed_ms, 4);
         assert!(h[0].tasks[0].cached);
@@ -493,6 +513,7 @@ mod tests {
         )
         .unwrap();
         let report = trace(&path).unwrap();
+        assert_eq!(report.outcome, BuildOutcome::Succeeded);
         assert_eq!(report.daemon_memory_mb, Some(1536));
         assert_eq!(report.daemon_memory_limit_mb, Some(2048));
         let arkts = report
@@ -533,5 +554,67 @@ mod tests {
         assert_eq!(tasks[1].state, BuildTaskStatus::Skipped);
         assert_eq!(tasks[2].state, BuildTaskStatus::Failed);
         assert_eq!(tasks[3].state, BuildTaskStatus::FromCache);
+    }
+
+    #[test]
+    fn timing_only_trace_events_keep_unknown_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let chrome_trace = dir.path().join("chrome-timing-only.json");
+        fs::write(
+            &chrome_trace,
+            r#"{"traceEvents":[{"ph":"X","name":"compile","dur":1000,"ts":0}]}"#,
+        )
+        .unwrap();
+        let report = trace(&chrome_trace).unwrap();
+        assert_eq!(report.outcome, BuildOutcome::Unknown);
+        assert_eq!(report.tasks.len(), 1);
+        assert_eq!(report.tasks[0].task, "compile");
+
+        let array_trace = dir.path().join("array-timing-only.json");
+        fs::write(
+            &array_trace,
+            r#"[{"ph":"X","name":"compile","dur":1000,"ts":0,"args":{"state":"EXECUTED","cached":true}}]"#,
+        )
+        .unwrap();
+        assert_eq!(trace(&array_trace).unwrap().outcome, BuildOutcome::Unknown);
+
+        let hvigor_without_history = dir.path().join("hvigor-no-history.json");
+        fs::write(
+            &hvigor_without_history,
+            r#"{"events":[
+                {"head":{"name":"entry:CompileArkTS","type":"duration","id":"A"},"body":{"startTime":1000000,"endTime":3000000,"tid":"Main Thread"}}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            trace(&hvigor_without_history).unwrap().outcome,
+            BuildOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn explicit_failure_evidence_marks_failed_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed_history = dir.path().join("hvigor-failed.json");
+        fs::write(
+            &failed_history,
+            r#"{"events":[
+                {"head":{"name":"entry:CompileArkTS","type":"duration","id":"A"},"body":{"startTime":1000000,"endTime":3000000,"tid":"Main Thread"}},
+                {"head":{"type":"mark","name":"assembleHap"},"body":{"startTime":1000000,"endTime":3000000},"additional":{"state":"fail","markType":"history"}}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            trace(&failed_history).unwrap().outcome,
+            BuildOutcome::Failed
+        );
+
+        let failed_trace = dir.path().join("trace-failed-task.json");
+        fs::write(
+            &failed_trace,
+            r#"{"traceEvents":[{"ph":"X","name":"compile","dur":1000,"ts":0,"args":{"state":"FAILED"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(trace(&failed_trace).unwrap().outcome, BuildOutcome::Failed);
     }
 }

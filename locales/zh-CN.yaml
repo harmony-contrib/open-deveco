@@ -3633,6 +3633,12 @@ analysis:
   state_skipped: "已跳过"
   upstream: "上游"
   downstream: "下游"
+  outcome_succeeded: "构建成功"
+  outcome_failed: "构建失败"
+  outcome_unknown: "仅计时"
+  outcome_succeeded_hint: "构建成功"
+  outcome_failed_hint: "构建失败"
+  outcome_unknown_hint: "仅含耗时数据，未记录构建结果"
 
 ai:
   further_edit: "继续修改"

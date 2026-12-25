@@ -3633,6 +3633,12 @@ analysis:
   state_skipped: "Skipped"
   upstream: "Upstream"
   downstream: "Downstream"
+  outcome_succeeded: "Succeeded"
+  outcome_failed: "Failed"
+  outcome_unknown: "Timing only"
+  outcome_succeeded_hint: "Build succeeded"
+  outcome_failed_hint: "Build failed"
+  outcome_unknown_hint: "Timing data only; build outcome not recorded"
 
 ai:
   further_edit: "Further Edit"

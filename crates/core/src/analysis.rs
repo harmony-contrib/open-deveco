@@ -363,13 +363,33 @@ impl GanttWindow {
     }
 }
 
+/// Overall build result recorded when explicit outcome evidence is present.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BuildOutcome {
+    Succeeded,
+    Failed,
+    #[default]
+    Unknown,
+}
+
+impl BuildOutcome {
+    /// Converts a known boolean build status into an explicit [`BuildOutcome`].
+    pub fn from_success(success: bool) -> Self {
+        if success {
+            Self::Succeeded
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildAnalysis {
     pub name: String,
     pub finished: String,
     pub command: String,
     pub versions: Vec<(String, String)>,
-    pub success: bool,
+    pub outcome: BuildOutcome,
     pub elapsed_ms: u64,
     pub tasks: Vec<BuildTaskTiming>,
     pub logs: Vec<(String, String)>,

@@ -3633,6 +3633,12 @@ analysis:
   state_skipped: "Пропущена"
   upstream: "Зависимости"
   downstream: "Зависимые"
+  outcome_succeeded: "Успешно"
+  outcome_failed: "Ошибка сборки"
+  outcome_unknown: "Только время"
+  outcome_succeeded_hint: "Сборка завершена успешно"
+  outcome_failed_hint: "Сборка завершилась с ошибкой"
+  outcome_unknown_hint: "Только данные о времени; результат сборки не зафиксирован"
 
 ai:
   further_edit: "Доработать"
