@@ -2339,7 +2339,7 @@ mod headless_tests {
         store::refresh_workspace_tree();
         let active_summary = move || {
             store::active_file_path()
-                .map(|p| p.display().to_string())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default()
         };
         view()
