@@ -1239,6 +1239,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.plugin_undo = None;
         s.workspace_symbol_query.clear();
         s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = lsp::WorkspaceSymbolStatus::Idle;
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
         native::reset(s);
@@ -1831,6 +1832,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         s.undo_prompt = None;
         s.plugin_preview = None;
         s.workspace_symbol_results.clear();
+        s.workspace_symbol_status = lsp::WorkspaceSymbolStatus::Idle;
         s.reference_workspace.clear();
         s.reference_results.clear();
         super::banners::note_watched(s, paths);
