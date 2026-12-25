@@ -70,15 +70,15 @@ fn close() {
 }
 pub(crate) fn open() {
     if store::debug_active() {
-        store::set_status_custom(nsh_core::t!("attach.session_active"));
+        store::set_debug_notice(nsh_core::t!("attach.session_active"));
         return;
     }
     if store::build_busy() {
         let label = store::progress_label();
         if label.is_empty() {
-            store::set_status_custom(nsh_core::t!("attach.busy_task"));
+            store::set_debug_notice(nsh_core::t!("attach.busy_task"));
         } else {
-            store::set_status_custom(label);
+            store::set_debug_notice(label);
         }
         return;
     }
@@ -102,13 +102,15 @@ pub(crate) fn open() {
 }
 
 fn refresh() {
-    draft().update(|d| {
+    let state = draft();
+    let owner = crate::projects::owner();
+    state.update(|d| {
         d.busy = true;
         d.rows.clear();
         d.error.clear();
         d.generation += 1
     });
-    let (generation, preferred) = draft().with_untracked(|d| (d.generation, d.device.clone()));
+    let (generation, preferred) = state.with_untracked(|d| (d.generation, d.device.clone()));
     let service = app_services().device;
     let toolchain = store::current_toolchain();
     crate::plugins::background_task(
@@ -130,7 +132,10 @@ fn refresh() {
             Ok((devices, id, rows))
         },
         move |result| {
-            draft().update(|d| {
+            if !owner.is_none_or(|o| o.is_live()) {
+                return;
+            }
+            state.update(|d| {
                 if d.generation != generation {
                     return;
                 }

@@ -1111,6 +1111,7 @@ mod tests {
             overrides: preset_map,
             ..Default::default()
         });
+        crate::workbench::bind(false);
         view()
             .child(menu_bar_row())
             .child(
@@ -1146,6 +1147,7 @@ mod tests {
                     .items_center()
                     .gap_2()
                     .child(text(|| format!("status={}", store::status_message())))
+                    .child(text(|| format!("debug_active={}", store::debug_active())))
                     .child(text(attach_reason))
                     .child(text(|| {
                         let base = crate::controls::action_hint("attach.menu")();
@@ -1216,15 +1218,17 @@ mod tests {
                 .unwrap()
                 .background_color;
             assert_ne!(idle_bg, hover_bg);
+            app.hover("Refresh Targets")?;
 
             // Clicking standalone button opens current project's filtered processes; Cancel starts no session.
             app.press("id:attach.menu")?;
+            app.wait_for("id:attach.table")?;
             app.wait_for("id:attach.pid-101")?;
             app.wait_for_gone("id:attach.pid-202", gone)?;
             app.press("id:attach.cancel")?;
             app.wait_for_gone("id:attach.table", gone)?;
             assert!(env.started.lock().unwrap().is_empty());
-            assert!(!store::debug_active());
+            app.wait_for("debug_active=false")?;
 
             // Keyboard command opens Attach dialog and Escape cancels without starting a session.
             app.press_key("ctrl+alt+f5")?;
@@ -1232,9 +1236,10 @@ mod tests {
             app.press_key("escape")?;
             app.wait_for_gone("id:attach.table", gone)?;
             assert!(env.started.lock().unwrap().is_empty());
-            assert!(!store::debug_active());
+            app.wait_for("debug_active=false")?;
 
-            store::simulate(None, None);
+            app.press("Clear Sim")?;
+            app.wait_for("debug_active=false")?;
         }
         Ok(())
     }
@@ -1298,7 +1303,7 @@ mod tests {
         app.wait_for("No HDC device connected")?;
         assert!(app.screen().enabled("id:attach.menu")?);
         assert!(env.started.lock().unwrap().is_empty());
-        store::simulate(None, None);
+        app.wait_for("debug_active=false")?;
         Ok(())
     }
 }

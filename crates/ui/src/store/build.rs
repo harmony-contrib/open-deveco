@@ -942,6 +942,13 @@ pub fn set_status_custom(msg: impl Into<SharedString>) {
     });
 }
 
+pub(crate) fn set_debug_notice(msg: impl Into<SharedString>) {
+    let msg = msg.into();
+    state().update(|s| {
+        s.status_message = StatusText::DebugNotice(msg);
+    });
+}
+
 pub fn diagnostics_counts() -> (usize, usize) {
     state().with(|s| {
         let mut errs = 0usize;
