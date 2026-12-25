@@ -894,7 +894,7 @@ mod tests {
             ],
             false,
             false,
-            true,
+            false,
         );
         assert!(found == vec![Choice::Branch(local), Choice::Branch(remote)]);
     }
@@ -904,6 +904,8 @@ mod tests {
 
     fn popup_test() -> nsh_testing::Headless {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Picker>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
         nsh_testing::Headless::start(config).expect("branch popup")
     }
@@ -1030,8 +1032,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn search_filters_localized_actions_and_respects_show_actions_toggle() {
+    #[component]
+    fn BranchActionFilterProbe() -> impl IntoElement {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         let refs = vec![
             GitRef {
@@ -1084,6 +1086,15 @@ mod tests {
         assert_eq!(search_placeholder_key(false, false), "inline.branches");
         assert_eq!(empty_results_key(true), "inline.empty_with_actions");
         assert_eq!(empty_results_key(false), "inline.empty");
+        text("branch-filter-ok")
+    }
+
+    #[test]
+    fn search_filters_localized_actions_and_respects_show_actions_toggle() -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BranchActionFilterProbe>());
+        let mut app = nsh_testing::Headless::start(config).expect("branch filter probe");
+        app.wait_for("branch-filter-ok")
     }
 
     struct MockPrefsProject {
@@ -1245,7 +1256,6 @@ mod tests {
     impl Drop for RestoreBranchServices {
         fn drop(&mut self) {
             crate::services::set_app_services(self.0.clone());
-            store::git::set_show_search_actions(true);
         }
     }
 
@@ -1305,7 +1315,7 @@ mod tests {
     #[test]
     fn search_push_hits_action_respects_settings_toggle_and_executes_highlighted_target()
     -> Result<(), String> {
-        use nsh_core::platform::{ColorScheme, Os};
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
 
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             let prefs = std::sync::Arc::new(std::sync::Mutex::new(
@@ -1319,11 +1329,11 @@ mod tests {
                 }),
                 ..original
             });
-            store::git::set_show_search_actions(true);
 
             let mut config =
                 nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ActionSearchPicker>());
             config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
             config.environment.color_scheme = scheme;
             config.viewport = nsh_engine::Size::new(px(900.), px(700.));
             let mut app = nsh_testing::Headless::start(config).expect("action search picker");
