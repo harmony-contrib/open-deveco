@@ -1084,6 +1084,10 @@ pub fn current_project_root() -> PathBuf {
     state().with(|s| s.project.root.clone())
 }
 
+pub(crate) fn current_project_root_untracked() -> PathBuf {
+    state().with_untracked(|s| s.project.root.clone())
+}
+
 pub(crate) fn project_modules() -> Vec<open_deveco_core::ModuleInfo> {
     state().with(|s| s.project.modules.clone())
 }
