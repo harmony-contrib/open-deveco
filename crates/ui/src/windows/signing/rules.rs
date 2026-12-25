@@ -1126,7 +1126,8 @@ mod tests {
         );
 
         let entry_profile = root.join("entry/build-profile.json5");
-        let dirty_profile = matching_dirty_targets_from(&targets, &[entry_profile.clone()]);
+        let dirty_profile =
+            matching_dirty_targets_from(&targets, std::slice::from_ref(&entry_profile));
         assert_eq!(dirty_profile, vec![entry_profile]);
         assert_eq!(
             format_dirty_targets(&dirty_profile, &root),
