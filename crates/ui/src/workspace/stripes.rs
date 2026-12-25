@@ -244,6 +244,11 @@ fn context_actions(entry: Entry) -> Vec<AnyElement> {
             move || entry.remove(),
         )
         .into_element(),
+    ]);
+    if let Entry::Panel(tool) = entry {
+        actions.push(crate::panels::maximize_context_menu_item(tool));
+    }
+    actions.extend([
         menu_divider().into_element(),
         context_menu_action(
             Some(Lucide::RotateCcw),

@@ -40,7 +40,7 @@ pub fn left_explorer_panel() -> View {
         .min_h(px(0.0))
         .flex_col()
         .bg(move || theme().sidebar)
-        .child(
+        .child(super::on_header_double_click(
             view()
                 .h(px(40.0))
                 .on_layout(move |b: &Bounds<Points>| roomy.set(b.size.width >= px(286.)))
@@ -75,7 +75,7 @@ pub fn left_explorer_panel() -> View {
                             store::toggle_left_sidebar,
                         )),
                 ),
-        )
+        ))
         .child(when(
             move || {
                 store::active_left_tab() == LeftToolTab::Project

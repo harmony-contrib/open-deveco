@@ -5,7 +5,7 @@ pub(crate) mod simulator;
 pub(crate) mod time;
 
 use super::{error_banner, faultlog};
-use crate::{i18n::tr, icons::Lucide, store};
+use crate::store;
 pub(crate) use analysis::{
     inspect_inspector_memory, open_quality_rule, quality_has_profiler, show_inspector_node,
 };
@@ -48,21 +48,7 @@ pub fn profiler_body() -> impl IntoElement {
                         .h(px(32.))
                         .child(tabs.child(faultlog::tabs(profiling))),
                 )
-                .child(dynamic(|| {
-                    let (icon, label) = if store::bottom_panel_maximized() {
-                        (Lucide::Minimize, "terminal.restore")
-                    } else {
-                        (Lucide::Maximize, "terminal.maximize")
-                    };
-                    crate::controls::icon_button(
-                        icon,
-                        tr(label),
-                        || false,
-                        store::toggle_bottom_maximize,
-                    )
-                    .tooltip(crate::controls::hint_tooltip(tr(label)))
-                    .into_element()
-                }))
+                .child(super::maximize_button())
                 .child(super::hide_tool()),
         )
         .child(

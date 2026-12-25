@@ -702,10 +702,7 @@ pub(crate) fn panel() -> View {
         .flex_col()
         .bg(|| theme().sidebar)
         .child(
-            row()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_2()
+            super::on_header_double_click(row().h(px(40.)).flex_shrink_0().px_2())
                 .child(tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
                 .child(icon_button(
                     Lucide::Minus,

@@ -110,22 +110,139 @@ pub(crate) fn panel_title(tab: crate::store::BottomTab) -> View {
     crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_shrink_0()
 }
 
-pub(crate) fn tool_header() -> View {
-    view()
-        .test_id("tool-header")
-        .w_full()
-        .min_w(px(0.))
-        .min_h(px(40.))
-        .flex_shrink_0()
-        .px_2p5()
-        .flex_row()
-        .items_center()
-        .bg(|| theme().sidebar)
-        .on_press(|event: &PressEvent| {
+pub(crate) fn on_header_double_click(header: View) -> View {
+    let contextual = crate::store::dock::current_context_tool();
+    // Double-click maximize on tool headers is pointer-only; Tab should reach
+    // header controls and panel contents rather than an inert container.
+    header
+        .on_press(move |event: &PressEvent| {
             if event.clicks == 2 {
-                crate::store::toggle_bottom_maximize();
+                crate::store::dock::toggle_tool_maximize_in(contextual);
             }
         })
+        .focusable(false)
+}
+
+pub(crate) fn maximize_button() -> impl IntoElement {
+    let contextual = crate::store::dock::current_context_tool();
+    dynamic(move || {
+        let availability = crate::store::dock::maximize_availability_in(contextual);
+        let maximized = availability.enabled() && crate::store::dock::tool_maximized_in(contextual);
+        let (icon, action_key) = if maximized {
+            (Lucide::Minimize, "terminal.restore")
+        } else {
+            (Lucide::Maximize, "terminal.maximize")
+        };
+        let tooltip_key = availability
+            .reason_key()
+            .filter(|_| !availability.enabled())
+            .unwrap_or(action_key);
+        crate::controls::icon_button(
+            icon,
+            tr(action_key),
+            || false,
+            move || {
+                crate::store::dock::toggle_tool_maximize_in(contextual);
+            },
+        )
+        .disabled(move || !availability.enabled())
+        .accessibility_description(tr(tooltip_key))
+        .tooltip(crate::controls::hint_tooltip(tr(tooltip_key)))
+        .into_element()
+    })
+}
+
+pub(crate) fn maximize_menu_item(with_icon: bool) -> AnyElement {
+    let contextual = crate::store::dock::current_context_tool();
+    dynamic(move || {
+        let availability = crate::store::dock::maximize_availability_in(contextual);
+        let maximized = availability.enabled() && crate::store::dock::tool_maximized_in(contextual);
+        let (icon, label_key) = if maximized {
+            (Lucide::Minimize, "terminal.restore")
+        } else {
+            (Lucide::Maximize, "terminal.maximize")
+        };
+        if let Some(reason) = availability
+            .reason_key()
+            .filter(|_| !availability.enabled())
+        {
+            if with_icon {
+                crate::controls::icon_menu_action_detail(
+                    Some(icon),
+                    tr(label_key),
+                    tr(reason),
+                    || {},
+                )
+                .disabled(true)
+                .into_element()
+            } else {
+                crate::controls::menu_action_detail(tr(label_key), tr(reason), || {})
+                    .disabled(true)
+                    .into_element()
+            }
+        } else if with_icon {
+            crate::controls::icon_menu_action(Some(icon), tr(label_key), None, move || {
+                crate::store::dock::toggle_tool_maximize_in(contextual);
+            })
+            .into_element()
+        } else {
+            crate::controls::menu_action(tr(label_key), move || {
+                crate::store::dock::toggle_tool_maximize_in(contextual);
+            })
+            .into_element()
+        }
+    })
+    .into_element()
+}
+
+pub(crate) fn maximize_context_menu_item(tool: crate::store::dock::Tool) -> AnyElement {
+    dynamic(move || {
+        let availability = crate::store::dock::maximize_availability_for(Some(tool));
+        let maximized = availability.enabled() && crate::store::dock::is_tool_maximized(tool);
+        let (icon, label_key) = if maximized {
+            (Lucide::Minimize, "terminal.restore")
+        } else {
+            (Lucide::Maximize, "terminal.maximize")
+        };
+        if let Some(reason) = availability
+            .reason_key()
+            .filter(|_| !availability.enabled())
+        {
+            crate::controls::context_menu_action_detail(
+                Some(icon),
+                tr(label_key),
+                tr(reason),
+                || true,
+                || {},
+            )
+            .into_element()
+        } else {
+            crate::controls::context_menu_action(
+                Some(icon),
+                tr(label_key),
+                None,
+                || false,
+                move || crate::store::dock::toggle_maximize_tool(tool),
+            )
+            .into_element()
+        }
+    })
+    .into_element()
+}
+
+pub(crate) fn tool_header() -> View {
+    on_header_double_click(
+        view()
+            .test_id("tool-header")
+            .w_full()
+            .min_w(px(0.))
+            .min_h(px(40.))
+            .flex_shrink_0()
+            .px_2p5()
+            .flex_row()
+            .items_center()
+            .bg(|| theme().sidebar),
+    )
 }
 
 /// 窄窗口下允许筛选或求值输入框换到下一行。

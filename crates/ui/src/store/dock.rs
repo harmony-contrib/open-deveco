@@ -50,6 +50,46 @@ impl ResizeDirection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockEdge {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl DockEdge {
+    pub(crate) fn from_slot(slot: Slot) -> Self {
+        match slot {
+            Slot::LeftTop | Slot::LeftBottom => Self::Left,
+            Slot::RightTop | Slot::RightBottom => Self::Right,
+            Slot::BottomLeft | Slot::BottomRight => Self::Bottom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MaximizeAvailability {
+    Enabled,
+    /// Detached (`Mode::Float` or `Mode::Window`) has no workspace dock region.
+    Detached,
+    /// No active or contextual dock tool is available.
+    Inactive,
+}
+
+impl MaximizeAvailability {
+    pub(crate) fn enabled(self) -> bool {
+        self == Self::Enabled
+    }
+
+    pub(crate) fn reason_key(self) -> Option<&'static str> {
+        match self {
+            Self::Enabled => None,
+            Self::Detached => Some("window.maximize_unavailable_detached"),
+            Self::Inactive => Some("window.resize_unavailable_inactive"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResizeAvailability {
     Enabled,
     Inactive,
@@ -356,6 +396,8 @@ pub(crate) struct MenuState {
     pub active: Option<Tool>,
     pub mode: Option<Mode>,
     pub resize: ResizeState,
+    pub maximize: MaximizeAvailability,
+    pub maximized: bool,
     pub can_group: bool,
     pub grouped: bool,
     pub can_close_active: bool,
@@ -569,6 +611,8 @@ pub(crate) fn menu_state() -> MenuState {
         active,
         mode: active.map(Tool::mode),
         resize: resize_state(),
+        maximize: maximize_availability_for(active),
+        maximized: active.is_some_and(is_tool_maximized),
         can_group: active.is_some_and(can_group_tabs),
         grouped: active.is_some_and(tabs_grouped),
         can_close_active: tabs.iter().any(|tab| tab.selected && tab.closable),
@@ -960,7 +1004,7 @@ impl IdeState {
     // buffers, caret and editor groups intact, even in a narrow workspace.
     pub(super) fn apply_dock(&mut self, saved: WorkspaceDock) {
         self.dock = Layout::restore(saved);
-        self.maximized_bottom_tab = None;
+        self.maximized_tool = None;
         self.active_left_tab = LeftToolTab::Project;
         self.active_right_tab = RightPanelTab::Previewer;
         self.active_bottom_tab = BottomTab::BuildOutput;
@@ -1005,7 +1049,7 @@ impl IdeState {
             Tool::Bottom(t) => self.active_bottom_tab = t,
             Tool::Ohpm => {}
         }
-        self.maximized_bottom_tab = None;
+        self.maximized_tool = None;
         self.dock.removed.retain(|&x| x != t);
         if !self.dock.recent.contains(&t) {
             self.dock.recent.push(t);
@@ -1024,8 +1068,10 @@ impl IdeState {
         {
             self.compact_pane = Some(CompactPane::Editor);
         }
-        if self.maximized_bottom_tab.map(Tool::Bottom) == Some(t) {
-            self.maximized_bottom_tab = None;
+        if self.maximized_tool == Some(t)
+            || self.maximized_tool.is_some_and(|m| !self.tool_visible(m))
+        {
+            self.maximized_tool = None;
         }
     }
 }
@@ -1348,7 +1394,7 @@ fn bottom_resize_target(direction: ResizeDirection, viewport: Viewport) -> Optio
 fn resize_availability(
     active: Option<Tool>,
     viewport: Viewport,
-    bottom_maximized: bool,
+    workspace_maximized: bool,
     direction: ResizeDirection,
 ) -> ResizeAvailability {
     let Some(tool) = active else {
@@ -1362,7 +1408,7 @@ fn resize_availability(
     if direction.is_horizontal() != side_edge.is_some() {
         return ResizeAvailability::WrongEdge;
     }
-    if bottom_maximized {
+    if workspace_maximized {
         return ResizeAvailability::InsufficientSpace;
     }
     let target = if direction.is_horizontal() {
@@ -1381,7 +1427,7 @@ fn resize_availability_for(direction: ResizeDirection) -> ResizeAvailability {
     resize_availability(
         active_tool(),
         viewport(),
-        bottom_panel_maximized(),
+        maximized_edge().is_some(),
         direction,
     )
 }
@@ -1392,12 +1438,17 @@ pub(crate) fn resize_state() -> ResizeState {
         return ResizeState::uniform(ResizeAvailability::Inactive);
     }
     let viewport = viewport();
-    let bottom_maximized = bottom_panel_maximized();
+    let workspace_maximized = maximized_edge().is_some();
     ResizeState {
-        left: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Left),
-        right: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Right),
-        up: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Up),
-        down: resize_availability(active, viewport, bottom_maximized, ResizeDirection::Down),
+        left: resize_availability(active, viewport, workspace_maximized, ResizeDirection::Left),
+        right: resize_availability(
+            active,
+            viewport,
+            workspace_maximized,
+            ResizeDirection::Right,
+        ),
+        up: resize_availability(active, viewport, workspace_maximized, ResizeDirection::Up),
+        down: resize_availability(active, viewport, workspace_maximized, ResizeDirection::Down),
     }
 }
 
@@ -1504,19 +1555,69 @@ pub fn toggle_bottom_panel() {
     toggle_edge(Slot::BottomLeft, Tool::Bottom(active_bottom_tab()))
 }
 
-pub(crate) fn bottom_panel_maximized() -> bool {
-    state().with(|s| s.maximized_bottom_tab.is_some_and(|t| s.tool_visible(t)))
+pub(crate) fn current_context_tool() -> Option<Tool> {
+    use_context::<Tool>()
 }
-pub(crate) fn toggle_bottom_maximize() {
-    let tab = active_bottom_tab();
-    state().update(|s| {
-        if s.dock
-            .docked(Tool::Bottom(tab))
-            .is_some_and(|slot| side(slot).is_none())
-        {
-            s.maximized_bottom_tab = (s.maximized_bottom_tab != Some(tab)).then_some(tab);
-        }
+
+fn target_tool(contextual: Option<Tool>) -> Option<Tool> {
+    contextual.or_else(active_tool)
+}
+
+pub(crate) fn maximized_edge() -> Option<DockEdge> {
+    state().with(|s| {
+        s.maximized_tool
+            .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode == Mode::Dock)
+            .map(|tool| DockEdge::from_slot(s.dock.slot(tool)))
     })
+}
+
+pub(crate) fn maximize_availability_for(tool: Option<Tool>) -> MaximizeAvailability {
+    let Some(tool) = tool else {
+        return MaximizeAvailability::Inactive;
+    };
+    if tool.mode() != Mode::Dock {
+        MaximizeAvailability::Detached
+    } else {
+        MaximizeAvailability::Enabled
+    }
+}
+
+pub(crate) fn maximize_availability_in(contextual: Option<Tool>) -> MaximizeAvailability {
+    maximize_availability_for(target_tool(contextual))
+}
+
+pub(crate) fn is_tool_maximized(tool: Tool) -> bool {
+    tool.mode() == Mode::Dock && maximized_edge() == Some(DockEdge::from_slot(tool.slot()))
+}
+
+pub(crate) fn tool_maximized_in(contextual: Option<Tool>) -> bool {
+    target_tool(contextual).is_some_and(is_tool_maximized)
+}
+
+pub(crate) fn toggle_maximize_tool(tool: Tool) {
+    let mut toggled = false;
+    state().update(|s| {
+        if s.dock.placement(tool).mode != Mode::Dock {
+            return;
+        }
+        if !s.tool_visible(tool) {
+            s.open_tool(tool);
+        }
+        if !s.tool_visible(tool) {
+            return;
+        }
+        s.maximized_tool = (s.maximized_tool != Some(tool)).then_some(tool);
+        toggled = true;
+    });
+    if toggled {
+        set_active_tool(Some(tool));
+    }
+}
+
+pub(crate) fn toggle_tool_maximize_in(contextual: Option<Tool>) {
+    if let Some(tool) = target_tool(contextual) {
+        toggle_maximize_tool(tool);
+    }
 }
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
     toggle(Tool::Left(tab))
@@ -1676,5 +1777,128 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn maximize_operates_on_each_dock_edge_and_restores_slot_mode_and_splits() -> Result<(), String>
+    {
+        #[component]
+        fn DockMaximizeHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+
+            let project = Tool::Left(LeftToolTab::Project);
+            let structure = Tool::Left(LeftToolTab::Structure);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let assistant = Tool::Right(RightPanelTab::Assistant);
+            let profiler = Tool::Bottom(BottomTab::Profiler);
+            let build = Tool::Bottom(BottomTab::BuildOutput);
+
+            project.move_to(Slot::LeftTop);
+            structure.move_to(Slot::LeftBottom);
+            previewer.move_to(Slot::RightTop);
+            assistant.move_to(Slot::RightBottom);
+            profiler.move_to(Slot::BottomLeft);
+            build.move_to(Slot::BottomRight);
+
+            set_viewport_width(1280.);
+            set_viewport_height(760.);
+            resize(Slot::LeftTop, 288.);
+            resize(Slot::RightTop, 336.);
+            resize(Slot::BottomLeft, 212.);
+            set_split(Slot::LeftTop, 0.41);
+            set_split(Slot::RightTop, 0.37);
+            set_split(Slot::BottomLeft, 0.44);
+
+            assert_eq!(
+                maximize_availability_for(None),
+                MaximizeAvailability::Inactive
+            );
+            assert_eq!(
+                MaximizeAvailability::Detached.reason_key(),
+                Some("window.maximize_unavailable_detached")
+            );
+            assert_eq!(
+                MaximizeAvailability::Inactive.reason_key(),
+                Some("window.resize_unavailable_inactive")
+            );
+
+            // Maximizing Left operates on the Left dock region and keeps saved sizes/splits.
+            toggle_maximize_tool(project);
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            assert!(is_tool_maximized(project));
+            assert!(!is_tool_maximized(previewer));
+            assert!(!is_tool_maximized(profiler));
+            assert_eq!(
+                resize_state().left,
+                ResizeAvailability::InsufficientSpace,
+                "resizing stays blocked while a dock edge is maximized"
+            );
+            toggle_maximize_tool(project);
+            assert_eq!(maximized_edge(), None);
+            assert_eq!(project.slot(), Slot::LeftTop);
+            assert_eq!(project.mode(), Mode::Dock);
+            assert_eq!(size(Slot::LeftTop), Some(288.));
+            assert!((split(Slot::LeftTop) - 0.41).abs() < 0.001);
+
+            // Maximizing Right operates on the Right dock region, including moved panels.
+            build.move_to(Slot::RightTop);
+            resize(Slot::RightTop, 352.);
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), Some(DockEdge::Right));
+            assert!(is_tool_maximized(build));
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), None);
+            assert_eq!(build.slot(), Slot::RightTop);
+            assert_eq!(build.mode(), Mode::Dock);
+            assert_eq!(size(Slot::RightTop), Some(352.));
+            assert!((split(Slot::RightTop) - 0.37).abs() < 0.001);
+
+            // Detached Float and Window modes cannot be maximized and ignore toggles.
+            build.set_mode(Mode::Float);
+            assert_eq!(
+                maximize_availability_for(Some(build)),
+                MaximizeAvailability::Detached
+            );
+            assert!(!is_tool_maximized(build));
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), None);
+
+            build.set_mode(Mode::Window);
+            assert_eq!(
+                maximize_availability_for(Some(build)),
+                MaximizeAvailability::Detached
+            );
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), None);
+
+            // Returning to Dock restores availability and original Bottom split state remains intact.
+            profiler.move_to(Slot::BottomRight);
+            build.move_to(Slot::BottomLeft);
+            resize(Slot::BottomLeft, 212.);
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            build.move_to(Slot::LeftBottom);
+            assert_eq!(maximized_edge(), None);
+            assert_eq!(build.slot(), Slot::LeftBottom);
+            assert_eq!(size(Slot::BottomLeft), Some(212.));
+            assert!((split(Slot::BottomLeft) - 0.44).abs() < 0.001);
+
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            build.toggle();
+            assert_eq!(maximized_edge(), None);
+
+            text("dock-maximize-unit-ok")
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DockMaximizeHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("dock maximize store tests")
+            .wait_for("dock-maximize-unit-ok")
     }
 }

@@ -457,7 +457,6 @@ pub use super::dock::{
     select_left_stripe_tab, select_right_stripe_tab, show_bottom_panel, show_left_sidebar,
     show_right_panel, toggle_bottom_panel, toggle_left_sidebar, toggle_right_panel,
 };
-pub(crate) use super::dock::{bottom_panel_maximized, toggle_bottom_maximize};
 
 pub(crate) fn lite_companion() -> Option<usize> {
     state().with(|s| {

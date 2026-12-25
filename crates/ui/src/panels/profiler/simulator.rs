@@ -47,31 +47,15 @@ const METRICS: [Metric; 5] = [
 ];
 
 fn header() -> impl IntoElement {
-    view()
+    crate::panels::tool_header()
         .test_id("simulator-profiler.header")
-        .w_full()
-        .min_h(px(40.))
-        .flex_shrink_0()
-        .px_2p5()
-        .flex_row()
-        .items_center()
-        .bg(|| theme().sidebar)
         .border_b_1()
         .border_color(|| theme().border)
         .child(crate::panels::panel_title(
             store::BottomTab::SimulatorProfiler,
         ))
         .child(view().flex_1())
-        .child(dynamic(|| {
-            let (icon, label) = if store::bottom_panel_maximized() {
-                (Lucide::Minimize, "terminal.restore")
-            } else {
-                (Lucide::Maximize, "terminal.maximize")
-            };
-            crate::controls::icon_button(icon, tr(label), || false, store::toggle_bottom_maximize)
-                .tooltip(crate::controls::hint_tooltip(tr(label)))
-                .into_element()
-        }))
+        .child(crate::panels::maximize_button())
         .child(crate::panels::hide_tool())
 }
 

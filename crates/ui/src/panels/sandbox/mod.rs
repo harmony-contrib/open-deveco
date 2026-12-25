@@ -799,11 +799,7 @@ pub(crate) fn panel() -> impl IntoElement {
         .flex_col()
         .bg(|| theme().card)
         .child(
-            row()
-                .h(px(40.))
-                .w_full()
-                .px_2()
-                .bg(|| theme().sidebar)
+            super::on_header_double_click(row().h(px(40.)).w_full().px_2().bg(|| theme().sidebar))
                 .child(tool_title(Lucide::Database, tr("sandbox.title")).flex_1())
                 .child(when(busy, || {
                     text(tr("sandbox.loading")).text_size(px(12.))

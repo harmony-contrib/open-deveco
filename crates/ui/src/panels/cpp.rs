@@ -151,51 +151,53 @@ pub(crate) fn panel() -> View {
         .min_h(px(0.))
         .bg(|| theme().sidebar)
         .child(
-            view()
-                .w_full()
-                .h(px(40.))
-                .flex_row()
-                .items_center()
-                .px_2()
-                .gap_2()
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(
-                    text(tr(store::RightPanelTab::IncludeHierarchy.i18n_key()))
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text(|| {
-                        read(|s| {
-                            s.graph
-                                .as_ref()
-                                .map(|graph| {
-                                    format!(
-                                        "{} {}",
-                                        nsh_core::t!(if s.incoming {
-                                            "cpp.incoming"
-                                        } else {
-                                            "cpp.outgoing"
-                                        }),
-                                        title(graph)
-                                    )
-                                })
-                                .unwrap_or_default()
-                        })
-                    })
+            super::on_header_double_click(
+                view()
+                    .w_full()
+                    .h(px(40.))
+                    .flex_row()
+                    .items_center()
+                    .px_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(|| theme().border),
+            )
+            .child(
+                text(tr(store::RightPanelTab::IncludeHierarchy.i18n_key()))
+                    .min_w(px(0.))
                     .truncate()
-                    .flex_1()
-                    .text_size(px(12.)),
-                )
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text(|| {
+                    read(|s| {
+                        s.graph
+                            .as_ref()
+                            .map(|graph| {
+                                format!(
+                                    "{} {}",
+                                    nsh_core::t!(if s.incoming {
+                                        "cpp.incoming"
+                                    } else {
+                                        "cpp.outgoing"
+                                    }),
+                                    title(graph)
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                })
+                .truncate()
+                .flex_1()
+                .text_size(px(12.)),
+            )
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(
             view()

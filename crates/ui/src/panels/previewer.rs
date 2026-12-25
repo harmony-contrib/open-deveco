@@ -832,168 +832,169 @@ fn panel_body(panel: Panel) -> impl IntoElement {
 }
 
 fn titlebar(panel: Panel) -> impl IntoElement {
-    view()
-        .w_full()
-        .h(px(40.))
-        .flex_shrink_0()
-        .px_2()
-        .flex_row()
-        .items_center()
-        .bg(|| theme().sidebar)
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(
-            text(tr("tabs.previewer"))
-                .tooltip(crate::controls::hint_tooltip(move || {
-                    let _ = panel.status.get();
-                    store::preview_state_label()
-                }))
-                .pl_1()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().foreground),
-        )
-        .child(dynamic(move || {
-            if panel.status.get() == PreviewState::Stopped {
-                icon_button(
-                    Lucide::Play,
-                    tr("panels.start_preview"),
-                    || false,
-                    move || panel.launch(true),
-                )
-                .test_id("preview.play")
-                .disabled(move || !panel.ready())
-                .into_element()
-            } else {
-                let label = tr("panels.preview_stop");
-                button()
-                    .accessibility_label(label)
-                    .cursor_pointer()
-                    .tooltip(crate::controls::hint_tooltip(label))
-                    .w(px(26.))
-                    .h(px(26.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .hover(|s| s.bg(|| theme().accent))
-                    .on_press(move || {
-                        panel.paused.set(true);
-                        panel.stop();
-                    })
-                    .child(lucide_icon(Lucide::Square, 15., || {
-                        color(crate::theme::role("error"))
-                    }))
-                    .into_element()
-            }
-        }))
-        .child(when(
-            move || !panel.lite() && !panel.target.with(|t| t.card),
-            move || {
-                icon_button(
-                    Lucide::Bug,
-                    tr("debugger.preview"),
-                    move || panel.debugging.get(),
-                    move || {
-                        if panel.debugging.get_untracked() {
-                            panel.stop()
-                        } else if !store::debug_active() && !store::build_busy() {
-                            // Only the primary canvas owns the debug transport.
-                            // Leave outline and selection mode before sending input.
-                            panel.inspect.set(false);
-                            panel.tree.set(false);
-                            panel.primary_only();
-                            panel.main().clear();
-                            panel.launch_as(PreviewReload::Build, true);
-                        }
-                    },
-                )
-                .test_id("debugger.preview")
-                .disabled(move || !panel.debugging.get() && !panel.can_debug())
-            },
-        ))
-        .child(
+    super::on_header_double_click(
+        view()
+            .w_full()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_2()
+            .flex_row()
+            .items_center()
+            .bg(|| theme().sidebar)
+            .border_b_1()
+            .border_color(|| theme().border),
+    )
+    .child(
+        text(tr("tabs.previewer"))
+            .tooltip(crate::controls::hint_tooltip(move || {
+                let _ = panel.status.get();
+                store::preview_state_label()
+            }))
+            .pl_1()
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().foreground),
+    )
+    .child(dynamic(move || {
+        if panel.status.get() == PreviewState::Stopped {
             icon_button(
-                Lucide::RefreshCw,
-                tr("panels.preview_refresh"),
+                Lucide::Play,
+                tr("panels.start_preview"),
                 || false,
-                move || {
-                    panel.paused.set(false);
-                    panel.launch(false);
-                },
+                move || panel.launch(true),
             )
-            .test_id("preview.refresh")
-            .disabled(move || !panel.ready()),
-        )
-        .child(
-            icon_button(
-                Lucide::Plug,
-                move || {
-                    if panel.live.get() {
-                        tr("panels.preview_live_off")()
-                    } else {
-                        tr("panels.preview_live_on")()
-                    }
-                },
-                move || panel.live.get(),
-                move || {
-                    panel.live.update(|v| *v = !*v);
-                    if panel.live.get_untracked() && !panel.paused.get_untracked() && panel.ready()
-                    {
-                        panel.launch(false);
-                    }
-                },
-            )
-            .test_id("preview.live"),
-        )
-        .child(
-            view()
-                .flex_row()
-                .child(when(
-                    move || panel.views[panel.active.get()].frame.with(Option::is_some),
-                    move || {
-                        icon_button(
-                            Lucide::Camera,
-                            tr("panels.preview_screenshot"),
-                            || false,
-                            move || screenshot(panel),
-                        )
-                        .test_id("preview.screenshot")
-                    },
-                ))
-                .child(
-                    icon_button(
-                        Lucide::Terminal,
-                        tr("panels.preview_open_logs"),
-                        || store::BottomTab::PreviewerLog.visible(),
-                        store::preview::open_tool,
-                    )
-                    .test_id("preview.logs"),
-                ),
-        )
-        .child(
-            icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
-                .child(menu_action(tr("panels.preview_settings"), move || {
-                    panel.settings.update(|v| *v = !*v)
+            .test_id("preview.play")
+            .disabled(move || !panel.ready())
+            .into_element()
+        } else {
+            let label = tr("panels.preview_stop");
+            button()
+                .accessibility_label(label)
+                .cursor_pointer()
+                .tooltip(crate::controls::hint_tooltip(label))
+                .w(px(26.))
+                .h(px(26.))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || {
+                    panel.paused.set(true);
+                    panel.stop();
+                })
+                .child(lucide_icon(Lucide::Square, 15., || {
+                    color(crate::theme::role("error"))
                 }))
-                .child(menu_action(
-                    tr("panels.preview_logs"),
-                    store::preview::open_tool,
-                ))
-                .child(
-                    menu_action(tr("profiles.mocks"), move || profiles::create_mocks(panel))
-                        .test_id("preview.mocks")
-                        .disabled(move || panel.lite() || !panel.ready()),
-                ),
-        )
-        .child(icon_button(
-            Lucide::Minus,
-            tr("explorer.hide_right_panel"),
+                .into_element()
+        }
+    }))
+    .child(when(
+        move || !panel.lite() && !panel.target.with(|t| t.card),
+        move || {
+            icon_button(
+                Lucide::Bug,
+                tr("debugger.preview"),
+                move || panel.debugging.get(),
+                move || {
+                    if panel.debugging.get_untracked() {
+                        panel.stop()
+                    } else if !store::debug_active() && !store::build_busy() {
+                        // Only the primary canvas owns the debug transport.
+                        // Leave outline and selection mode before sending input.
+                        panel.inspect.set(false);
+                        panel.tree.set(false);
+                        panel.primary_only();
+                        panel.main().clear();
+                        panel.launch_as(PreviewReload::Build, true);
+                    }
+                },
+            )
+            .test_id("debugger.preview")
+            .disabled(move || !panel.debugging.get() && !panel.can_debug())
+        },
+    ))
+    .child(
+        icon_button(
+            Lucide::RefreshCw,
+            tr("panels.preview_refresh"),
             || false,
-            store::toggle_right_panel,
-        ))
+            move || {
+                panel.paused.set(false);
+                panel.launch(false);
+            },
+        )
+        .test_id("preview.refresh")
+        .disabled(move || !panel.ready()),
+    )
+    .child(
+        icon_button(
+            Lucide::Plug,
+            move || {
+                if panel.live.get() {
+                    tr("panels.preview_live_off")()
+                } else {
+                    tr("panels.preview_live_on")()
+                }
+            },
+            move || panel.live.get(),
+            move || {
+                panel.live.update(|v| *v = !*v);
+                if panel.live.get_untracked() && !panel.paused.get_untracked() && panel.ready() {
+                    panel.launch(false);
+                }
+            },
+        )
+        .test_id("preview.live"),
+    )
+    .child(
+        view()
+            .flex_row()
+            .child(when(
+                move || panel.views[panel.active.get()].frame.with(Option::is_some),
+                move || {
+                    icon_button(
+                        Lucide::Camera,
+                        tr("panels.preview_screenshot"),
+                        || false,
+                        move || screenshot(panel),
+                    )
+                    .test_id("preview.screenshot")
+                },
+            ))
+            .child(
+                icon_button(
+                    Lucide::Terminal,
+                    tr("panels.preview_open_logs"),
+                    || store::BottomTab::PreviewerLog.visible(),
+                    store::preview::open_tool,
+                )
+                .test_id("preview.logs"),
+            ),
+    )
+    .child(
+        icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
+            .child(menu_action(tr("panels.preview_settings"), move || {
+                panel.settings.update(|v| *v = !*v)
+            }))
+            .child(menu_action(
+                tr("panels.preview_logs"),
+                store::preview::open_tool,
+            ))
+            .child(
+                menu_action(tr("profiles.mocks"), move || profiles::create_mocks(panel))
+                    .test_id("preview.mocks")
+                    .disabled(move || panel.lite() || !panel.ready()),
+            ),
+    )
+    .child(icon_button(
+        Lucide::Minus,
+        tr("explorer.hide_right_panel"),
+        || false,
+        store::toggle_right_panel,
+    ))
 }
 
 fn page_label(panel: Panel) -> SharedString {

@@ -332,16 +332,7 @@ pub(crate) fn panel() -> View {
                 .child(view().flex_1())
                 .child(
                     icon_menu(Lucide::EllipsisVertical, "migration.options", 26.)
-                        .child(menu_action(
-                            || {
-                                if store::bottom_panel_maximized() {
-                                    tr("terminal.restore")()
-                                } else {
-                                    tr("terminal.maximize")()
-                                }
-                            },
-                            store::toggle_bottom_maximize,
-                        ))
+                        .child(super::maximize_menu_item(false))
                         .child(menu_action(
                             tr("explorer.hide_tool"),
                             store::toggle_bottom_panel,
@@ -1653,16 +1644,7 @@ pub(crate) fn migrate_panel() -> View {
                 .child(view().flex_1())
                 .child(
                     icon_menu(Lucide::EllipsisVertical, "migration.migrate_options", 26.)
-                        .child(menu_action(
-                            || {
-                                if store::bottom_panel_maximized() {
-                                    tr("terminal.restore")()
-                                } else {
-                                    tr("terminal.maximize")()
-                                }
-                            },
-                            store::toggle_bottom_maximize,
-                        ))
+                        .child(super::maximize_menu_item(false))
                         .child(menu_action(
                             tr("explorer.hide_tool"),
                             store::toggle_bottom_panel,

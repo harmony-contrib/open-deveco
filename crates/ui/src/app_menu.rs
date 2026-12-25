@@ -1262,6 +1262,24 @@ fn active_tool_menu() -> Item {
     if !can_group {
         group_tabs = group_tabs.detail(tr_string("window.group_tabs_unavailable")());
     }
+    let maximize_key = if state.maximized {
+        "terminal.restore"
+    } else {
+        "terminal.maximize"
+    };
+    let mut maximize = action_if(state.maximize.enabled(), maximize_key, move || {
+        if let Some(tool) = active {
+            store::dock::toggle_maximize_tool(tool);
+        }
+    })
+    .keyed("window.maximize_tool");
+    if let Some(reason) = state
+        .maximize
+        .reason_key()
+        .filter(|_| !state.maximize.enabled())
+    {
+        maximize = maximize.detail(tr_string(reason)());
+    }
     let can_select = active.is_some() && state.can_select_tabs;
     menu(
         "window.active_tool",
@@ -1276,6 +1294,7 @@ fn active_tool_menu() -> Item {
             ),
             group_tabs,
             resize_menu(state.resize),
+            maximize,
             Item::separator(),
             active_tool_tab_item(
                 "window.select_next_tab",

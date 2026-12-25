@@ -436,21 +436,23 @@ pub(super) fn files_panel() -> impl IntoElement {
     panel()
         .test_id("device.files-panel")
         .child(
-            row()
-                .w_full()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_2()
-                .bg(|| theme().sidebar)
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+            crate::panels::on_header_double_click(
+                row()
+                    .w_full()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .bg(|| theme().sidebar)
+                    .border_b_1()
+                    .border_color(|| theme().border),
+            )
+            .child(crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(browser::toolbar())
         .child(browser::body())

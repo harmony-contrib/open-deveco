@@ -895,14 +895,7 @@ pub fn inspector_body() -> impl IntoElement {
                     super::quality::graphics,
                 ))
                 .child(view().flex_1())
-                .child(dynamic(|| {
-                    let (icon, key) = if store::bottom_panel_maximized() {
-                        (Lucide::Minimize, "terminal.restore")
-                    } else {
-                        (Lucide::Maximize, "terminal.maximize")
-                    };
-                    icon_button(icon, tr(key), || false, store::toggle_bottom_maximize)
-                }))
+                .child(super::maximize_button())
                 .child(super::hide_tool()),
         )
         .child(when(

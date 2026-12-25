@@ -576,35 +576,34 @@ pub(crate) fn timeline() -> impl IntoElement {
         .min_h(px(0.))
         .bg(|| theme().card)
         .child(
-            view()
-                .w_full()
-                .h(px(40.))
-                .px_3()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .bg(|| theme().sidebar)
-                .child(tool_title(Lucide::Bell, tr("interaction.notices")).flex_1())
-                .child(when(
-                    move || notices::unread_count() > 0,
-                    || {
-                        text(move || {
-                            nsh_core::t!(
-                                "interaction.unread_count",
-                                count = notices::unread_count()
-                            )
-                        })
-                        .test_id("notification-unread")
-                        .text_size(px(11.))
-                        .text_color(|| theme().muted_foreground)
-                    },
-                ))
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+            crate::panels::on_header_double_click(
+                view()
+                    .w_full()
+                    .h(px(40.))
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .bg(|| theme().sidebar),
+            )
+            .child(tool_title(Lucide::Bell, tr("interaction.notices")).flex_1())
+            .child(when(
+                move || notices::unread_count() > 0,
+                || {
+                    text(move || {
+                        nsh_core::t!("interaction.unread_count", count = notices::unread_count())
+                    })
+                    .test_id("notification-unread")
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground)
+                },
+            ))
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(
             view().px_3().py_2().child(
