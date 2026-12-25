@@ -23,8 +23,12 @@ use vcs::{MergeDocument, MergeResult};
 #[derive(Clone, Default)]
 struct Session {
     text: String,
+    initial_text: Option<String>,
     spans: Vec<Range<usize>>,
+    initial_spans: Vec<Range<usize>>,
+    initial_hunks: Vec<String>,
     resolved: Vec<bool>,
+    explicit: Vec<bool>,
     joined: std::collections::BTreeSet<usize>,
     at: usize,
     dirty: bool,
@@ -87,13 +91,18 @@ impl Session {
         for r in &doc.regions {
             s.text.push_str(&working[prev..r.range.start]);
             let start = s.text.len();
-            s.text.push_str(r.base.as_deref().unwrap_or_default());
+            let base = r.base.as_deref().unwrap_or_default();
+            s.text.push_str(base);
             s.spans.push(start..s.text.len());
+            s.initial_hunks.push(base.to_owned());
             s.resolved.push(false);
+            s.explicit.push(false);
             s.ignored.push([false; 2]);
             prev = r.range.end;
         }
         s.text.push_str(&working[prev..]);
+        s.initial_spans.clone_from(&s.spans);
+        s.initial_text = Some(s.text.clone());
         s
     }
 
@@ -130,6 +139,11 @@ impl Session {
         self.at = i;
         self.ignored[i][side] = true;
         self.resolved[i] = self.ignored[i] == [true; 2];
+        if self.resolved[i]
+            && let Some(flag) = self.explicit.get_mut(i)
+        {
+            *flag = true;
+        }
         self.dirty = true;
     }
 
@@ -158,7 +172,14 @@ impl Session {
             rest.end = rest.end.saturating_add_signed(delta);
         }
         self.resolved[i] = true;
+        if let Some(flag) = self.explicit.get_mut(i) {
+            *flag = true;
+        }
         self.dirty = true;
+    }
+
+    fn ignored_both(ignored: &[[bool; 2]], i: usize) -> bool {
+        ignored.get(i).is_some_and(|sides| *sides == [true; 2])
     }
 
     fn edit(&mut self, next: &str) {
@@ -193,17 +214,40 @@ impl Session {
             } else if span.end >= prefix {
                 span.start = span.start.min(prefix);
                 span.end = span.end.saturating_add_signed(shift).max(new_end);
-                self.resolved[i] = true;
                 touched.push(i);
             }
         }
         // A manual edit spanning several blocks no longer has individual
         // boundaries. Keep the unrelated anchors and their unresolved state.
         if touched.len() > 1 {
-            self.joined.extend(touched);
+            self.joined.extend(touched.iter().copied());
+        }
+        for i in touched {
+            if let Some(flag) = self.explicit.get_mut(i) {
+                *flag = false;
+            }
+            let matches_initial = !self.joined.contains(&i)
+                && self
+                    .initial_hunks
+                    .get(i)
+                    .is_some_and(|base| next.get(self.spans[i].clone()) == Some(base.as_str()));
+            self.resolved[i] = Self::ignored_both(&self.ignored, i) || !matches_initial;
+        }
+        if self.initial_text.as_deref() == Some(next)
+            && self.spans.len() == self.initial_spans.len()
+        {
+            self.spans.clone_from(&self.initial_spans);
+            self.joined.clear();
+            for (i, resolved) in self.resolved.iter_mut().enumerate() {
+                if !self.explicit.get(i).copied().unwrap_or(false) {
+                    *resolved = Self::ignored_both(&self.ignored, i);
+                }
+            }
         }
         self.text = next.to_owned();
-        self.dirty = true;
+        self.dirty = self.initial_text.as_deref() != Some(next)
+            || self.explicit.contains(&true)
+            || self.ignored.iter().any(|sides| *sides != [false; 2]);
     }
 }
 
@@ -496,6 +540,7 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
     let copy = source.clone();
     frame = frame.child(
         editor()
+            .test_id(&format!("git.merge.editor.{id}"))
             .component_ref(&refs[id])
             .h_full()
             .flex_1()
@@ -820,6 +865,7 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
                     result: MergeResult::Text(session.with_untracked(|s| s.text.clone())),
                 })
             })
+            .test_id("git.merge.save")
             .disabled(move || writing() || session.with(|s| s.resolved.contains(&false))),
         )
     };
@@ -961,5 +1007,185 @@ mod tests {
         app.press("Request discard")?;
         app.press_key("f7")?;
         app.wait_for("Conflict 3")
+    }
+
+    #[test]
+    fn reverting_manual_edits_restores_unresolved_state_until_explicitly_confirmed() {
+        let doc = MergeDocument {
+            binary: None,
+            current: "main".into(),
+            incoming: "topic".into(),
+            working: Some("prefix\nx\nmid\ny\nend\n".into()),
+            ours: Some("prefix\nbase\nmid\nours2\nend\n".into()),
+            theirs: Some("prefix\ntheirs\nmid\ntheirs2\nend\n".into()),
+            base: Some("prefix\nbase\nmid\nbase2\nend\n".into()),
+            regions: vec![
+                vcs::ConflictRegion {
+                    edits: Default::default(),
+                    range: 7..9,
+                    ours: "base\n".into(),
+                    theirs: "theirs\n".into(),
+                    base: Some("base\n".into()),
+                },
+                vcs::ConflictRegion {
+                    edits: Default::default(),
+                    range: 13..15,
+                    ours: "ours2\n".into(),
+                    theirs: "theirs2\n".into(),
+                    base: Some("base2\n".into()),
+                },
+            ],
+        };
+        let mut s = Session::new(&doc);
+        assert_eq!(s.resolved, [false, false]);
+        assert!(!s.dirty);
+
+        // Editing inside hunk 0 resolves it manually, then deleting back restores unresolved.
+        s.edit("prefix\nbxase\nmid\nbase2\nend\n");
+        assert_eq!(s.resolved, [true, false]);
+        assert!(s.dirty);
+        assert_eq!(
+            inline::decorate(&s.text, &s.spans, &s, &doc, 1)[0]
+                .line_class
+                .as_deref(),
+            Some("bg-diff-added/20")
+        );
+
+        s.edit("prefix\nbase\nmid\nbase2\nend\n");
+        assert_eq!(s.resolved, [false, false]);
+        assert!(!s.dirty);
+        assert_eq!(
+            inline::decorate(&s.text, &s.spans, &s, &doc, 1)[0]
+                .line_class
+                .as_deref(),
+            Some("bg-diff-removed/15")
+        );
+
+        // Explicit Base or Left matching base keeps resolved=true even without text diff.
+        s.accept(&doc, Side::Base);
+        assert_eq!(s.resolved, [true, false]);
+        assert!(s.dirty);
+
+        s.at = 1;
+        s.edit("prefix\nbase\nmid\nbxase2\nend\n");
+        assert_eq!(s.resolved, [true, true]);
+        s.edit("prefix\nbase\nmid\nbase2\nend\n");
+        assert_eq!(s.resolved, [true, false]);
+
+        s.reset_result(&doc);
+        s.accept(&doc, Side::Left);
+        assert_eq!(s.text, "prefix\nbase\nmid\nbase2\nend\n");
+        assert_eq!(s.resolved, [true, false]);
+        assert!(s.dirty);
+
+        // Undoing a cross-hunk manual edit back to the initial text restores both hunks.
+        s.reset_result(&doc);
+        s.edit("prefix\nend\n");
+        assert_eq!(s.resolved, [true, true]);
+        assert!(!s.can_choose());
+        s.edit("prefix\nbase\nmid\nbase2\nend\n");
+        assert_eq!(s.resolved, [false, false]);
+        assert!(s.can_choose());
+        assert!(!s.dirty);
+
+        // Ignoring both sides marks resolved explicitly without modifying text.
+        s.ignore(0, 0);
+        assert_eq!(s.resolved, [false, false]);
+        s.ignore(0, 1);
+        assert_eq!(s.resolved, [true, false]);
+    }
+
+    #[component]
+    fn MergeEditHarness() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/merge-revert");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root],
+            ready: true,
+            ..Default::default()
+        });
+        let doc = Arc::new(vcs::MergeDocument {
+            binary: None,
+            current: "main".into(),
+            incoming: "topic".into(),
+            ours: Some("base\n".into()),
+            theirs: Some("theirs\n".into()),
+            base: Some("base\n".into()),
+            working: Some("conflict\n".into()),
+            regions: vec![vcs::ConflictRegion {
+                edits: Default::default(),
+                range: 0..9,
+                ours: "base\n".into(),
+                theirs: "theirs\n".into(),
+                base: Some("base\n".into()),
+            }],
+        });
+        load(&doc);
+        editor_view("conflict.txt".into(), doc)
+    }
+
+    #[test]
+    fn manual_edit_backspace_and_undo_revert_counts_inline_actions_and_save_until_explicit_base()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MergeEditHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(1120.), px(680.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("0 / 1 resolved")?;
+        app.wait_for("id:merge-accept-0-0")?;
+        app.wait_for("id:merge-accept-2-0")?;
+        assert!(!app.screen().enabled("id:git.merge.save")?);
+
+        // Typing inside the hunk temporarily resolves it; Backspace restores unresolved.
+        app.type_text("id:git.merge.editor.1", "")?;
+        app.press_key("cmd+up")?;
+        app.press_key("right")?;
+        app.press_key("x")?;
+        app.wait_for("1 / 1 resolved")?;
+        app.wait_for_gone("id:merge-accept-0-0", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().enabled("id:git.merge.save")?);
+
+        app.press_key("backspace")?;
+        app.wait_for("0 / 1 resolved")?;
+        app.wait_for("id:merge-accept-0-0")?;
+        app.wait_for("id:merge-accept-2-0")?;
+        assert!(!app.screen().enabled("id:git.merge.save")?);
+
+        // Typing again then Undoing via mod+z must also revert back to unresolved.
+        app.press_key("y")?;
+        app.wait_for("1 / 1 resolved")?;
+        app.wait_for_gone("id:merge-accept-0-0", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().enabled("id:git.merge.save")?);
+
+        app.press_key("mod+z")?;
+        app.wait_for("0 / 1 resolved")?;
+        app.wait_for("id:merge-accept-0-0")?;
+        app.wait_for("id:merge-accept-2-0")?;
+        assert!(!app.screen().enabled("id:git.merge.save")?);
+
+        // Explicit Base adoption confirms the identical text as resolved.
+        app.press("Base")?;
+        app.wait_for("1 / 1 resolved")?;
+        app.wait_for_gone("id:merge-accept-0-0", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().enabled("id:git.merge.save")?);
+
+        // Reset, then explicitly accept Left when ours matches base text -> resolved.
+        app.press("id:git.merge.reset")?;
+        app.wait_for("id:git.merge.confirm")?;
+        app.press("id:git.merge.confirm")?;
+        app.wait_for("0 / 1 resolved")?;
+        app.wait_for("id:merge-accept-0-0")?;
+        assert!(!app.screen().enabled("id:git.merge.save")?);
+
+        app.press("id:merge-accept-0-0")?;
+        app.wait_for("1 / 1 resolved")?;
+        app.wait_for_gone("id:merge-accept-0-0", std::time::Duration::from_secs(1))?;
+        assert!(app.screen().enabled("id:git.merge.save")?);
+        Ok(())
     }
 }
