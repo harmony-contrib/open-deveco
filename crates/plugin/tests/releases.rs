@@ -289,14 +289,14 @@ fn invalid_source_entries_are_isolated_and_host_state_stays_available() {
     let config_dir = tempfile::tempdir().unwrap();
     let config_path = config_dir.path().join("plugin-sources.toml");
     let valid = source_config(source.path(), "example.sample", &key);
+    let missing_dir = toml::Value::String(source.path().to_str().unwrap().into());
     fs::write(
         &config_path,
         format!(
             "{valid}\n\
-             [[sources]]\nid='example.missing'\ndirectory=\"{}\"\n\n\
+             [[sources]]\nid='example.missing'\ndirectory={missing_dir}\n\n\
              {valid}\n\
-             [[sources]]\nid='example.reserved'\ndirectory='/opt/plugins/reserved'\npublic_key='zz'\n",
-            source.path().display()
+             [[sources]]\nid='example.reserved'\ndirectory={missing_dir}\npublic_key='zz'\n",
         ),
     )
     .unwrap();
