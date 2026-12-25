@@ -77,7 +77,15 @@ pub(crate) fn title_bar(minimum: f32) -> nsh_base::TitleBarElement {
         .w_full()
         .min_w(px(0.))
         .flex_shrink_0()
-        .h(move || desktop::title_bar().top.max(px(minimum.max(34.))))
+        .h(move || {
+            let base = desktop::title_bar().top.max(px(minimum.max(34.)));
+            // Native title bars keep their desktop height at the default
+            // text size and follow the title, toolbar line and project badge
+            // at larger sizes.
+            let scale = crate::controls::text_scale();
+            let text = (13.0 * scale * 1.2 + 18.0).max(20.0 * scale + 10.0);
+            px(base.0.max(text))
+        })
 }
 
 pub(crate) fn centered_title() -> View {

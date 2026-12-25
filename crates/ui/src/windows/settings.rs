@@ -204,130 +204,162 @@ fn settings_window_content() -> impl IntoElement {
             store::toolchain_has_conflict,
             toolchain_conflict_banner,
         ))
-        .child(crate::controls::viewport::horizontal(
-            // Allow the sidebar to shrink before introducing horizontal
-            // scrolling, including at 150% and 200% on the default window.
-            470.,
-            h_resizable()
-                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                .child(
-                    resizable_panel()
-                        .size(px(280.))
-                        .size_range(px(190.)..px(440.))
-                        .child(navigation::sidebar(query)),
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .flex_col()
+                // Large interface text makes the stacked footer taller; keep
+                // enough of the scrolling body to reach the font-size control.
+                .style_when(
+                    move || crate::controls::text_scale() > 1.5,
+                    |s| s.min_h(px(220.0)),
                 )
-                .child(
-                    resizable_panel().min_size(px(380.)).child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .flex_col()
-                            .child(when(
-                                || {
-                                    !matches!(
-                                        store::settings_page(),
-                                        SettingsPage::Plugins | SettingsPage::PluginConfig
-                                    )
-                                },
-                                navigation::heading,
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::ArkUiX,
-                                move || page(arkui_x::content(setup)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Appearance,
-                                move || page(appearance(query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Keymap,
-                                crate::workbench::settings_page,
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Plugins,
-                                crate::plugins::settings_plugins,
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::PluginConfig,
-                                move || page(crate::plugins::settings_plugin_page()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Tools,
-                                || page(mcp::tools()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::ActionsOnSave,
-                                move || page(options::controls(SettingsPage::ActionsOnSave, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Mcp,
-                                || page(mcp::settings()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Exposed,
-                                || page(mcp::exposed()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Assistant,
-                                || page(crate::panels::assistant::settings()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Toolchains,
-                                move || page(toolchains(query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Sdk,
-                                move || page(sdk_manager(query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Logging,
-                                move || page(logging(query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::System,
-                                || page(crate::maintenance::system_settings()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Updates,
-                                || page(crate::maintenance::update_settings()),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Editor,
-                                move || page(options::controls(SettingsPage::Editor, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Font,
-                                move || page(options::controls(SettingsPage::Font, query)),
-                            ))
-                            .child(preference_page())
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Inspections,
-                                move || page(options::controls(SettingsPage::Inspections, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Git,
-                                move || page(options::controls(SettingsPage::Git, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Terminal,
-                                move || page(options::controls(SettingsPage::Terminal, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Languages,
-                                move || page(options::controls(SettingsPage::Languages, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Network,
-                                move || page(options::controls(SettingsPage::Network, query)),
-                            ))
-                            .child(when(
-                                || store::settings_page() == SettingsPage::Build,
-                                move || page(options::controls(SettingsPage::Build, query)),
-                            )),
-                    ),
-                ),
-        ))
+                .child(crate::controls::viewport::horizontal(
+                    // Allow the sidebar to shrink before introducing horizontal
+                    // scrolling, including at 150% and 200% on the default window.
+                    470.,
+                    h_resizable()
+                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                        .child(
+                            resizable_panel()
+                                .size(px(280.))
+                                .size_range(px(190.)..px(440.))
+                                .child(navigation::sidebar(query)),
+                        )
+                        .child(
+                            resizable_panel().min_size(px(380.)).child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .flex_col()
+                                    .child(when(
+                                        || {
+                                            !matches!(
+                                                store::settings_page(),
+                                                SettingsPage::Plugins | SettingsPage::PluginConfig
+                                            )
+                                        },
+                                        navigation::heading,
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::ArkUiX,
+                                        move || page(arkui_x::content(setup)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Appearance,
+                                        move || page(appearance(query)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Keymap,
+                                        crate::workbench::settings_page,
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Plugins,
+                                        crate::plugins::settings_plugins,
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::PluginConfig,
+                                        move || page(crate::plugins::settings_plugin_page()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Tools,
+                                        || page(mcp::tools()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::ActionsOnSave,
+                                        move || {
+                                            page(options::controls(
+                                                SettingsPage::ActionsOnSave,
+                                                query,
+                                            ))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Mcp,
+                                        || page(mcp::settings()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Exposed,
+                                        || page(mcp::exposed()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Assistant,
+                                        || page(crate::panels::assistant::settings()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Toolchains,
+                                        move || page(toolchains(query)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Sdk,
+                                        move || page(sdk_manager(query)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Logging,
+                                        move || page(logging(query)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::System,
+                                        || page(crate::maintenance::system_settings()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Updates,
+                                        || page(crate::maintenance::update_settings()),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Editor,
+                                        move || {
+                                            page(options::controls(SettingsPage::Editor, query))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Font,
+                                        move || page(options::controls(SettingsPage::Font, query)),
+                                    ))
+                                    .child(preference_page())
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Inspections,
+                                        move || {
+                                            page(options::controls(
+                                                SettingsPage::Inspections,
+                                                query,
+                                            ))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Git,
+                                        move || page(options::controls(SettingsPage::Git, query)),
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Terminal,
+                                        move || {
+                                            page(options::controls(SettingsPage::Terminal, query))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Languages,
+                                        move || {
+                                            page(options::controls(SettingsPage::Languages, query))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Network,
+                                        move || {
+                                            page(options::controls(SettingsPage::Network, query))
+                                        },
+                                    ))
+                                    .child(when(
+                                        || store::settings_page() == SettingsPage::Build,
+                                        move || page(options::controls(SettingsPage::Build, query)),
+                                    )),
+                            ),
+                        ),
+                )),
+        )
         .child(settings_footer())
         .child(when(move || setup.get(), move || arkui_x::setup(setup)))
 }
@@ -422,6 +454,7 @@ fn appearance(query: Signal<String>) -> impl IntoElement {
         .w_full()
         .flex_col()
         .gap_5()
+        .style_when(move || crate::controls::text_scale() > 1.5, |s| s.gap_3())
         .flex_shrink_0()
         .child(options::highlight(
             query,
@@ -697,27 +730,39 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
 }
 
 // The inline hint and three actions need more than the minimum window
-// width at 150% and 200% zoom. Below this effective logical width, the hint
-// moves to its own line and the actions wrap instead of clipping.
+// width at 150% and 200% zoom, and more again at larger interface text
+// sizes. Below this effective logical width, the hint moves to its own line
+// and the actions wrap; larger text always stacks so every label stays whole.
 const FOOTER_INLINE_MIN_WIDTH: f32 = 480.0;
 
 fn settings_footer() -> impl IntoElement {
-    let inline = signal(false);
-    view()
+    let width = signal(0.0_f32);
+    let inline = computed(move || {
+        let scale = crate::controls::text_scale();
+        width.get() >= FOOTER_INLINE_MIN_WIDTH * scale
+    });
+    scroll()
         .test_id("settings-footer")
         .w_full()
         .min_w(px(0.0))
-        .flex_shrink_0()
-        .on_layout(move |bounds: &Bounds<Points>| {
-            inline.set(bounds.size.width.0 >= FOOTER_INLINE_MIN_WIDTH)
-        })
+        .min_h(px(0.0))
+        .flex_shrink(1.)
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .px_4()
         .py_2p5()
         .border_t_1()
         .border_color(|| theme().border)
         .bg(|| theme().sidebar)
         .child(
-            when(move || inline.get(), settings_footer_inline).otherwise(settings_footer_stacked),
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .flex_col()
+                .flex_shrink_0()
+                .child(
+                    when(move || inline.get(), settings_footer_inline)
+                        .otherwise(settings_footer_stacked),
+                ),
         )
 }
 
@@ -776,6 +821,7 @@ fn settings_footer_hint(truncate: bool) -> impl IntoElement {
             SharedString::default()
         }
     })
+    .test_id("settings-footer-hint")
     .w_full()
     .min_w(px(0.0))
     .text_size(px(12.0))
@@ -807,24 +853,24 @@ fn settings_footer_actions(compact: bool) -> View {
     } else {
         view().flex_shrink_0().flex_row().items_center().gap_3()
     };
-    row = row
-        .child(
-            secondary_button(tr("modals.cancel"), store::close_settings_modal)
-                .test_id("settings-cancel")
-                .min_w(px(72.)),
-        )
-        .child(
-            secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
-                .test_id("settings-apply")
-                .min_w(px(72.))
-                .disabled(|| !store::settings_changed())
-                .style_when(|| !store::settings_changed(), |s| s.opacity(0.48)),
-        )
-        .child(
-            primary_button(tr("prefs.ok"), store::save_toolchain_modal)
-                .test_id("settings-ok")
-                .min_w(px(72.)),
-        );
+    let cancel = secondary_button(tr("modals.cancel"), store::close_settings_modal)
+        .test_id("settings-cancel")
+        .min_w(px(72.));
+    let apply = secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
+        .test_id("settings-apply")
+        .min_w(px(72.))
+        .disabled(|| !store::settings_changed())
+        .style_when(|| !store::settings_changed(), |s| s.opacity(0.48));
+    let ok = primary_button(tr("prefs.ok"), store::save_toolchain_modal)
+        .test_id("settings-ok")
+        .min_w(px(72.));
+    for button in [cancel, apply, ok] {
+        row = row.child(if compact {
+            button.max_w(relative(1.0)).flex_shrink(1.)
+        } else {
+            button
+        });
+    }
     row
 }
 
@@ -930,7 +976,7 @@ fn field_row(
                             tr("interaction.browse_label")()
                         ))
                     })
-                    .h(px(30.0)),
+                    .min_h(px(30.0)),
                 ),
         )
 }
@@ -944,7 +990,8 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
         PathValidation::Missing => crate::theme::warning(),
     };
     view()
-        .h(px(20.0))
+        .min_h(px(20.0))
+        .py_0p5()
         .tooltip(hint_tooltip(move || {
             SharedString::from(open_deveco_core::path::display_path(
                 &open_deveco_core::path::expand_user_input_path(&get_val()),
@@ -982,6 +1029,376 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    fn bounds_containing_text(
+        app: &Headless,
+        test_id: &str,
+    ) -> Result<nsh_core::geometry::Bounds<Points>, String> {
+        let nodes = app.screen().layout_nodes();
+        let target = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(test_id))
+            .ok_or_else(|| format!("missing layout for {test_id}"))?;
+        let mut contained = 0;
+        for node in nodes.iter().filter(|node| node.text.is_some()) {
+            let mut parent = node.parent;
+            let mut belongs = false;
+            for _ in 0..64 {
+                if parent == target.id {
+                    belongs = true;
+                    break;
+                }
+                if parent == nsh_core::ROOT_ID {
+                    break;
+                }
+                let Some(ancestor) = nodes.iter().find(|candidate| candidate.id == parent) else {
+                    break;
+                };
+                parent = ancestor.parent;
+            }
+            if !belongs {
+                continue;
+            }
+            if node.bounds.left() + px(0.5) < target.bounds.left()
+                || node.bounds.right() - px(0.5) > target.bounds.right()
+                || node.bounds.top() + px(0.5) < target.bounds.top()
+                || node.bounds.bottom() - px(0.5) > target.bounds.bottom()
+            {
+                return Err(format!(
+                    "text escapes {test_id}: text {:?} in {:?}",
+                    node.bounds, target.bounds
+                ));
+            }
+            contained += 1;
+        }
+        if contained == 0 {
+            return Err(format!("{test_id} rendered no text"));
+        }
+        Ok(target.bounds)
+    }
+
+    fn reveal_in_scroll(
+        app: &mut Headless,
+        scroll_id: &str,
+        target_id: &str,
+    ) -> Result<(), String> {
+        for _ in 0..4 {
+            let view = app
+                .screen()
+                .layout(scroll_id)?
+                .ok_or_else(|| format!("missing scroll {scroll_id}"))?
+                .bounds;
+            let target = app
+                .screen()
+                .layout(target_id)?
+                .ok_or_else(|| format!("missing target {target_id}"))?
+                .bounds;
+            if target.top() >= view.top() - px(1.) && target.bottom() <= view.bottom() + px(1.) {
+                return Ok(());
+            }
+            let delta = if target.bottom() > view.bottom() {
+                target.bottom().0 - view.bottom().0 + 24.0
+            } else {
+                -(view.top().0 - target.top().0 + 24.0)
+            };
+            app.scroll(scroll_id, px(delta))?;
+        }
+        Err(format!(
+            "{target_id} did not scroll into view in {scroll_id}"
+        ))
+    }
+
+    fn choose_font_size(app: &mut Headless, target: u16) -> Result<(), String> {
+        const OPTIONS: [u16; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+        let index = OPTIONS
+            .iter()
+            .position(|value| *value == target)
+            .ok_or_else(|| format!("unsupported font size {target}"))?;
+        app.press("id:appearance.font_size")?;
+        app.wait_for("id:appearance.font_size.option.8")?;
+        if index == OPTIONS.len() - 1 {
+            app.press_key("end")?;
+        } else if index <= 5 {
+            app.press_key("home")?;
+            for _ in 0..index {
+                app.press_key("down")?;
+            }
+        } else {
+            app.press_key("end")?;
+            for _ in 0..(OPTIONS.len() - 1 - index) {
+                app.press_key("up")?;
+            }
+        }
+        app.press_key("space")?;
+        app.wait_for_gone(
+            "id:appearance.font_size.option.8",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    fn assert_footer_buttons(
+        app: &Headless,
+        viewport: Size<Points>,
+        scale: f32,
+    ) -> Result<(), String> {
+        let footer = app
+            .screen()
+            .layout("id:settings-footer")?
+            .ok_or_else(|| "missing settings footer".to_owned())?;
+        assert!(
+            !footer.clipped,
+            "settings footer clipped: {:?}",
+            footer.bounds
+        );
+        assert!(
+            footer.bounds.left() >= Points(-0.5)
+                && footer.bounds.top() >= Points(-0.5)
+                && footer.bounds.right() <= viewport.width + px(0.5)
+                && footer.bounds.bottom() <= viewport.height + px(0.5),
+            "settings footer exceeds viewport: {:?}",
+            footer.bounds
+        );
+        let mut boxes = Vec::new();
+        for id in ["settings-cancel", "settings-apply", "settings-ok"] {
+            let bounds = bounds_containing_text(app, id)?;
+            assert!(
+                bounds.left() >= footer.bounds.left() - px(0.5)
+                    && bounds.right() <= footer.bounds.right() + px(0.5)
+                    && bounds.top() >= footer.bounds.top() - px(0.5)
+                    && bounds.bottom() <= footer.bounds.bottom() + px(0.5),
+                "{id} leaves the footer at scale {scale}: {bounds:?} in {:?}",
+                footer.bounds
+            );
+            assert!(
+                bounds.size.height.0 + 0.5 >= 12.5 * scale,
+                "{id} is shorter than its scaled label: {bounds:?}"
+            );
+            boxes.push(bounds);
+        }
+        for (index, first) in boxes.iter().enumerate() {
+            for second in boxes.iter().skip(index + 1) {
+                let overlap_x = first.left() < second.right() && second.left() < first.right();
+                let overlap_y = first.top() < second.bottom() && second.top() < first.bottom();
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "footer buttons overlap at scale {scale}: {first:?} {second:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn assert_font_size_menu_reflows(app: &mut Headless, scale: f32) -> Result<(), String> {
+        app.press("id:appearance.font_size")?;
+        app.wait_for("id:appearance.font_size.option.8")?;
+        let mut rows: Vec<(String, nsh_core::geometry::Bounds<Points>)> = app
+            .screen()
+            .layout_nodes()
+            .iter()
+            .filter_map(|node| {
+                let id = node.test_id.clone()?;
+                id.strip_prefix("appearance.font_size.option.")
+                    .map(|_| (id.to_string(), node.bounds))
+            })
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "no visible font size menu rows at scale {scale}"
+        );
+        rows.sort_by(|a, b| a.1.top().0.total_cmp(&b.1.top().0));
+        let mut previous: Option<Points> = None;
+        for (id, _) in &rows {
+            let bounds = bounds_containing_text(app, id)?;
+            assert!(
+                bounds.size.height.0 + 0.5 >= 12.5 * scale,
+                "font menu row {id} is shorter than its label at scale {scale}: {bounds:?}"
+            );
+            if let Some(bottom) = previous {
+                assert!(
+                    bounds.top() + px(0.5) >= bottom,
+                    "font menu rows overlap at scale {scale}: {bottom:?} then {bounds:?}"
+                );
+            }
+            previous = Some(bounds.bottom());
+        }
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "id:appearance.font_size.option.72",
+            std::time::Duration::from_secs(1),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn large_interface_font_sizes_reflow_footer_and_font_menu_across_locales() -> Result<(), String>
+    {
+        struct LocaleLabels {
+            lang: crate::i18n::LanguageOption,
+            customize: &'static str,
+            cancel: &'static str,
+            apply: &'static str,
+            ok: &'static str,
+            hint: &'static str,
+        }
+        let locales = [
+            LocaleLabels {
+                lang: crate::i18n::LanguageOption::ZhCn,
+                customize: "外观与主题",
+                cancel: "取消",
+                apply: "应用",
+                ok: "确定",
+                hint: "设置有未保存的更改",
+            },
+            LocaleLabels {
+                lang: crate::i18n::LanguageOption::En,
+                customize: "Appearance & Theme",
+                cancel: "Cancel",
+                apply: "Apply",
+                ok: "OK",
+                hint: "Unsaved settings changes",
+            },
+            LocaleLabels {
+                lang: crate::i18n::LanguageOption::Ru,
+                customize: "Оформление и тема",
+                cancel: "Отмена",
+                apply: "Применить",
+                ok: "ОК",
+                hint: "Несохранённые изменения настроек",
+            },
+        ];
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings large text");
+        app.wait_for("Open-DevEco")?;
+        app.press("自定义")?;
+        app.wait_for("外观与主题")?;
+
+        for (index, locale) in locales.into_iter().enumerate() {
+            if index > 0 {
+                app.press(locale.lang.native_name())?;
+                app.wait_for(locale.customize)?;
+            }
+            app.press_key("mod+,")?;
+            app.wait_for("id:settings-search")?;
+            app.wait_for(locale.cancel)?;
+            app.wait_for(locale.ok)?;
+            app.wait_for("id:appearance.font_size")?;
+
+            for (size, scale) in [(36_u16, 36.0 / 14.0), (72_u16, 72.0 / 14.0)] {
+                reveal_in_scroll(
+                    &mut app,
+                    "id:settings-page-scroll",
+                    "id:appearance.font_size",
+                )?;
+                choose_font_size(&mut app, size)?;
+                app.press("id:settings-apply")?;
+                wait_span_font(
+                    &mut app,
+                    &format!("id:settings-apply >> text:/{}/", locale.apply),
+                    12.5 * scale,
+                )?;
+                assert_footer_buttons(&app, Size::new(px(1120.), px(800.)), scale)?;
+
+                reveal_in_scroll(
+                    &mut app,
+                    "id:settings-page-scroll",
+                    "id:appearance.font_size",
+                )?;
+                assert_font_size_menu_reflows(&mut app, scale)?;
+            }
+
+            // Show the unsaved hint at the largest text size while the footer
+            // still sits inside the default window.
+            app.press("role:checkbox >> nth=0")?;
+            app.wait_for(locale.hint)?;
+            let footer = app
+                .screen()
+                .layout("id:settings-footer")?
+                .ok_or_else(|| "missing settings footer at 72pt".to_owned())?;
+            let hint = app
+                .screen()
+                .layout("id:settings-footer-hint")?
+                .ok_or_else(|| "missing settings footer hint at 72pt".to_owned())?;
+            assert!(
+                !hint.clipped
+                    && hint.bounds.top() >= footer.bounds.top() - px(0.5)
+                    && hint.bounds.bottom() <= footer.bounds.bottom() + px(0.5)
+                    && hint.bounds.left() >= footer.bounds.left() - px(0.5)
+                    && hint.bounds.right() <= footer.bounds.right() + px(0.5),
+                "footer hint leaves the footer at 72pt: {:?} in {:?}",
+                hint.bounds,
+                footer.bounds
+            );
+            assert!(footer.bounds.bottom() <= px(800.5));
+            app.press("role:checkbox >> nth=0")?;
+
+            // In a small window the footer scrolls while the scrolling page
+            // keeps enough room to choose the default font size again.
+            app.set_viewport(Size::new(Points(460.0), Points(480.0)))?;
+            app.wait_for("id:settings-footer")?;
+            let page = app
+                .screen()
+                .layout("id:settings-page-scroll")?
+                .ok_or_else(|| "missing scrolling settings page at 72pt".to_owned())?;
+            assert!(
+                page.bounds.size.height >= px(80.),
+                "settings page collapsed at 72pt: {:?}",
+                page.bounds
+            );
+            reveal_in_scroll(
+                &mut app,
+                "id:settings-page-scroll",
+                "id:appearance.font_size",
+            )?;
+            choose_font_size(&mut app, 14)?;
+            reveal_in_scroll(&mut app, "id:settings-footer", "id:settings-apply")?;
+            let footer = app
+                .screen()
+                .layout("id:settings-footer")?
+                .ok_or_else(|| "missing settings footer in small window".to_owned())?;
+            assert!(
+                footer.bounds.left() >= Points(-0.5)
+                    && footer.bounds.right() <= Points(460.5)
+                    && footer.bounds.top() >= Points(-0.5)
+                    && footer.bounds.bottom() <= Points(480.5),
+                "footer leaves the small window at 72pt: {:?}",
+                footer.bounds
+            );
+            let apply = app
+                .screen()
+                .layout("id:settings-apply")?
+                .ok_or_else(|| "apply button should stay reachable at 72pt".to_owned())?;
+            assert!(
+                !apply.clipped
+                    && apply.bounds.top() >= footer.bounds.top() - px(0.5)
+                    && apply.bounds.bottom() <= footer.bounds.bottom() + px(0.5),
+                "apply button is unreachable in the small window: {:?} in {:?}",
+                apply.bounds,
+                footer.bounds
+            );
+            app.press("id:settings-apply")?;
+            wait_span_font(
+                &mut app,
+                &format!("id:settings-apply >> text:/{}/", locale.apply),
+                12.5,
+            )?;
+            assert_footer_buttons(&app, Size::new(Points(460.0), Points(480.0)), 1.0)?;
+
+            app.set_viewport(Size::new(Points(1120.0), Points(800.0)))?;
+            app.press("id:settings-cancel")?;
+            app.wait_for_gone("id:settings-footer", std::time::Duration::from_secs(1))?;
+        }
+
+        // Restore shared test state for the other tests in this binary.
+        app.wait_for("简体中文")?;
+        app.press("简体中文")?;
+        app.wait_for("外观与主题")?;
+        app.set_viewport(Size::new(Points(1120.0), Points(800.0)))?;
+        Ok(())
+    }
 
     #[test]
     fn arkui_x_search_opens_the_sdk_page_and_cancel_discards_the_path() -> Result<(), String> {

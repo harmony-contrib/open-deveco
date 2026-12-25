@@ -73,7 +73,8 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             .selected(selected)
             .on_press(move || store::set_welcome_tab(tab))
             .w_full()
-            .h(px(38.0))
+            .min_h(px(38.0))
+            .py_1()
             .px_3()
             .rounded(move || theme().radius)
             .cursor_pointer()
@@ -94,6 +95,9 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
         } else {
             action.child(
                 text(move || tab.label())
+                    .min_w(px(0.))
+                    .flex_1()
+                    .whitespace_normal()
                     .text_size(px(13.5))
                     .line_height(LineHeight::Normal)
                     .font_weight(FontWeight::MEDIUM)
@@ -180,7 +184,8 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                         .accessible(true)
                         .label(tr("welcome.settings_tooltip"))
                         .focusable(true)
-                        .h(px(32.0))
+                        .min_h(px(32.0))
+                        .py_1()
                         .px(px(if compact { 4. } else { 8. }))
                         .flex_row()
                         .items_center()
@@ -365,11 +370,13 @@ fn projects_top_bar() -> impl IntoElement {
     let small = signal(false);
     view()
         .on_layout(move |b: &Bounds<Points>| small.set(b.size.width.0 < 540.))
-        .h(px(68.0))
+        .min_h(px(68.0))
+        .py_2()
         .w_full()
         .min_w(px(0.0))
         .px(move || px(if small.get() { 8. } else { 24. }))
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_3()
@@ -378,8 +385,9 @@ fn projects_top_bar() -> impl IntoElement {
         .child(
             field_frame()
                 .flex_1()
+                .min_w(px(220.0))
                 .max_w(px(440.0))
-                .h(px(34.0))
+                .min_h(px(34.0))
                 .px_3()
                 .gap_2()
                 .bg(move || theme().card)
@@ -390,7 +398,7 @@ fn projects_top_bar() -> impl IntoElement {
                     inline_input()
                         .test_id("welcome-search")
                         .flex_1()
-                        .h(px(30.0))
+                        .min_w(px(0.0))
                         .value(store::search_query)
                         .on_change(move |val: &str| store::set_search_query(val.to_owned()))
                         .placeholder(tr_string("welcome.search_placeholder"))
@@ -404,7 +412,14 @@ fn projects_top_bar() -> impl IntoElement {
 }
 
 fn project_actions(compact: bool) -> impl IntoElement {
-    let mut row = view().flex_shrink_0().flex_row().items_center().gap_1p5();
+    let mut row = view()
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
+        .flex_shrink(1.)
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5();
     for (icon, key, run) in [
         (
             Lucide::Plus,
@@ -426,10 +441,14 @@ fn project_actions(compact: bool) -> impl IntoElement {
             crate::controls::icon_button(icon, tr(key), || false, run).w(px(30.))
         } else if key == "welcome.new_project" {
             primary_icon_button(icon, tr(key), run)
+                .max_w(relative(1.0))
+                .flex_shrink(1.)
         } else {
             secondary_icon_button(icon, tr(key), run)
+                .max_w(relative(1.0))
+                .flex_shrink(1.)
         };
-        row = row.child(action.test_id(key).h(px(34.)));
+        row = row.child(action.test_id(key).min_h(px(34.)));
     }
     row.child(
         popup_menu()
@@ -440,7 +459,8 @@ fn project_actions(compact: bool) -> impl IntoElement {
                     .label(tr("projects.more"))
                     .focusable(true)
                     .w(px(30.0))
-                    .h(px(34.0))
+                    .min_h(px(34.0))
+                    .py_1()
                     .items_center()
                     .justify_center()
                     .rounded(move || theme().radius)
