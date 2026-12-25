@@ -1751,8 +1751,6 @@ mod tests {
         let open_a = root_a.clone();
         let open_b = root_b.clone();
         view()
-            .size_full()
-            .flex_col()
             .child(
                 row()
                     .child(secondary_button("Open A", move || {
@@ -1775,8 +1773,8 @@ mod tests {
                     .child(secondary_button("View Breakpoints", open)),
             )
             .child(
-                view()
-                    .flex_col()
+                row()
+                    .gap_2()
                     .child(text(|| {
                         format!(
                             "proj={} count={}",
@@ -1804,23 +1802,27 @@ mod tests {
                             .first()
                             .map(|p| {
                                 format!(
-                                    "cond={:?}:hits={:?}:log={:?}",
-                                    p.condition, p.hit_condition, p.log_message
-                                )
-                            })
-                            .unwrap_or_else(|| "bp0=none".to_string())
-                    }))
-                    .child(text(|| {
-                        store::all_breakpoints()
-                            .first()
-                            .map(|p| {
-                                format!(
                                     "{}:after={}",
                                     p.file.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                                     p.after.is_some()
                                 )
                             })
                             .unwrap_or_else(|| "after=none".to_string())
+                    })),
+            )
+            .child(
+                row()
+                    .gap_2()
+                    .child(text(|| {
+                        store::all_breakpoints()
+                            .first()
+                            .map(|p| {
+                                format!(
+                                    "cond={:?}:hits={:?}:log={:?}",
+                                    p.condition, p.hit_condition, p.log_message
+                                )
+                            })
+                            .unwrap_or_else(|| "bp0=none".to_string())
                     }))
                     .child(text(|| {
                         store::all_breakpoints()
