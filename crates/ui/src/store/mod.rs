@@ -588,7 +588,7 @@ pub(super) struct IdeState {
     ohpm_category_key: Option<ohpm::CategoryKey>,
     ohpm_selected_categories: BTreeSet<String>,
     ohpm_result_categories: BTreeSet<String>,
-    ohpm_results: Vec<OhpmRegistryPackage>,
+    ohpm_results: Vec<ohpm::OhpmResultEntry>,
     ohpm_selected_result: Option<ohpm::OhpmResultSelection>,
     ohpm_busy: bool,
     ohpm_notice: Option<SharedString>,

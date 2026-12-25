@@ -272,6 +272,16 @@ fn package_actions_disabled() -> bool {
         || store::pending_registry().is_some()
 }
 
+fn package_action_hint(default_key: &'static str) -> SharedString {
+    if store::ohpm_active_module().is_none() {
+        tr("panels.ohpm_no_modules")()
+    } else if store::ohpm_busy() || store::build_busy() {
+        tr("panels.ohpm_task_busy")()
+    } else {
+        tr(default_key)()
+    }
+}
+
 fn submit_manual_add() {
     if package_actions_disabled() {
         return;
@@ -1622,6 +1632,49 @@ fn ohpm_online_column() -> impl IntoElement {
                 .child(quick_tags)
                 .child(custom_host_section()),
         )
+        .child(when(
+            move || !store::ohpm_results_match_active_registry(),
+            || {
+                view()
+                    .test_id("ohpm.stale-source")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px_3()
+                    .py_1p5()
+                    .bg(move || crate::theme::role("warning").opacity(0.10))
+                    .border_b_1()
+                    .border_color(move || crate::theme::role("warning").opacity(0.45))
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(lucide_icon(
+                        Lucide::TriangleExclamationPoint,
+                        12.5,
+                        move || color(crate::theme::role("warning")),
+                    ))
+                    .child(
+                        text(move || -> SharedString {
+                            let source = store::ohpm_stale_result_source()
+                                .unwrap_or_else(|| store::DEFAULT_OHPM_REGISTRY.to_owned());
+                            nsh_core::t!("panels.ohpm_stale_source", source = source).into()
+                        })
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
+                        .text_size(px(11.0))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        secondary_button(
+                            tr("panels.ohpm_clear_results"),
+                            store::clear_ohpm_results,
+                        )
+                        .test_id("ohpm.clear-results")
+                        .disabled(store::ohpm_busy),
+                    )
+            },
+        ))
         .child(
             scroll()
                 .test_id("ohpm.results")
@@ -1707,8 +1760,17 @@ fn ohpm_online_column() -> impl IntoElement {
                             },
                         ))
                         .child(each(
-                            store::ohpm_results,
-                            |p| format!("{}@{}#{}", p.name, p.latest_version, p.popularity),
+                            store::ohpm_result_entries,
+                            |entry| {
+                                format!(
+                                    "{}@{}#{}@{}@{}",
+                                    entry.package.name,
+                                    entry.package.latest_version,
+                                    entry.package.popularity,
+                                    entry.package.id.as_deref().unwrap_or(""),
+                                    entry.resolved_source
+                                )
+                            },
                             |item, _| ohpm_package_card(item.get_untracked()),
                         )),
                 ),
@@ -1737,6 +1799,17 @@ fn custom_host_section() -> impl IntoElement {
         .child(
             button()
                 .test_id("ohpm.custom-host-toggle")
+                .role(AccessibilityRole::Checkbox)
+                .accessibility_label(tr("panels.ohpm_custom_host"))
+                .accessibility_state(|| AccessibilityState {
+                    checked: Some(if store::ohpm_use_custom_host() {
+                        nsh_core::Checked::True
+                    } else {
+                        nsh_core::Checked::False
+                    }),
+                    ..Default::default()
+                })
+                .tooltip(hint_tooltip(tr("panels.ohpm_custom_host")))
                 .cursor_pointer()
                 .selected(store::ohpm_use_custom_host)
                 .disabled(store::ohpm_busy)
@@ -1752,13 +1825,19 @@ fn custom_host_section() -> impl IntoElement {
                 .rounded(move || theme().radius)
                 .bg(move || {
                     if store::ohpm_use_custom_host() {
-                        theme().accent
+                        theme().sidebar_primary
                     } else {
                         theme().background
                     }
                 })
                 .border_1()
-                .border_color(move || theme().border)
+                .border_color(move || {
+                    if store::ohpm_use_custom_host() {
+                        theme().ring
+                    } else {
+                        theme().border
+                    }
+                })
                 .hover(|s| s.bg(move || theme().accent))
                 .active(|s| s.opacity(0.84))
                 .child(
@@ -1791,7 +1870,11 @@ fn custom_host_section() -> impl IntoElement {
                         })),
                 )
                 .child(lucide_icon(Lucide::Server, 12.0, move || {
-                    color(theme().muted_foreground)
+                    color(if store::ohpm_use_custom_host() {
+                        theme().ring
+                    } else {
+                        theme().muted_foreground
+                    })
                 }))
                 .child(
                     text(tr("panels.ohpm_custom_host"))
@@ -1806,8 +1889,12 @@ fn custom_host_section() -> impl IntoElement {
         .child(when(store::ohpm_use_custom_host, || {
             text_field()
                 .test_id("ohpm.custom-host-input")
+                .label(tr("panels.ohpm_custom_host"))
+                .tooltip(hint_tooltip(tr("panels.ohpm_host_placeholder")))
                 .w_full()
                 .h(px(28.0))
+                .disabled_style(|s| s.opacity(0.55))
+                .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
                 .value(store::ohpm_custom_host)
                 .disabled(store::ohpm_busy)
                 .on_change(move |val: &str| store::set_ohpm_custom_host(val.to_owned()))
@@ -1819,9 +1906,14 @@ fn custom_host_section() -> impl IntoElement {
         }))
 }
 
-fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
+fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
+    let pkg = entry.package.clone();
     let pkg_name = pkg.name.clone();
     let pkg_ver = pkg.latest_version.clone();
+    let requested_source = entry.requested_source.clone();
+    let resolved_source = entry.resolved_source.clone();
+    let source_label = store::compact_registry_label(&resolved_source);
+    let source_custom = !store::is_default_registry(&resolved_source);
 
     let name_icon = pkg_name.clone();
     let name_not_inst = pkg_name.clone();
@@ -1836,18 +1928,28 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
     let name_other_scope_check = pkg_name.clone();
     let name_other_scope_label = pkg_name.clone();
 
-    let pkg_for_view = pkg.clone();
-    let pkg_for_card = pkg.clone();
+    let entry_for_view = entry.clone();
+    let entry_for_card = entry.clone();
     let row_anchor = element_ref();
     let view_test_id = format!("ohpm.result.view.{}", pkg_name);
+    let source_test_id = format!("ohpm.result.source.{}", pkg_name);
     let selected_name = pkg_name.clone();
     let selected =
         computed(move || store::ohpm_selected_result().is_some_and(|name| name == selected_name));
     let name_for_install = pkg_name.clone();
     let ver_for_install = pkg_ver.clone();
+    let req_for_install = requested_source.clone();
+    let res_for_install = resolved_source.clone();
     let name_for_update = pkg_name.clone();
     let ver_for_update = pkg_ver.clone();
+    let req_for_update = requested_source;
+    let res_for_update = resolved_source.clone();
     let name_for_remove = pkg_name.clone();
+    let source_for_stale = resolved_source.clone();
+    let source_for_badge_tip = resolved_source.clone();
+    let source_for_view_tip = resolved_source.clone();
+    let source_stale =
+        computed(move || !store::ohpm_source_matches_active_registry(&source_for_stale));
 
     let check_not_installed = pkg_name.clone();
     let check_needs_update = pkg_name.clone();
@@ -1886,7 +1988,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
         .cursor_pointer()
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .on_press(move |_: &PressEvent| {
-            detail::open(pkg_for_card.clone(), Some(row_anchor));
+            detail::open_entry(&entry_for_card, Some(row_anchor));
         })
         .w_full()
         .min_w(px(0.0))
@@ -2111,6 +2213,57 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
             }
             v.child(kw_row)
         })
+        .child(
+            view()
+                .test_id(&source_test_id)
+                .w_full()
+                .min_w(px(0.0))
+                .tooltip(hint_tooltip(move || -> SharedString {
+                    if !store::ohpm_source_matches_active_registry(&source_for_badge_tip) {
+                        nsh_core::t!(
+                            "panels.ohpm_source_stale_tip",
+                            source = source_for_badge_tip
+                        )
+                        .into()
+                    } else {
+                        nsh_core::t!("panels.ohpm_source_active", source = source_for_badge_tip)
+                            .into()
+                    }
+                }))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(lucide_icon(
+                    if source_custom {
+                        Lucide::Server
+                    } else {
+                        Lucide::Globe
+                    },
+                    10.5,
+                    move || {
+                        color(if source_stale.get() {
+                            crate::theme::role("warning")
+                        } else {
+                            theme().muted_foreground
+                        })
+                    },
+                ))
+                .child(
+                    text(source_label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(10.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || {
+                            if source_stale.get() {
+                                crate::theme::role("warning")
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                ),
+        )
         .child(when(
             move || {
                 let scope = selected_scope();
@@ -2153,10 +2306,14 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         Lucide::ExternalLink,
                         tr("panels.ohpm_view"),
                         move || {
-                            detail::open(pkg_for_view.clone(), Some(row_anchor));
+                            detail::open_entry(&entry_for_view, Some(row_anchor));
                         },
                     )
-                    .test_id(&view_test_id),
+                    .test_id(&view_test_id)
+                    .tooltip(hint_tooltip(move || -> SharedString {
+                        nsh_core::t!("panels.ohpm_view_source_hint", source = source_for_view_tip)
+                            .into()
+                    })),
                 )
                 .child(when(
                     move || {
@@ -2165,9 +2322,13 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                     {
                         let n = name_for_install.clone();
                         let v = ver_for_install.clone();
+                        let req = req_for_install.clone();
+                        let res = res_for_install.clone();
                         move || {
                             let n2 = n.clone();
                             let v2 = v.clone();
+                            let req2 = req.clone();
+                            let res2 = res.clone();
                             primary_icon_button(
                                 Lucide::PackagePlus,
                                 tr("panels.ohpm_install"),
@@ -2176,9 +2337,14 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                         selected_scope(),
                                         n2.clone(),
                                         v2.clone(),
+                                        req2.clone(),
+                                        Some(res2.clone()),
                                     );
                                 },
                             )
+                            .tooltip(hint_tooltip(move || {
+                                package_action_hint("panels.ohpm_install")
+                            }))
                             .disabled(package_actions_disabled)
                         }
                     },
@@ -2191,9 +2357,13 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                     {
                         let n = name_for_update.clone();
                         let v = ver_for_update.clone();
+                        let req = req_for_update.clone();
+                        let res = res_for_update.clone();
                         move || {
                             let n2 = n.clone();
                             let v2 = v.clone();
+                            let req2 = req.clone();
+                            let res2 = res.clone();
                             primary_icon_button(
                                 Lucide::ArrowUp,
                                 tr("panels.ohpm_update"),
@@ -2202,9 +2372,14 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                         selected_scope(),
                                         n2.clone(),
                                         v2.clone(),
+                                        req2.clone(),
+                                        Some(res2.clone()),
                                     );
                                 },
                             )
+                            .tooltip(hint_tooltip(move || {
+                                package_action_hint("panels.ohpm_update")
+                            }))
                             .disabled(package_actions_disabled)
                         }
                     },
@@ -3364,11 +3539,15 @@ mod tests {
 
     type ChangelogCalls = Vec<(String, Option<String>, Option<String>)>;
     type ReadmeCalls = Vec<(String, Option<String>, Option<String>)>;
+    type SourceCalls = Vec<(String, Option<String>)>;
 
     #[derive(Default)]
     struct DetailStubState {
         changelog_calls: std::sync::Mutex<ChangelogCalls>,
         readme_calls: std::sync::Mutex<ReadmeCalls>,
+        detail_sources: std::sync::Mutex<SourceCalls>,
+        changelog_sources: std::sync::Mutex<SourceCalls>,
+        readme_sources: std::sync::Mutex<SourceCalls>,
         updates: std::sync::atomic::AtomicUsize,
     }
 
@@ -3487,12 +3666,62 @@ mod tests {
         ) -> open_deveco_core::CoreResult<Option<String>> {
             Ok(None)
         }
+        fn search_ohpm_registry_in(
+            &self,
+            _: &Path,
+            custom_host: Option<&str>,
+            _: &str,
+            page: u32,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmSearchResult> {
+            let host = custom_host
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(ToOwned::to_owned);
+            let (registry, id) = match host.as_deref() {
+                Some("https://repo-a.example.test/ohpm/") => (
+                    "https://repo-a.example.test/ohpm/".to_owned(),
+                    "custom-a-42".to_owned(),
+                ),
+                Some("https://repo-b.example.test/ohpm/") => (
+                    "https://repo-b.example.test/ohpm/".to_owned(),
+                    "custom-b-99".to_owned(),
+                ),
+                Some(other) => (other.to_owned(), "custom-other".to_owned()),
+                None => (
+                    store::DEFAULT_OHPM_REGISTRY.to_owned(),
+                    "default-id-1".to_owned(),
+                ),
+            };
+            Ok(open_deveco_core::OhpmSearchResult {
+                registry: Some(registry),
+                total: 1,
+                page,
+                pages: 1,
+                rows: vec![OhpmRegistryPackage {
+                    id: Some(id),
+                    name: "shared-pkg".to_owned(),
+                    description: "Shared package fixture".to_owned(),
+                    org: Some("openharmony-sig".to_owned()),
+                    author_name: "openharmony-sig".to_owned(),
+                    latest_version: "1.0.0".to_owned(),
+                    license: "MIT".to_owned(),
+                    keywords: vec!["http".to_owned()],
+                    likes: 0,
+                    popularity: 0,
+                }],
+            })
+        }
         fn fetch_ohpm_package_detail(
             &self,
             _: &Path,
-            _: Option<&str>,
+            custom_host: Option<&str>,
             package_name: &str,
         ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageDetail> {
+            self.0
+                .detail_sources
+                .lock()
+                .unwrap()
+                .push((package_name.to_owned(), custom_host.map(ToOwned::to_owned)));
             Ok(open_deveco_core::OhpmPackageDetail {
                 name: package_name.to_owned(),
                 version: "2.2.4".to_owned(),
@@ -3503,11 +3732,16 @@ mod tests {
         fn fetch_ohpm_package_changelog(
             &self,
             _: &Path,
-            _: Option<&str>,
+            custom_host: Option<&str>,
             package_name: &str,
             version: Option<&str>,
             language: Option<&str>,
         ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageChangelog> {
+            self.0
+                .changelog_sources
+                .lock()
+                .unwrap()
+                .push((package_name.to_owned(), custom_host.map(ToOwned::to_owned)));
             let version = version.unwrap_or("2.2.4").to_owned();
             self.0.changelog_calls.lock().unwrap().push((
                 package_name.to_owned(),
@@ -3528,11 +3762,16 @@ mod tests {
         fn fetch_ohpm_package_readme(
             &self,
             _: &Path,
-            _: Option<&str>,
+            custom_host: Option<&str>,
             package_name: &str,
             version: Option<&str>,
             language: Option<&str>,
         ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmPackageReadme> {
+            self.0
+                .readme_sources
+                .lock()
+                .unwrap()
+                .push((package_name.to_owned(), custom_host.map(ToOwned::to_owned)));
             let version = version.unwrap_or("2.2.4").to_owned();
             self.0.readme_calls.lock().unwrap().push((
                 package_name.to_owned(),
@@ -3798,10 +4037,10 @@ mod tests {
         view()
             .size_full()
             .p_3()
-            .child(ohpm_package_card(selection_fixture(
-                "alpha",
-                "1.2.3",
-                "First package",
+            .child(ohpm_package_card(store::OhpmResultEntry::new(
+                selection_fixture("alpha", "1.2.3", "First package"),
+                Some("https://registry.example.test/ohpm/".to_owned()),
+                Some("https://registry.example.test/ohpm/".to_owned()),
             )))
             .child(when(store::ohpm_detail::visible, detail::modal))
     }
@@ -3932,7 +4171,9 @@ mod tests {
                     .p_3()
                     .flex_col()
                     .gap_2()
-                    .child(ohpm_package_card(pkg))
+                    .child(ohpm_package_card(store::OhpmResultEntry::new(
+                        pkg, None, None,
+                    )))
                     .child(ohpm_pagination_bar()),
             )
     }
@@ -4238,6 +4479,191 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:ohpm.categories.menu", std::time::Duration::from_secs(1))?;
         app.wait_for("25 · 2/3")?;
+        Ok(())
+    }
+
+    #[component]
+    fn SourceSwitchHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::clear_ohpm_results();
+            if store::ohpm_use_custom_host() {
+                store::toggle_ohpm_custom_host();
+            }
+            store::set_ohpm_custom_host(String::new());
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(ohpm_online_column()))
+            .child(when(store::ohpm_detail::visible, detail::modal))
+    }
+
+    #[test]
+    fn switching_registries_keeps_result_source_and_opens_original_detail_across_default_and_custom_hosts()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        let stub = DetailStub::default();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(stub.clone()),
+            ..original
+        });
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SourceSwitchHarness>());
+        config.viewport = Size::new(Points(720.), Points(760.));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:ohpm.search")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.custom-host-toggle")?,
+            Some(nsh_core::Checked::False)
+        );
+
+        // 1. Search Default registry, then switch to Custom B without re-searching.
+        app.press("id:ohpm.search")?;
+        app.wait_for("id:ohpm.result.view.shared-pkg")?;
+        app.wait_for("id:ohpm.result.source.shared-pkg")?;
+        app.wait_for("ohpm.openharmony.cn/ohpm")?;
+        assert_eq!(app.screen().count("id:ohpm.stale-source")?, 0);
+
+        app.press("id:ohpm.custom-host-toggle")?;
+        app.wait_for("id:ohpm.custom-host-input")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.custom-host-toggle")?,
+            Some(nsh_core::Checked::True)
+        );
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-b.example.test/ohpm/",
+        )?;
+        app.wait_for("id:ohpm.stale-source")?;
+        app.wait_for("id:ohpm.clear-results")?;
+
+        app.press("id:ohpm.result.view.shared-pkg")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("id:ohpm.detail.source")?;
+        app.wait_for("text:https://ohpm.openharmony.cn/ohpm/")?;
+        assert!(
+            !app.screen()
+                .texts()
+                .contains(&"https://repo-b.example.test/ohpm/")
+        );
+        assert_eq!(
+            stub.0.detail_sources.lock().unwrap().last().cloned(),
+            Some((
+                "shared-pkg".to_owned(),
+                Some("https://ohpm.openharmony.cn/ohpm/".to_owned()),
+            ))
+        );
+        assert_eq!(
+            stub.0.changelog_sources.lock().unwrap().last().cloned(),
+            Some((
+                "shared-pkg".to_owned(),
+                Some("https://ohpm.openharmony.cn/ohpm/".to_owned()),
+            ))
+        );
+        assert_eq!(
+            stub.0.readme_sources.lock().unwrap().last().cloned(),
+            Some((
+                "shared-pkg".to_owned(),
+                Some("https://ohpm.openharmony.cn/ohpm/".to_owned()),
+            ))
+        );
+        app.press("id:ohpm.detail.registry")?;
+        assert_eq!(
+            app.screen().opened_urls(),
+            ["https://ohpm.openharmony.cn/#/cn/detail/shared-pkg"]
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+
+        // 2. Search Custom A (same name/version/popularity as Default), edit to Custom B without re-searching.
+        app.clear("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-a.example.test/ohpm/",
+        )?;
+        app.press("id:ohpm.search")?;
+        app.wait_for("repo-a.example.test/ohpm")?;
+        app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
+
+        app.clear("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-b.example.test/ohpm/",
+        )?;
+        app.wait_for("id:ohpm.stale-source")?;
+        app.press("id:ohpm.result.view.shared-pkg")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("text:https://repo-a.example.test/ohpm/")?;
+        assert!(
+            !app.screen()
+                .texts()
+                .contains(&"https://repo-b.example.test/ohpm/")
+        );
+        assert_eq!(
+            stub.0.detail_sources.lock().unwrap().last().cloned(),
+            Some((
+                "shared-pkg".to_owned(),
+                Some("https://repo-a.example.test/ohpm/".to_owned()),
+            ))
+        );
+        app.press("id:ohpm.detail.registry")?;
+        assert_eq!(
+            app.screen().opened_urls().last().map(String::as_str),
+            Some("https://repo-a.example.test/ohpm/#/cn/detail/shared-pkg?id=custom-a-42")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+
+        // 3. Re-align to Custom A, then toggle custom host OFF (back to Default) without re-searching.
+        app.clear("id:ohpm.custom-host-input")?;
+        app.type_text(
+            "id:ohpm.custom-host-input",
+            "https://repo-a.example.test/ohpm/",
+        )?;
+        app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
+
+        app.press("id:ohpm.custom-host-toggle")?;
+        assert_eq!(
+            checked(&app, "id:ohpm.custom-host-toggle")?,
+            Some(nsh_core::Checked::False)
+        );
+        app.wait_for("id:ohpm.stale-source")?;
+        app.press("id:ohpm.result.view.shared-pkg")?;
+        app.wait_for("id:ohpm.detail")?;
+        app.wait_for("text:https://repo-a.example.test/ohpm/")?;
+        assert_eq!(
+            stub.0.detail_sources.lock().unwrap().last().cloned(),
+            Some((
+                "shared-pkg".to_owned(),
+                Some("https://repo-a.example.test/ohpm/".to_owned()),
+            ))
+        );
+        app.press("id:ohpm.detail.registry")?;
+        assert_eq!(
+            app.screen().opened_urls().last().map(String::as_str),
+            Some("https://repo-a.example.test/ohpm/#/cn/detail/shared-pkg?id=custom-a-42")
+        );
+        app.press_key("escape")?;
+        app.wait_for_gone("id:ohpm.detail", std::time::Duration::from_secs(1))?;
+
+        // Clearing stale results removes old cards and clears the stale banner cleanly.
+        app.press("id:ohpm.clear-results")?;
+        app.wait_for_gone(
+            "id:ohpm.result.shared-pkg",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.wait_for_gone("id:ohpm.stale-source", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }
