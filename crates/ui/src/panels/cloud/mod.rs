@@ -615,7 +615,7 @@ fn requestor_notice_banner() -> impl IntoElement {
         .rounded(move || theme().radius)
         .bg(move || crate::theme::warning().opacity(0.12))
         .border_1()
-        .border_color(|| crate::theme::warning())
+        .border_color(crate::theme::warning)
         .flex_row()
         .items_start()
         .gap_1p5()
