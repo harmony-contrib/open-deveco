@@ -260,6 +260,34 @@ pub fn validate_scaffold_identifier_for(
     }
 }
 
+/// Hvigor target name reserved for on-device instrumented test builds.
+pub const RESERVED_MODULE_TARGET: &str = "ohosTest";
+
+/// Failure reason returned when validating a Stage module build target name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleTargetError {
+    Empty,
+    InvalidFormat,
+    ReservedOhosTest,
+}
+
+/// Validate a Stage module business target name against allowed characters and reserved `ohosTest`.
+pub fn validate_module_target(target: &str) -> Result<(), ModuleTargetError> {
+    if target.is_empty() {
+        return Err(ModuleTargetError::Empty);
+    }
+    if target == RESERVED_MODULE_TARGET {
+        return Err(ModuleTargetError::ReservedOhosTest);
+    }
+    if !target
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(ModuleTargetError::InvalidFormat);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +356,25 @@ mod tests {
                 )
             ),
             Err(ScaffoldIdentifierError::ReservedKeyword)
+        );
+    }
+
+    #[test]
+    fn module_target_validation_rejects_empty_invalid_and_reserved_ohos_test() {
+        assert_eq!(validate_module_target("default"), Ok(()));
+        assert_eq!(validate_module_target("lite-1_2"), Ok(()));
+        assert_eq!(validate_module_target(""), Err(ModuleTargetError::Empty));
+        assert_eq!(
+            validate_module_target("ohosTest"),
+            Err(ModuleTargetError::ReservedOhosTest)
+        );
+        assert_eq!(
+            validate_module_target("ohosTest "),
+            Err(ModuleTargetError::InvalidFormat)
+        );
+        assert_eq!(
+            validate_module_target("bad target"),
+            Err(ModuleTargetError::InvalidFormat)
         );
     }
 }

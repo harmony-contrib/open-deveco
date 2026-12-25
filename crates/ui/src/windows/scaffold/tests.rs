@@ -703,106 +703,150 @@ fn reserved_keywords_and_template_conflicts_are_flagged_across_scaffold_forms() 
     assert_eq!(card.error_key(), None);
 }
 
+struct SpyProject {
+    pages: std::sync::Arc<std::sync::Mutex<Vec<NewPageConfig>>>,
+    modules: std::sync::Arc<std::sync::Mutex<Vec<NewModuleConfig>>>,
+}
+
+impl open_deveco_core::ProjectService for SpyProject {
+    fn name(&self) -> &'static str {
+        "spy-project"
+    }
+    fn detect_project(&self, _: &Path) -> open_deveco_core::CoreResult<ProjectInfo> {
+        Ok(project())
+    }
+    fn list_recent_projects(
+        &self,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(&self, _: &ProjectInfo) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(
+        &self,
+        _: &Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: bool,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(
+        &self,
+        _: &Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(
+        &self,
+        _: &Path,
+        _: &str,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(open_deveco_core::ToolchainSettings::default())
+    }
+    fn save_toolchain_settings(
+        &self,
+        _: &open_deveco_core::ToolchainSettings,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(
+        &self,
+        _: open_deveco_core::LogRecordLevel,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(open_deveco_core::ToolchainSettings::default())
+    }
+    fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn add_module(
+        &self,
+        root: &Path,
+        config: &NewModuleConfig,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ScaffoldResult> {
+        self.modules.lock().unwrap().push(config.clone());
+        Ok(open_deveco_core::ScaffoldResult {
+            project: project(),
+            file: root
+                .join(&config.directory)
+                .join(&config.name)
+                .join("Index.ets"),
+            changed_files: Vec::new(),
+        })
+    }
+    fn add_page(
+        &self,
+        root: &Path,
+        config: &NewPageConfig,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ScaffoldResult> {
+        self.pages.lock().unwrap().push(config.clone());
+        Ok(open_deveco_core::ScaffoldResult {
+            project: project(),
+            file: root
+                .join("entry/src/main/ets")
+                .join(&config.directory)
+                .join(format!("{}.ets", config.name)),
+            changed_files: Vec::new(),
+        })
+    }
+}
+
+struct RestoreServices(open_deveco_core::AppServices);
+impl Drop for RestoreServices {
+    fn drop(&mut self) {
+        crate::services::set_app_services(self.0.clone());
+    }
+}
+
 #[test]
 fn source_wizard_blocks_reserved_keywords_and_allows_valid_page_and_component() -> Result<(), String>
 {
     use crate::services::{app_services, set_app_services};
-    use open_deveco_core::{
-        AppServices, CoreResult, LogRecordLevel, NewPageConfig, OutlineSymbol, ProjectService,
-        ProjectTreeItem, RecentProjectRecord, ResourceEntry, ScaffoldResult, ToolchainSettings,
-    };
+    use open_deveco_core::AppServices;
     use std::sync::{Arc, Mutex};
-
-    struct SpyProject {
-        pages: Arc<Mutex<Vec<NewPageConfig>>>,
-    }
-
-    impl ProjectService for SpyProject {
-        fn name(&self) -> &'static str {
-            "spy-project"
-        }
-        fn detect_project(&self, _: &Path) -> CoreResult<ProjectInfo> {
-            Ok(project())
-        }
-        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
-            Ok(Vec::new())
-        }
-        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
-            Ok(())
-        }
-        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-            Ok(Vec::new())
-        }
-        fn read_project_file(&self, _: &Path) -> CoreResult<String> {
-            Ok(String::new())
-        }
-        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
-            Ok(())
-        }
-        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
-            Ok(())
-        }
-        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
-            Ok(())
-        }
-        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
-            Ok(())
-        }
-        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
-            Ok(Vec::new())
-        }
-        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
-            Ok(Vec::new())
-        }
-        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-            Ok(ToolchainSettings::default())
-        }
-        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
-            Ok(())
-        }
-        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
-            Ok(None)
-        }
-        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
-            Ok(())
-        }
-        fn load_log_level(&self) -> CoreResult<Option<String>> {
-            Ok(None)
-        }
-        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
-            Ok(())
-        }
-        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-            Ok(ToolchainSettings::default())
-        }
-        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
-            Ok(())
-        }
-        fn take_workspace_changed(&self) -> bool {
-            false
-        }
-        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
-            Ok(None)
-        }
-        fn add_page(&self, root: &Path, config: &NewPageConfig) -> CoreResult<ScaffoldResult> {
-            self.pages.lock().unwrap().push(config.clone());
-            Ok(ScaffoldResult {
-                project: project(),
-                file: root
-                    .join("entry/src/main/ets")
-                    .join(&config.directory)
-                    .join(format!("{}.ets", config.name)),
-                changed_files: Vec::new(),
-            })
-        }
-    }
-
-    struct RestoreServices(AppServices);
-    impl Drop for RestoreServices {
-        fn drop(&mut self) {
-            set_app_services(self.0.clone());
-        }
-    }
 
     #[component]
     fn PageValidationHarness() -> impl IntoElement {
@@ -824,6 +868,7 @@ fn source_wizard_blocks_reserved_keywords_and_allows_valid_page_and_component() 
     set_app_services(AppServices {
         project: Arc::new(SpyProject {
             pages: Arc::clone(&pages),
+            modules: Arc::new(Mutex::new(Vec::new())),
         }),
         ..old.clone()
     });
@@ -898,5 +943,125 @@ fn source_wizard_blocks_reserved_keywords_and_allows_valid_page_and_component() 
     assert_eq!(created[0].name, "CheckoutPage");
     assert_eq!(created[1].kind, PageKind::Component);
     assert_eq!(created[1].name, "UserBadge");
+    Ok(())
+}
+
+#[test]
+fn module_target_ohos_test_and_whitespace_variants_report_reserved_error() {
+    let mut module = Draft::start(
+        Kind::Module,
+        project(),
+        Path::new("/project"),
+        "entry",
+        false,
+    );
+    module.choose(gallery::Tile::Static);
+    module.step = Step::Module;
+    assert_eq!(module.error_key(), None);
+
+    for reserved in ["ohosTest", "  ohosTest  ", "\tohosTest\n"] {
+        module.target = reserved.into();
+        assert_eq!(module.error_key(), Some("scaffold.reserved_target"));
+        assert!(module.field_invalid("run_config.target"));
+    }
+
+    module.target = "   ".into();
+    assert_eq!(module.error_key(), Some("scaffold.required"));
+    assert!(module.field_invalid("run_config.target"));
+
+    module.target = "bad target".into();
+    assert_eq!(module.error_key(), Some("scaffold.required"));
+    assert!(module.field_invalid("run_config.target"));
+
+    module.target = "lite".into();
+    assert_eq!(module.error_key(), None);
+    assert!(!module.field_invalid("run_config.target"));
+}
+
+#[test]
+fn module_wizard_blocks_reserved_ohos_test_target_and_allows_custom_target() -> Result<(), String> {
+    use crate::services::{app_services, set_app_services};
+    use open_deveco_core::AppServices;
+    use std::sync::{Arc, Mutex};
+
+    #[component]
+    fn ModuleTargetHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_project_root(PathBuf::from("/project"));
+        });
+        view()
+            .flex_col()
+            .child(primary_button("Open Module", || start(Kind::Module)))
+            .child(module_window())
+    }
+
+    let modules = Arc::new(Mutex::new(Vec::new()));
+    let old = app_services();
+    set_app_services(AppServices {
+        project: Arc::new(SpyProject {
+            pages: Arc::new(Mutex::new(Vec::new())),
+            modules: Arc::clone(&modules),
+        }),
+        ..old.clone()
+    });
+    let _guard = RestoreServices(old);
+
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<ModuleTargetHarness>());
+    config.viewport = Size::new(px(1080.), px(760.));
+    let mut app = Headless::start(config).unwrap();
+    let gone = Duration::from_secs(2);
+
+    app.wait_for("Open Module")?;
+    app.press("Open Module")?;
+    app.wait_for("id:scaffold.static")?;
+    app.press("id:scaffold.static")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("id:run_config.target")?;
+
+    let unfocused_valid_border = app
+        .screen()
+        .view_style("id:run_config.target")?
+        .unwrap()
+        .border_colors;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+
+    let mut invalid_border = [0; 4];
+    for bad_target in ["ohosTest", "  ohosTest  "] {
+        app.clear("id:run_config.target")?;
+        app.type_text("id:run_config.target", bad_target)?;
+        app.wait_for("id:scaffold-error")?;
+        app.wait_for("ohosTest is reserved for test targets. Enter another target name.")?;
+        assert!(!app.screen().enabled("id:scaffold-advance")?);
+        invalid_border = app
+            .screen()
+            .view_style("id:run_config.target")?
+            .unwrap()
+            .border_colors;
+        assert_ne!(invalid_border, unfocused_valid_border);
+        app.press_key("enter")?;
+        assert!(app.screen().matches("id:run_config.target")?);
+        assert!(modules.lock().unwrap().is_empty());
+    }
+
+    app.clear("id:run_config.target")?;
+    app.type_text("id:run_config.target", "lite")?;
+    app.wait_for_gone("id:scaffold-error", gone)?;
+    assert!(app.screen().enabled("id:scaffold-advance")?);
+    let focused_valid_border = app
+        .screen()
+        .view_style("id:run_config.target")?
+        .unwrap()
+        .border_colors;
+    assert_ne!(focused_valid_border, invalid_border);
+    assert_ne!(focused_valid_border, unfocused_valid_border);
+    app.press("id:scaffold-advance")?;
+    app.wait_for_gone("id:run_config.target", gone)?;
+
+    let created = modules.lock().unwrap();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].target, "lite");
     Ok(())
 }

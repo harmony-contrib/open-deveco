@@ -453,11 +453,7 @@ pub(super) fn add_module_with_task(
     {
         return Err(invalid(format!("Module already registered: {name}")));
     }
-    if matches!(c.target.as_str(), "" | "ohosTest")
-        || !c
-            .target
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    if open_deveco_core::validate_module_target(&c.target).is_err()
         || c.products
             .iter()
             .any(|n| !project.products.iter().any(|p| p.name == *n))

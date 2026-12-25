@@ -919,6 +919,7 @@ scaffold:
   duplicate: "同名模組已存在。"
   invalid_dir: "請輸入相對目錄，不可使用上層路徑。"
   required: "請至少選取一種裝置和一個 Product，並填寫 Target 名稱。"
+  reserved_target: "ohosTest 為測試目標保留名稱，請改用其他目標名稱。"
   save_first: "請先儲存尚未寫入磁碟的編輯。"
   finish: "完成"
   configure: "設定新模組"

@@ -919,6 +919,7 @@ scaffold:
   duplicate: "A module with this name already exists."
   invalid_dir: "Enter a relative directory without parent references."
   required: "Select a device and product and enter a target name."
+  reserved_target: "ohosTest is reserved for test targets. Enter another target name."
   save_first: "Save pending edits before creating files."
   finish: "Finish"
   configure: "Configure New Module"
