@@ -3891,6 +3891,7 @@ sandbox:
   next: "下一頁"
   last: "末頁"
   total: "總筆數"
+  range: "位元組"
   save: "儲存至裝置"
   cancel: "取消"
   loading: "載入中…"

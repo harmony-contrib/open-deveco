@@ -11,10 +11,12 @@ use crate::{
 use nsh_base::{DataTableSelection, h_resizable, resizable_panel, theme};
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    AppInspection, CoreResult, DatabaseChange, PreferenceChange, PreferencesEntry, SandboxDatabase,
-    SandboxQueryResult,
+    AppInspection, CoreResult, DatabaseChange, PreferenceChange, PreferencesEntry, SandboxCellText,
+    SandboxDatabase, SandboxQueryResult,
 };
 use std::sync::Arc;
+
+const DETAIL_PAGE_BYTES: usize = 65_536;
 
 #[derive(Default, Clone)]
 struct Query {
@@ -58,6 +60,7 @@ struct State {
     next: usize,
 
     selected_cell: Option<DataTableSelection>,
+    cell_detail: Option<SandboxCellText>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -82,6 +85,7 @@ impl Default for State {
             next: 1,
 
             selected_cell: None,
+            cell_detail: None,
         }
     }
 }
@@ -118,6 +122,7 @@ impl State {
         self.table = None;
         self.edit = None;
         self.selected_cell = None;
+        self.cell_detail = None;
         for q in &mut self.queries {
             *q = Query {
                 number: q.number,
@@ -141,6 +146,7 @@ impl State {
         self.active = index;
         self.edit = None;
         self.selected_cell = None;
+        self.cell_detail = None;
         self.error.clear();
     }
     fn close(&mut self, index: usize) {
@@ -165,6 +171,13 @@ impl State {
             None => &result.columns,
         };
         row.get(cell.column? as usize).map(String::as_str)
+    }
+    fn detail_text(&self) -> String {
+        if let Some(detail) = &self.cell_detail {
+            detail.text.clone()
+        } else {
+            self.selected_value().unwrap_or_default().to_owned()
+        }
     }
     fn page_count(&self) -> usize {
         self.current().result.total.div_ceil(self.current().limit())
@@ -232,6 +245,107 @@ fn connect() {
     );
 }
 
+fn select_cell(selection: Option<DataTableSelection>) {
+    let fetch = state().with_untracked(|s| {
+        let cell = selection?;
+        let row = cell.row? as usize;
+        let col = cell.column? as usize;
+        let db = s.database.clone()?;
+        let q = s.current();
+        if q.executed.is_empty() {
+            return None;
+        }
+        let preview = q.result.rows.get(row)?.get(col)?;
+        if !preview.ends_with('…') {
+            return None;
+        }
+        Some((
+            s.generation,
+            cell,
+            db,
+            q.executed.clone(),
+            q.page * q.limit() + row,
+            col,
+        ))
+    });
+    state().update(|s| {
+        s.selected_cell = selection;
+        s.cell_detail = None;
+        if selection.is_some() {
+            s.live = false;
+        }
+    });
+    if let Some((generation, cell, db, sql, abs_row, col)) = fetch {
+        load_cell_detail(generation, cell, db, sql, abs_row, col, 0);
+    }
+}
+
+fn page_cell_detail(next: bool) {
+    let fetch = state().with_untracked(|s| {
+        let cell = s.selected_cell?;
+        let detail = s.cell_detail.as_ref()?;
+        let row = cell.row? as usize;
+        let col = cell.column? as usize;
+        let db = s.database.clone()?;
+        let q = s.current();
+        if q.executed.is_empty() {
+            return None;
+        }
+        let offset = if next {
+            if !detail.truncated {
+                return None;
+            }
+            detail.offset.saturating_add(detail.text.len())
+        } else {
+            if detail.offset == 0 {
+                return None;
+            }
+            detail.offset.saturating_sub(DETAIL_PAGE_BYTES)
+        };
+        Some((
+            s.generation,
+            cell,
+            db,
+            q.executed.clone(),
+            q.page * q.limit() + row,
+            col,
+            offset,
+        ))
+    });
+    if let Some((generation, cell, db, sql, abs_row, col, offset)) = fetch {
+        load_cell_detail(generation, cell, db, sql, abs_row, col, offset);
+    }
+}
+
+fn load_cell_detail(
+    generation: u64,
+    cell: DataTableSelection,
+    db: Arc<dyn SandboxDatabase>,
+    sql: String,
+    abs_row: usize,
+    col: usize,
+    offset: usize,
+) {
+    background_task(
+        move |_| {
+            db.cell_text(&sql, abs_row, col, offset, DETAIL_PAGE_BYTES)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            state().update(|s| {
+                if s.generation != generation || s.selected_cell != Some(cell) {
+                    return;
+                }
+                match result {
+                    Ok(Some(detail)) => s.cell_detail = Some(detail),
+                    Ok(None) => {}
+                    Err(err) => s.error = err,
+                }
+            });
+        },
+    );
+}
+
 fn applications() {
     let device = app_services().device;
     let settings = store::current_toolchain();
@@ -288,6 +402,7 @@ fn open(path: String, prefs: bool, refresh: bool) {
                     s.clear_results();
                 } else if let Some(result) = page {
                     s.selected_cell = None;
+                    s.cell_detail = None;
                     let q = s.current_mut();
                     q.page = last.page;
                     q.result = Arc::new(result);
@@ -355,6 +470,7 @@ fn commit() {
                     // invalidate old results and open a new snapshot before editing.
                     s.database = None;
                     s.selected_cell = None;
+                    s.cell_detail = None;
                     let active = s.active;
                     for (index, query) in s.queries.iter_mut().enumerate() {
                         query.result = Arc::default();

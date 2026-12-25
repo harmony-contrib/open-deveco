@@ -21,6 +21,14 @@ pub struct SandboxQueryResult {
     pub total: usize,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SandboxCellText {
+    pub text: String,
+    pub offset: usize,
+    pub total_bytes: usize,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreferencesEntry {
     pub key: String,
@@ -100,6 +108,17 @@ pub trait SandboxDatabase: Send + Sync {
     }
     fn tables(&self) -> &[SandboxDbTable];
     fn query(&self, sql: &str, offset: usize, limit: usize) -> CoreResult<SandboxQueryResult>;
+    /// Read a bounded UTF-8 page of a single cell value without splitting multi-byte characters.
+    fn cell_text(
+        &self,
+        _sql: &str,
+        _row: usize,
+        _column: usize,
+        _offset: usize,
+        _limit: usize,
+    ) -> CoreResult<Option<SandboxCellText>> {
+        Ok(None)
+    }
 }
 
 pub trait AppInspection: Send + Sync {
