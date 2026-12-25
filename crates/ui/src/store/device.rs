@@ -168,6 +168,41 @@ pub fn devices() -> Vec<DeviceInfo> {
     state().with(|s| s.devices.clone())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeviceVersionMeta {
+    pub os_version: Option<String>,
+    pub api: Option<u32>,
+}
+
+pub(crate) fn device_versions() -> std::collections::BTreeMap<String, DeviceVersionMeta> {
+    state().with(|s| s.device_versions.clone())
+}
+
+pub(crate) fn format_device_version(
+    meta: Option<&DeviceVersionMeta>,
+    unknown_label: &str,
+) -> String {
+    let version = meta
+        .and_then(|m| m.os_version.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let api = meta.and_then(|m| m.api);
+    match (version, api) {
+        (Some(v), Some(a)) => format!("{v} (API {a})"),
+        (Some(v), None) => format!("{v} (API {unknown_label})"),
+        (None, Some(a)) => format!("{unknown_label} (API {a})"),
+        (None, None) => unknown_label.to_owned(),
+    }
+}
+
+pub(crate) fn format_device_subtitle(id: &str, title: &str, version_text: &str) -> String {
+    if title != id {
+        format!("{id} · {version_text}")
+    } else {
+        version_text.to_owned()
+    }
+}
+
 pub(crate) fn device_platforms()
 -> std::collections::BTreeMap<String, open_deveco_core::DevicePlatform> {
     state().with(|s| s.device_platforms.clone())
@@ -1207,5 +1242,57 @@ mod tests {
         assert_eq!(hmos[0].id, "hmos-1");
         assert_eq!(unk.len(), 1);
         assert_eq!(unk[0].id, "unk-1");
+    }
+
+    #[test]
+    fn formats_device_versions_without_guessing_missing_metadata() {
+        let full_a = DeviceVersionMeta {
+            os_version: Some("5.0.0.102".into()),
+            api: Some(12),
+        };
+        let full_b = DeviceVersionMeta {
+            os_version: Some("5.1.0.110".into()),
+            api: Some(15),
+        };
+        assert_ne!(
+            format_device_version(Some(&full_a), "Unknown version"),
+            format_device_version(Some(&full_b), "Unknown version")
+        );
+        assert_eq!(
+            format_device_version(Some(&full_a), "Unknown version"),
+            "5.0.0.102 (API 12)"
+        );
+        assert_eq!(
+            format_device_version(
+                Some(&DeviceVersionMeta {
+                    os_version: Some("5.0.0.102".into()),
+                    api: None,
+                }),
+                "Unknown version",
+            ),
+            "5.0.0.102 (API Unknown version)"
+        );
+        assert_eq!(
+            format_device_version(
+                Some(&DeviceVersionMeta {
+                    os_version: None,
+                    api: Some(12),
+                }),
+                "Unknown version",
+            ),
+            "Unknown version (API 12)"
+        );
+        assert_eq!(
+            format_device_version(None, "Unknown version"),
+            "Unknown version"
+        );
+        assert_eq!(
+            format_device_subtitle("dev-1", "Mate Phone", "5.0.0.102 (API 12)"),
+            "dev-1 · 5.0.0.102 (API 12)"
+        );
+        assert_eq!(
+            format_device_subtitle("dev-1", "dev-1", "Unknown version"),
+            "Unknown version"
+        );
     }
 }

@@ -4098,6 +4098,7 @@ inline:
   unknown_platform_devices: "未知平台裝置"
   no_openharmony_device: "未連接 OpenHarmony 裝置"
   no_harmonyos_device: "未連接 HarmonyOS 裝置"
+  version_unknown: "未知版本"
   unavailable: "無法使用的裝置"
   emulators: "本機模擬器"
   available_devices: "可用裝置"

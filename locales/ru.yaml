@@ -4098,6 +4098,7 @@ inline:
   unknown_platform_devices: "Неизвестная платформа"
   no_openharmony_device: "Нет подключённых устройств OpenHarmony"
   no_harmonyos_device: "Нет подключённых устройств HarmonyOS"
+  version_unknown: "Неизвестная версия"
   unavailable: "Недоступные устройства"
   emulators: "Локальные эмуляторы"
   available_devices: "Доступные устройства"
