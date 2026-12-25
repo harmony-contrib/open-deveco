@@ -526,7 +526,7 @@ fn setup() -> impl IntoElement {
         )
 }
 
-pub(super) fn browse(page: Signal<Page>) -> impl IntoElement {
+pub(super) fn browse(page: Signal<Page>) -> AnyElement {
     let needs_source = computed(|| {
         let _ = catalog();
         settings().sources.is_empty() && !service().marketplace(&Default::default()).available
@@ -541,9 +541,10 @@ pub(super) fn browse(page: Signal<Page>) -> impl IntoElement {
             move || !needs_source.get(),
             move || search(page, false),
         ))
+        .into_element()
 }
 
-pub(super) fn search(page: Signal<Page>, updates_only: bool) -> impl IntoElement {
+pub(super) fn search(page: Signal<Page>, updates_only: bool) -> AnyElement {
     let query = signal(MarketplaceQuery {
         compatible_only: true,
         ..Default::default()
@@ -640,6 +641,7 @@ pub(super) fn search(page: Signal<Page>, updates_only: bool) -> impl IntoElement
             }
             parts
         }))
+        .into_element()
 }
 
 #[cfg(test)]

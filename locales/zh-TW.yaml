@@ -2235,6 +2235,18 @@ plugins:
   tree_provider: "為工程樹加入虛擬節點或自訂樹視圖"
   search_everywhere: "向全能搜尋貢獻結果"
 
+plugin_host:
+  unavailable: "外掛程式主機無法使用"
+  hint: "此視窗無法管理外掛程式、存取外掛程式市場或離線外掛程式來源。請檢查日誌並重新啟動 Open-DevEco。"
+
+plugin_sources:
+  title: "離線外掛程式來源設定需要處理"
+  path: "設定檔：%{path}"
+  source_issue: "%{source}：%{message}"
+  entry_issue: "第 %{entry} 項：%{message}"
+  none: "沒有載入有效的離線外掛程式來源。"
+  fix: "請修正 %{path} 並重新啟動 Open-DevEco。有效的來源仍會保留。"
+
 plugin_tools:
   watch: "儲存時自動探索測試"
   stop_watch: "停止自動探索"
@@ -2280,6 +2292,7 @@ plugin_tools:
   candidates: "可安裝及更新"
   verified: "來源簽章已驗證"
   no_updates: "沒有可用的新版本。可在 plugin-sources.toml 中設定簽章外掛來源。"
+  no_valid_sources: "沒有有效的離線外掛程式來源。請修正 plugin-sources.toml 並重新啟動 Open-DevEco。"
   install: "安裝"
   upgrade: "更新外掛"
 

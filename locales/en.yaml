@@ -2235,6 +2235,18 @@ plugins:
   tree_provider: "Add virtual project tree nodes or a custom tree view"
   search_everywhere: "Contribute results to Search Everywhere"
 
+plugin_host:
+  unavailable: "Plugin host unavailable"
+  hint: "Plugin management, marketplace and offline sources are unavailable in this window. Check the log and restart Open-DevEco."
+
+plugin_sources:
+  title: "Offline plugin source configuration needs attention"
+  path: "Configuration file: %{path}"
+  source_issue: "%{source}: %{message}"
+  entry_issue: "Entry #%{entry}: %{message}"
+  none: "No valid offline plugin sources are loaded."
+  fix: "Fix %{path} and restart Open-DevEco. Valid sources remain active."
+
 plugin_tools:
   watch: "Discover tests on save"
   stop_watch: "Stop automatic discovery"
@@ -2280,6 +2292,7 @@ plugin_tools:
   candidates: "Available plugins and updates"
   verified: "Verified publisher signature"
   no_updates: "No new releases. Add signed sources in plugin-sources.toml."
+  no_valid_sources: "No valid offline sources. Fix plugin-sources.toml and restart Open-DevEco."
   install: "Install"
   upgrade: "Update plugin"
 

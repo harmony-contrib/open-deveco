@@ -58,6 +58,8 @@ type ContextMap = BTreeMap<String, (u64, BTreeMap<String, api::ContextValue>)>;
 pub struct PluginHost {
     dir: PathBuf,
     sources: Sources,
+    source_path: Option<PathBuf>,
+    source_configured: bool,
     market: RwLock<Arc<marketplace::Cache>>,
     current: Arc<RwLock<Arc<Registry>>>,
     syntax: OnceLock<SyntaxReader>,
@@ -140,20 +142,51 @@ impl PluginHost {
         Ok(found)
     }
     pub fn open(dir: PathBuf) -> Result<Self, String> {
-        Self::open_with_sources(dir, &[])
+        Self::open_parsed(dir, Sources::default(), None, false)
     }
 
     /// Open a profile with an explicit, trusted TOML configuration. Each
     /// `[[sources]]` entry binds an exact plugin `id` to an absolute
     /// `directory` and a 32-byte Ed25519 `public_key` in hexadecimal.
+    /// Invalid entries are reported by `source_status` and ignored per entry;
+    /// valid entries and the rest of the plugin host remain available.
     /// No source directory is read until a scan, update or signed reload.
     pub fn open_with_sources(dir: PathBuf, bytes: &[u8]) -> Result<Self, String> {
-        let sources = Sources::parse(bytes)?;
+        let sources = Sources::parse(bytes);
+        Self::open_parsed(dir, sources, None, true)
+    }
+
+    /// Open a profile using a user configuration file. A missing file is the
+    /// unconfigured state; read errors and invalid entries are reported through
+    /// `source_status` without disabling installed plugins or management.
+    pub fn open_with_source_file(dir: PathBuf, path: &Path) -> Result<Self, String> {
+        let source_path = Some(path.to_path_buf());
+        let (sources, configured) = match fs::read(path) {
+            Ok(bytes) => (Sources::parse(&bytes), true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (Sources::default(), false)
+            }
+            Err(error) => (
+                Sources::with_error(format!("Cannot read configuration file: {error}")),
+                true,
+            ),
+        };
+        Self::open_parsed(dir, sources, source_path, configured)
+    }
+
+    fn open_parsed(
+        dir: PathBuf,
+        sources: Sources,
+        source_path: Option<PathBuf>,
+        source_configured: bool,
+    ) -> Result<Self, String> {
         fs::create_dir_all(dir.join("packages")).map_err(|e| e.to_string())?;
         let current = Registry::load(&dir)?;
         Ok(Self {
             dir,
             sources,
+            source_path,
+            source_configured,
             market: RwLock::default(),
             current: Arc::new(RwLock::new(Arc::new(current))),
             syntax: OnceLock::new(),
@@ -719,6 +752,16 @@ impl PluginHost {
 }
 
 impl PluginService for PluginHost {
+    fn source_status(&self) -> api::PluginSourceStatus {
+        api::PluginSourceStatus {
+            available: true,
+            config_path: self.source_path.clone(),
+            configured: self.source_configured,
+            valid_sources: self.sources.len(),
+            file_error: self.sources.file_error.clone(),
+            issues: self.sources.issues.clone(),
+        }
+    }
     fn diagnostics(&self) -> Vec<api::PluginDiagnostic> {
         let snapshot = self.snapshot();
         snapshot

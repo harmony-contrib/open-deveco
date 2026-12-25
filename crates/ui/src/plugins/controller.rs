@@ -85,6 +85,10 @@ pub(crate) fn catalog() -> Arc<Catalog> {
     crate::projects::local::<Host>().with(|host| host.catalog.clone())
 }
 
+pub(super) fn source_status() -> open_deveco_core::plugin::PluginSourceStatus {
+    service().source_status()
+}
+
 /// A service can publish a revoke or reload on a worker before its UI
 /// callback has had a chance to refresh the displayed catalog.
 pub(super) fn generation_is_current(generation: u64) -> bool {

@@ -2235,6 +2235,18 @@ plugins:
   tree_provider: "为工程树添加虚拟节点或自定义树视图"
   search_everywhere: "向全能搜索贡献结果"
 
+plugin_host:
+  unavailable: "插件宿主不可用"
+  hint: "此窗口无法管理插件、访问插件市场或离线插件源。请检查日志并重启 Open-DevEco。"
+
+plugin_sources:
+  title: "离线插件源配置需要处理"
+  path: "配置文件：%{path}"
+  source_issue: "%{source}：%{message}"
+  entry_issue: "第 %{entry} 项：%{message}"
+  none: "没有加载有效的离线插件源。"
+  fix: "请修复 %{path} 并重启 Open-DevEco。有效源仍会保留。"
+
 plugin_tools:
   watch: "保存时自动发现测试"
   stop_watch: "停止自动发现"
@@ -2280,6 +2292,7 @@ plugin_tools:
   candidates: "可安装和更新"
   verified: "来源签名已验证"
   no_updates: "没有可用的新版本。可在 plugin-sources.toml 中配置签名插件源。"
+  no_valid_sources: "没有有效的离线插件源。请修复 plugin-sources.toml 并重启 Open-DevEco。"
   install: "安装"
   upgrade: "更新插件"
 

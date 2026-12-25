@@ -1,5 +1,12 @@
 //! End-to-end offline distribution using temporary signing keys only.
-use open_deveco_plugin::{PluginHost, api::PluginService, package_digest};
+use open_deveco_plugin::{
+    PluginHost,
+    api::{
+        PluginService,
+        marketplace::{MarketplaceSettings, MarketplaceSource},
+    },
+    package_digest,
+};
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
@@ -35,6 +42,27 @@ fn publish(dir: &Path, signer: &Ed25519KeyPair, version: &str, permissions: &str
     )
     .unwrap();
     sign(dir, signer);
+}
+
+fn local_package(dir: &Path, id: &str) {
+    fs::write(
+        dir.join("extension.toml"),
+        format!(
+            "id='{id}'\nname='Local'\nversion='1.0.0'\napi_version='1'\nschema_version=1\nthemes=['colors.json']"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("colors.json"),
+        format!(r#"{{"id":"{id}.theme","name":"Colors"}}"#),
+    )
+    .unwrap();
+}
+
+fn source_config(dir: &Path, id: &str, key: &Ed25519KeyPair) -> String {
+    let path = toml::Value::String(dir.to_str().unwrap().into());
+    let key = hex(key.public_key().as_ref());
+    format!("[[sources]]\nid='{id}'\ndirectory={path}\npublic_key='{key}'\n")
 }
 
 fn sign(dir: &Path, key: &Ed25519KeyPair) {
@@ -168,10 +196,28 @@ fn configuration_and_signature_must_match_the_exact_identity() {
     publish(source.path(), &key, "1.0.0", "");
     let open = |cfg: String| PluginHost::open_with_sources(profile.path().into(), cfg.as_bytes());
     let valid = config(source.path(), &key);
-    assert!(open(config(Path::new("relative"), &key)).is_err());
-    assert!(open(valid.repeat(2)).is_err());
-    assert!(open(valid.replace("public_key='", "public_key='00")).is_err());
-    assert!(open(valid.replace("example.sample", "example.*")).is_err());
+    let relative = open(config(Path::new("relative"), &key)).unwrap();
+    let status = relative.source_status();
+    assert_eq!(status.valid_sources, 0);
+    assert!(status.issues[0].message.contains("absolute path"));
+    let duplicate = open(valid.repeat(2)).unwrap();
+    let status = duplicate.source_status();
+    assert_eq!(status.valid_sources, 1);
+    assert!(status.issues[0].message.contains("Duplicate"));
+    let short_key = open(valid.replace("public_key='", "public_key='00")).unwrap();
+    assert_eq!(short_key.source_status().valid_sources, 0);
+    assert!(
+        short_key.source_status().issues[0]
+            .message
+            .contains("public_key")
+    );
+    let bad_id = open(valid.replace("example.sample", "example.*")).unwrap();
+    assert_eq!(bad_id.source_status().valid_sources, 0);
+    assert!(
+        bad_id.source_status().issues[0]
+            .message
+            .contains("source ID")
+    );
     let different = open(valid.replace("example.sample", "example.other")).unwrap();
     assert!(different.available_updates().unwrap_err().contains("ID"));
     let host = open(valid).unwrap();
@@ -206,4 +252,200 @@ fn restarting_offline_reverifies_the_persisted_signature() {
     assert!(invalid.error.as_deref().unwrap().contains("signature"));
     assert!(catalog.themes.is_empty());
     assert!(reopened.set_enabled(&release.id, true).is_err());
+}
+
+#[test]
+fn invalid_source_entries_are_isolated_and_host_state_stays_available() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let other_local = tempfile::tempdir().unwrap();
+    let reserved_local = tempfile::tempdir().unwrap();
+    let key = keypair();
+    publish(source.path(), &key, "1.0.0", "");
+    local_package(local.path(), "example.local");
+    local_package(other_local.path(), "example.other");
+    local_package(reserved_local.path(), "example.reserved");
+    let builtin = include_str!("../../../plugins/arkts/extension.toml");
+    let community = MarketplaceSource {
+        id: "community".into(),
+        index_url: "https://plugins.example.org/index.json".into(),
+        public_key: hex(key.public_key().as_ref()),
+    };
+
+    let base = PluginHost::open(profile.path().into())
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    base.install(local.path()).unwrap();
+    base.configure_marketplace(MarketplaceSettings {
+        sources: vec![community.clone()],
+        automatic: true,
+        offline: true,
+    })
+    .unwrap();
+    drop(base);
+
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("plugin-sources.toml");
+    let valid = source_config(source.path(), "example.sample", &key);
+    fs::write(
+        &config_path,
+        format!(
+            "{valid}\n\
+             [[sources]]\nid='example.missing'\ndirectory=\"{}\"\n\n\
+             {valid}\n\
+             [[sources]]\nid='example.reserved'\ndirectory='/opt/plugins/reserved'\npublic_key='zz'\n",
+            source.path().display()
+        ),
+    )
+    .unwrap();
+
+    let host = PluginHost::open_with_source_file(profile.path().into(), &config_path)
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    let status = host.source_status();
+    assert!(status.available);
+    assert!(status.configured);
+    assert_eq!(status.config_path.as_deref(), Some(config_path.as_path()));
+    assert!(status.file_error.is_none());
+    assert_eq!(status.valid_sources, 1);
+    assert_eq!(status.issues.len(), 3);
+    assert!(
+        status
+            .issues
+            .iter()
+            .any(|issue| issue.source.as_deref() == Some("example.missing")
+                && issue.message.contains("missing field `public_key`"))
+    );
+    assert!(
+        status
+            .issues
+            .iter()
+            .any(|issue| issue.source.as_deref() == Some("example.sample")
+                && issue.message.contains("Duplicate"))
+    );
+    assert!(
+        status
+            .issues
+            .iter()
+            .any(|issue| issue.source.as_deref() == Some("example.reserved")
+                && issue.message.contains("public_key"))
+    );
+
+    let catalog = host.catalog();
+    let ids = catalog
+        .plugins
+        .iter()
+        .map(|plugin| plugin.id.as_str())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&"open-deveco.arkts"));
+    assert!(ids.contains(&"example.local"));
+    let settings = host.marketplace_settings();
+    assert!(settings.sources.iter().any(|item| item == &community));
+    assert!(settings.automatic && settings.offline);
+
+    let release = host.available_updates().unwrap().remove(0);
+    assert_eq!(release.id, "example.sample");
+    assert!(
+        host.install(reserved_local.path())
+            .unwrap_err()
+            .contains("requires a signed release")
+    );
+    host.install(other_local.path()).unwrap();
+    assert!(
+        host.catalog()
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "example.other")
+    );
+
+    fs::write(
+        &config_path,
+        source_config(source.path(), "example.sample", &key),
+    )
+    .unwrap();
+    let fixed = PluginHost::open_with_source_file(profile.path().into(), &config_path)
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    let status = fixed.source_status();
+    assert_eq!(status.valid_sources, 1);
+    assert!(!status.has_errors());
+    assert_eq!(fixed.available_updates().unwrap()[0].id, "example.sample");
+    assert!(
+        fixed
+            .catalog()
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "example.other")
+    );
+}
+
+#[test]
+fn malformed_source_file_reports_path_without_disabling_management() {
+    let profile = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let other_local = tempfile::tempdir().unwrap();
+    local_package(local.path(), "example.local");
+    local_package(other_local.path(), "example.other");
+    let builtin = include_str!("../../../plugins/arkts/extension.toml");
+    let base = PluginHost::open(profile.path().into())
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    base.install(local.path()).unwrap();
+    drop(base);
+
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("plugin-sources.toml");
+    fs::write(&config_path, "[[sources]]\nid = \"broken\"\ndirectory = ").unwrap();
+    let host = PluginHost::open_with_source_file(profile.path().into(), &config_path)
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    let status = host.source_status();
+    assert!(status.available && status.configured);
+    assert_eq!(status.config_path.as_deref(), Some(config_path.as_path()));
+    assert_eq!(status.valid_sources, 0);
+    assert!(status.issues.is_empty());
+    assert!(
+        status
+            .file_error
+            .as_deref()
+            .unwrap()
+            .contains("Invalid TOML")
+    );
+    assert!(
+        host.catalog()
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "open-deveco.arkts")
+    );
+    assert!(
+        host.catalog()
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "example.local")
+    );
+    assert!(host.available_updates().unwrap().is_empty());
+    host.install(other_local.path()).unwrap();
+    assert!(
+        host.catalog()
+            .plugins
+            .iter()
+            .any(|plugin| plugin.id == "example.other")
+    );
+
+    let missing_path = config_dir.path().join("absent.toml");
+    let unconfigured = PluginHost::open_with_source_file(profile.path().into(), &missing_path)
+        .unwrap()
+        .with_builtin_languages(&[builtin])
+        .unwrap();
+    let status = unconfigured.source_status();
+    assert!(status.available && !status.configured);
+    assert_eq!(status.config_path.as_deref(), Some(missing_path.as_path()));
+    assert!(!status.has_errors());
+    assert_eq!(status.valid_sources, 0);
 }
