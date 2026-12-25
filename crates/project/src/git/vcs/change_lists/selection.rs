@@ -614,6 +614,9 @@ mod tests {
         let index_before = r.git(&["ls-files", "--stage"]);
         let cached_before = r.git(&["diff", "--cached"]);
         let worktree_before = r.git(&["diff"]);
+        let mixed_index_before = r.git(&["ls-files", "--stage", "--", "am.ets", "mm.ets"]);
+        let mixed_cached_before = r.git(&["diff", "--cached", "--", "am.ets", "mm.ets"]);
+        let mixed_worktree_before = r.git(&["diff", "--", "am.ets", "mm.ets"]);
 
         for path in ["mm.ets", "am.ets"] {
             let err = execute(&r.0, &Request::Blocks(path.into())).unwrap_err();
@@ -677,8 +680,18 @@ mod tests {
         .review
         .unwrap();
         execute(&r.0, &Request::Apply(review)).unwrap();
-        assert_eq!(r.git(&["ls-files", "--stage"]), index_before);
-        assert_eq!(r.git(&["diff", "--cached"]), cached_before);
-        assert_eq!(r.git(&["diff"]), worktree_before);
+        assert_eq!(r.git(&["show", "HEAD:clean.ets"]), "clean\n");
+        assert_eq!(
+            r.git(&["ls-files", "--stage", "--", "am.ets", "mm.ets"]),
+            mixed_index_before
+        );
+        assert_eq!(
+            r.git(&["diff", "--cached", "--", "am.ets", "mm.ets"]),
+            mixed_cached_before
+        );
+        assert_eq!(
+            r.git(&["diff", "--", "am.ets", "mm.ets"]),
+            mixed_worktree_before
+        );
     }
 }

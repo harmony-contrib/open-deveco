@@ -1873,73 +1873,85 @@ mod tests {
     }
 
     #[test]
-    fn list_rows_preserve_both_staged_and_unstaged_entries_for_mm_and_am() {
-        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
-        let changes = vec![
-            VcsChange {
-                path: "am.ets".into(),
-                status: ChangeKind::Added,
-                staged: true,
-                previous: None,
-                message: String::new(),
-            },
-            VcsChange {
-                path: "am.ets".into(),
-                status: ChangeKind::Modified,
-                staged: false,
-                previous: None,
-                message: String::new(),
-            },
-            VcsChange {
-                path: "mm.ets".into(),
-                status: ChangeKind::Modified,
-                staged: true,
-                previous: None,
-                message: String::new(),
-            },
-            VcsChange {
-                path: "mm.ets".into(),
-                status: ChangeKind::Modified,
-                staged: false,
-                previous: None,
-                message: String::new(),
-            },
-            VcsChange {
-                path: "single.ets".into(),
-                status: ChangeKind::Modified,
-                staged: false,
-                previous: None,
-                message: String::new(),
-            },
-        ];
-        let snapshot = open_deveco_core::change_lists::Snapshot {
-            lists: vec![open_deveco_core::change_lists::List::default()],
-            files: ["am.ets", "mm.ets", "single.ets"]
-                .into_iter()
-                .map(|p| (p.to_owned(), Default::default()))
-                .collect(),
-            ..Default::default()
-        };
-        let rows = list_rows(&changes, &BTreeSet::new(), &snapshot);
-        assert_eq!(rows[0].count, Some(5));
-        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "list:0",
-                "list:0/am.ets",
-                "list:0/am.ets#unstaged",
-                "list:0/mm.ets",
-                "list:0/mm.ets#unstaged",
-                "list:0/single.ets",
-            ]
-        );
-        assert!(changes[rows[1].file.unwrap()].staged);
-        assert_eq!(changes[rows[1].file.unwrap()].status, ChangeKind::Added);
-        assert!(!changes[rows[2].file.unwrap()].staged);
-        assert_eq!(changes[rows[2].file.unwrap()].status, ChangeKind::Modified);
-        assert!(changes[rows[3].file.unwrap()].staged);
-        assert!(!changes[rows[4].file.unwrap()].staged);
+    fn list_rows_preserve_both_staged_and_unstaged_entries_for_mm_and_am() -> Result<(), String> {
+        #[component]
+        fn RowsHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                let changes = vec![
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Added,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "am.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: true,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "mm.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                    VcsChange {
+                        path: "single.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    },
+                ];
+                let snapshot = open_deveco_core::change_lists::Snapshot {
+                    lists: vec![open_deveco_core::change_lists::List::default()],
+                    files: ["am.ets", "mm.ets", "single.ets"]
+                        .into_iter()
+                        .map(|p| (p.to_owned(), Default::default()))
+                        .collect(),
+                    ..Default::default()
+                };
+                let rows = list_rows(&changes, &BTreeSet::new(), &snapshot);
+                assert_eq!(rows[0].count, Some(5));
+                let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+                assert_eq!(
+                    ids,
+                    [
+                        "list:0",
+                        "list:0/am.ets",
+                        "list:0/am.ets#unstaged",
+                        "list:0/mm.ets",
+                        "list:0/mm.ets#unstaged",
+                        "list:0/single.ets",
+                    ]
+                );
+                assert!(changes[rows[1].file.unwrap()].staged);
+                assert_eq!(changes[rows[1].file.unwrap()].status, ChangeKind::Added);
+                assert!(!changes[rows[2].file.unwrap()].staged);
+                assert_eq!(changes[rows[2].file.unwrap()].status, ChangeKind::Modified);
+                assert!(changes[rows[3].file.unwrap()].staged);
+                assert!(!changes[rows[4].file.unwrap()].staged);
+            });
+            text("rows checked")
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<RowsHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("rows checked")
     }
 
     #[test]
