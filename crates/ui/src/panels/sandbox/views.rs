@@ -525,35 +525,100 @@ fn grid() -> impl IntoElement {
                 .selection(|| state().with(|s| Some(s.selected_cell.unwrap_or_default())))
                 .on_selection_change(|selection: &Option<DataTableSelection>| {
                     if !busy() {
-                        state().update(|s| {
-                            s.selected_cell = *selection;
-                            if selection.is_some() {
-                                s.live = false;
-                            }
-                        });
+                        select_cell(*selection);
                     }
                 }),
         )
         .child(when(
             || state().with(|s| s.selected_cell.is_some()),
             || {
-                row()
-                    .px_1()
-                    .child(
-                        scroll().max_h(px(80.)).flex_1().child(
-                            text(|| {
-                                state().with(|s| s.selected_value().unwrap_or_default().to_owned())
+                view()
+                    .w_full()
+                    .flex_col()
+                    .child(when(
+                        || {
+                            state().with(|s| {
+                                s.cell_detail
+                                    .as_ref()
+                                    .is_some_and(|d| d.truncated || d.offset > 0)
                             })
-                            .test_id("sandbox.value")
-                            .text_size(px(12.)),
-                        ),
-                    )
-                    .child(icon_button(
-                        Lucide::X,
-                        tr("sandbox.close"),
-                        || false,
-                        || state().update(|s| s.selected_cell = None),
+                        },
+                        || {
+                            row()
+                                .px_1()
+                                .items_center()
+                                .child(
+                                    text(|| {
+                                        state().with(|s| {
+                                            if let Some(d) = &s.cell_detail {
+                                                let end = d.offset.saturating_add(d.text.len());
+                                                format!(
+                                                    "{} {}–{} / {}",
+                                                    tr("sandbox.range")(),
+                                                    d.offset,
+                                                    end,
+                                                    d.total_bytes
+                                                )
+                                            } else {
+                                                String::new()
+                                            }
+                                        })
+                                    })
+                                    .test_id("sandbox.value.range")
+                                    .text_size(px(11.))
+                                    .text_color(|| theme().muted_foreground)
+                                    .flex_1(),
+                                )
+                                .child(
+                                    icon_button(
+                                        Lucide::ChevronLeft,
+                                        tr("sandbox.prev"),
+                                        || false,
+                                        || page_cell_detail(false),
+                                    )
+                                    .disabled(|| {
+                                        state().with(|s| {
+                                            s.cell_detail.as_ref().is_none_or(|d| d.offset == 0)
+                                        })
+                                    }),
+                                )
+                                .child(
+                                    icon_button(
+                                        Lucide::ChevronRight,
+                                        tr("sandbox.next"),
+                                        || false,
+                                        || page_cell_detail(true),
+                                    )
+                                    .disabled(|| {
+                                        state().with(|s| {
+                                            s.cell_detail.as_ref().is_none_or(|d| !d.truncated)
+                                        })
+                                    }),
+                                )
+                        },
                     ))
+                    .child(
+                        row()
+                            .px_1()
+                            .child(
+                                scroll().max_h(px(160.)).flex_1().child(
+                                    text(|| state().with(State::detail_text))
+                                        .test_id("sandbox.value")
+                                        .text_size(px(12.)),
+                                ),
+                            )
+                            .child(icon_button(
+                                Lucide::X,
+                                tr("sandbox.close"),
+                                || false,
+                                || {
+                                    state().update(|s| {
+                                        s.selected_cell = None;
+                                        s.cell_detail = None;
+                                    })
+                                },
+                            )),
+                    )
             },
         ))
         .child(cell_editor())

@@ -3875,6 +3875,7 @@ sandbox:
   next: "Next page"
   last: "Last page"
   total: "Total items"
+  range: "Bytes"
   save: "Save to device"
   cancel: "Cancel"
   loading: "Loading…"

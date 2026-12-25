@@ -72,18 +72,64 @@ fn authorize(ctx: AuthContext<'_>) -> Authorization {
     }
 }
 
+const PREVIEW_BYTES: usize = 4096;
+const MAX_DETAIL_PAGE_BYTES: usize = 262_144;
+
+/// Advance through `bytes` up to `limit`, stopping strictly before any valid
+/// UTF-8 multi-byte sequence that would be split across the `limit` boundary.
+fn utf8_prefix_end(bytes: &[u8], limit: usize) -> usize {
+    if bytes.len() <= limit {
+        return bytes.len();
+    }
+    let slice = &bytes[..limit];
+    let mut cursor = 0;
+    while cursor < slice.len() {
+        match std::str::from_utf8(&slice[cursor..]) {
+            Ok(_) => return limit,
+            Err(err) => {
+                cursor += err.valid_up_to();
+                if let Some(bad_len) = err.error_len() {
+                    // Genuinely invalid bytes fully inside `slice`; skip them.
+                    cursor += bad_len;
+                } else {
+                    // Incomplete multi-byte sequence crossing `limit`; stop before it.
+                    return cursor;
+                }
+            }
+        }
+    }
+    cursor
+}
+
+/// Find the largest valid UTF-8 char boundary at or before `offset`.
+/// Falls back cleanly for invalid UTF-8 bytes by clamping to `bytes.len()`.
+fn utf8_floor(bytes: &[u8], offset: usize) -> usize {
+    let mut pos = offset.min(bytes.len());
+    // Continuation bytes match 0b10xx_xxxx; walk back at most 3 bytes.
+    let mut steps = 0;
+    while pos > 0 && (bytes[pos] & 0xC0) == 0x80 && steps < 3 {
+        pos -= 1;
+        steps += 1;
+    }
+    pos
+}
+
+fn truncate_utf8_preview(bytes: &[u8], limit: usize) -> String {
+    if bytes.len() <= limit {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let end = utf8_prefix_end(bytes, limit);
+    let mut value = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    value.push('…');
+    value
+}
+
 fn display(value: ValueRef<'_>) -> String {
     match value {
         ValueRef::Null => "NULL".into(),
         ValueRef::Integer(v) => v.to_string(),
         ValueRef::Real(v) => v.to_string(),
-        ValueRef::Text(v) => {
-            let mut value = String::from_utf8_lossy(&v[..v.len().min(4096)]).into_owned();
-            if v.len() > 4096 {
-                value.push('…');
-            }
-            value
-        }
+        ValueRef::Text(v) => truncate_utf8_preview(v, PREVIEW_BYTES),
         ValueRef::Blob(v) => format!("BLOB ({} B)", v.len()),
     }
 }
@@ -438,6 +484,75 @@ impl SandboxDatabase for Snapshot {
         }
         Ok(result)
     }
+
+    fn cell_text(
+        &self,
+        sql: &str,
+        row: usize,
+        column: usize,
+        offset: usize,
+        limit: usize,
+    ) -> CoreResult<Option<open_deveco_core::SandboxCellText>> {
+        if !(1..=MAX_DETAIL_PAGE_BYTES).contains(&limit) || sql.len() > 65536 || sql.contains('\0')
+        {
+            return Err(CoreError::InvalidInput(
+                "Invalid SQLite cell page size or query".into(),
+            ));
+        }
+        let mut db = read_only(self.dir.path()).map_err(error)?;
+        db.authorizer(Some(authorize)).map_err(error)?;
+        let invalid = || CoreError::InvalidInput("Expected a single read-only SELECT".into());
+        let mut batch = Batch::new(&db, sql);
+        let mut stmt = batch.next().map_err(error)?.ok_or_else(invalid)?;
+        if batch.next().map_err(error)?.is_some()
+            || !stmt.readonly()
+            || column >= stmt.column_count()
+        {
+            return Err(invalid());
+        }
+        let mut rows = stmt.query([]).map_err(error)?;
+        let mut index = 0usize;
+        while let Some(current) = rows.next().map_err(error)? {
+            if index == row {
+                let value = current.get_ref(column).map_err(error)?;
+                let cell = match value {
+                    ValueRef::Text(bytes) => {
+                        let start = if offset >= bytes.len() {
+                            bytes.len()
+                        } else {
+                            utf8_floor(bytes, offset)
+                        };
+                        let end = start + utf8_prefix_end(&bytes[start..], limit);
+                        open_deveco_core::SandboxCellText {
+                            text: String::from_utf8_lossy(&bytes[start..end]).into_owned(),
+                            offset: start,
+                            total_bytes: bytes.len(),
+                            truncated: end < bytes.len(),
+                        }
+                    }
+                    other => {
+                        let text = match other {
+                            ValueRef::Null => "NULL".into(),
+                            ValueRef::Integer(v) => v.to_string(),
+                            ValueRef::Real(v) => v.to_string(),
+                            ValueRef::Blob(v) => format!("BLOB ({} B)", v.len()),
+                            ValueRef::Text(_) => unreachable!(),
+                        };
+                        let total_bytes = text.len();
+                        open_deveco_core::SandboxCellText {
+                            text,
+                            offset: 0,
+                            total_bytes,
+                            truncated: false,
+                        }
+                    }
+                };
+                return Ok(Some(cell));
+            }
+            index += 1;
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -536,5 +651,80 @@ mod tests {
         ] {
             assert!(view.query(query, 0, 20).is_err(), "{query}");
         }
+    }
+
+    #[test]
+    fn truncates_on_utf8_boundaries_and_pages_full_cell_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("snapshot.db")).unwrap();
+        let zh = format!("{}中文测试", "a".repeat(4095));
+        let emoji = format!("{}😀👍", "b".repeat(4094));
+        db.execute("CREATE TABLE long_text(id INTEGER, body TEXT)", [])
+            .unwrap();
+        db.execute("INSERT INTO long_text VALUES(1, ?1)", [&zh])
+            .unwrap();
+        db.execute("INSERT INTO long_text VALUES(2, ?1)", [&emoji])
+            .unwrap();
+        drop(db);
+
+        let view = Snapshot::open(dir).unwrap();
+        let page = view
+            .query("SELECT id, body FROM long_text ORDER BY id", 0, 10)
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+
+        let zh_preview = &page.rows[0][1];
+        assert!(!zh_preview.contains('\u{FFFD}'));
+        assert!(zh_preview.ends_with('…'));
+        assert_eq!(zh_preview.len(), 4095 + '…'.len_utf8());
+
+        let emoji_preview = &page.rows[1][1];
+        assert!(!emoji_preview.contains('\u{FFFD}'));
+        assert!(emoji_preview.ends_with('…'));
+        assert_eq!(emoji_preview.len(), 4094 + '…'.len_utf8());
+
+        // Full text fetch in one page.
+        let full = view
+            .cell_text(
+                "SELECT id, body FROM long_text ORDER BY id",
+                0,
+                1,
+                0,
+                65_536,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.text, zh);
+        assert_eq!(full.offset, 0);
+        assert_eq!(full.total_bytes, zh.len());
+        assert!(!full.truncated);
+
+        // Multi-page read splits strictly on UTF-8 boundaries with zero loss or replacement chars.
+        let mut rebuilt = String::new();
+        let mut offset = 0usize;
+        let mut pages = 0usize;
+        loop {
+            let chunk = view
+                .cell_text(
+                    "SELECT id, body FROM long_text ORDER BY id",
+                    1,
+                    1,
+                    offset,
+                    2000,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(!chunk.text.contains('\u{FFFD}'));
+            assert_eq!(chunk.offset, offset);
+            assert_eq!(chunk.total_bytes, emoji.len());
+            rebuilt.push_str(&chunk.text);
+            offset += chunk.text.len();
+            pages += 1;
+            if !chunk.truncated {
+                break;
+            }
+        }
+        assert!(pages >= 3);
+        assert_eq!(rebuilt, emoji);
     }
 }
