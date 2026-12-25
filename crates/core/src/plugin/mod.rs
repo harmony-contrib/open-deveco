@@ -9,7 +9,9 @@ mod coverage;
 pub mod host;
 pub mod psi;
 pub mod refactor;
+pub mod ui;
 pub mod vcs;
+pub mod webview;
 pub use coverage::{
     CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageImport,
     CoverageImportError, CoverageLine, CoverageSummary,

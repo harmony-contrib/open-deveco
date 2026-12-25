@@ -2218,6 +2218,7 @@ plugins:
   workspace: "Enable in This Project"
   global: "Enable in All Projects"
 
+  secret_masked: "Secret value"
 plugin_tools:
   watch: "Discover tests on save"
   stop_watch: "Stop automatic discovery"

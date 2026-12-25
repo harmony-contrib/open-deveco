@@ -117,3 +117,23 @@ impl From<Panel> for Response {
         }
     }
 }
+
+use open_deveco_core::plugin::ui::{PanelV2, UiPatch};
+
+impl Panel {
+    /// Wrap a declarative v2 [`PanelV2`] tree into a plugin [`Response`].
+    pub fn v2(panel: PanelV2) -> Response {
+        Response {
+            data: json!({ "panel_v2": panel }),
+            ..Response::default()
+        }
+    }
+
+    /// Return an incremental [`UiPatch`] targeting stable node IDs.
+    pub fn patch(patch: UiPatch) -> Response {
+        Response {
+            data: json!({ "panel_patch": patch }),
+            ..Response::default()
+        }
+    }
+}

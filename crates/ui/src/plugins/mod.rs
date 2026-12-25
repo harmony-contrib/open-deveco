@@ -19,6 +19,7 @@ mod search;
 pub(crate) use search::score as fuzzy_score;
 mod settings;
 mod tools;
+mod v2;
 pub(crate) mod vcs;
 pub(super) use tools::{main_menu, menu_revision, native_tools};
 

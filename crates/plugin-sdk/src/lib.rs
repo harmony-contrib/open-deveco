@@ -33,7 +33,7 @@ pub mod psi;
 pub use mock::{MockGuard, MockHost, MockHttpRequest, MockInvocation};
 pub use open_deveco_core::plugin::{
     CoverageBranch, CoverageCount, CoverageFile, CoverageFunction, CoverageLine, CoverageSummary,
-    refactor, vcs,
+    refactor, ui, vcs, webview,
 };
 pub use psi::{PsiEdit, PsiEditor};
 mod language;
