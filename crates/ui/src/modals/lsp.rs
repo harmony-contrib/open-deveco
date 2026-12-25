@@ -467,72 +467,82 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                 .line_height(LineHeight::Normal)
                                 .text_color(detail_color),
                         );
-                        crate::controls::button()
+                        view()
                             .element_ref(&row)
-                            .test_id(&format!("workspace-symbol-row-{idx}"))
-                            .selected(is_selected)
-                            .accessibility_label(SharedString::from(a11y_label))
-                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
-                                location.full,
-                            )))
-                            .cursor_pointer()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
+                            .test_id(&format!("workspace-symbol-item-{idx}"))
                             .w_full()
                             .min_w(px(0.))
-                            .justify_start()
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(3.0))
-                            .bg(move || crate::controls::item_background(is_selected(), false))
-                            .hover(move |s| {
-                                s.bg(move || crate::controls::item_background(is_selected(), true))
-                            })
-                            .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(move || theme().ring)
-                            })
-                            .on_press(move || store::jump_to_workspace_symbol(idx))
-                            .child(crate::controls::semantic_icon(
-                                crate::icons::symbol_icon(symbol.kind),
-                                15.,
-                            ))
                             .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.))
+                                crate::controls::button()
+                                    .test_id(&format!("workspace-symbol-row-{idx}"))
+                                    .selected(is_selected)
+                                    .accessibility_label(SharedString::from(a11y_label))
+                                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                        location.full,
+                                    )))
+                                    .cursor_pointer()
                                     .flex_row()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap_2()
+                                    .w_full()
+                                    .min_w(px(0.))
+                                    .justify_start()
+                                    .px_2()
+                                    .py_1p5()
+                                    .rounded(px(3.0))
+                                    .bg(move || {
+                                        crate::controls::item_background(is_selected(), false)
+                                    })
+                                    .hover(move |s| {
+                                        s.bg(move || {
+                                            crate::controls::item_background(is_selected(), true)
+                                        })
+                                    })
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.0)).outline_color(move || theme().ring)
+                                    })
+                                    .on_press(move || store::jump_to_workspace_symbol(idx))
+                                    .child(crate::controls::semantic_icon(
+                                        crate::icons::symbol_icon(symbol.kind),
+                                        15.,
+                                    ))
                                     .child(
-                                        text(symbol.name)
+                                        view()
+                                            .flex_1()
                                             .min_w(px(0.))
-                                            .flex_shrink(1.)
-                                            .truncate()
-                                            .text_left()
-                                            .text_size(px(12.5))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || {
-                                                if is_selected() {
-                                                    theme().sidebar_primary_foreground
-                                                } else {
-                                                    theme().popover_foreground
-                                                }
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                text(symbol.name)
+                                                    .min_w(px(0.))
+                                                    .flex_shrink(1.)
+                                                    .truncate()
+                                                    .text_left()
+                                                    .text_size(px(12.5))
+                                                    .line_height(LineHeight::Normal)
+                                                    .text_color(move || {
+                                                        if is_selected() {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            theme().popover_foreground
+                                                        }
+                                                    }),
+                                            )
+                                            .when_some(container, |v, c| {
+                                                v.child(
+                                                    text(format!("({c})"))
+                                                        .min_w(px(0.))
+                                                        .flex_shrink(1.)
+                                                        .truncate()
+                                                        .text_size(px(11.5))
+                                                        .line_height(LineHeight::Normal)
+                                                        .text_color(detail_color),
+                                                )
                                             }),
                                     )
-                                    .when_some(container, |v, c| {
-                                        v.child(
-                                            text(format!("({c})"))
-                                                .min_w(px(0.))
-                                                .flex_shrink(1.)
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .line_height(LineHeight::Normal)
-                                                .text_color(detail_color),
-                                        )
-                                    }),
+                                    .child(loc),
                             )
-                            .child(loc)
                     },
                 )),
             ))
@@ -836,31 +846,46 @@ mod tests {
         let mut app = Headless::start(config).unwrap();
         let gone = Duration::from_secs(1);
 
-        // 1. Open modal with overflowing 16-row list, wrap upward onto off-screen row 15 and confirm Command::Reveal.
+        // 1. Open modal with overflowing 16-row list, wrap upward onto off-screen row 15 and confirm it scrolls into view.
         app.wait_for("Open Symbols")?;
         app.press("Open Symbols")?;
         app.wait_for("id:workspace-symbol-row-15")?;
         assert!(app.screen().selected("id:workspace-symbol-row-0")?);
         assert!(!app.screen().selected("id:workspace-symbol-row-15")?);
+        assert!(
+            app.screen()
+                .layout("id:workspace-symbol-row-15")?
+                .is_some_and(|l| l.clipped)
+        );
 
-        app.clear_commands();
         app.press_key("up")?;
         assert!(!app.screen().selected("id:workspace-symbol-row-0")?);
         assert!(app.screen().selected("id:workspace-symbol-row-15")?);
-        let last_id = app.screen().id("id:workspace-symbol-row-15")?;
-        assert!(
-            app.screen()
-                .commands()
-                .iter()
-                .any(|(id, cmd)| { *id == last_id && matches!(cmd, nsh_core::Command::Reveal(_)) })
-        );
+        app.wait_until(
+            "off-screen selected row scrolled into view",
+            gone,
+            |screen| {
+                screen
+                    .layout("id:workspace-symbol-row-15")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| !l.clipped && !l.hidden)
+            },
+        )?;
 
-        // Wrap back down to row 0, then move Down to row 1 while query input retains focus.
+        // Wrap back down to row 0 (scrolls back into view), then move Down to row 1 while query input retains focus.
         app.press_key("down")?;
         assert!(app.screen().selected("id:workspace-symbol-row-0")?);
+        app.wait_until("wrapped row 0 scrolled into view", gone, |screen| {
+            screen
+                .layout("id:workspace-symbol-row-0")
+                .ok()
+                .flatten()
+                .is_some_and(|l| !l.clipped && !l.hidden)
+        })?;
         app.press_key("down")?;
         assert!(app.screen().selected("id:workspace-symbol-row-1")?);
-        app.press_char("Beta")?;
+        app.press_keys(&["shift+b", "e", "t", "a"])?;
         app.wait_until("filtered query", gone, |screen| {
             screen.input_field_text("id:workspace-symbol-query") == Ok(Some("Beta"))
         })?;
@@ -883,7 +908,7 @@ mod tests {
         assert!(app.screen().selected("id:workspace-symbol-row-5")?);
 
         // Typing narrows the list and resets cleanly to row 0.
-        app.press_char("Alpha")?;
+        app.press_keys(&["shift+a", "l", "p", "h", "a"])?;
         app.wait_for_gone("Beta01", gone)?;
         assert!(app.screen().selected("id:workspace-symbol-row-0")?);
 
@@ -909,7 +934,7 @@ mod tests {
         app.press_key("up")?;
         app.press_key("enter")?;
         assert!(app.screen().matches("id:workspace-symbol-modal")?);
-        app.press_char("x")?;
+        app.press_key("x")?;
         app.wait_until("input kept focus on empty Enter", gone, |screen| {
             screen
                 .input_field_text("id:workspace-symbol-query")
