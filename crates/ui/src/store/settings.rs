@@ -1,6 +1,6 @@
 use crate::i18n::{self, LanguageOption};
 use crate::services::app_services;
-use open_deveco_core::model::InterfacePreferences;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -354,6 +354,11 @@ pub(crate) fn test_seed_toolchain(saved: ToolchainSettings) {
 #[cfg(test)]
 pub(crate) fn test_sync_toolchain_merge(incoming: ToolchainSettings) {
     state().update(|s| update_remote_toolchain(s, &incoming));
+}
+
+#[cfg(test)]
+fn test_sync_preferences_merge(incoming: IdePreferences) {
+    state().update(|s| update_remote_preferences(s, &incoming));
 }
 
 pub fn ui_language() -> LanguageOption {
@@ -1218,11 +1223,22 @@ fn persist_toolchain(close: bool) {
         }
         return;
     }
+    let db_prefs = match services.project.load_preferences() {
+        Ok(prefs) => prefs,
+        Err(err) => {
+            report_toolchain_error("Failed to load the latest preferences", &err);
+            return;
+        }
+    };
     quality_settings::stage_terminal();
     let mut prefs = draft_pref(Clone::clone);
     let previous = preferences();
+    let persisted_prefs = state().with_untracked(|s| s.pref_persisted.clone());
+    let latest_prefs = effective_latest_preferences(&db_prefs, &previous, &persisted_prefs);
     let memory_supported = crate::maintenance::memory_monitoring_supported();
     preserve_unavailable_memory_settings(&mut prefs, &previous, memory_supported);
+    merge_preferences(&mut prefs, &previous, &latest_prefs);
+    let save_prefs = prefs != latest_prefs;
     let update_agc = agc_changed();
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
@@ -1262,7 +1278,7 @@ fn persist_toolchain(close: bool) {
         }
         quality_settings::persist_preferences(|| {
             mcp::apply(listener)?;
-            if prefs != previous {
+            if save_prefs {
                 services.project.save_preferences(&prefs)?;
             }
             Ok(())
@@ -1304,12 +1320,9 @@ fn persist_toolchain(close: bool) {
                     s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
                     s.ohpm_confirmation = None;
                 }
-                s.preferences = prefs;
-                if !memory_supported {
-                    s.pref_draft.maintenance.show_memory = s.preferences.maintenance.show_memory;
-                    s.pref_draft.maintenance.memory_warning_mb =
-                        s.preferences.maintenance.memory_warning_mb;
-                }
+                s.pref_persisted = db_prefs.clone();
+                s.preferences = prefs.clone();
+                s.pref_draft = prefs;
                 s.preference_error = None;
                 if let Some(lang) = changes.language {
                     s.ui_language = lang;
@@ -1371,88 +1384,139 @@ pub(super) fn sync_sdk() {
     sync_windows(true);
 }
 
-// A pending font edit in one project must not undo a zoom command in another.
-fn sync_interface(
-    draft: &mut InterfacePreferences,
-    saved: &InterfacePreferences,
-    incoming: &InterfacePreferences,
-) {
-    if draft.zoom_percent == saved.zoom_percent {
-        draft.zoom_percent = incoming.zoom_percent;
-    }
-    if draft.font_family == saved.font_family {
-        draft.font_family.clone_from(&incoming.font_family);
-    }
-    if draft.font_size == saved.font_size {
-        draft.font_size = incoming.font_size;
-    }
-    if draft.red_green == saved.red_green {
-        draft.red_green = incoming.red_green;
+fn merge_value<T: Clone + PartialEq>(draft: &mut T, base: &T, incoming: &T) {
+    if *draft == *base {
+        draft.clone_from(incoming);
     }
 }
 
-fn sync_maintenance(
-    draft: &mut open_deveco_core::MaintenanceSettings,
-    saved: &open_deveco_core::MaintenanceSettings,
-    incoming: &open_deveco_core::MaintenanceSettings,
-) {
-    fn sync<T: PartialEq + Clone>(draft: &mut T, saved: &T, incoming: &T) {
-        if draft == saved {
-            draft.clone_from(incoming);
+fn merge_map<K, V>(draft: &mut BTreeMap<K, V>, base: &BTreeMap<K, V>, incoming: &BTreeMap<K, V>)
+where
+    K: Clone + Ord,
+    V: Clone + PartialEq,
+{
+    let keys: BTreeSet<K> = base.keys().chain(incoming.keys()).cloned().collect();
+    for key in keys {
+        if draft.get(&key) == base.get(&key) {
+            match incoming.get(&key) {
+                Some(value) => {
+                    draft.insert(key, value.clone());
+                }
+                None => {
+                    draft.remove(&key);
+                }
+            }
         }
     }
-    sync(&mut draft.automatic, &saved.automatic, &incoming.automatic);
-    sync(&mut draft.channel, &saved.channel, &incoming.channel);
-    sync(
-        &mut draft.ignored_version,
-        &saved.ignored_version,
-        &incoming.ignored_version,
-    );
-    sync(
-        &mut draft.show_memory,
-        &saved.show_memory,
-        &incoming.show_memory,
-    );
-    sync(
-        &mut draft.memory_warning_mb,
-        &saved.memory_warning_mb,
-        &incoming.memory_warning_mb,
-    );
-    sync(
-        &mut draft.show_tips_on_startup,
-        &saved.show_tips_on_startup,
-        &incoming.show_tips_on_startup,
-    );
-    sync(
-        &mut draft.tip_feedback,
-        &saved.tip_feedback,
-        &incoming.tip_feedback,
-    );
-    sync(
-        &mut draft.satisfaction_survey_url,
-        &saved.satisfaction_survey_url,
-        &incoming.satisfaction_survey_url,
+}
+
+fn merge_set<T: Clone + Ord>(draft: &mut BTreeSet<T>, base: &BTreeSet<T>, incoming: &BTreeSet<T>) {
+    for item in base.symmetric_difference(incoming) {
+        if incoming.contains(item) {
+            draft.insert(item.clone());
+        } else {
+            draft.remove(item);
+        }
+    }
+}
+
+fn merge_external_tools(
+    draft: &mut Vec<open_deveco_core::model::developer_tools::ExternalTool>,
+    base: &[open_deveco_core::model::developer_tools::ExternalTool],
+    incoming: &[open_deveco_core::model::developer_tools::ExternalTool],
+) {
+    let changed = draft
+        .iter()
+        .chain(base)
+        .map(|tool| tool.workspace.clone())
+        .filter(|root| {
+            draft
+                .iter()
+                .filter(|tool| tool.workspace == *root)
+                .ne(base.iter().filter(|tool| tool.workspace == *root))
+        })
+        .collect::<std::collections::HashSet<_>>();
+    draft.retain(|tool| changed.contains(&tool.workspace));
+    draft.extend(
+        incoming
+            .iter()
+            .filter(|tool| !changed.contains(&tool.workspace))
+            .cloned(),
     );
 }
 
-// Merge each settings page independently. A grant edited in another project
-// must not be erased by applying a still-open settings window.
-fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &IdePreferences) {
-    fn sync<T: PartialEq + Clone>(draft: &mut T, saved: &T, incoming: &T) {
-        if draft == saved {
-            draft.clone_from(incoming);
-        }
-    }
-    macro_rules! page {
-        ($group:ident, $($field:ident),+) => {
-            $(sync(&mut draft.$group.$field, &saved.$group.$field, &incoming.$group.$field);)+
+/// Merge committed preferences into a settings draft field by field.
+/// Unmodified draft fields follow `incoming`; locally edited fields stay and
+/// project-scoped collections merge per workspace so unrelated edits survive.
+pub(crate) fn merge_preferences(
+    draft: &mut IdePreferences,
+    base: &IdePreferences,
+    incoming: &IdePreferences,
+) {
+    macro_rules! merge_top {
+        ($($field:ident),+ $(,)?) => {
+            $(merge_value(&mut draft.$field, &base.$field, &incoming.$field);)+
         };
     }
-    page!(
-        editor_options,
+    macro_rules! merge_group {
+        ($group:ident: $($field:ident),+ $(,)?) => {
+            $(merge_value(
+                &mut draft.$group.$field,
+                &base.$group.$field,
+                &incoming.$group.$field,
+            );)+
+        };
+    }
+    merge_top!(
+        breadcrumbs,
+        breadcrumb_members,
+        editor_font,
+        font_size,
+        line_height_percent,
+        tab_width,
+        spaces,
+        wrap,
+        ligatures,
+        format_on_save,
+        spell_enabled,
+        inlay_hints,
+        inline_debug_values,
+        git,
+        pull,
+        terminal_shell,
+        external_terminal,
+        http_proxy,
+        agc_cli,
+        pinned_stripe_tools,
+    );
+    merge_group!(interface: zoom_percent, font_size, font_family, red_green);
+    merge_group!(application_agent: agreement_accepted);
+    merge_group!(
+        programming_agent:
+        agreement_accepted,
+        data_analysis_enabled
+    );
+    merge_group!(hilog: capacity);
+    merge_group!(
+        tree_view:
+        show_members,
+        file_nesting,
+        nest_lock_files,
+        nest_declaration_files,
+        nest_headers,
+        single_click_open,
+        always_select_opened,
+        folders_always_on_top,
+        sort_mode,
+        compact,
+        show_excluded
+    );
+    merge_group!(
+        editor_options:
         general,
         auto_import,
         folding,
+        sticky_lines,
         smart_keys,
         editor_tabs,
         code_style,
@@ -1461,57 +1525,224 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         file_encodings,
         inlay_hint_languages
     );
-    page!(customization, colors, live_templates, file_templates, todo);
-    page!(developer_tools, debugger, ohpm, hvigor, graphics_profiler);
-    sync_maintenance(
-        &mut draft.maintenance,
-        &saved.maintenance,
-        &incoming.maintenance,
+    merge_group!(
+        customization:
+        colors,
+        live_templates,
+        postfix_templates,
+        file_templates,
+        todo
     );
-    sync(
+    merge_group!(
+        developer_tools:
+        debugger,
+        ohpm,
+        hvigor,
+        clangd_index,
+        memory,
+        graphics_profiler
+    );
+    merge_group!(
+        maintenance:
+        automatic,
+        channel,
+        ignored_version,
+        show_memory,
+        memory_warning_mb,
+        show_tips_on_startup,
+        satisfaction_survey_url
+    );
+    merge_group!(notifications: do_not_disturb);
+    merge_map(
+        &mut draft.local_scopes,
+        &base.local_scopes,
+        &incoming.local_scopes,
+    );
+    merge_map(
+        &mut draft.find_history,
+        &base.find_history,
+        &incoming.find_history,
+    );
+    quality_settings::merge_profiles(draft, base, incoming);
+    merge_map(
+        &mut draft.save_actions,
+        &base.save_actions,
+        &incoming.save_actions,
+    );
+    merge_map(
+        &mut draft.terminal_env,
+        &base.terminal_env,
+        &incoming.terminal_env,
+    );
+    merge_map(
+        &mut draft.unloaded_modules,
+        &base.unloaded_modules,
+        &incoming.unloaded_modules,
+    );
+    merge_set(
         &mut draft.dismissed_editor_banners,
-        &saved.dismissed_editor_banners,
+        &base.dismissed_editor_banners,
         &incoming.dismissed_editor_banners,
     );
-    let old = &saved.developer_tools;
-    let new = &incoming.developer_tools;
-    let local = &mut draft.developer_tools;
-    for root in old.cmake_sync.symmetric_difference(&new.cmake_sync) {
-        if new.cmake_sync.contains(root) {
-            local.cmake_sync.insert(root.clone());
-        } else {
-            local.cmake_sync.remove(root);
-        }
-    }
-    for root in old.auto_sync.symmetric_difference(&new.auto_sync) {
-        if new.auto_sync.contains(root) {
-            local.auto_sync.insert(root.clone());
-        } else {
-            local.auto_sync.remove(root);
-        }
-    }
-    let changed = local
-        .external_tools
-        .iter()
-        .chain(&old.external_tools)
-        .map(|t| t.workspace.clone())
-        .filter(|root| {
-            local
-                .external_tools
-                .iter()
-                .filter(|t| t.workspace == *root)
-                .ne(old.external_tools.iter().filter(|t| t.workspace == *root))
-        })
-        .collect::<std::collections::HashSet<_>>();
-    local
-        .external_tools
-        .retain(|t| changed.contains(&t.workspace));
-    local.external_tools.extend(
-        new.external_tools
-            .iter()
-            .filter(|t| !changed.contains(&t.workspace))
-            .cloned(),
+    merge_map(
+        &mut draft.hilog.presets,
+        &base.hilog.presets,
+        &incoming.hilog.presets,
     );
+    merge_map(
+        &mut draft.maintenance.tip_feedback,
+        &base.maintenance.tip_feedback,
+        &incoming.maintenance.tip_feedback,
+    );
+    merge_set(
+        &mut draft.notifications.muted_groups,
+        &base.notifications.muted_groups,
+        &incoming.notifications.muted_groups,
+    );
+    merge_set(
+        &mut draft.developer_tools.cmake_sync,
+        &base.developer_tools.cmake_sync,
+        &incoming.developer_tools.cmake_sync,
+    );
+    merge_set(
+        &mut draft.developer_tools.auto_sync,
+        &base.developer_tools.auto_sync,
+        &incoming.developer_tools.auto_sync,
+    );
+    merge_external_tools(
+        &mut draft.developer_tools.external_tools,
+        &base.developer_tools.external_tools,
+        &incoming.developer_tools.external_tools,
+    );
+}
+
+/// Combine this window's memory with the latest persisted snapshot without
+/// discarding values that only live in memory, such as the legacy SDK proxy.
+fn effective_latest_preferences(
+    db: &IdePreferences,
+    saved: &IdePreferences,
+    persisted: &IdePreferences,
+) -> IdePreferences {
+    let mut latest = saved.clone();
+    macro_rules! pick_top {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if db.$field != persisted.$field && db.$field != saved.$field {
+                    latest.$field.clone_from(&db.$field);
+                }
+            )+
+        };
+    }
+    macro_rules! pick_group {
+        ($group:ident: $($field:ident),+ $(,)?) => {
+            $(
+                if db.$group.$field != persisted.$group.$field
+                    && db.$group.$field != saved.$group.$field
+                {
+                    latest.$group.$field.clone_from(&db.$group.$field);
+                }
+            )+
+        };
+    }
+    pick_top!(
+        local_scopes,
+        find_history,
+        inspection_profiles,
+        breadcrumbs,
+        breadcrumb_members,
+        save_actions,
+        editor_font,
+        font_size,
+        line_height_percent,
+        tab_width,
+        spaces,
+        wrap,
+        ligatures,
+        format_on_save,
+        spell_enabled,
+        inlay_hints,
+        inline_debug_values,
+        git,
+        pull,
+        terminal_shell,
+        external_terminal,
+        terminal_env,
+        http_proxy,
+        agc_cli,
+        pinned_stripe_tools,
+        unloaded_modules,
+        dismissed_editor_banners,
+    );
+    pick_group!(hilog: capacity, presets);
+    pick_group!(application_agent: agreement_accepted);
+    pick_group!(programming_agent: agreement_accepted, data_analysis_enabled);
+    pick_group!(interface: zoom_percent, font_size, font_family, red_green);
+    pick_group!(notifications: do_not_disturb, muted_groups);
+    pick_group!(
+        tree_view:
+        show_members,
+        file_nesting,
+        nest_lock_files,
+        nest_declaration_files,
+        nest_headers,
+        single_click_open,
+        always_select_opened,
+        folders_always_on_top,
+        sort_mode,
+        compact,
+        show_excluded
+    );
+    pick_group!(
+        editor_options:
+        general,
+        auto_import,
+        folding,
+        sticky_lines,
+        smart_keys,
+        editor_tabs,
+        code_style,
+        editorconfig,
+        file_types,
+        file_encodings,
+        inlay_hint_languages
+    );
+    pick_group!(
+        customization:
+        colors,
+        live_templates,
+        postfix_templates,
+        file_templates,
+        todo
+    );
+    pick_group!(
+        developer_tools:
+        debugger,
+        ohpm,
+        external_tools,
+        hvigor,
+        clangd_index,
+        memory,
+        graphics_profiler,
+        cmake_sync,
+        auto_sync
+    );
+    pick_group!(
+        maintenance:
+        automatic,
+        channel,
+        ignored_version,
+        show_memory,
+        memory_warning_mb,
+        show_tips_on_startup,
+        tip_feedback,
+        satisfaction_survey_url
+    );
+    latest
+}
+
+fn update_remote_preferences(s: &mut IdeState, incoming: &IdePreferences) {
+    merge_preferences(&mut s.pref_draft, &s.preferences, incoming);
+    s.preferences = incoming.clone();
 }
 
 fn sync_windows(reload_sdk: bool) {
@@ -1533,45 +1764,8 @@ fn sync_windows(reload_sdk: bool) {
         });
         crate::store::notices::sync_preferences(&prefs.notifications);
         state().update(|s| {
-            if s.pref_draft == s.preferences {
-                s.pref_draft = prefs.clone();
-            } else {
-                sync_pages(&mut s.pref_draft, &s.preferences, &prefs);
-                quality_settings::merge_profiles(&mut s.pref_draft, &s.preferences, &prefs);
-                // A settings draft in another project can outlive a quick change on Welcome.
-                sync_interface(
-                    &mut s.pref_draft.interface,
-                    &s.preferences.interface,
-                    &prefs.interface,
-                );
-                if s.pref_draft.http_proxy == s.preferences.http_proxy {
-                    s.pref_draft.http_proxy.clone_from(&prefs.http_proxy);
-                }
-                if s.pref_draft.spell_enabled == s.preferences.spell_enabled {
-                    s.pref_draft.spell_enabled = prefs.spell_enabled;
-                }
-                if s.pref_draft.agc_cli == s.preferences.agc_cli {
-                    s.pref_draft.agc_cli.clone_from(&prefs.agc_cli);
-                }
-                if s.pref_draft.application_agent == s.preferences.application_agent {
-                    s.pref_draft
-                        .application_agent
-                        .clone_from(&prefs.application_agent);
-                }
-                if s.pref_draft.programming_agent == s.preferences.programming_agent {
-                    s.pref_draft
-                        .programming_agent
-                        .clone_from(&prefs.programming_agent);
-                }
-                if s.pref_draft.editor_font == s.preferences.editor_font {
-                    s.pref_draft.editor_font.clone_from(&prefs.editor_font);
-                }
-                if s.pref_draft.font_size == s.preferences.font_size {
-                    s.pref_draft.font_size = prefs.font_size;
-                }
-            }
+            update_remote_preferences(s, &prefs);
             update_remote_toolchain(s, &tools);
-            s.preferences = prefs.clone();
             s.ui_language = lang;
             s.log_level = level;
         });
@@ -1593,14 +1787,30 @@ fn sync_windows(reload_sdk: bool) {
 }
 
 pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
-    let mut next = preferences();
+    let previous = preferences();
+    let mut next = previous.clone();
     change(&mut next);
+    let persisted = state().with_untracked(|s| s.pref_persisted.clone());
+    let db = match app_services().project.load_preferences() {
+        Ok(prefs) => prefs,
+        Err(err) => {
+            super::welcome_error(err.to_string());
+            return;
+        }
+    };
+    let latest = effective_latest_preferences(&db, &previous, &persisted);
+    merge_preferences(&mut next, &previous, &latest);
     let notice_prefs = next.notifications.clone();
     match app_services().project.save_preferences(&next) {
         Ok(()) => {
             state().update(|s| {
+                let base = s.preferences.clone();
+                let mut draft = s.pref_draft.clone();
+                change(&mut draft);
+                merge_preferences(&mut draft, &base, &next);
+                s.pref_persisted = db.clone();
                 s.preferences = next;
-                change(&mut s.pref_draft);
+                s.pref_draft = draft;
             });
             super::notices::sync_preferences(&notice_prefs);
             sync_settings();
@@ -1696,6 +1906,10 @@ pub fn reset_stripe_pins() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use open_deveco_core::{
+        AppServices, CoreResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
+        RecentProjectRecord, ResourceEntry, model::InterfacePreferences,
+    };
 
     #[test]
     fn maintenance_modified_tracks_each_page_fields() {
@@ -1843,7 +2057,7 @@ mod tests {
         incoming.maintenance.show_tips_on_startup = true;
         incoming.maintenance.tip_feedback.insert("tip".into(), true);
 
-        sync_pages(&mut draft, &saved, &incoming);
+        merge_preferences(&mut draft, &saved, &incoming);
         assert_eq!(draft.maintenance.ignored_version, None);
         assert!(draft.maintenance.automatic);
         assert!(draft.maintenance.show_memory);
@@ -1867,7 +2081,7 @@ mod tests {
         let mut other = saved.clone();
         other.developer_tools.external_tools = vec![tool("one"), tool("three")];
         other.developer_tools.hvigor.offline = true;
-        sync_pages(&mut draft, &saved, &other);
+        merge_preferences(&mut draft, &saved, &other);
         assert_eq!(draft.developer_tools.external_tools.len(), 2);
         assert_eq!(draft.developer_tools.external_tools[0].name, "Test");
         assert_eq!(draft.developer_tools.external_tools[1], tool("three"));
@@ -1972,25 +2186,130 @@ mod tests {
 
     #[test]
     fn syncing_zoom_respects_unapplied_font_edits() {
-        let saved = InterfacePreferences::default();
-        let mut draft = InterfacePreferences {
-            font_size: 18,
-            ..saved.clone()
-        };
-        let incoming = InterfacePreferences {
+        let saved = IdePreferences::default();
+        let mut draft = saved.clone();
+        draft.interface.font_size = 18;
+        let mut incoming = saved.clone();
+        incoming.interface = InterfacePreferences {
             zoom_percent: 125,
             font_size: 16,
             font_family: "Arial".into(),
             red_green: true,
         };
-        sync_interface(&mut draft, &saved, &incoming);
+        merge_preferences(&mut draft, &saved, &incoming);
         assert_eq!(
-            draft,
+            draft.interface,
             InterfacePreferences {
                 font_size: 18,
-                ..incoming
+                ..incoming.interface
             }
         );
+    }
+
+    #[test]
+    fn merging_preferences_keeps_local_appearance_and_adopts_remote_navigation() {
+        use open_deveco_core::BreadcrumbPosition;
+        let base = IdePreferences::default();
+        let mut draft = base.clone();
+        draft.interface.font_size = 18;
+        draft.tree_view.show_members = true;
+        let mut incoming = base.clone();
+        incoming.breadcrumbs = BreadcrumbPosition::Bottom;
+        incoming.breadcrumb_members = false;
+        incoming.editor_font = "Menlo".into();
+        incoming.tree_view.show_members = false;
+        merge_preferences(&mut draft, &base, &incoming);
+        assert_eq!(draft.interface.font_size, 18);
+        assert_eq!(draft.breadcrumbs, BreadcrumbPosition::Bottom);
+        assert!(!draft.breadcrumb_members);
+        assert_eq!(draft.editor_font, "Menlo");
+        assert!(draft.tree_view.show_members);
+    }
+
+    #[test]
+    fn merging_preferences_keeps_local_navigation_edits_and_member_toggle() {
+        use open_deveco_core::BreadcrumbPosition;
+        let base = IdePreferences::default();
+        let mut draft = base.clone();
+        draft.breadcrumbs = BreadcrumbPosition::Hidden;
+        draft.breadcrumb_members = false;
+        let mut incoming = base.clone();
+        incoming.breadcrumbs = BreadcrumbPosition::Bottom;
+        incoming.breadcrumb_members = true;
+        incoming.tree_view.show_members = true;
+        incoming.interface.red_green = true;
+        merge_preferences(&mut draft, &base, &incoming);
+        assert_eq!(draft.breadcrumbs, BreadcrumbPosition::Hidden);
+        assert!(!draft.breadcrumb_members);
+        assert!(draft.tree_view.show_members);
+        assert!(draft.interface.red_green);
+    }
+
+    #[test]
+    fn merging_preferences_merges_workspace_scoped_entries() {
+        let base = IdePreferences::default();
+        let mut draft = base.clone();
+        draft.terminal_env.insert("LOCAL".into(), "one".into());
+        draft
+            .developer_tools
+            .cmake_sync
+            .insert(PathBuf::from("/mine"));
+        draft.maintenance.tip_feedback.insert("tip".into(), true);
+        let mut incoming = base.clone();
+        incoming.terminal_env.insert("REMOTE".into(), "two".into());
+        incoming
+            .developer_tools
+            .cmake_sync
+            .insert(PathBuf::from("/theirs"));
+        incoming
+            .maintenance
+            .tip_feedback
+            .insert("other".into(), false);
+        merge_preferences(&mut draft, &base, &incoming);
+        assert_eq!(
+            draft.terminal_env.get("LOCAL").map(String::as_str),
+            Some("one")
+        );
+        assert_eq!(
+            draft.terminal_env.get("REMOTE").map(String::as_str),
+            Some("two")
+        );
+        assert!(
+            draft
+                .developer_tools
+                .cmake_sync
+                .contains(&PathBuf::from("/mine"))
+        );
+        assert!(
+            draft
+                .developer_tools
+                .cmake_sync
+                .contains(&PathBuf::from("/theirs"))
+        );
+        assert_eq!(draft.maintenance.tip_feedback.get("tip"), Some(&true));
+        assert_eq!(draft.maintenance.tip_feedback.get("other"), Some(&false));
+    }
+
+    #[test]
+    fn effective_latest_preferences_keeps_in_memory_values_and_adopts_external_writes() {
+        use open_deveco_core::BreadcrumbPosition;
+        let saved = IdePreferences {
+            http_proxy: "http://legacy.invalid".into(),
+            ..Default::default()
+        };
+        let persisted = IdePreferences::default();
+        let mut external = persisted.clone();
+        external.breadcrumbs = BreadcrumbPosition::Bottom;
+        external.breadcrumb_members = false;
+        external.tree_view.show_members = true;
+        let latest = effective_latest_preferences(&external, &saved, &persisted);
+        assert_eq!(latest.http_proxy, "http://legacy.invalid");
+        assert_eq!(latest.breadcrumbs, BreadcrumbPosition::Bottom);
+        assert!(!latest.breadcrumb_members);
+        assert!(latest.tree_view.show_members);
+
+        let unchanged = effective_latest_preferences(&persisted, &saved, &persisted);
+        assert_eq!(unchanged, saved);
     }
 
     fn toolchain(node: Option<&str>, jobs: Option<u16>) -> ToolchainSettings {
@@ -2152,5 +2471,216 @@ mod tests {
         ))
         .unwrap();
         app.wait_for("Toolchain sync checks")
+    }
+
+    static SHARED_PREFS: std::sync::LazyLock<std::sync::Arc<std::sync::Mutex<IdePreferences>>> =
+        std::sync::LazyLock::new(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(IdePreferences::default()))
+        });
+
+    fn shared_prefs() -> &'static std::sync::Arc<std::sync::Mutex<IdePreferences>> {
+        &SHARED_PREFS
+    }
+
+    struct RestoreServices(AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct SharedPrefsProject {
+        prefs: std::sync::Arc<std::sync::Mutex<IdePreferences>>,
+    }
+
+    impl ProjectService for SharedPrefsProject {
+        fn name(&self) -> &'static str {
+            "shared-prefs-project"
+        }
+        fn detect_project(&self, root: &std::path::Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "Shared prefs".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &std::path::Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &std::path::Path) -> CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &std::path::Path, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &std::path::Path, _: &std::path::Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &std::path::Path, _: &std::path::Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &std::path::Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &std::path::Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &std::path::Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn load_preferences(&self) -> CoreResult<IdePreferences> {
+            Ok(self.prefs.lock().unwrap().clone())
+        }
+        fn save_preferences(&self, prefs: &IdePreferences) -> CoreResult<()> {
+            *self.prefs.lock().unwrap() = prefs.clone();
+            Ok(())
+        }
+    }
+
+    #[component]
+    fn SharedNavigationChecks() -> impl IntoElement {
+        use open_deveco_core::BreadcrumbPosition;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+
+        // Window A keeps an unapplied appearance draft while window B commits navigation.
+        open_preferences();
+        edit_pref(|p| p.interface.font_size = 20);
+        let mut remote = preferences();
+        remote.breadcrumbs = BreadcrumbPosition::Bottom;
+        remote.breadcrumb_members = false;
+        remote.tree_view.show_members = true;
+        *shared_prefs().lock().unwrap() = remote.clone();
+        test_sync_preferences_merge(remote);
+        assert_eq!(draft_pref(|p| p.interface.font_size), 20);
+        assert_eq!(draft_pref(|p| p.breadcrumbs), BreadcrumbPosition::Bottom);
+        assert!(!draft_pref(|p| p.breadcrumb_members));
+        apply_toolchain_draft();
+        assert_eq!(preferences().interface.font_size, 20);
+        assert_eq!(preferences().breadcrumbs, BreadcrumbPosition::Bottom);
+        assert!(!preferences().breadcrumb_members);
+        assert!(preferences().tree_view.show_members);
+        assert_eq!(shared_prefs().lock().unwrap().interface.font_size, 20);
+        assert_eq!(
+            shared_prefs().lock().unwrap().breadcrumbs,
+            BreadcrumbPosition::Bottom
+        );
+        assert!(!settings_changed());
+        close_settings_modal();
+
+        // A writer updates SQLite without broadcasting while A has a draft open.
+        open_preferences();
+        edit_pref(|p| p.interface.font_size = 22);
+        {
+            let mut db = shared_prefs().lock().unwrap();
+            db.breadcrumbs = BreadcrumbPosition::Hidden;
+            db.interface.zoom_percent = 125;
+        }
+        apply_toolchain_draft();
+        assert_eq!(preferences().interface.font_size, 22);
+        assert_eq!(preferences().interface.zoom_percent, 125);
+        assert_eq!(preferences().breadcrumbs, BreadcrumbPosition::Hidden);
+        assert_eq!(
+            shared_prefs().lock().unwrap().breadcrumbs,
+            BreadcrumbPosition::Hidden
+        );
+        assert_eq!(shared_prefs().lock().unwrap().interface.font_size, 22);
+        assert!(!settings_changed());
+
+        // Cancel drops only local edits and keeps the committed navigation baseline.
+        let mut committed = preferences();
+        committed.breadcrumbs = BreadcrumbPosition::Top;
+        committed.breadcrumb_members = true;
+        *shared_prefs().lock().unwrap() = committed.clone();
+        test_sync_preferences_merge(committed);
+        edit_pref(|p| p.interface.font_size = 30);
+        assert_eq!(draft_pref(|p| p.breadcrumbs), BreadcrumbPosition::Top);
+        assert!(draft_pref(|p| p.breadcrumb_members));
+        close_settings_modal();
+        assert!(!settings_changed());
+        assert_eq!(preferences().interface.font_size, 22);
+        assert_eq!(preferences().breadcrumbs, BreadcrumbPosition::Top);
+        assert_eq!(
+            shared_prefs().lock().unwrap().breadcrumbs,
+            BreadcrumbPosition::Top
+        );
+        open_preferences();
+        assert_eq!(draft_pref(|p| p.interface.font_size), 22);
+        assert_eq!(draft_pref(|p| p.breadcrumbs), BreadcrumbPosition::Top);
+        assert!(draft_pref(|p| p.breadcrumb_members));
+        edit_pref(|p| p.interface.font_size = 24);
+        apply_toolchain_draft();
+        assert_eq!(preferences().interface.font_size, 24);
+        assert_eq!(preferences().breadcrumbs, BreadcrumbPosition::Top);
+        assert_eq!(
+            shared_prefs().lock().unwrap().breadcrumbs,
+            BreadcrumbPosition::Top
+        );
+        assert_eq!(shared_prefs().lock().unwrap().interface.font_size, 24);
+        text("Shared navigation checks")
+    }
+
+    #[test]
+    fn shared_navigation_merge_survives_appearance_drafts_persistence_and_cancel()
+    -> Result<(), String> {
+        *shared_prefs().lock().unwrap() = IdePreferences::default();
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        crate::services::set_app_services(AppServices {
+            project: std::sync::Arc::new(SharedPrefsProject {
+                prefs: shared_prefs().clone(),
+            }),
+            ..original
+        });
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<SharedNavigationChecks>(),
+        ))
+        .unwrap();
+        app.wait_for("Shared navigation checks")
     }
 }

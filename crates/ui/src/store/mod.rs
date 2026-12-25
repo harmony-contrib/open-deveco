@@ -501,6 +501,8 @@ pub(super) struct IdeState {
     toolchain_persisted: ToolchainSettings,
     preferences: IdePreferences,
     pref_draft: IdePreferences,
+    /// Last shared preferences read from or written to durable storage.
+    pref_persisted: IdePreferences,
     preference_error: Option<SharedString>,
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
@@ -740,10 +742,11 @@ impl Default for IdeState {
             }
         };
 
-        let mut preferences = services.project.load_preferences().unwrap_or_else(|e| {
+        let pref_persisted = services.project.load_preferences().unwrap_or_else(|e| {
             notice = Some(e.to_string().into());
             IdePreferences::default()
         });
+        let mut preferences = pref_persisted.clone();
         // Older releases stored the HTTP proxy only in SDK Manager. Adopt it
         // before taking the shared draft, so visiting SDK cannot create edits.
         if preferences.http_proxy.is_empty() {
@@ -847,6 +850,7 @@ impl Default for IdeState {
             outline: Vec::new(),
             pref_draft: preferences.clone(),
             preferences,
+            pref_persisted,
             preference_error: None,
             toolchain_base: toolchain.clone(),
             toolchain_draft: toolchain.clone(),
