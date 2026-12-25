@@ -428,6 +428,14 @@ pub(crate) fn annotated() -> bool {
     crate::projects::local::<Overlay>().with(|o| o.annotated)
 }
 
+pub(crate) fn show_search_actions() -> bool {
+    super::settings::editor_pref(|prefs| prefs.branch_search_actions)
+}
+
+pub(crate) fn set_show_search_actions(show: bool) {
+    super::settings::quick_preference(|prefs| prefs.branch_search_actions = show);
+}
+
 pub(crate) fn toggle_annotation() {
     crate::projects::local::<Overlay>().update(|o| o.annotated = !o.annotated);
 }

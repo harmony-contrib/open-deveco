@@ -205,6 +205,8 @@ pub struct IdePreferences {
     /// Editor notification banners dismissed with "Don't Show Again".
     #[serde(default)]
     pub dismissed_editor_banners: std::collections::BTreeSet<String>,
+    /// Show VCS actions alongside matching branches when filtering the Git branches popup.
+    pub branch_search_actions: bool,
 }
 
 impl Default for IdePreferences {
@@ -247,6 +249,7 @@ impl Default for IdePreferences {
             tree_view: TreeViewPreferences::default(),
             unloaded_modules: BTreeMap::new(),
             dismissed_editor_banners: Default::default(),
+            branch_search_actions: true,
         }
     }
 }

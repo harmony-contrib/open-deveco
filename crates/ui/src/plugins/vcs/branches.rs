@@ -237,7 +237,7 @@ fn chooser(room: Option<Memo<f32>>) -> AnyElement {
     .into_element()
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Choice {
     Branch(GitRef),
     Action(&'static str),
@@ -312,32 +312,60 @@ impl Choice {
     }
 }
 
+fn search_placeholder_key(creating: bool, show_actions: bool) -> &'static str {
+    if creating {
+        "vcs.branch_name"
+    } else if show_actions {
+        "inline.branches_and_actions"
+    } else {
+        "inline.branches"
+    }
+}
+
+fn empty_results_key(show_actions: bool) -> &'static str {
+    if show_actions {
+        "inline.empty_with_actions"
+    } else {
+        "inline.empty"
+    }
+}
+
+fn matches_action(key: &'static str, query: &str) -> bool {
+    Choice::Action(key).title().to_lowercase().contains(query)
+}
+
 fn choices(
     query: &str,
     current: &str,
     refs: Vec<GitRef>,
     merging: bool,
     annotated: bool,
+    show_actions: bool,
 ) -> Vec<Choice> {
     let q = query.trim().to_lowercase();
+    let include_action =
+        |key: &'static str| q.is_empty() || (show_actions && matches_action(key, &q));
     let mut rows = Vec::new();
-    if q.is_empty() {
-        if merging {
-            rows.extend(["vcs.conflict_list", "vcs.abort"].map(Choice::Action))
+    if merging {
+        for key in ["vcs.conflict_list", "vcs.abort"] {
+            if include_action(key) {
+                rows.push(Choice::Action(key));
+            }
         }
-        rows.extend(
-            [
-                "vcs.update",
-                "vcs.status",
-                "vcs.push",
-                "vcs.create",
-                "vcs.pull",
-                "vcs.fetch",
-                "vcs.manage_remotes",
-                "vcs.operations",
-            ]
-            .map(Choice::Action),
-        );
+    }
+    for key in [
+        "vcs.update",
+        "vcs.status",
+        "vcs.push",
+        "vcs.create",
+        "vcs.pull",
+        "vcs.fetch",
+        "vcs.manage_remotes",
+        "vcs.operations",
+    ] {
+        if include_action(key) {
+            rows.push(Choice::Action(key));
+        }
     }
     for kind in [RefKind::Local, RefKind::Remote] {
         rows.extend(
@@ -351,18 +379,15 @@ fn choices(
                 .map(Choice::Branch),
         );
     }
-    if q.is_empty() {
-        rows.extend(
-            [
-                if annotated {
-                    "vcs.hide_annotations"
-                } else {
-                    "vcs.annotate"
-                },
-                "vcs.branches",
-            ]
-            .map(Choice::Action),
-        );
+    let annotation = if annotated {
+        "vcs.hide_annotations"
+    } else {
+        "vcs.annotate"
+    };
+    for key in [annotation, "vcs.branches"] {
+        if include_action(key) {
+            rows.push(Choice::Action(key));
+        }
     }
     rows
 }
@@ -387,9 +412,21 @@ fn list(
             refs(),
             store::git::merging(),
             store::git::annotated(),
+            store::git::show_search_actions(),
         )
     });
     let selected = popup_selection(move || rows.with(Vec::len));
+    effect(move || {
+        let len = rows.with(Vec::len);
+        let current = selected.get_untracked();
+        if len == 0 {
+            if current != 0 {
+                selected.set(0);
+            }
+        } else if current >= len {
+            selected.set(len - 1);
+        }
+    });
     let size = popup_size_state();
     let measured = signal((0.0_f32, 0.0_f32));
     let resized_from = stored(PopupSize {
@@ -448,6 +485,17 @@ fn list(
             )
             .test_id("branch.restore_popup_size")
             .disabled(move || size.with(|s| s.0.is_none())),
+        )
+        .child(menu_divider())
+        .child(
+            crate::controls::context_menu_check_action(
+                store::git::show_search_actions,
+                tr("vcs.show_actions_in_search"),
+                None,
+                || false,
+                || store::git::set_show_search_actions(!store::git::show_search_actions()),
+            )
+            .test_id("branch.show_actions_in_search"),
         );
     let width_handle = resize_handle()
         .axis(Axis::Horizontal)
@@ -593,11 +641,10 @@ fn list(
                         .h_full()
                         .auto_focus(true)
                         .placeholder(move || {
-                            tr_string(if creating.get() {
-                                "vcs.branch_name"
-                            } else {
-                                "inline.branches"
-                            })()
+                            tr_string(search_placeholder_key(
+                                creating.get(),
+                                store::git::show_search_actions(),
+                            ))()
                         })
                         .on_change(move |s: &str| {
                             query.set(s.to_owned());
@@ -641,10 +688,12 @@ fn list(
                             .child(when(
                                 move || rows.with(Vec::is_empty),
                                 || {
-                                    text(tr("inline.empty"))
-                                        .p_2()
-                                        .text_size(px(12.))
-                                        .text_color(|| theme().muted_foreground)
+                                    text(|| {
+                                        tr(empty_results_key(store::git::show_search_actions()))()
+                                    })
+                                    .p_2()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground)
                                 },
                             ))
                             .child(dynamic(move || {
@@ -700,9 +749,16 @@ fn list(
                                                     item_background(selected.get() == i, true)
                                                 })
                                             })
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(move || choose(i))
                                             .child(lucide_icon(icon, 13.5, move || {
-                                                color(tone.color())
+                                                color(if selected.get() == i {
+                                                    theme().sidebar_primary_foreground
+                                                } else {
+                                                    tone.color()
+                                                })
                                             }))
                                             .child(
                                                 text(row.title())
@@ -710,7 +766,13 @@ fn list(
                                                     .flex_1()
                                                     .truncate()
                                                     .text_size(px(12.5))
-                                                    .text_color(|| theme().popover_foreground),
+                                                    .text_color(move || {
+                                                        if selected.get() == i {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            theme().popover_foreground
+                                                        }
+                                                    }),
                                             )
                                             .into_element(),
                                     );
@@ -832,6 +894,7 @@ mod tests {
             ],
             false,
             false,
+            false,
         );
         assert!(found == vec![Choice::Branch(local), Choice::Branch(remote)]);
     }
@@ -841,6 +904,8 @@ mod tests {
 
     fn popup_test() -> nsh_testing::Headless {
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Picker>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
         config.viewport = nsh_engine::Size::new(px(1000.), px(700.));
         nsh_testing::Headless::start(config).expect("branch popup")
     }
@@ -964,6 +1029,380 @@ mod tests {
         assert_eq!(restored.size.width, px(375.));
         assert!(restored.origin.x.0 + restored.size.width.0 <= viewport.0);
         assert!(restored.origin.y.0 + restored.size.height.0 <= viewport.1);
+        Ok(())
+    }
+
+    #[component]
+    fn BranchActionFilterProbe() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let refs = vec![
+            GitRef {
+                kind: RefKind::Local,
+                name: "feature/push-ui".into(),
+            },
+            GitRef {
+                kind: RefKind::Remote,
+                name: "origin/feature/push-ui".into(),
+            },
+        ];
+
+        // Non-empty query with Show Actions enabled matches Push action + matching refs.
+        let with_actions = choices("push", "main", refs.clone(), false, false, true);
+        assert_eq!(
+            with_actions,
+            vec![
+                Choice::Action("vcs.push"),
+                Choice::Branch(refs[0].clone()),
+                Choice::Branch(refs[1].clone()),
+            ]
+        );
+
+        // Localized Commit action (mapped from vcs.commit_tab) also matches.
+        let commit_match = choices("COMMIT", "main", refs.clone(), false, false, true);
+        assert_eq!(commit_match, vec![Choice::Action("vcs.status")]);
+
+        // Unmatched query drops everything cleanly.
+        assert!(choices("zzz-missing", "main", refs.clone(), false, false, true).is_empty());
+
+        // With Show Actions disabled, non-empty query omits actions and returns only refs.
+        let refs_only = choices("push", "main", refs.clone(), false, false, false);
+        assert_eq!(
+            refs_only,
+            vec![
+                Choice::Branch(refs[0].clone()),
+                Choice::Branch(refs[1].clone()),
+            ]
+        );
+
+        // Empty query still lists actions when Show Actions in Search Results is disabled.
+        let unfiltered = choices("", "main", refs, false, false, false);
+        assert!(unfiltered.contains(&Choice::Action("vcs.push")));
+        assert!(unfiltered.contains(&Choice::Action("vcs.update")));
+
+        assert_eq!(
+            search_placeholder_key(false, true),
+            "inline.branches_and_actions"
+        );
+        assert_eq!(search_placeholder_key(false, false), "inline.branches");
+        assert_eq!(empty_results_key(true), "inline.empty_with_actions");
+        assert_eq!(empty_results_key(false), "inline.empty");
+        text("branch-filter-ok")
+    }
+
+    #[test]
+    fn search_filters_localized_actions_and_respects_show_actions_toggle() -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BranchActionFilterProbe>());
+        let mut app = nsh_testing::Headless::start(config).expect("branch filter probe");
+        app.wait_for("branch-filter-ok")
+    }
+
+    struct MockPrefsProject {
+        prefs: std::sync::Arc<std::sync::Mutex<open_deveco_core::IdePreferences>>,
+    }
+
+    impl open_deveco_core::ProjectService for MockPrefsProject {
+        fn name(&self) -> &'static str {
+            "mock-branch-prefs"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "demo".into(),
+                root: root.to_path_buf(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_watches(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn save_watches(
+            &self,
+            _: &std::path::Path,
+            _: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_preferences(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::IdePreferences> {
+            Ok(self.prefs.lock().unwrap().clone())
+        }
+        fn save_preferences(
+            &self,
+            prefs: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            *self.prefs.lock().unwrap() = prefs.clone();
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn watch_folders(&self, _: &[std::path::PathBuf]) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    struct RestoreBranchServices(open_deveco_core::AppServices);
+    impl Drop for RestoreBranchServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn ActionSearchPicker() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let op = signal(String::new());
+        let shown = signal(false);
+        view()
+            .child(
+                popup(Placement::Bottom)
+                    .open(move || Some(shown.get()))
+                    .on_open_change(move |event: &PopoverEvent| {
+                        if let PopoverEvent::OpenChange(v, _) = event {
+                            shown.set(*v);
+                        }
+                    })
+                    .trigger(
+                        crate::controls::secondary_button("Open Branches", move || shown.set(true))
+                            .test_id("branch.open_harness"),
+                    )
+                    .child(when(
+                        move || shown.get(),
+                        move || {
+                            list(
+                                shown,
+                                || {
+                                    vec![
+                                        GitRef {
+                                            kind: RefKind::Local,
+                                            name: "feature/push-ui".into(),
+                                        },
+                                        GitRef {
+                                            kind: RefKind::Remote,
+                                            name: "origin/feature/push-ui".into(),
+                                        },
+                                    ]
+                                },
+                                move |operation| {
+                                    op.set(match operation {
+                                        Operation::Push => "Push".to_owned(),
+                                        Operation::SwitchBranch { name } => format!("Local {name}"),
+                                        Operation::Track { name } => format!("Track {name}"),
+                                        _ => "Other action".to_owned(),
+                                    })
+                                },
+                            )
+                        },
+                    )),
+            )
+            .child(text(move || {
+                format!("op={} show={}", op.get(), store::git::show_search_actions())
+            }))
+    }
+
+    #[test]
+    fn search_push_hits_action_respects_settings_toggle_and_executes_highlighted_target()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs: prefs.clone(),
+                }),
+                ..original
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ActionSearchPicker>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("action search picker");
+
+            app.wait_for("id:branch.open_harness")?;
+            app.press("id:branch.open_harness")?;
+            app.wait_for("id:branch-search")?;
+
+            // Search "Push": Push action (index 0) and matching branches (indices 1, 2) appear.
+            app.type_text("id:branch-search", "Push")?;
+            app.wait_for("Push")?;
+            app.wait_for("feature/push-ui")?;
+            app.wait_for("origin/feature/push-ui")?;
+            let row0_selected = app
+                .screen()
+                .view_style("id:branch-item-0")?
+                .unwrap()
+                .background_color;
+            let row1_idle = app
+                .screen()
+                .view_style("id:branch-item-1")?
+                .unwrap()
+                .background_color;
+            assert_ne!(row0_selected, row1_idle);
+
+            // Down moves highlight to branch-item-1; Up returns to branch-item-0 (Push); Enter executes Push.
+            app.press_key("down")?;
+            app.press_key("up")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("op=Push show=true")?;
+
+            // Reopen and verify Escape cancels without overwriting op.
+            app.press("id:branch.open_harness")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "nomatch-xyz")?;
+            app.wait_for("No matching branches or actions")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("op=Push show=true")?;
+
+            // Toggle "Show Actions in Search Results" OFF in Settings -> persists preference & hides actions during search.
+            app.press("id:branch.open_harness")?;
+            app.wait_for("id:branch.settings")?;
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.show_actions_in_search")?;
+            app.press("id:branch.show_actions_in_search")?;
+            app.wait_for("op=Push show=false")?;
+            assert!(!prefs.lock().unwrap().branch_search_actions);
+
+            app.type_text("id:branch-search", "Push")?;
+            app.wait_for("feature/push-ui")?;
+            app.wait_for("origin/feature/push-ui")?;
+            assert!(!app.screen().texts().contains(&"Push"));
+
+            // Down highlights origin/feature/push-ui (now index 1) and Enter tracks it cleanly.
+            app.press_key("down")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("op=Track origin/feature/push-ui show=false")?;
+
+            // Reopen with toggle OFF and verify empty search prompt reflects branches-only mode.
+            app.press("id:branch.open_harness")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "nomatch-xyz")?;
+            app.wait_for("No matching branches")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+        }
         Ok(())
     }
 }
