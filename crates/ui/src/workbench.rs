@@ -411,7 +411,7 @@ actions! {
         "maintenance.about", "", "", always, crate::maintenance::show_about;
         "learn.start", "", "", always, crate::workspace::quick_start::open;
         "learn.user_guide", "", "", always, crate::workspace::quick_start::open_guide;
-        "maintenance.check", "", "", always, crate::maintenance::manual_check;
+        "maintenance.check", "", "", crate::maintenance::update_check_supported, crate::maintenance::manual_check;
         "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
         "maintenance.logs", "", "", always, crate::maintenance::logs;
         "maintenance.export", "", "", always, crate::maintenance::export;

@@ -4864,6 +4864,7 @@ maintenance:
   updates: "Updates"
   check: "Check for Updates…"
   checking: "Checking for Updates…"
+  check_unavailable: "This host cannot check for updates directly. Update through your app store or use the desktop build."
   automatic: "Automatically check updates for"
   stable: "Release Channel"
   preview: "Beta Channel"

@@ -4864,6 +4864,7 @@ maintenance:
   updates: "更新"
   check: "檢查更新…"
   checking: "正在檢查更新…"
+  check_unavailable: "目前宿主不支援直接檢查更新。請透過應用程式發佈管道更新，或使用桌面版。"
   automatic: "自動檢查更新"
   stable: "正式版通道"
   preview: "預覽版通道"
