@@ -33,6 +33,28 @@ fn tool(
                         .placeholder(tr_string(key))
                         .flex_1()
                         .min_w(px(0.))
+                        .style_when(
+                            move || field_invalid(key, &get()),
+                            |s| s.border_color(|| theme().destructive),
+                        )
+                        .hover(move |s| {
+                            s.border_color(move || {
+                                if field_invalid(key, &get()) {
+                                    theme().destructive
+                                } else {
+                                    theme().ring.opacity(0.65)
+                                }
+                            })
+                        })
+                        .focus(move |s| {
+                            s.border_color(move || {
+                                if field_invalid(key, &get()) {
+                                    theme().destructive
+                                } else {
+                                    theme().ring
+                                }
+                            })
+                        })
                         .value(get)
                         .on_change(move |v: &str| set(v.to_owned())),
                 )
@@ -65,6 +87,26 @@ fn tool(
                     }),
                 ),
         )
+}
+
+fn field_invalid(key: &'static str, value: &str) -> bool {
+    if value.trim().is_empty() || cross::probing() {
+        return false;
+    }
+    if !cross::failure().is_empty() {
+        return key == "cross.location";
+    }
+    let Some(h) = cross::health() else {
+        return false;
+    };
+    match key {
+        "cross.location" => !h.sdk,
+        "cross.ace" => !h.ace,
+        "cross.android_sdk" => !h.android_sdk,
+        "cross.adb" => !h.adb,
+        "cross.xcode" => !h.xcode,
+        _ => false,
+    }
 }
 
 macro_rules! path_field {
@@ -200,6 +242,8 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
                 .child(
                     secondary_button(tr("cross.detect"), || cross::probe_tools(cross::draft()))
                         .disabled(cross::probing)
+                        .style_when(cross::probing, |s| s.opacity(0.48))
+                        .tooltip(crate::controls::hint_tooltip(tr("cross.detect")))
                         .test_id("arkui-probe"),
                 )
                 .child(
@@ -209,11 +253,20 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
                             cross::probe_tools(cross::draft());
                         }
                     })
-                    .disabled(move || status.with(Option::is_none)),
+                    .test_id("arkui-use-paths")
+                    .disabled(move || cross::probing() || status.with(Option::is_none))
+                    .style_when(
+                        move || cross::probing() || status.with(Option::is_none),
+                        |s| s.opacity(0.48),
+                    )
+                    .tooltip(crate::controls::hint_tooltip(tr("cross.use_paths"))),
                 ),
         )
         .child(
             text(move || {
+                if cross::probing() {
+                    return nsh_core::t!("cross.checking");
+                }
                 if let Some(h) = status.get() {
                     let mut checks = vec![
                         ("cross.title", h.sdk),
@@ -241,7 +294,16 @@ pub(super) fn content(setup: Signal<bool>) -> impl IntoElement {
                 }
             })
             .text_size(px(13.))
-            .text_color(|| theme().foreground),
+            .text_color(move || {
+                if !cross::probing() && status.with(Option::is_none) && !cross::failure().is_empty()
+                {
+                    theme().destructive
+                } else if cross::probing() {
+                    theme().muted_foreground
+                } else {
+                    theme().foreground
+                }
+            }),
         )
 }
 
@@ -315,6 +377,9 @@ pub(super) fn setup(open: Signal<bool>) -> impl IntoElement {
                                                 .test_id("cross.setup.path")
                                                 .auto_focus(true)
                                                 .w_full()
+                                                .hover(|s| {
+                                                    s.border_color(|| theme().ring.opacity(0.65))
+                                                })
                                                 .value(move || path.get())
                                                 .on_change(move |v: &str| path.set(v.into())),
                                         )
@@ -392,7 +457,9 @@ pub(super) fn setup(open: Signal<bool>) -> impl IntoElement {
                                 review.set(true);
                                 cross::probe_tools(candidate())
                             })
+                            .test_id("cross.setup.next")
                             .disabled(move || path.get().trim().is_empty())
+                            .style_when(move || path.get().trim().is_empty(), |s| s.opacity(0.48))
                         },
                     ))
                     .child(when(
@@ -404,7 +471,12 @@ pub(super) fn setup(open: Signal<bool>) -> impl IntoElement {
                                     open.set(false);
                                 }
                             })
+                            .test_id("cross.setup.finish")
                             .disabled(move || !health.get().is_some_and(|h| h.sdk))
+                            .style_when(
+                                move || !health.get().is_some_and(|h| h.sdk),
+                                |s| s.opacity(0.48),
+                            )
                         },
                     )),
             ),

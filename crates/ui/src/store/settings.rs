@@ -1001,6 +1001,7 @@ pub fn close_settings_modal() {
         s.toolchain_draft = s.toolchain.clone();
         s.toolchain_base = s.toolchain.clone();
     });
+    super::arkui_x::discard_draft();
     if sdk_changed {
         super::sdk::refresh_sdk_installed();
     }
@@ -1215,6 +1216,9 @@ fn persist_toolchain(close: bool) {
             super::tree_view::refresh_libraries();
             native::prepare(false);
             refresh_devices();
+            if saved_tools.arkui_x != tools.arkui_x {
+                super::arkui_x::probe();
+            }
         }
         return;
     }
@@ -1342,7 +1346,7 @@ fn persist_toolchain(close: bool) {
             quality_settings::refresh();
             sync_settings();
             if cross_changed {
-                super::arkui_x::probe();
+                super::arkui_x::commit_draft();
             }
             if sdk_changed {
                 super::sdk::refresh_sdk_installed();
@@ -1524,10 +1528,11 @@ fn sync_windows(reload_sdk: bool) {
         )
     });
     crate::projects::other_windows(|| {
-        let (changed, sdk_changed, spelling_changed) = state().with_untracked(|s| {
+        let (changed, sdk_changed, cross_changed, spelling_changed) = state().with_untracked(|s| {
             (
                 s.toolchain != tools,
                 s.toolchain.sdk_path != tools.sdk_path,
+                s.toolchain.arkui_x != tools.arkui_x,
                 s.preferences.spell_enabled != prefs.spell_enabled,
             )
         });
@@ -1582,6 +1587,9 @@ fn sync_windows(reload_sdk: bool) {
             services
                 .lsp
                 .configure_workspace(&super::current_project_root(), &tools);
+        }
+        if cross_changed {
+            super::arkui_x::probe();
         }
         if sdk_changed || reload_sdk {
             super::migration::inputs_changed();

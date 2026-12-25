@@ -9,9 +9,11 @@ use std::{
     sync::mpsc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+
+static NEXT_PROBE_ID: AtomicU64 = AtomicU64::new(1);
 
 // Signal updates can clone the state. Only cancel when its last owner goes away.
 struct Pending(Arc<AtomicBool>);
@@ -23,13 +25,54 @@ impl Drop for Pending {
 
 #[derive(Clone, Default)]
 struct Scan {
+    probe_id: u64,
     active: Option<Arc<Pending>>,
     settings: Option<ArkUiXToolchainSettings>,
     result: Option<ArkUiXHealth>,
     error: String,
 }
 
-fn scan() -> Signal<Scan> {
+trait ScanSlot: Clone + Default + 'static {
+    fn scan(&self) -> &Scan;
+    fn scan_mut(&mut self) -> &mut Scan;
+    fn from_scan(scan: Scan) -> Self;
+}
+
+#[derive(Clone, Default)]
+struct ActiveScan(Scan);
+
+impl ScanSlot for ActiveScan {
+    fn scan(&self) -> &Scan {
+        &self.0
+    }
+    fn scan_mut(&mut self) -> &mut Scan {
+        &mut self.0
+    }
+    fn from_scan(scan: Scan) -> Self {
+        Self(scan)
+    }
+}
+
+#[derive(Clone, Default)]
+struct DraftScan(Scan);
+
+impl ScanSlot for DraftScan {
+    fn scan(&self) -> &Scan {
+        &self.0
+    }
+    fn scan_mut(&mut self) -> &mut Scan {
+        &mut self.0
+    }
+    fn from_scan(scan: Scan) -> Self {
+        Self(scan)
+    }
+}
+
+fn active_scan() -> Signal<ActiveScan> {
+    crate::projects::local()
+}
+
+fn draft_scan() -> Signal<DraftScan> {
     crate::projects::local()
 }
 
@@ -38,14 +81,49 @@ pub(crate) fn open_settings() {
 }
 
 pub(crate) fn ready() -> bool {
-    scan().with(|s| {
-        s.result.as_ref().is_some_and(|h| h.sdk && h.ace)
-            && state().with(|w| s.settings.as_ref() == Some(&w.toolchain.arkui_x))
+    active_scan().with(|s| {
+        let scan = s.scan();
+        scan.result.as_ref().is_some_and(|h| h.sdk && h.ace)
+            && state().with(|w| scan.settings.as_ref() == Some(&w.toolchain.arkui_x))
     })
 }
 
 pub(crate) fn probe() {
-    probe_tools(state().with_untracked(|w| w.toolchain.arkui_x.clone()));
+    probe_slot::<ActiveScan>(state().with_untracked(|w| w.toolchain.arkui_x.clone()));
+}
+
+/// Promote a matching verified draft scan when settings apply, or probe committed tools fresh.
+pub(crate) fn commit_draft() {
+    let committed = state().with_untracked(|w| w.toolchain.arkui_x.clone());
+    let verified = draft_scan().with_untracked(|s| {
+        let scan = s.scan();
+        (scan.active.is_none()
+            && scan.settings.as_ref() == Some(&committed)
+            && scan.result.is_some())
+        .then(|| Scan {
+            probe_id: NEXT_PROBE_ID.fetch_add(1, Ordering::Relaxed),
+            active: None,
+            settings: Some(committed.clone()),
+            result: scan.result.clone(),
+            error: String::new(),
+        })
+    });
+    if let Some(scan) = verified {
+        active_scan().set(ActiveScan::from_scan(scan));
+    } else {
+        probe_slot::<ActiveScan>(committed);
+    }
+}
+
+/// Cancel any in-flight draft probe and keep active readiness synced to committed tools.
+pub(crate) fn discard_draft() {
+    draft_scan().set(DraftScan::default());
+    let committed = state().with_untracked(|w| w.toolchain.arkui_x.clone());
+    let active_matches =
+        active_scan().with_untracked(|s| s.scan().settings.as_ref() == Some(&committed));
+    if !active_matches {
+        probe_slot::<ActiveScan>(committed);
+    }
 }
 
 pub(crate) fn draft() -> ArkUiXToolchainSettings {
@@ -57,7 +135,7 @@ pub(crate) fn edit(update: impl FnOnce(&mut ArkUiXToolchainSettings)) {
 }
 
 pub(crate) fn probing() -> bool {
-    scan().with(|s| s.active.is_some())
+    draft_scan().with(|s| s.scan().active.is_some())
 }
 
 pub(crate) fn health() -> Option<ArkUiXHealth> {
@@ -68,18 +146,20 @@ pub(crate) fn health() -> Option<ArkUiXHealth> {
 // report still requires an exact match of all tools before it can be used.
 pub(crate) fn sdk_health() -> Option<ArkUiXHealth> {
     let sdk = draft().sdk_path;
-    scan().with(|s| {
-        let settings = s.settings.as_ref()?;
+    draft_scan().with(|s| {
+        let scan = s.scan();
+        let settings = scan.settings.as_ref()?;
         (settings.sdk_path == sdk)
-            .then(|| s.result.clone())
+            .then(|| scan.result.clone())
             .flatten()
     })
 }
 
 pub(crate) fn health_for(settings: &ArkUiXToolchainSettings) -> Option<ArkUiXHealth> {
-    scan().with(|s| {
-        if s.settings.as_ref() == Some(settings) {
-            s.result.clone()
+    draft_scan().with(|s| {
+        let scan = s.scan();
+        if scan.settings.as_ref() == Some(settings) {
+            scan.result.clone()
         } else {
             None
         }
@@ -87,18 +167,25 @@ pub(crate) fn health_for(settings: &ArkUiXToolchainSettings) -> Option<ArkUiXHea
 }
 
 pub(crate) fn failure() -> String {
-    scan().with(|s| s.error.clone())
+    draft_scan().with(|s| s.scan().error.clone())
 }
 
 pub(crate) fn probe_tools(settings: ArkUiXToolchainSettings) {
+    probe_slot::<DraftScan>(settings);
+}
+
+fn probe_slot<T: ScanSlot>(settings: ArkUiXToolchainSettings) {
+    let probe_id = NEXT_PROBE_ID.fetch_add(1, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     let token = cancel.clone();
-    scan().set(Scan {
+    let slot: Signal<T> = crate::projects::local();
+    slot.set(T::from_scan(Scan {
+        probe_id,
         active: Some(Arc::new(Pending(cancel.clone()))),
         settings: Some(settings.clone()),
         result: None,
         error: String::new(),
-    });
+    }));
     let project = app_services().project;
     crate::plugins::app_owner().run(|| {
         spawn(async move {
@@ -109,7 +196,11 @@ pub(crate) fn probe_tools(settings: ArkUiXToolchainSettings) {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            scan().update(|s| {
+            slot.update(|entry| {
+                let s = entry.scan_mut();
+                if s.probe_id != probe_id {
+                    return;
+                }
                 s.active = None;
                 match result {
                     Ok(h) => s.result = Some(h),
@@ -686,5 +777,384 @@ mod tests {
         assert!(!flag.load(Ordering::Acquire));
         drop(previous);
         assert!(flag.load(Ordering::Acquire));
+    }
+
+    struct RestoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct SlowProbeGate {
+        started: mpsc::Sender<&'static str>,
+        release: std::sync::Mutex<Option<mpsc::Receiver<()>>>,
+        finished: mpsc::Sender<&'static str>,
+    }
+
+    struct SpyCrossProject {
+        saved: std::sync::Mutex<open_deveco_core::ToolchainSettings>,
+        gate: Option<Arc<SlowProbeGate>>,
+    }
+
+    impl open_deveco_core::ProjectService for SpyCrossProject {
+        fn name(&self) -> &'static str {
+            "spy-cross-project"
+        }
+        fn detect_project(&self, root: &Path) -> open_deveco_core::CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "MockCrossApp".into(),
+                root: root.to_path_buf(),
+                bundle_name: Some("com.example.cross".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            *self.saved.lock().unwrap() = settings.clone();
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn arkui_x_health(
+            &self,
+            settings: &ArkUiXToolchainSettings,
+            _cancel: &AtomicBool,
+        ) -> open_deveco_core::CoreResult<ArkUiXHealth> {
+            if settings.sdk_path.as_deref() == Some("/sdk/slow-invalid")
+                && let Some(gate) = &self.gate
+            {
+                let _ = gate.started.send("slow-started");
+                if let Some(rx) = gate.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
+                }
+                let _ = gate.finished.send("slow-finished");
+                return Ok(ArkUiXHealth {
+                    tools: settings.clone(),
+                    sdk: false,
+                    ace: false,
+                    ..Default::default()
+                });
+            }
+            let ready = settings.sdk_path.as_deref() == Some("/sdk/valid-a")
+                && settings.ace_path.as_deref() == Some("/bin/ace-a");
+            Ok(ArkUiXHealth {
+                tools: settings.clone(),
+                sdk: ready,
+                ace: ready,
+                ..Default::default()
+            })
+        }
+    }
+
+    #[test]
+    fn canceling_invalid_arkui_x_draft_probe_preserves_applied_wizard_readiness()
+    -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn CrossWizardSettingsHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                crate::store::test_seed_toolchain(open_deveco_core::ToolchainSettings::default());
+                active_scan().set(ActiveScan::default());
+                draft_scan().set(DraftScan::default());
+            });
+            view()
+                .flex_col()
+                .child(crate::controls::primary_button(
+                    "Open Wizard",
+                    crate::store::open_new_project_modal,
+                ))
+                .child(crate::modals::dialogs::new_project_modal())
+                .child(crate::windows::settings::settings_window())
+        }
+
+        let saved = Arc::new(SpyCrossProject {
+            saved: std::sync::Mutex::new(open_deveco_core::ToolchainSettings::default()),
+            gate: None,
+        });
+        let old = crate::services::app_services();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: saved.clone(),
+            ..old.clone()
+        });
+        let _guard = RestoreServices(old);
+
+        let mut config = EngineConfig::new(Root::of::<CrossWizardSettingsHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(Points(1150.), Points(800.));
+        let mut app = Headless::start(config).unwrap();
+        let timeout = std::time::Duration::from_secs(2);
+
+        app.wait_for("Open Wizard")?;
+        app.press("Open Wizard")?;
+        app.wait_for("id:wizard-search")?;
+        app.type_text("id:wizard-search", "ArkUI-X")?;
+        app.press("id:arkui-x-empty")?;
+        app.press("id:wizard-next")?;
+        app.wait_for("id:wizard-arkui-x-sdk")?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:wizard-finish"))?
+                .unwrap()
+                .disabled
+        );
+
+        app.press("id:wizard-arkui-x-sdk")?;
+        app.wait_for("id:cross.location")?;
+        app.clear("id:cross.location")?;
+        app.type_text("id:cross.location", "/sdk/valid-a")?;
+        app.clear("id:cross.ace")?;
+        app.type_text("id:cross.ace", "/bin/ace-a")?;
+        app.wait_until("detect button enabled", timeout, |screen| {
+            screen
+                .accessibility(Some("id:arkui-probe"))
+                .ok()
+                .flatten()
+                .is_some_and(|n| !n.disabled)
+        })?;
+        app.press("id:arkui-probe")?;
+        app.wait_for("ArkUI-X · Ready")?;
+        app.wait_for("ACE CLI · Ready")?;
+
+        app.press("id:settings-apply")?;
+        app.wait_until("apply persists valid settings", timeout, |screen| {
+            screen
+                .accessibility(Some("id:settings-apply"))
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.disabled)
+        })?;
+
+        app.clear("id:cross.location")?;
+        app.type_text("id:cross.location", "/sdk/invalid-b")?;
+        app.press("id:arkui-probe")?;
+        app.wait_for("Specify the SDK location.")?;
+
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-cancel", timeout)?;
+        app.wait_until(
+            "wizard finish stays ready after cancel",
+            timeout,
+            |screen| {
+                screen
+                    .accessibility(Some("id:wizard-finish"))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|n| !n.disabled)
+            },
+        )?;
+        assert!(
+            app.screen()
+                .accessibility(Some("id:wizard-arkui-x-sdk"))?
+                .is_none()
+        );
+        let persisted = saved.saved.lock().unwrap();
+        assert_eq!(persisted.arkui_x.sdk_path.as_deref(), Some("/sdk/valid-a"));
+        assert_eq!(persisted.arkui_x.ace_path.as_deref(), Some("/bin/ace-a"));
+        Ok(())
+    }
+
+    #[test]
+    fn late_invalid_async_probe_after_cancel_never_breaks_committed_readiness() -> Result<(), String>
+    {
+        use nsh_engine::{EngineConfig, Root, Size};
+        use nsh_testing::Headless;
+
+        let (start_tx, start_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let gate = Arc::new(SlowProbeGate {
+            started: start_tx,
+            release: std::sync::Mutex::new(Some(release_rx)),
+            finished: done_tx,
+        });
+
+        let old = crate::services::app_services();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: Arc::new(SpyCrossProject {
+                saved: std::sync::Mutex::new(open_deveco_core::ToolchainSettings::default()),
+                gate: Some(gate),
+            }),
+            ..old.clone()
+        });
+        let _guard = RestoreServices(old);
+
+        #[component]
+        fn AsyncProbeHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                crate::store::test_seed_toolchain(open_deveco_core::ToolchainSettings::default());
+                active_scan().set(ActiveScan::default());
+                draft_scan().set(DraftScan::default());
+            });
+            view()
+                .flex_col()
+                .child(crate::controls::primary_button("Apply Valid", || {
+                    edit(|d| {
+                        d.sdk_path = Some("/sdk/valid-a".into());
+                        d.ace_path = Some("/bin/ace-a".into());
+                    });
+                    crate::store::apply_toolchain_draft();
+                }))
+                .child(crate::controls::primary_button(
+                    "Start Slow Invalid",
+                    || {
+                        edit(|d| {
+                            d.sdk_path = Some("/sdk/slow-invalid".into());
+                            d.ace_path = None;
+                        });
+                        probe_tools(draft());
+                    },
+                ))
+                .child(crate::controls::primary_button(
+                    "Cancel Settings",
+                    crate::store::close_settings_modal,
+                ))
+                .child(text(|| if ready() { "ready-true" } else { "ready-false" }))
+                .child(text(|| {
+                    if probing() {
+                        "probing-true"
+                    } else {
+                        "probing-false"
+                    }
+                }))
+                .child(text(|| {
+                    if health().is_some() {
+                        "draft-some"
+                    } else {
+                        "draft-none"
+                    }
+                }))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<AsyncProbeHarness>());
+        config.viewport = Size::new(Points(800.), Points(600.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("Apply Valid")?;
+        app.press("Apply Valid")?;
+        app.wait_for("ready-true")?;
+
+        app.press("Start Slow Invalid")?;
+        app.wait_for("probing-true")?;
+        assert_eq!(
+            start_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            "slow-started"
+        );
+        app.wait_for("ready-true")?;
+
+        app.press("Cancel Settings")?;
+        app.wait_for("probing-false")?;
+        app.wait_for("ready-true")?;
+
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            "slow-finished"
+        );
+
+        app.wait_for("ready-true")?;
+        app.wait_for("draft-none")?;
+        assert!(!app.screen().matches("ready-false")?);
+        Ok(())
     }
 }
