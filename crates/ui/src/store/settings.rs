@@ -1473,6 +1473,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         &saved.dismissed_editor_banners,
         &incoming.dismissed_editor_banners,
     );
+    sync(
+        &mut draft.branch_search_actions,
+        &saved.branch_search_actions,
+        &incoming.branch_search_actions,
+    );
     let old = &saved.developer_tools;
     let new = &incoming.developer_tools;
     let local = &mut draft.developer_tools;
