@@ -446,7 +446,7 @@ config = { title = "Review", git = true, operations = ["status", "diff", "histor
 
 ## 声明式插件发现
 
-桌面宿主启动时默认检查 `~/.open-deveco/plugins/` 的直属子目录。[便携配置](module-core.md)只检查 `OPEN_DEVECO_HOME/config/plugins/`。每个插件使用一个目录，内含 `extension.toml`。自动发现仅接受无需权限的数据包，包括主题、工程首页模板和 JSON5 规则。可执行组件和工具仍需在设置中安装并审批。已签名来源、已停用状态和不同来源的同名安装均受保护。使用插件管理页的重载和卸载来更新或删除托管副本。
+桌面宿主启动时默认检查 `~/.open-deveco/plugins/` 的直属子目录。[便携配置](module-core.md)只检查 `OPEN_DEVECO_HOME/config/plugins/`。每个插件使用一个目录，内含 `extension.toml`。自动发现仅接受无需权限的数据包，包括主题、`project.template`（v1/v2 工程或模块骨架）与 `project.fileTemplate` 文件模板组以及 JSON5 规则。可执行组件和工具仍需在设置中安装并审批。已签名来源、已停用状态和不同来源的同名安装均受保护。使用插件管理页的重载和卸载来更新或删除托管副本。
 
 ```toml
 id = "example"
@@ -479,6 +479,18 @@ schema = { type = "object", required = ["title"], properties = { title = { type 
 ```
 
 新建应用时可搜索模板标题。宿主按向导选择的模块名创建 Stage 模型的 Empty Ability 工程，插件只提供 `<模块名>/src/main/ets/pages/Index.ets` 内容。JSON5 规则精确匹配文件名，支持对象属性、必填字段、类型、枚举、常量、数组项、长度和数值边界。规则不允许远程引用或正则表达式。详见[清单类型](../crates/core/src/plugin/manifest.rs)。
+
+## 工程视图、模板与 Search Everywhere 扩展
+
+以下扩展点均由插件清单声明、安装与授权后在 IDE 中生效；回调结果在宿主校验后才进入界面，后台任务按代际、节流与最新请求丢弃过期结果。
+
+- `ui.projectViewDecorator`（版本 1、可执行、权限 `extension.ui.projectViewDecorator`）按 `paths`（工作区相对路径前缀）、`extensions`、`filenames` 选择工程树节点，并向 `entry/src/main/ets` 等节点返回 `data.decorations`：`node`、`suffix`（灰色/彩色版本后缀）、`badge`（角标）、`color`/`badge_color`（`#RRGGBB`）和 `tooltip`。宿主批量发送当前可见节点并在 80 ms 内合并请求，只接受请求内节点的首个合法结果。
+- `ui.treeProvider`（版本 1、可执行、权限 `extension.ui.treeProvider`）的 `config.mode = "virtual"` 在工程树现有目录下插入虚拟节点，`mode = "view"` 且 `title` 非空时在工程树视图菜单注册独立侧边树。请求在 `data.parents` 提供根或目录列表；节点可声明 `parent`（父目录或多个响应内节点）、`path`（打开工程文件）、`command`（仅运行本插件命令）、`icon`、`suffix`、`badge`、`color`、`tooltip`。嵌套节点、展开/折叠和调用顺序在 UI 线程校验与合并。
+- `project.template` 版本 2（声明式）支持 `files` 多文件映射、`kind = "project" | "module"` 及 `fields` 自定义向导字段。占位符 `{{project}}`、`{{module}}`、`{{projectName}}`、`{{bundle}}` 与字段键在路径和内容中替换；未知 `{{...}}` 原样保留以兼容 ArkUI/HML 模板语法。渲染路径拒绝 `..`、绝对路径、控制字符和重复目标。`kind = "module"` 模板出现在工程树与文件菜单的 `New` 子菜单，点击后打开带自定义字段的向导并通过 `ProjectService::create_scaffold_files` 创建多级文件；`kind = "project"` 模板出现在新建工程向导并先生成基础工程后覆盖/追加模板文件（可同时提供模块文件和后置 `build-profile.json5` 配置）。v1 `{ title, index }` 继续可用。
+- `project.fileTemplate`（版本 1、声明式）通过 `templates` 注入 `New` 菜单下的分组子菜单；每项声明 `name`、`extension`、`text`、可选 `children` 同目录兄弟文件以及 `live`/`reformat`，生成的模板沿用“新建文件”的内联文件名输入与占位符替换。
+- `ui.searchEverywhere`（版本 1、可执行、权限 `extension.ui.searchEverywhere`）的 `config.mode = "tab"` 在随处搜索里注册独立页签（需要 `title`），`mode = "all"` 把命中混入“全部”结果。请求携带 `query`、`mode` 和 `limit`，响应 `data.results` 每项包含 `title`、可选 `subtitle`、`path`/`line`/`column`（工作区相对路径）、`command`（仅本插件命令）或 `icon`。单击路径结果先在当前编辑区预览，双击/回车执行跳转或命令；查询变化会取消旧定时器并丢弃过期代际或旧序号结果。
+
+所有插件命令（含 `keybinding` 中的双段 Chord 与单修饰键）现在都出现在“设置 → 键盘映射”的「插件」分组，可录制新组合、移除或重置。覆盖项以 `plugin:<命令 ID>` 保存到现有键位映射预设中；冲突检查同时覆盖内置动作与插件命令。运行时 Chord 先匹配首段并在 1.5 秒窗口内等待次段；`host.context` 权限的 `host::set_context(key, value)` 只允许发布非保留命名空间。
 
 ## 插件诊断
 

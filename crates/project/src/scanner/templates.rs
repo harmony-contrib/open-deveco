@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use open_deveco_core::{
     CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectInputError, ProjectModel,
@@ -52,12 +52,90 @@ pub(crate) fn with_entry_progress(
     source: Option<&str>,
     task: &TaskContext,
 ) -> CoreResult<ProjectInfo> {
-    with_entry_inner(config, source, task, |_| Ok(()))
+    with_entry_inner(config, source, &[], task, |_| Ok(()))
+}
+
+/// Build a project from the base Empty Ability scaffold and then apply extra
+/// files from a declarative v2 template. Extra files may replace files that
+/// the base scaffold just generated inside the newly created project root.
+pub(crate) fn with_entry_files_progress(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+    files: &[(String, String)],
+    task: &TaskContext,
+) -> CoreResult<ProjectInfo> {
+    let normalized = validate_template_files(files)?;
+    with_entry_inner(config, source, &normalized, task, |_| Ok(()))
+}
+
+fn validate_template_files(files: &[(String, String)]) -> CoreResult<Vec<(PathBuf, String)>> {
+    if files.is_empty() || files.len() > 128 {
+        return Err(CoreError::InvalidInput(
+            "Expected between one and 128 template files".into(),
+        ));
+    }
+    let mut total = 0usize;
+    let mut out = Vec::with_capacity(files.len());
+    let mut seen = std::collections::HashSet::new();
+    for (relative, text) in files {
+        if relative.is_empty()
+            || relative.len() > 512
+            || relative.contains(['\\', ':'])
+            || relative.chars().any(char::is_control)
+            || relative
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Invalid template file path: {relative}"
+            )));
+        }
+        if text.contains('\0') || text.len() > 1024 * 1024 {
+            return Err(CoreError::InvalidInput("Invalid template content".into()));
+        }
+        total = total.saturating_add(text.len());
+        if !seen.insert(relative.clone()) {
+            return Err(CoreError::InvalidInput(format!(
+                "Duplicate template file: {relative}"
+            )));
+        }
+        out.push((PathBuf::from(relative), text.clone()));
+    }
+    if total > 2 * 1024 * 1024 {
+        return Err(CoreError::InvalidInput(
+            "Template files exceed 2 MiB".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn apply_template_files(
+    root: &Path,
+    files: &[(PathBuf, String)],
+    task: &TaskContext,
+) -> CoreResult<()> {
+    let canonical = root.canonicalize().map_err(|err| {
+        CoreError::ProcessFailed(format!("Could not resolve {}: {err}", root.display()))
+    })?;
+    for (relative, text) in files {
+        task.check()?;
+        let target = super::entries::resolve(&canonical, relative)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                CoreError::ProcessFailed(format!("Could not create {}: {err}", parent.display()))
+            })?;
+        }
+        fs::write(&target, text).map_err(|err| {
+            CoreError::ProcessFailed(format!("Could not write {}: {err}", target.display()))
+        })?;
+    }
+    Ok(())
 }
 
 fn with_entry_inner(
     config: &NewProjectConfig,
     source: Option<&str>,
+    files: &[(PathBuf, String)],
     task: &TaskContext,
     after_create: impl FnOnce(&Path) -> CoreResult<()>,
 ) -> CoreResult<ProjectInfo> {
@@ -69,6 +147,14 @@ fn with_entry_inner(
             || config.options.model != ProjectModel::Stage
     }) {
         return Err(CoreError::InvalidInput("Invalid custom entry".into()));
+    }
+    if !files.is_empty()
+        && (config.template != ProjectTemplateKind::EmptyAbility
+            || config.options.model != ProjectModel::Stage)
+    {
+        return Err(CoreError::InvalidInput(
+            "Multi-file templates require the Stage model".into(),
+        ));
     }
     validate(config)
         .map_err(|field| CoreError::InvalidInput(format!("Invalid project setting: {field:?}")))?;
@@ -90,11 +176,85 @@ fn with_entry_inner(
         armed: true,
     };
     scaffold_template_files(&root, config, source, task)?;
+    apply_template_files(&root, files, task)?;
     task.check()?;
     after_create(&root)?;
     let project = detect_project(&root)?;
     cleanup.armed = false;
     Ok(project)
+}
+
+/// Write new module/feature scaffold files into an existing workspace. Every
+/// target is validated before the first file is created; an error rolls back
+/// files and directories created by this call.
+pub(crate) fn create_scaffold_files(root: &Path, files: &[(String, String)]) -> CoreResult<()> {
+    let prepared = validate_template_files(files)?;
+    let root = super::entries::directory(root)?;
+    let mut targets = Vec::with_capacity(prepared.len());
+    for (relative, text) in prepared {
+        let target = super::entries::resolve(&root, &relative)?;
+        match target.symlink_metadata() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(CoreError::InvalidInput(format!(
+                    "Target already exists: {}",
+                    relative.display()
+                )));
+            }
+            Err(err) => {
+                return Err(CoreError::ProcessFailed(format!(
+                    "Could not inspect {}: {err}",
+                    relative.display()
+                )));
+            }
+        }
+        targets.push((target, text));
+    }
+    let mut created_files = Vec::new();
+    let mut created_dirs = Vec::new();
+    let result = (|| -> CoreResult<()> {
+        for (index, (target, text)) in targets.iter().enumerate() {
+            let mut missing = Vec::new();
+            let mut cursor = target.parent();
+            while let Some(dir) = cursor {
+                if dir == root.as_path() || dir.exists() {
+                    break;
+                }
+                missing.push(dir.to_path_buf());
+                cursor = dir.parent();
+            }
+            for dir in missing.into_iter().rev() {
+                fs::create_dir(&dir).map_err(|err| {
+                    CoreError::ProcessFailed(format!("Could not create {}: {err}", dir.display()))
+                })?;
+                created_dirs.push(dir);
+            }
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)
+                .map_err(|err| {
+                    CoreError::ProcessFailed(format!(
+                        "Could not create {}: {err}",
+                        target.display()
+                    ))
+                })?;
+            created_files.push(index);
+            file.write_all(text.as_bytes()).map_err(|err| {
+                CoreError::ProcessFailed(format!("Could not write {}: {err}", target.display()))
+            })?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for index in created_files.into_iter().rev() {
+            let _ = fs::remove_file(&targets[index].0);
+        }
+        for dir in created_dirs.into_iter().rev() {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+    result
 }
 
 fn version(text: &str) -> bool {
@@ -940,7 +1100,7 @@ mod tests {
         };
         let root = parent.path().join("Rollback");
         let task = TaskContext::default();
-        let error = with_entry_inner(&config, None, &task, |root| {
+        let error = with_entry_inner(&config, None, &[], &task, |root| {
             assert!(root.join("hvigorfile.ts").is_file());
             Err(CoreError::ProcessFailed("simulated write failure".into()))
         });
@@ -986,5 +1146,77 @@ mod tests {
             entry
         );
         assert!(with_entry(&cfg, Some("replacement")).is_err());
+    }
+
+    #[test]
+    fn multi_file_template_applies_files_after_the_base_scaffold() {
+        let parent = tempfile::tempdir().unwrap();
+        let config = NewProjectConfig {
+            project_name: "Multi".into(),
+            parent_dir: parent.path().to_owned(),
+            template: ProjectTemplateKind::EmptyAbility,
+            bundle_name: "org.example.multi".into(),
+            options: ProjectOptions::default(),
+        };
+        let files = vec![
+            (
+                "entry/src/main/ets/pages/Index.ets".to_owned(),
+                "// plugin generated".to_owned(),
+            ),
+            (
+                "feature/src/main/ets/Feature.ets".to_owned(),
+                "export const feature = true;".to_owned(),
+            ),
+        ];
+        let task = TaskContext::default();
+        let info = with_entry_files_progress(&config, None, &files, &task).unwrap();
+        assert_eq!(
+            fs::read_to_string(info.root.join("entry/src/main/ets/pages/Index.ets")).unwrap(),
+            "// plugin generated"
+        );
+        assert_eq!(
+            fs::read_to_string(info.root.join("feature/src/main/ets/Feature.ets")).unwrap(),
+            "export const feature = true;"
+        );
+        let bad = vec![("../escape.ets".to_owned(), "x".to_owned())];
+        let rejected = NewProjectConfig {
+            project_name: "Rejected".into(),
+            ..config
+        };
+        assert!(with_entry_files_progress(&rejected, None, &bad, &task).is_err());
+        assert!(!parent.path().join("Rejected").exists());
+    }
+
+    #[test]
+    fn scaffold_files_create_nested_directories_and_refuse_existing_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let files = vec![
+            (
+                "feature/src/main/ets/Feature.ets".to_owned(),
+                "export class Feature {}".to_owned(),
+            ),
+            (
+                "feature/module.json5".to_owned(),
+                "{ \"module\": { \"name\": \"feature\" } }".to_owned(),
+            ),
+        ];
+        create_scaffold_files(&root_path, &files).unwrap();
+        assert_eq!(
+            fs::read_to_string(root_path.join("feature/src/main/ets/Feature.ets")).unwrap(),
+            "export class Feature {}"
+        );
+        assert!(create_scaffold_files(&root_path, &files).is_err());
+        let conflict = vec![
+            ("fresh/One.ets".to_owned(), "one".to_owned()),
+            ("feature/module.json5".to_owned(), "changed".to_owned()),
+        ];
+        assert!(create_scaffold_files(&root_path, &conflict).is_err());
+        assert!(
+            !root_path.join("fresh/One.ets").exists(),
+            "invalid batch must be rejected before writing"
+        );
+        let bad = vec![("/absolute.ets".to_owned(), "x".to_owned())];
+        assert!(create_scaffold_files(&root_path, &bad).is_err());
     }
 }

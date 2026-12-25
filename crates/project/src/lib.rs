@@ -1225,6 +1225,23 @@ impl ProjectService for ProjectManager {
         }
         Ok(info)
     }
+    fn create_project_with_files_with_progress(
+        &self,
+        config: &NewProjectConfig,
+        source: Option<&str>,
+        files: &[(String, String)],
+        task: &open_deveco_core::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry_files_progress(config, source, files, task)?;
+        if let Err(error) = self.db.upsert_project(&info) {
+            let _ = std::fs::remove_dir_all(&info.root);
+            return Err(error);
+        }
+        Ok(info)
+    }
+    fn create_scaffold_files(&self, root: &Path, files: &[(String, String)]) -> CoreResult<()> {
+        scanner::create_scaffold_files(root, files)
+    }
 
     fn project_sdk_health(&self, root: &Path) -> Vec<(u32, open_deveco_core::HealthStatus)> {
         diagnostics::project_sdk_health(root)

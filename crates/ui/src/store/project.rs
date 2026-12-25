@@ -8,8 +8,8 @@ use crate::services::app_services;
 use super::*;
 mod templates;
 pub(crate) use templates::{
-    arkts_templates, begin_template, create_arkts, file_templates, template_extension,
-    valid_extension,
+    arkts_templates, begin_plugin_template, begin_template, create_arkts, file_templates,
+    template_extension, valid_extension,
 };
 
 pub fn current_screen() -> AppScreen {
@@ -1086,6 +1086,10 @@ pub fn current_project_root() -> PathBuf {
     state().with(|s| s.project.root.clone())
 }
 
+pub(crate) fn current_project_root_untracked() -> PathBuf {
+    state().with_untracked(|s| s.project.root.clone())
+}
+
 pub(crate) fn project_modules() -> Vec<open_deveco_core::ModuleInfo> {
     state().with(|s| s.project.modules.clone())
 }
@@ -2090,6 +2094,50 @@ pub(crate) fn welcome_error(message: String) {
     state().update(|s| {
         s.welcome_notice = Some(message.clone().into());
         s.status_message = StatusText::Custom(message.into());
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_plugin_workspace_tree() {
+    let root = PathBuf::from("/samples/Atlas");
+    let (tree, mut files, collapsed) = assemble_tree(std::slice::from_ref(&root), |_| {
+        Ok([
+            ("entry", true),
+            ("entry/src", true),
+            ("entry/src/main", true),
+            ("entry/src/main/ets", true),
+            ("entry/src/main/ets/pages", true),
+            ("entry/src/main/ets/pages/Index.ets", false),
+            ("README.md", false),
+        ]
+        .into_iter()
+        .map(|(path, is_dir)| ProjectTreeItem {
+            relative_path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+            depth: path.matches('/').count(),
+            is_dir,
+            language: None,
+            directory_role: None,
+            module_kind: None,
+            modified_ms: None,
+        })
+        .collect())
+    })
+    .unwrap();
+    for file in &mut files {
+        file.content = Some("sample".into());
+    }
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.name = "Atlas".into();
+        s.project.root = root;
+        s.files = files;
+        s.tree_nodes = tree;
+        s.collapsed_dirs = collapsed;
+        s.active_file_index = pick_initial_file_index(&s.files);
+        s.open_tabs = vec![s.active_file_index.unwrap()];
+        reveal_active_ancestors(s);
     });
 }
 

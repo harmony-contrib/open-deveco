@@ -3,13 +3,16 @@ mod condition;
 mod manifest;
 pub mod marketplace;
 pub mod point;
-pub use manifest::{Json5Schema, PluginManifest, ProjectTemplate};
+pub mod ui;
+pub use manifest::{
+    Json5Schema, PluginManifest, ProjectFileTemplate, ProjectFileTemplateFile,
+    ProjectFileTemplateGroup, ProjectTemplate, ProjectTemplateV2, TemplateField, TemplateKind,
+};
 pub use point::ExtensionPoint;
 mod coverage;
 pub mod host;
 pub mod psi;
 pub mod refactor;
-pub mod ui;
 pub mod vcs;
 pub mod webview;
 pub use coverage::{
@@ -32,10 +35,13 @@ mod catalog;
 mod protocol;
 mod service;
 
-pub use catalog::Catalog;
-pub use condition::{Condition, Context};
+pub use catalog::{Catalog, MenuEntry};
+pub use condition::{
+    Condition, Context, ContextValue, is_reserved_context_key, valid_context_key,
+    validate_context_value,
+};
 pub use protocol::{
-    API_VERSION, Action, Annotation, Command, Dependency, DependencyState, Extension,
+    API_VERSION, Action, ActionGroup, Annotation, Command, Dependency, DependencyState, Extension,
     GrammarQueries, HOST_API_VERSION, Language, Menu, PluginInfo, Release, Request, Response,
     SCHEMA_VERSION, Setting, SettingFormat, SettingScope, SettingType, Theme,
 };

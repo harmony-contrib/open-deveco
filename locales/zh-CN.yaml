@@ -2221,6 +2221,17 @@ plugins:
   global: "在所有项目启用"
 
   secret_masked: "敏感信息"
+  template_title: "从插件模板创建"
+  template_module_name: "模块名称"
+  template_create: "创建"
+  invalid_module_name: "模块名须以字母开头，且只能包含字母、数字、_ 或 -。"
+  tree_view_empty: "没有可显示的项"
+  keymap_group: "插件"
+  host_context: "为菜单条件发布上下文值"
+  project_view_decorator: "为工程树节点添加版本后缀、角标与悬停提示"
+  tree_provider: "为工程树添加虚拟节点或自定义树视图"
+  search_everywhere: "向全能搜索贡献结果"
+
 plugin_tools:
   watch: "保存时自动发现测试"
   stop_watch: "停止自动发现"

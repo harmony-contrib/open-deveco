@@ -1,4 +1,6 @@
 use open_deveco_plugin::{PluginHost, api::PluginService};
+
+mod support;
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
@@ -776,4 +778,158 @@ fn catalog_change_events_and_dev_source_watch_reload_without_restart() {
         std::thread::sleep(Duration::from_millis(40));
     }
     assert!(seen.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn ui_extension_points_validate_configs_permissions_and_nested_action_groups() {
+    use open_deveco_plugin::api::{Context, MenuEntry};
+
+    let (root, host) = host();
+    let wasm = support::component(serde_json::json!({"op":"context"}));
+    let decorator = fixture(
+        "sample",
+        "component='plugin.wasm'\npermissions=['extension.ui.projectViewDecorator']\n\
+[[extensions]]\nid='sample.decorate'\npoint='ui.projectViewDecorator'\nversion=1\nexecutable=true\n\
+config={paths=['entry/src/main/ets']}\n",
+    );
+    fs::write(decorator.path().join("plugin.wasm"), &wasm).unwrap();
+    host.install(decorator.path()).unwrap();
+    host.set_enabled("sample", true).unwrap();
+    assert!(
+        host.catalog()
+            .extensions
+            .iter()
+            .any(|e| e.point == "ui.projectViewDecorator")
+    );
+
+    let missing = fixture(
+        "missing",
+        "component='plugin.wasm'\n[[extensions]]\nid='missing.decorate'\npoint='ui.projectViewDecorator'\nversion=1\nexecutable=true\nconfig={}\n",
+    );
+    fs::write(missing.path().join("plugin.wasm"), &wasm).unwrap();
+    assert!(
+        host.install(missing.path())
+            .unwrap_err()
+            .contains("extension.ui.projectViewDecorator")
+    );
+    let bad_tree = fixture(
+        "badtree",
+        "component='plugin.wasm'\npermissions=['extension.ui.treeProvider']\n\
+[[extensions]]\nid='badtree.tree'\npoint='ui.treeProvider'\nversion=1\nexecutable=true\nconfig={mode='view'}\n",
+    );
+    fs::write(bad_tree.path().join("plugin.wasm"), &wasm).unwrap();
+    assert!(
+        host.install(bad_tree.path())
+            .unwrap_err()
+            .contains("ui.treeProvider")
+    );
+    let search = fixture(
+        "search",
+        "component='plugin.wasm'\npermissions=['extension.ui.searchEverywhere']\n\
+[[extensions]]\nid='search.results'\npoint='ui.searchEverywhere'\nversion=1\nexecutable=true\n\
+config={title='Docs',mode='tab'}\n",
+    );
+    fs::write(search.path().join("plugin.wasm"), &wasm).unwrap();
+    host.install(search.path()).unwrap();
+    host.set_enabled("search", true).unwrap();
+    assert!(
+        host.catalog()
+            .extensions
+            .iter()
+            .any(|e| e.point == "ui.searchEverywhere")
+    );
+
+    let groups = fixture(
+        "groups",
+        "component='plugin.wasm'\n[[commands]]\nid='groups.one'\ntitle='One'\ndescription='First command'\nicon='Puzzle'\n\
+[[commands]]\nid='groups.two'\ntitle='Two'\n\
+[[action_groups]]\nid='groups.tools'\ntitle='Tools'\nlocation='editor.context'\norder=1\n\
+[[action_groups]]\nid='groups.more'\ntitle='More'\nlocation='editor.context'\nparent='groups.tools'\n\
+[[menus]]\ncommand='groups.one'\nlocation='editor.context'\nparent='groups.tools'\n\
+[[menus]]\ncommand='groups.two'\nlocation='editor.context'\nparent='groups.more'\n",
+    );
+    fs::write(groups.path().join("plugin.wasm"), &wasm).unwrap();
+    host.install(groups.path()).unwrap();
+    host.set_enabled("groups", true).unwrap();
+    let catalog = host.catalog();
+    let entries = catalog.menu_entries("editor.context", &Context::default());
+    let Some(MenuEntry::Group {
+        group, children, ..
+    }) = entries.first()
+    else {
+        panic!("expected action group");
+    };
+    assert_eq!(group.id.as_str(), "groups.tools");
+    let Some(MenuEntry::Group {
+        group, children, ..
+    }) = children.first()
+    else {
+        panic!("expected nested group");
+    };
+    assert_eq!(group.id.as_str(), "groups.more");
+    let Some(MenuEntry::Action(action)) = children.first() else {
+        panic!("expected nested action");
+    };
+    assert_eq!(action.command.id.as_str(), "groups.two");
+    assert_eq!(
+        catalog
+            .commands
+            .iter()
+            .find(|command| command.id == "groups.one")
+            .unwrap()
+            .description,
+        "First command"
+    );
+
+    let invalid = fixture(
+        "broken",
+        "component='plugin.wasm'\n[[commands]]\nid='broken.one'\ntitle='One'\n\
+[[menus]]\ncommand='broken.one'\nlocation='editor.context'\nparent='broken.missing'\n",
+    );
+    fs::write(invalid.path().join("plugin.wasm"), &wasm).unwrap();
+    assert!(host.install(invalid.path()).is_err());
+
+    // Declarative v2 project templates and file template groups are discovered
+    // without granting executable capabilities.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("declarative");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("extension.toml"),
+        r#"id='declarative'
+name='Declarative'
+version='0.1.0'
+api_version='1'
+schema_version=1
+[[extensions]]
+id='declarative.module'
+point='project.template'
+version=2
+config={title='Feature Module',kind='module',files={'{{module}}/src/Main.ets'='// {{project}}'},fields=[{key='feature',title='Feature',default='demo'}]}
+[[extensions]]
+id='declarative.files'
+point='project.fileTemplate'
+version=1
+config={title='ArkTS',templates=[{name='Model',extension='ets',text='export {}'}]}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        host.discover_declarative(dir.path()).unwrap(),
+        ["declarative"]
+    );
+    let catalog = host.catalog();
+    assert!(
+        catalog
+            .extensions
+            .iter()
+            .any(|e| e.project_template_v2().is_some())
+    );
+    assert!(
+        catalog
+            .extensions
+            .iter()
+            .any(|e| e.file_template_group().is_some())
+    );
+    drop(root);
 }

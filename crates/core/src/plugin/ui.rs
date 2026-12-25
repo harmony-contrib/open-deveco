@@ -537,6 +537,419 @@ fn update_tree_children(nodes: &mut [TreeNode], target: &str, children: &[TreeNo
     false
 }
 
+const MAX_TOOLTIP: usize = 512;
+
+fn control(text: &str, allow_layout: bool) -> bool {
+    text.chars()
+        .any(|ch| ch.is_control() && !(allow_layout && matches!(ch, '\n' | '\r' | '\t')))
+}
+
+fn safe_relative_path(path: &str, allow_empty: bool) -> bool {
+    (allow_empty || !path.is_empty())
+        && path.len() <= 512
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !control(path, false)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn valid_icon(icon: &str) -> bool {
+    icon.is_empty()
+        || (icon.len() <= 64
+            && icon.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && icon.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
+}
+
+fn valid_color(color: &str) -> bool {
+    color.is_empty()
+        || (color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectViewDecoratorConfig {
+    /// Workspace-relative path prefixes. Empty matches every node.
+    pub paths: Vec<String>,
+    /// Lowercase file extensions without a dot. Empty matches all extensions.
+    pub extensions: Vec<String>,
+    /// Exact file or directory names. Empty matches every name.
+    pub filenames: Vec<String>,
+}
+
+impl ProjectViewDecoratorConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.paths.len() > 32
+            || self.extensions.len() > 32
+            || self.filenames.len() > 32
+            || self
+                .paths
+                .iter()
+                .any(|path| !safe_relative_path(path, false))
+            || self.extensions.iter().any(|ext| {
+                ext.is_empty()
+                    || ext.len() > 64
+                    || !ext
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+            || self.filenames.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 128
+                    || name.contains(['/', '\\'])
+                    || control(name, false)
+            })
+        {
+            return Err("Invalid ui.projectViewDecorator selectors".into());
+        }
+        Ok(())
+    }
+
+    /// Whether this decorator applies to a tree node. All declared selector
+    /// families must match; an empty family is unrestricted.
+    pub fn matches(&self, node: &ProjectViewNode) -> bool {
+        let path = node.path.trim_start_matches('/');
+        let filename = path.rsplit('/').next().unwrap_or(&node.name);
+        let extension = node.extension.trim_start_matches('.').to_ascii_lowercase();
+        (self.paths.is_empty()
+            || self.paths.iter().any(|prefix| {
+                let prefix = prefix.trim_end_matches('/');
+                path == prefix || path.starts_with(&format!("{prefix}/"))
+            }))
+            && (self.extensions.is_empty()
+                || (!node.is_dir
+                    && self
+                        .extensions
+                        .iter()
+                        .any(|ext| ext.eq_ignore_ascii_case(&extension))))
+            && (self.filenames.is_empty()
+                || self
+                    .filenames
+                    .iter()
+                    .any(|name| name == filename || name == &node.name))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectViewNode {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub extension: String,
+}
+
+impl ProjectViewNode {
+    pub fn from_path(id: impl Into<String>, path: &str, is_dir: bool) -> Self {
+        let path = path.trim_start_matches('/').to_owned();
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        let extension = if is_dir {
+            String::new()
+        } else {
+            std::path::Path::new(&name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        Self {
+            id: id.into(),
+            name,
+            path,
+            is_dir,
+            extension,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NodeDecoration {
+    /// Node ID from the request.
+    pub node: String,
+    /// Grey or colored trailing text, e.g. a module version.
+    pub suffix: String,
+    /// Short trailing badge rendered next to the suffix.
+    pub badge: String,
+    /// Optional `#RRGGBB` foreground color for the node name.
+    pub color: String,
+    /// Optional `#RRGGBB` tint for the badge.
+    pub badge_color: String,
+    /// Tooltip text; may span lines.
+    pub tooltip: String,
+}
+
+impl NodeDecoration {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.node.is_empty()
+            || self.node.len() > 512
+            || control(&self.node, false)
+            || self.suffix.len() > 64
+            || control(&self.suffix, false)
+            || self.badge.len() > 16
+            || control(&self.badge, false)
+            || self.tooltip.len() > MAX_TOOLTIP
+            || control(&self.tooltip, true)
+            || !valid_color(&self.color)
+            || !valid_color(&self.badge_color)
+        {
+            return Err("Invalid project view decoration".into());
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.suffix.is_empty()
+            && self.badge.is_empty()
+            && self.color.is_empty()
+            && self.badge_color.is_empty()
+            && self.tooltip.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectViewDecorationResponse {
+    pub decorations: Vec<NodeDecoration>,
+}
+
+impl ProjectViewDecorationResponse {
+    /// Keep only the first valid decoration for each requested node. Unknown
+    /// nodes and malformed entries are dropped instead of failing the batch.
+    pub fn accepted(self, requested: &[ProjectViewNode]) -> Vec<NodeDecoration> {
+        let allowed: std::collections::HashSet<&str> =
+            requested.iter().map(|node| node.id.as_str()).collect();
+        let mut seen = std::collections::HashSet::new();
+        self.decorations
+            .into_iter()
+            .take(256)
+            .filter(|decoration| {
+                !decoration.is_empty()
+                    && allowed.contains(decoration.node.as_str())
+                    && seen.insert(decoration.node.clone())
+                    && decoration.validate().is_ok()
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TreeProviderMode {
+    /// Contribute virtual children under existing project tree nodes.
+    #[default]
+    Virtual,
+    /// Register an independent tree view in the explorer header menu.
+    View,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeProviderConfig {
+    pub title: String,
+    pub icon: String,
+    pub mode: TreeProviderMode,
+}
+
+impl TreeProviderConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.len() > 64
+            || control(&self.title, false)
+            || !valid_icon(&self.icon)
+            || (self.mode == TreeProviderMode::View && self.title.trim().is_empty())
+        {
+            return Err("Invalid ui.treeProvider configuration".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeProviderParent {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderTreeNode {
+    pub id: String,
+    pub name: String,
+    /// Parent node ID from the request, or `None` for a custom view root.
+    pub parent: Option<String>,
+    pub is_dir: bool,
+    /// Optional workspace-relative file path opened on activation.
+    pub path: String,
+    /// Optional plugin command dispatched on activation.
+    pub command: String,
+    pub icon: String,
+    pub suffix: String,
+    pub badge: String,
+    pub color: String,
+    pub tooltip: String,
+}
+
+impl ProviderTreeNode {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty()
+            || self.id.len() > 128
+            || control(&self.id, false)
+            || self.name.trim().is_empty()
+            || self.name.len() > 128
+            || control(&self.name, false)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|parent| parent.len() > 256 || control(parent, false))
+            || (!self.path.is_empty() && !safe_relative_path(&self.path, false))
+            || self.command.len() > 256
+            || control(&self.command, false)
+            || !valid_icon(&self.icon)
+            || self.suffix.len() > 64
+            || control(&self.suffix, false)
+            || self.badge.len() > 16
+            || control(&self.badge, false)
+            || self.tooltip.len() > MAX_TOOLTIP
+            || control(&self.tooltip, true)
+            || !valid_color(&self.color)
+        {
+            return Err("Invalid tree provider node".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TreeProviderResponse {
+    pub nodes: Vec<ProviderTreeNode>,
+}
+
+impl TreeProviderResponse {
+    /// Accept nodes whose parent was requested, root nodes for custom views,
+    /// or children of another node in the same response (nested virtual rows).
+    pub fn accepted(self, parents: &[TreeProviderParent], limit: usize) -> Vec<ProviderTreeNode> {
+        let allowed: std::collections::HashSet<&str> =
+            parents.iter().map(|parent| parent.id.as_str()).collect();
+        let limit = limit.min(256);
+        let local: std::collections::HashSet<String> = self
+            .nodes
+            .iter()
+            .take(limit)
+            .map(|node| node.id.clone())
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        self.nodes
+            .into_iter()
+            .take(limit)
+            .filter(|node| {
+                let parent_ok = match &node.parent {
+                    Some(parent) => allowed.contains(parent.as_str()) || local.contains(parent),
+                    None => parents.iter().any(|p| p.id.is_empty()),
+                };
+                parent_ok
+                    && seen.insert((node.parent.clone(), node.id.clone()))
+                    && node.validate().is_ok()
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEverywhereMode {
+    /// Register a dedicated result tab.
+    #[default]
+    Tab,
+    /// Merge contributed hits into the All tab.
+    All,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchEverywhereConfig {
+    pub title: String,
+    pub mode: SearchEverywhereMode,
+    pub icon: String,
+}
+
+impl SearchEverywhereConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.len() > 64
+            || control(&self.title, false)
+            || !valid_icon(&self.icon)
+            || (self.mode == SearchEverywhereMode::Tab && self.title.trim().is_empty())
+        {
+            return Err("Invalid ui.searchEverywhere configuration".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchEverywhereItem {
+    pub title: String,
+    pub subtitle: String,
+    /// Workspace-relative file path for preview/jump.
+    pub path: String,
+    /// One-based line and column in the target file.
+    pub line: u32,
+    pub column: u32,
+    /// Optional command declared by the contributing plugin.
+    pub command: String,
+    pub icon: String,
+}
+
+impl SearchEverywhereItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.trim().is_empty()
+            || self.title.len() > 200
+            || control(&self.title, false)
+            || self.subtitle.len() > 300
+            || control(&self.subtitle, false)
+            || (!self.path.is_empty() && !safe_relative_path(&self.path, false))
+            || self.line > 10_000_000
+            || self.column > 1_000_000
+            || (self.path.is_empty() && self.command.is_empty())
+            || self.command.len() > 256
+            || control(&self.command, false)
+            || !valid_icon(&self.icon)
+        {
+            return Err("Invalid Search Everywhere item".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchEverywhereResponse {
+    pub results: Vec<SearchEverywhereItem>,
+}
+
+impl SearchEverywhereResponse {
+    pub fn accepted(self, limit: usize) -> Vec<SearchEverywhereItem> {
+        self.results
+            .into_iter()
+            .take(limit.min(64))
+            .filter(|item| item.validate().is_ok())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,5 +1053,108 @@ mod tests {
             ],
         };
         assert_eq!(panel.apply_patch(&patch), 5);
+    }
+
+    #[test]
+    fn decorator_selectors_match_paths_extensions_and_names() {
+        let config = ProjectViewDecoratorConfig {
+            paths: vec!["entry/src/main/ets".into()],
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+        let dir = ProjectViewNode::from_path("entry/src/main/ets", "entry/src/main/ets", true);
+        assert!(config.matches(&dir));
+        let nested = ProjectViewNode::from_path(
+            "entry/src/main/ets/pages/Index.ets",
+            "entry/src/main/ets/pages/Index.ets",
+            false,
+        );
+        assert!(config.matches(&nested));
+        let outside =
+            ProjectViewNode::from_path("entry/src/main/ets2", "entry/src/main/ets2", true);
+        assert!(!config.matches(&outside));
+        let by_ext = ProjectViewDecoratorConfig {
+            extensions: vec!["ets".into()],
+            filenames: vec!["Index.ets".into()],
+            ..Default::default()
+        };
+        assert!(by_ext.matches(&nested));
+        let other = ProjectViewNode::from_path(
+            "entry/src/main/ets/Other.ets",
+            "entry/src/main/ets/Other.ets",
+            false,
+        );
+        assert!(!by_ext.matches(&other));
+        assert!(
+            ProjectViewDecoratorConfig {
+                extensions: vec!["../bad".into()],
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn decoration_and_search_responses_filter_unknown_or_malformed_entries() {
+        let requested = vec![ProjectViewNode::from_path("entry", "entry", true)];
+        let response = ProjectViewDecorationResponse {
+            decorations: vec![
+                NodeDecoration {
+                    node: "entry".into(),
+                    suffix: "1.2.0".into(),
+                    badge: "EA".into(),
+                    color: "#FFAA00".into(),
+                    tooltip: "Entry module".into(),
+                    ..Default::default()
+                },
+                NodeDecoration {
+                    node: "entry".into(),
+                    suffix: "duplicate".into(),
+                    ..Default::default()
+                },
+                NodeDecoration {
+                    node: "foreign".into(),
+                    suffix: "x".into(),
+                    ..Default::default()
+                },
+                NodeDecoration {
+                    node: "entry".into(),
+                    color: "red".into(),
+                    suffix: "".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let accepted = response.accepted(&requested);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].suffix, "1.2.0");
+
+        let item = SearchEverywhereItem {
+            title: "Build docs".into(),
+            path: "docs/build.md".into(),
+            line: 2,
+            column: 3,
+            ..Default::default()
+        };
+        assert!(item.validate().is_ok());
+        let response = SearchEverywhereResponse {
+            results: vec![
+                item,
+                SearchEverywhereItem {
+                    title: "Escape".into(),
+                    path: "../secret".into(),
+                    ..Default::default()
+                },
+                SearchEverywhereItem {
+                    title: "Command".into(),
+                    command: "example.tools.run".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let accepted = response.accepted(16);
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted[1].command, "example.tools.run");
     }
 }

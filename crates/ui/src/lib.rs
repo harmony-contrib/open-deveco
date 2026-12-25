@@ -222,6 +222,7 @@ fn shell() -> impl IntoElement {
             .child(welcome::help_window())
             .child(plugins::vcs::merge::window())
             .child(plugins::plugin_window())
+            .child(plugins::template_wizard::window())
             .child(notices::stack()),
     )
 }

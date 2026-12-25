@@ -217,9 +217,11 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ### 菜单表达式
 
-`when` 控制可见性，`enable_when` 控制可用性。命令条件与菜单条件同时生效，宿主调度前复查。支持 `language == "demo"`、`resource.filename == "Demofile"`、`resource.isDirectory`、`editor.hasSelection`、`editor.readOnly`、`editor.view == "example.demo-tools.editor"`，允许单个前置 `!`，先计算 `&&` 再计算 `||`。清单解析时校验，表达式上限 1024 字节，禁止任意脚本。
+`when` 控制可见性，`enable_when` 控制可用性。命令条件与菜单条件同时生效，宿主调度前复查。支持字符串、布尔与数字比较：`language == "demo"`、`resource.filename == "Demofile"`、`resource.extension == "ets"`、`resource.isDirectory`、`editor.hasSelection`、`editor.readOnly`、`editor.view == "example.demo-tools.editor"`、`workspace.open`、`workspace.hasFile`、`debug.active`、`debug.paused`、`build.running`、`os == "macos"`、`setting.<name>` 以及动态上下文键（裸 `key` 需要带命名空间，如 `example.ready`，或写成 `ready == true`）。插件通过 `host.context` 权限调用 `host::set_context` 发布动态值；内置命名空间 `workspace.`、`resource.`、`editor.`、`setting.`、`debug.`、`build.`、`host.`、`plugin.` 与 `language`/`os` 不可覆盖，旧代际的值随注册表变更失效。允许单个前置 `!`，先计算 `&&` 再计算 `||`。清单解析时校验，表达式上限 1024 字节，禁止任意脚本。
 
-`editor.context`、`editorTab.context`、`projectTree.context`、`toolbar`、`statusBar` 按组、顺序、命令 ID 排列。主菜单支持 `menu.file`、`menu.view`、`menu.code`、`menu.build`、`menu.run`、`menu.tools`、`menu.help`。所有命令默认出现在 `commandPalette`，显式菜单可以进一步限制。内置快捷键与系统保留组合优先。
+`editor.context`、`editorTab.context`、`projectTree.context`、`toolbar`、`statusBar` 按组、顺序、命令 ID 排列。`[[action_groups]]` 可在同一位置声明可嵌套子菜单（`parent` 引用同插件父组，`when`/`enable_when` 和顺序保存到目录快照）；命令可声明 `icon`、`description` 与多语言 `descriptions`。主菜单支持 `menu.file`、`menu.view`、`menu.code`、`menu.build`、`menu.run`、`menu.tools`、`menu.help`。所有命令默认出现在 `commandPalette`，显式菜单可以进一步限制。内置快捷键与系统保留组合优先。
+
+`plugin::ui` 定义面向 shell 的 DTO：`ProjectViewDecoratorConfig`/`NodeDecoration`、`TreeProviderConfig`/`ProviderTreeNode`、`SearchEverywhereConfig`/`SearchEverywhereItem` 等，宿主校验回调结果的大小、字符、颜色和相对路径。`plugin::manifest` 提供 `ProjectTemplateV2`（多文件模块/项目、`fields` 向导字段与 `{{project}}`/`{{module}}`/`{{projectName}}`/`{{bundle}}` 占位符替换）及 `ProjectFileTemplateGroup`。`PluginService::context_values` 以只读内存快照提供当前代际的动态上下文。
 
 ## 插件 API 1.6
 

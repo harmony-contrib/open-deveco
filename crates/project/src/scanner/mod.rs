@@ -33,8 +33,9 @@ pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
 
 pub(crate) use templates::{
-    api as parse_sdk_api, cangjie_sources, native_page, native_sources, rust_sources,
-    sanitize_crate_name, validate as validate_project, with_entry, with_entry_progress,
+    api as parse_sdk_api, cangjie_sources, create_scaffold_files, native_page, native_sources,
+    rust_sources, sanitize_crate_name, validate as validate_project, with_entry,
+    with_entry_files_progress, with_entry_progress,
 };
 pub use templates::{create_project, create_project_with_progress};
 

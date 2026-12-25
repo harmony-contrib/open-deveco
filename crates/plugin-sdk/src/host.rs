@@ -11,6 +11,7 @@
 //!     host::emit("files.counted", &files.len())
 //! }
 //! ```
+pub use crate::api::ContextValue;
 use crate::api::host::HostCall;
 pub use crate::api::host::{
     Context, DirEntry, HostEvent, HttpMethod, HttpResponse, NotificationAction, Project,
@@ -226,6 +227,17 @@ pub fn secret_set(key: &str, value: &str) -> Result<(), String> {
 /// Delete one credential and report whether it existed (`storage.secrets`).
 pub fn secret_delete(key: &str) -> Result<bool, String> {
     call(HostCall::SecretsDelete { key: key.into() })
+}
+
+/// Publish a dynamic context value evaluated by `when`/`enable_when`
+/// predicates (`host.context`). Keys cannot shadow built-in namespaces such
+/// as `workspace.`, `resource.`, `debug.`, `build.`, `setting.`, `editor.`,
+/// `os` or `language`. Values are cleared when the catalog generation changes.
+pub fn set_context(key: &str, value: impl Into<ContextValue>) -> Result<(), String> {
+    call(HostCall::SetContext {
+        key: key.into(),
+        value: value.into(),
+    })
 }
 
 /// Queue a notification with a bounded JSON payload (`host.events`).

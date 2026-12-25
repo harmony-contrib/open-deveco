@@ -1699,6 +1699,25 @@ pub trait ProjectService: Send + Sync {
         task.check()?;
         self.create_project_with_entry(config, source)
     }
+    /// Create an Empty Ability project from a declarative v2 template. The
+    /// files use workspace-relative slash paths and are applied after the base
+    /// scaffold so templates can add modules or override build configuration.
+    fn create_project_with_files_with_progress(
+        &self,
+        _config: &NewProjectConfig,
+        _source: Option<&str>,
+        _files: &[(String, String)],
+        _task: &crate::TaskContext,
+    ) -> CoreResult<ProjectInfo> {
+        Err(crate::CoreError::NotImplemented(
+            "multi-file project template",
+        ))
+    }
+    /// Write a validated set of new scaffold files into an existing workspace.
+    /// Parent directories are created; existing paths and symlinks are refused.
+    fn create_scaffold_files(&self, _root: &Path, _files: &[(String, String)]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("scaffold files"))
+    }
     fn search_workspace_text(
         &self,
         _workspace_root: &Path,

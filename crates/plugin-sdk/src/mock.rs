@@ -5,6 +5,7 @@
 //! [`Extension`] directly with [`MockHost::invoke`] and inspect the recorded
 //! files, HTTP stubs, syntax/PSI queries, notifications, events and command
 //! responses.
+use crate::api::ContextValue;
 use crate::api::host::{
     Context, DirEntry, HostCall, HostEvent, HttpMethod, HttpResponse, PluginNotification,
     PluginTaskUpdate, Project, SyntaxNode,
@@ -71,6 +72,7 @@ struct MockState {
     secrets: BTreeMap<String, String>,
     http_requests: Vec<MockHttpRequest>,
     storage: BTreeMap<String, Value>,
+    context_values: BTreeMap<String, ContextValue>,
     invocations: Vec<MockInvocation>,
 }
 
@@ -102,6 +104,7 @@ impl Default for MockState {
             secrets: BTreeMap::new(),
             http_requests: Vec::new(),
             storage: BTreeMap::new(),
+            context_values: BTreeMap::new(),
             invocations: Vec::new(),
         }
     }
@@ -338,6 +341,25 @@ impl MockHost {
 
     pub fn storage(&self) -> BTreeMap<String, Value> {
         self.state().storage.clone()
+    }
+
+    /// Set a dynamic context value observable through `context_values`.
+    pub fn set_context_value(&self, key: impl Into<String>, value: impl Into<ContextValue>) {
+        self.state().context_values.insert(key.into(), value.into());
+    }
+
+    pub fn with_context_value(
+        self,
+        key: impl Into<String>,
+        value: impl Into<ContextValue>,
+    ) -> Self {
+        self.set_context_value(key, value);
+        self
+    }
+
+    /// Dynamic values published through `host::set_context`.
+    pub fn context_values(&self) -> BTreeMap<String, ContextValue> {
+        self.state().context_values.clone()
     }
 
     pub fn files(&self) -> BTreeMap<String, String> {
@@ -629,6 +651,15 @@ impl MockHost {
                     .ok_or_else(|| format!("No mock HTTPS stub for {method} {url}"))?;
                 serde_json::to_value(response).map_err(|e| e.to_string())
             }
+            HostCall::SetContext { key, value } => {
+                if !crate::api::valid_context_key(&key) || crate::api::is_reserved_context_key(&key)
+                {
+                    return Err("Invalid or reserved context key".into());
+                }
+                crate::api::validate_context_value(&value)?;
+                state.context_values.insert(key, value);
+                Ok(Value::Null)
+            }
             HostCall::Emit { topic, data } => {
                 if !valid_topic(&topic)
                     || serde_json::to_string(&data).is_ok_and(|data| data.len() > 16 << 10)
@@ -909,6 +940,32 @@ mod tests {
             Some("2")
         );
         assert_eq!(host.command_responses().len(), 2);
+    }
+
+    #[test]
+    fn mock_host_records_dynamic_context_and_rejects_reserved_keys() {
+        let mock = MockHost::new();
+        mock.run(|| host::set_context("demo.ready", true)).unwrap();
+        mock.run(|| host::set_context("demo.phase", "beta"))
+            .unwrap();
+        assert_eq!(
+            mock.context_values().get("demo.ready"),
+            Some(&ContextValue::Bool(true))
+        );
+        assert_eq!(
+            mock.context_values().get("demo.phase"),
+            Some(&ContextValue::String("beta".into()))
+        );
+        assert!(
+            mock.run(|| host::set_context("workspace.open", true))
+                .is_err()
+        );
+        assert!(mock.run(|| host::set_context("os", "linux")).is_err());
+        let configured = MockHost::new().with_context_value("demo.ready", true);
+        assert_eq!(
+            configured.context_values().get("demo.ready"),
+            Some(&ContextValue::Bool(true))
+        );
     }
 
     #[test]

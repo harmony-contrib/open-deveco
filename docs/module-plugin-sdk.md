@@ -187,6 +187,61 @@ config = { source = "example.report", topics = ["report.created"] }
 2. 打开 [sample.demolite](../examples/plugins/demo-tools/sample.demolite)，对照[语法文件](../examples/plugins/demo-tools/languages/demo.tmLanguage.json)和[片段文件](../examples/plugins/demo-tools/languages/demo.code-snippets)检查高亮及补全。该语言没有声明 Wasm 语言回调。
 3. 从运行菜单选择 Demo Tools · Language tests 的“发现测试”，单独运行 Comment。检查该项通过，另外两项保持待运行。再运行整组，检查 3 个用例。结构化结果、依赖授权和服务调用见[宿主说明](module-plugin.md)。
 
+## 工程视图、模板、全局搜索与上下文
+
+需要扩展 IDE 工程树、脚手架和全局搜索的插件声明对应扩展点并授予相应 `extension.<point>` 权限：
+
+```toml
+api_version = "^1.7"
+permissions = [
+  "extension.ui.projectViewDecorator",
+  "extension.ui.treeProvider",
+  "extension.ui.searchEverywhere",
+  "host.context",
+]
+
+[[extensions]]
+id = "example.tools.decorate"
+point = "ui.projectViewDecorator"
+version = 1
+executable = true
+config = { paths = ["entry/src/main/ets"] }
+
+[[extensions]]
+id = "example.tools.tree"
+point = "ui.treeProvider"
+version = 1
+executable = true
+config = { title = "Dependencies", mode = "view" }
+
+[[extensions]]
+id = "example.tools.search"
+point = "ui.searchEverywhere"
+version = 1
+executable = true
+config = { title = "Docs", mode = "tab" }
+```
+
+`Extension::provider(request)` 按 `request.command` 区分贡献并在 `request.data["point"]` 判断请求类型：装饰请求收到 `nodes`，返回 `{"decorations":[...]}`；树提供方收到 `mode`（`virtual`/`view`）与 `parents`，返回 `{"nodes":[...]}`；Search Everywhere 收到 `query`/`limit`，返回 `{"results":[...]}`。`open_deveco_core::plugin::ui`（经 `open_deveco_plugin_sdk::api::ui`）公开这些 DTO 与校验函数，宿主会重新核对节点归属、颜色、路径与字符上限。树提供方的 `command` 只能为本插件声明命令；Search Everywhere 结果可提供工作区相对路径供单击预览、双击跳转，或提供命令供执行。
+
+`project.template` 版本 2 与 `project.fileTemplate` 无需 Wasm，直接声明 `config` 即可注册多文件模块/工程骨架和文件模板组：
+
+```toml
+[[extensions]]
+id = "example.tools.module"
+point = "project.template"
+version = 2
+config = { title = "Feature Module", kind = "module", files = { "{{module}}/src/{{feature}}.ets" = "// {{project}} {{module}}" }, fields = [{ key = "feature", title = "Feature", default = "Demo" }] }
+
+[[extensions]]
+id = "example.tools.files"
+point = "project.fileTemplate"
+version = 1
+config = { title = "ArkTS Templates", templates = [{ name = "Model", extension = "ets", text = "export class Model {}" }] }
+```
+
+清单 `[[action_groups]]` 支持 `parent`、`location`、`order`、`when`/`enable_when` 与 `titles`，嵌套显示为子菜单；`[[commands]]` 可添加 `description`、`descriptions` 与 `icon`（宿主提供的 Lucide 名称）。插件命令会自动注册到“设置 → 键盘映射”的「插件」分组，支持双段 Chord、鼠标键与自定义重绑。命令条件可使用 `workspace.open`、`workspace.hasFile`、`resource.extension`、`debug.active`、`debug.paused`、`build.running`、`os`、`setting.*`；在回调内调用 `host::set_context("example.ready", true)?`（或字符串/整数）把自定义键发布给 `when`/`enable_when`，保留命名空间或键名校验失败时返回错误。
+
 ## 参考
 
 ### 自托管市场

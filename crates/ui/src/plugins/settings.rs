@@ -61,7 +61,11 @@ pub(super) fn permission_label(permission: &str) -> String {
         "host.events" => "plugins.host_events",
         "host.progress" => "plugins.host_progress",
         "host.notifications" => "plugins.host_notifications",
+        "host.context" => "plugins.host_context",
         "storage.secrets" => "plugins.storage_secrets",
+        "extension.ui.projectViewDecorator" => "plugins.project_view_decorator",
+        "extension.ui.treeProvider" => "plugins.tree_provider",
+        "extension.ui.searchEverywhere" => "plugins.search_everywhere",
         "extension.plugin.events" => "plugins.plugin_events",
         _ if permission.starts_with("service.call.") => {
             return format!(

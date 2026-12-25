@@ -283,6 +283,7 @@ impl ValidateManifest for PluginManifest {
             + self.dependencies.len()
             + self.commands.len()
             + self.menus.len()
+            + self.action_groups.len()
             + self.languages.len()
             + self.extensions.len()
             + self.settings.len()
@@ -321,6 +322,7 @@ impl ValidateManifest for PluginManifest {
                     | "workspace.write"
                     | "network.https"
                     | "host.events"
+                    | "host.context"
                     | "editor.read-workspace"
                     | "editor.edit-workspace"
                     | "editor.index-workspace"
@@ -363,13 +365,86 @@ impl ValidateManifest for PluginManifest {
         };
         for command in &mut self.commands {
             register(&command.id)?;
-            if command.title.trim().is_empty() {
-                return Err("Command title is required".into());
+            if command.title.trim().is_empty()
+                || command.title.len() > 128
+                || command.titles.len() > 64
+                || command
+                    .titles
+                    .values()
+                    .any(|label| label.trim().is_empty() || label.len() > 128)
+                || command.description.len() > 1024
+                || command.descriptions.len() > 64
+                || command
+                    .descriptions
+                    .values()
+                    .any(|label| label.trim().is_empty() || label.len() > 1024)
+                || !command.icon.is_empty()
+                    && (command.icon.len() > 64
+                        || !command
+                            .icon
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            {
+                return Err(format!("Invalid command metadata: {}", command.id));
             }
             command.plugin_id = self.id.clone();
         }
         if self.permissions.iter().any(|p| p == "syntax.read") {
             require("editor.read-document")?;
+        }
+        let mut group_ids = BTreeSet::new();
+        for group in &mut self.action_groups {
+            register(&group.id)?;
+            if !group_ids.insert(group.id.clone())
+                || group.title.trim().is_empty()
+                || group.title.len() > 128
+                || group.titles.len() > 64
+                || group
+                    .titles
+                    .values()
+                    .any(|label| label.trim().is_empty() || label.len() > 128)
+                || group.location.len() > 128
+                || !valid_id(&group.location)
+                || group.group.len() > 128
+                || group.parent.len() > 128
+                || !group.icon.is_empty()
+                    && (group.icon.len() > 64
+                        || !group
+                            .icon
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            {
+                return Err(format!("Invalid action group: {}", group.id));
+            }
+            group.plugin_id = self.id.clone();
+        }
+        for group in &self.action_groups {
+            if group.parent.is_empty() {
+                continue;
+            }
+            if group.parent == group.id
+                || !group_ids.contains(&group.parent)
+                || self
+                    .action_groups
+                    .iter()
+                    .find(|parent| parent.id == group.parent)
+                    .is_some_and(|parent| parent.location != group.location)
+            {
+                return Err(format!("Invalid parent group for {}", group.id));
+            }
+            let mut cursor = group.parent.as_str();
+            for _ in 0..=self.action_groups.len() {
+                let Some(parent) = self.action_groups.iter().find(|item| item.id == cursor) else {
+                    break;
+                };
+                if parent.parent == group.id {
+                    return Err("Action group cycle is not allowed".into());
+                }
+                if parent.parent.is_empty() {
+                    break;
+                }
+                cursor = parent.parent.as_str();
+            }
         }
         let mut locations = BTreeSet::new();
         for menu in &self.menus {
@@ -377,6 +452,13 @@ impl ValidateManifest for PluginManifest {
             if !valid_id(&menu.location)
                 || !locations.insert((&menu.location, &menu.command))
                 || !self.commands.iter().any(|cmd| cmd.id == menu.command)
+                || (!menu.parent.is_empty() && !group_ids.contains(&menu.parent))
+                || menu.title.len() > 128
+                || menu.titles.len() > 64
+                || menu
+                    .titles
+                    .values()
+                    .any(|label| label.trim().is_empty() || label.len() > 128)
             {
                 return Err(format!(
                     "Invalid menu entry {} at {}",
@@ -390,7 +472,13 @@ impl ValidateManifest for PluginManifest {
             if !valid_id(&ext.point) || ext.version == 0 {
                 return Err("Invalid extension point or version".into());
             }
-            if (ext.point == "project.template" && ext.project_template().is_none())
+            if (ext.point == "project.template"
+                && match ext.version {
+                    1 => ext.project_template().is_none(),
+                    2 => ext.project_template_v2().is_none(),
+                    _ => true,
+                })
+                || (ext.point == "project.fileTemplate" && ext.file_template_group().is_none())
                 || (ext.point == "json5.schema" && ext.json5_schema().is_none())
             {
                 return Err(format!("Invalid declarative extension {}", ext.id));
@@ -426,6 +514,18 @@ impl ValidateManifest for PluginManifest {
             if ext.point == "ui.editorAnnotations" {
                 require("editor.read-document")?;
                 crate::annotations::validate(ext)?;
+            }
+            if ext.point == "ui.projectViewDecorator" {
+                require("extension.ui.projectViewDecorator")?;
+                crate::ui::validate_decorator(ext)?;
+            }
+            if ext.point == "ui.treeProvider" {
+                require("extension.ui.treeProvider")?;
+                crate::ui::validate_tree_provider(ext)?;
+            }
+            if ext.point == "ui.searchEverywhere" {
+                require("extension.ui.searchEverywhere")?;
+                crate::ui::validate_search(ext)?;
             }
             if ext.point == "plugin.events" {
                 require("extension.plugin.events")?;

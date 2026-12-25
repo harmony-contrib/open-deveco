@@ -431,6 +431,7 @@ impl Registry {
             catalog.themes.extend_from_slice(&loaded.themes);
             catalog.commands.extend_from_slice(&m.commands);
             catalog.menus.extend_from_slice(&m.menus);
+            catalog.action_groups.extend_from_slice(&m.action_groups);
             catalog.languages.extend_from_slice(&m.languages);
             catalog.extensions.extend_from_slice(&m.extensions);
         }
@@ -441,6 +442,9 @@ impl Registry {
                 b.order,
                 &b.command,
             ))
+        });
+        catalog.action_groups.sort_by(|a, b| {
+            (&a.location, &a.group, a.order, &a.id).cmp(&(&b.location, &b.group, b.order, &b.id))
         });
         catalog.active_theme = self
             .index

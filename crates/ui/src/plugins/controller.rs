@@ -67,6 +67,7 @@ pub(crate) fn initialize() {
     // Initialize in App's scope, never from a short-lived menu item.
     let owner = Owner::current();
     crate::projects::local::<Host>().update(|host| host.owner = owner);
+    super::project_view::reset();
     theme::apply_plugin_theme(&catalog());
     super::events::watch();
     super::annotations::watch();
@@ -78,6 +79,9 @@ pub(super) fn service() -> Arc<dyn PluginService> {
 }
 
 pub(crate) fn catalog() -> Arc<Catalog> {
+    if nsh_core::element::try_os().is_none() {
+        return Arc::new(Catalog::default());
+    }
     crate::projects::local::<Host>().with(|host| host.catalog.clone())
 }
 
@@ -185,6 +189,7 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
 /// IDE store recursively here. Retire panels belonging to the previous grant.
 pub(crate) fn workspace_changed() {
     show(None);
+    super::project_view::clear();
     refresh_catalog();
     store::tasks::clear_plugin_tasks();
 }
