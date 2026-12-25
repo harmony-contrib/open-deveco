@@ -32,10 +32,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
-    OhpmDepScope, OhpmModuleDeps, OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme,
-    OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress,
-    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    OhpmCategoryCatalog, OhpmDepScope, OhpmModuleDeps, OhpmPackageChangelog, OhpmPackageDetail,
+    OhpmPackageReadme, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile,
+    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
+    WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -977,6 +978,14 @@ impl ProjectService for ProjectManager {
             page,
             &self.db.load_preferences()?,
         )
+    }
+
+    fn fetch_ohpm_categories(
+        &self,
+        dir: &Path,
+        custom_host: Option<&str>,
+    ) -> CoreResult<OhpmCategoryCatalog> {
+        ohpm::fetch_ohpm_categories(Some(dir), custom_host, &self.db.load_preferences()?)
     }
 
     fn fetch_ohpm_package_detail(

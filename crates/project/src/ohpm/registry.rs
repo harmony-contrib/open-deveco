@@ -2,13 +2,13 @@
 use std::{path::Path, time::Duration};
 
 use super::{
-    parse_package_detail_metadata, parse_package_detail_response, parse_registry_response,
-    percent_encode_component,
+    parse_ohpm_ide_page, parse_ohpm_tech_map, parse_package_detail_metadata,
+    parse_package_detail_response, parse_registry_response, percent_encode_component,
 };
 use ohpm_core::{config::Config, constants::DEFAULT_REGISTRY, install::packument::registry_list};
 use open_deveco_core::{
-    CoreError, CoreResult, IdePreferences, OhpmPackageChangelog, OhpmPackageDetail,
-    OhpmPackageReadme, OhpmSearchResult,
+    CoreError, CoreResult, IdePreferences, OhpmCategoryCatalog, OhpmPackageChangelog,
+    OhpmPackageDetail, OhpmPackageReadme, OhpmSearchResult,
 };
 use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 
@@ -334,12 +334,12 @@ fn request_text(config: &Config, source: &Endpoint, url: &str) -> CoreResult<Str
     request_text_with(config, source, url, true)
 }
 
-fn request_text_with(
+fn send_get(
     config: &Config,
     source: &Endpoint,
     url: &str,
     registry_request: bool,
-) -> CoreResult<String> {
+) -> CoreResult<Option<ureq::http::Response<ureq::Body>>> {
     let mut cfg = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(8)))
         .max_redirects(0)
@@ -367,13 +367,26 @@ fn request_text_with(
     {
         req = req.header("Authorization", source.authorization.as_str());
     }
-    let mut response = req.call().map_err(|err| {
-        let reason = match err {
-            ureq::Error::StatusCode(code) => format!("HTTP {code}"),
-            _ => "check network, proxy and TLS".into(),
-        };
-        CoreError::ProcessFailed(format!("OHPM registry request failed: {reason}"))
-    })?;
+    match req.call() {
+        Ok(response) => Ok(Some(response)),
+        Err(ureq::Error::StatusCode(404 | 405 | 501)) => Ok(None),
+        Err(ureq::Error::StatusCode(code)) => Err(CoreError::ProcessFailed(format!(
+            "OHPM registry request failed: HTTP {code}"
+        ))),
+        Err(_) => Err(CoreError::ProcessFailed(
+            "OHPM registry request failed: check network, proxy and TLS".into(),
+        )),
+    }
+}
+
+fn request_text_with(
+    config: &Config,
+    source: &Endpoint,
+    url: &str,
+    registry_request: bool,
+) -> CoreResult<String> {
+    let mut response = send_get(config, source, url, registry_request)?
+        .ok_or_else(|| CoreError::ProcessFailed("OHPM registry request failed: HTTP 404".into()))?;
     if !response.status().is_success() {
         return Err(CoreError::ProcessFailed(format!(
             "OHPM HTTP {}",
@@ -384,6 +397,89 @@ fn request_text_with(
         .body_mut()
         .read_to_string()
         .map_err(|_| CoreError::ProcessFailed("OHPM registry read failed".into()))
+}
+
+/// Read optional registry metadata. Missing endpoints (404/405/501) are
+/// reported as `None` so registries without category metadata can still use
+/// keyword search.
+fn request_text_optional(
+    config: &Config,
+    source: &Endpoint,
+    url: &str,
+) -> CoreResult<Option<String>> {
+    let Some(mut response) = send_get(config, source, url, true)? else {
+        return Ok(None);
+    };
+    if matches!(response.status().as_u16(), 404 | 405 | 501) {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "OHPM HTTP {}",
+            response.status()
+        )));
+    }
+    response
+        .body_mut()
+        .read_to_string()
+        .map(Some)
+        .map_err(|_| CoreError::ProcessFailed("OHPM registry read failed".into()))
+}
+
+fn category_urls(source: &Endpoint) -> (String, String) {
+    let base = if source.base == DEFAULT_REGISTRY {
+        "https://ohpm.openharmony.cn/ohpm/"
+    } else {
+        source.base.as_str()
+    };
+    let base = if base.ends_with('/') {
+        base.to_owned()
+    } else {
+        format!("{base}/")
+    };
+    (
+        format!("{base}tech-map"),
+        format!("{base}tech-map/ide-page"),
+    )
+}
+
+fn unavailable_catalog(registry: String) -> OhpmCategoryCatalog {
+    OhpmCategoryCatalog {
+        registry: Some(registry),
+        available: false,
+        categories: Vec::new(),
+        packages: Vec::new(),
+    }
+}
+
+pub(crate) fn fetch_ohpm_categories(
+    dir: Option<&Path>,
+    custom_host: Option<&str>,
+    prefs: &IdePreferences,
+) -> CoreResult<OhpmCategoryCatalog> {
+    let (config, source) = load_config(dir, custom_host, "", prefs)?;
+    let registry = source.base.clone();
+    let (tech_map_url, ide_page_url) = category_urls(&source);
+    let Some(tech_map) = request_text_optional(&config, &source, &tech_map_url)? else {
+        return Ok(unavailable_catalog(registry));
+    };
+    let categories = parse_ohpm_tech_map(&tech_map)?;
+    if categories.is_empty() {
+        return Ok(unavailable_catalog(registry));
+    }
+    let Some(ide_page) = request_text_optional(&config, &source, &ide_page_url)? else {
+        return Ok(unavailable_catalog(registry));
+    };
+    let packages = parse_ohpm_ide_page(&ide_page)?;
+    if packages.is_empty() {
+        return Ok(unavailable_catalog(registry));
+    }
+    Ok(OhpmCategoryCatalog {
+        registry: Some(registry),
+        available: true,
+        categories,
+        packages,
+    })
 }
 
 fn query(
@@ -891,5 +987,123 @@ mod tests {
             cfg.set_cli("registry", value);
             assert!(endpoint(&cfg, "foo", "").is_err());
         }
+    }
+    #[test]
+    fn category_metadata_uses_registry_transport_and_reports_missing_endpoints() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut headers = Vec::new();
+            for (index, expected) in ["/r/tech-map ", "/r/tech-map/ide-page "]
+                .into_iter()
+                .enumerate()
+            {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(4) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(err) => panic!("Expected loopback request: {err}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let request = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>();
+                assert!(
+                    request[0].starts_with(&format!("GET {expected}")),
+                    "{:?}",
+                    request
+                );
+                headers.push(request);
+                let body = if index == 0 {
+                    r#"{"data":{"categories":[{"categoryName":"AI","packageList":[{"packageName":"@s/ai"}]}]}}"#
+                } else {
+                    r#"{"data":{"ohpmIdePkgCategories":[{"packageName":"@s/ai","version":"1.0.0","keywords":"[ai]"}]}}"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            headers
+        });
+        let catalog =
+            fetch_ohpm_categories(None, Some(url.as_str()), &IdePreferences::default()).unwrap();
+        let requests = worker.join().unwrap();
+        assert!(
+            requests
+                .iter()
+                .flatten()
+                .all(|header| !header.to_lowercase().starts_with("authorization:"))
+        );
+        assert!(catalog.available);
+        assert_eq!(catalog.categories.len(), 1);
+        assert_eq!(catalog.categories[0].name, "AI");
+        assert_eq!(catalog.packages.len(), 1);
+        assert_eq!(catalog.packages[0].name, "@s/ai");
+        assert_eq!(catalog.packages[0].keywords, ["ai"]);
+    }
+
+    #[test]
+    fn missing_category_endpoint_keeps_keyword_search_available() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/r/", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(4) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("Expected loopback request: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let request = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            write!(
+                stream,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            request
+        });
+        let catalog =
+            fetch_ohpm_categories(None, Some(url.as_str()), &IdePreferences::default()).unwrap();
+        let request = worker.join().unwrap();
+        assert!(request[0].starts_with("GET /r/tech-map "));
+        assert!(!catalog.available);
+        assert!(catalog.categories.is_empty());
+        assert!(catalog.packages.is_empty());
+        assert_eq!(catalog.registry.as_deref(), Some(url.as_str()));
     }
 }

@@ -7,23 +7,40 @@ use crate::services::app_services;
 
 use super::*;
 
+pub(super) mod categories;
 pub(crate) mod ohpm_detail;
 pub(crate) mod ohpm_tools;
 
+pub(crate) use self::categories::{CategoryCatalogState, CategoryKey};
+use self::categories::{
+    all_status, category_page, category_status, normalize_selection, select_all, toggle_category,
+};
+
 /// The result page a selected package belongs to. Selection is only valid on
-/// the page, query and registry that produced it, so a pagination, filter or
-/// registry change cannot leave a stale row highlighted.
+/// the page, query, categories and registry that produced it, so a
+/// pagination, filter or registry change cannot leave a stale row highlighted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OhpmResultSelection {
     pub(crate) name: String,
     pub(crate) query: String,
     pub(crate) source: Option<String>,
+    pub(crate) categories: BTreeSet<String>,
+    pub(crate) page: u32,
+}
+
+/// Identity of the displayed result page, including its active category filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OhpmResultPage {
+    pub(crate) source: Option<String>,
+    pub(crate) query: String,
+    pub(crate) categories: BTreeSet<String>,
     pub(crate) page: u32,
 }
 
 fn selection_matches_page(s: &IdeState, selection: &OhpmResultSelection) -> bool {
     selection.query == s.ohpm_result_query
         && selection.source == s.ohpm_result_source
+        && selection.categories == s.ohpm_result_categories
         && selection.page == s.ohpm_page
 }
 
@@ -39,12 +56,14 @@ pub(crate) fn keep_selection_after_search(
     selection: Option<OhpmResultSelection>,
     query: &str,
     source: Option<&str>,
+    categories: &BTreeSet<String>,
     page: u32,
     rows: &[OhpmRegistryPackage],
 ) -> Option<OhpmResultSelection> {
     selection.filter(|selection| {
         selection.query == query
             && selection.source.as_deref() == source
+            && selection.categories == *categories
             && selection.page == page
             && rows.iter().any(|row| row.name == selection.name)
     })
@@ -66,6 +85,7 @@ fn assign_selection(s: &mut IdeState, package_name: &str) -> Option<String> {
             name: package_name.to_owned(),
             query: s.ohpm_result_query.clone(),
             source: s.ohpm_result_source.clone(),
+            categories: s.ohpm_result_categories.clone(),
             page: s.ohpm_page,
         });
         None
@@ -177,6 +197,311 @@ pub fn refresh_ohpm_modules() {
     }
 }
 
+fn current_category_key(s: &IdeState) -> CategoryKey {
+    let dir = s
+        .ohpm_modules
+        .get(s.ohpm_selected_module)
+        .map(|module| module.package_dir.clone())
+        .unwrap_or_else(|| s.project.root.clone());
+    CategoryKey {
+        root: s.project.root.clone(),
+        dir,
+        source: registry(s),
+    }
+}
+
+fn reset_category_state(s: &mut IdeState) {
+    s.ohpm_category_state = CategoryCatalogState::default();
+    s.ohpm_category_catalog = Default::default();
+    s.ohpm_category_key = None;
+    s.ohpm_selected_categories.clear();
+    s.ohpm_result_categories.clear();
+}
+
+/// Clear per-project category metadata during a project switch.
+pub(crate) fn reset_project_categories(s: &mut IdeState) {
+    reset_category_state(s);
+}
+
+/// Load registry category metadata for the active project/module/registry.
+/// A cached loading, ready or unavailable result for the same origin is kept.
+pub(crate) fn ohpm_ensure_categories() {
+    let key = state().with(current_category_key);
+    let needed = state().with(|s| {
+        s.ohpm_category_key.as_ref() != Some(&key)
+            || matches!(s.ohpm_category_state, CategoryCatalogState::Idle)
+    });
+    if needed {
+        request_categories(key);
+    }
+}
+
+pub(crate) fn ohpm_retry_categories() {
+    let key = state().with(current_category_key);
+    request_categories(key);
+}
+
+fn request_categories(key: CategoryKey) {
+    let services = app_services();
+    let (tx, rx) = mpsc::channel();
+    state().update(|s| {
+        let changed = s.ohpm_category_key.as_ref() != Some(&key);
+        *s.inboxes
+            .categories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(rx);
+        s.ohpm_category_key = Some(key.clone());
+        s.ohpm_category_state = CategoryCatalogState::Loading;
+        s.ohpm_category_catalog = Default::default();
+        if changed {
+            s.ohpm_selected_categories.clear();
+            s.ohpm_result_categories.clear();
+        }
+    });
+    std::thread::spawn(move || {
+        let result = services
+            .project
+            .fetch_ohpm_categories(&key.dir, key.source.as_deref())
+            .map_err(|error| error.to_string());
+        let _ = tx.send(OhpmCategoryOutcome { key, result });
+    });
+}
+
+/// UI view of the category metadata state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OhpmCategoryView {
+    Loading,
+    Unavailable(Option<String>),
+    Ready(OhpmCategoryCatalog),
+}
+
+pub(crate) fn ohpm_categories_ready() -> bool {
+    state().with(category_catalog_ready)
+}
+
+pub(crate) fn ohpm_categories_unavailable() -> bool {
+    state().with(|s| {
+        matches!(s.ohpm_category_state, CategoryCatalogState::Unavailable(_))
+            || (matches!(s.ohpm_category_state, CategoryCatalogState::Ready)
+                && (!s.ohpm_category_catalog.available
+                    || s.ohpm_category_catalog.categories.is_empty()))
+    })
+}
+
+pub(crate) fn ohpm_category_error() -> Option<String> {
+    state().with(|s| match &s.ohpm_category_state {
+        CategoryCatalogState::Unavailable(error) => error.clone(),
+        _ => None,
+    })
+}
+
+pub(crate) fn ohpm_category_view() -> OhpmCategoryView {
+    state().with(|s| match &s.ohpm_category_state {
+        CategoryCatalogState::Idle | CategoryCatalogState::Loading => OhpmCategoryView::Loading,
+        CategoryCatalogState::Unavailable(error) => OhpmCategoryView::Unavailable(error.clone()),
+        CategoryCatalogState::Ready
+            if s.ohpm_category_catalog.available
+                && !s.ohpm_category_catalog.categories.is_empty() =>
+        {
+            OhpmCategoryView::Ready(s.ohpm_category_catalog.clone())
+        }
+        CategoryCatalogState::Ready => OhpmCategoryView::Unavailable(None),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn ohpm_selected_categories() -> BTreeSet<String> {
+    state().with(|s| s.ohpm_selected_categories.clone())
+}
+
+/// Stable category key used between the tree UI and selection state.
+pub fn ohpm_category_key(parent: &str, name: &str) -> String {
+    self::categories::category_key(parent, name)
+}
+
+pub(crate) fn ohpm_category_filter_active() -> bool {
+    state().with(|s| !s.ohpm_selected_categories.is_empty())
+}
+
+pub(crate) fn ohpm_category_total_count() -> usize {
+    state().with(|s| categories::key_count(&s.ohpm_category_catalog.categories))
+}
+
+pub(crate) fn ohpm_category_selected_count() -> usize {
+    state().with(|s| s.ohpm_selected_categories.len())
+}
+
+pub(crate) fn ohpm_category_all_status() -> nsh_core::Checked {
+    state().with(|s| {
+        all_status(
+            &s.ohpm_category_catalog.categories,
+            &s.ohpm_selected_categories,
+        )
+    })
+}
+
+pub(crate) fn ohpm_category_status(key: &str) -> nsh_core::Checked {
+    state().with(|s| {
+        category_status(
+            &s.ohpm_category_catalog.categories,
+            &s.ohpm_selected_categories,
+            key,
+        )
+    })
+}
+
+fn apply_category_selection(next: BTreeSet<String>) {
+    if ohpm_busy() {
+        return;
+    }
+    let mut dropped = None;
+    let mut reload = false;
+    state().update(|s| {
+        if s.ohpm_selected_categories == next || !category_catalog_ready(s) {
+            return;
+        }
+        s.ohpm_selected_categories = next.clone();
+        dropped = s
+            .ohpm_selected_result
+            .take()
+            .map(|selection| selection.name);
+        if next.is_empty() {
+            reload = true;
+        } else {
+            let query = s.ohpm_search_query.trim().to_owned();
+            let source = registry(s);
+            let result = category_page(&s.ohpm_category_catalog, &next, &query, 1);
+            let lost = apply_ohpm_search_result(s, result, &query, source, next.clone());
+            if lost.is_some() {
+                dropped = lost;
+            }
+        }
+    });
+    close_detail_if(dropped);
+    if reload {
+        request_search(1);
+    }
+}
+
+pub(crate) fn set_ohpm_category(key: String, on: bool) {
+    if ohpm_busy() {
+        return;
+    }
+    let next = state().with(|s| {
+        if !category_catalog_ready(s) {
+            return s.ohpm_selected_categories.clone();
+        }
+        toggle_category(
+            &s.ohpm_category_catalog.categories,
+            &s.ohpm_selected_categories,
+            &key,
+            on,
+        )
+    });
+    apply_category_selection(next);
+}
+
+pub(crate) fn set_all_ohpm_categories(on: bool) {
+    if ohpm_busy() {
+        return;
+    }
+    let next = state().with(|s| {
+        if !category_catalog_ready(s) {
+            return s.ohpm_selected_categories.clone();
+        }
+        select_all(&s.ohpm_category_catalog.categories, on)
+    });
+    apply_category_selection(next);
+}
+
+pub(crate) fn clear_ohpm_categories() {
+    apply_category_selection(BTreeSet::new());
+}
+
+pub(super) struct CategoryOutcomeEffect {
+    pub(super) dropped_selection: Option<String>,
+    pub(super) reload_page: bool,
+}
+
+fn apply_category_unavailable(
+    s: &mut IdeState,
+    previous_selected: &BTreeSet<String>,
+    had_category_results: bool,
+) -> CategoryOutcomeEffect {
+    s.ohpm_selected_categories.clear();
+    let mut effect = CategoryOutcomeEffect {
+        dropped_selection: None,
+        reload_page: false,
+    };
+    if !previous_selected.is_empty() || had_category_results {
+        effect.dropped_selection = s
+            .ohpm_selected_result
+            .take()
+            .map(|selection| selection.name);
+        s.ohpm_result_categories.clear();
+        effect.reload_page = true;
+    }
+    effect
+}
+
+/// Apply a category metadata response for the active origin. Stale selections
+/// are dropped against the new tree; when a category page was displayed the
+/// caller reloads page 1 with the cleaned selection.
+pub(super) fn apply_category_catalog(
+    s: &mut IdeState,
+    key: &CategoryKey,
+    result: Result<OhpmCategoryCatalog, String>,
+) -> CategoryOutcomeEffect {
+    if s.ohpm_category_key.as_ref() != Some(key) {
+        return CategoryOutcomeEffect {
+            dropped_selection: None,
+            reload_page: false,
+        };
+    }
+    let previous_selected = s.ohpm_selected_categories.clone();
+    let had_category_results = !s.ohpm_result_categories.is_empty();
+    match result {
+        Ok(catalog) if catalog.available && !catalog.categories.is_empty() => {
+            let mut selected = previous_selected.clone();
+            let stale_or_expanded = normalize_selection(&catalog.categories, &mut selected)
+                || selected != previous_selected;
+            let changed = stale_or_expanded || had_category_results;
+            s.ohpm_category_catalog = catalog;
+            s.ohpm_category_state = CategoryCatalogState::Ready;
+            s.ohpm_selected_categories = selected;
+            let mut effect = CategoryOutcomeEffect {
+                dropped_selection: None,
+                reload_page: false,
+            };
+            if changed {
+                effect.dropped_selection = s
+                    .ohpm_selected_result
+                    .take()
+                    .map(|selection| selection.name);
+            }
+            if !s.ohpm_selected_categories.is_empty() {
+                if changed {
+                    effect.reload_page = true;
+                }
+            } else if had_category_results {
+                s.ohpm_result_categories.clear();
+                effect.reload_page = true;
+            }
+            effect
+        }
+        Ok(catalog) => {
+            s.ohpm_category_catalog = catalog;
+            s.ohpm_category_state = CategoryCatalogState::Unavailable(None);
+            apply_category_unavailable(s, &previous_selected, had_category_results)
+        }
+        Err(error) => {
+            s.ohpm_category_catalog = Default::default();
+            s.ohpm_category_state = CategoryCatalogState::Unavailable(Some(error));
+            apply_category_unavailable(s, &previous_selected, had_category_results)
+        }
+    }
+}
+
 pub fn ohpm_search_query() -> String {
     state().with(|s| s.ohpm_search_query.clone())
 }
@@ -221,6 +546,7 @@ pub fn toggle_ohpm_custom_host() {
                 .ohpm_selected_result
                 .take()
                 .map(|selection| selection.name);
+            reset_category_state(s);
         }
     });
     close_detail_if(dropped);
@@ -245,6 +571,7 @@ pub fn set_ohpm_custom_host(host: String) {
                 .ohpm_selected_result
                 .take()
                 .map(|selection| selection.name);
+            reset_category_state(s);
         }
     });
     close_detail_if(dropped);
@@ -265,6 +592,7 @@ pub fn ohpm_select_module(index: usize) {
             s.ohpm_result_query.clear();
             s.ohpm_resolved_source = None;
             s.ohpm_result_source = None;
+            reset_category_state(s);
             dropped = s
                 .ohpm_selected_result
                 .take()
@@ -301,6 +629,7 @@ fn current_search(s: &IdeState) -> bool {
     !s.ohpm_busy
         && s.ohpm_search_query.trim() == s.ohpm_result_query
         && registry(s) == s.ohpm_result_source
+        && s.ohpm_selected_categories == s.ohpm_result_categories
 }
 
 fn adjacent_page(next: bool) -> Option<u32> {
@@ -415,14 +744,67 @@ pub fn ohpm_results() -> Vec<OhpmRegistryPackage> {
     state().with(|s| s.ohpm_results.clone())
 }
 
+/// Apply a completed search page (registry or local category filtering).
+/// Returns the name of a previously selected package whose detail must close.
+fn apply_ohpm_search_result(
+    s: &mut IdeState,
+    result: OhpmSearchResult,
+    query: &str,
+    source: Option<String>,
+    categories: BTreeSet<String>,
+) -> Option<String> {
+    let previous = s.ohpm_selected_result.take();
+    let kept = keep_selection_after_search(
+        previous.clone(),
+        query,
+        source.as_deref(),
+        &categories,
+        result.page,
+        &result.rows,
+    );
+    let dropped = if kept.is_none() {
+        previous.map(|selection| selection.name)
+    } else {
+        None
+    };
+    s.ohpm_selected_result = kept;
+    s.ohpm_page = result.page;
+    s.ohpm_pages = result.pages;
+    s.ohpm_total = result.total;
+    s.ohpm_resolved_source = result.registry.or_else(|| source.clone());
+    s.ohpm_result_source = source;
+    s.ohpm_result_query = query.to_owned();
+    s.ohpm_result_categories = categories;
+    s.ohpm_results = result.rows;
+    let msg = format!(
+        "{}{} ({}/{})",
+        nsh_core::t!("status.ohpm_search_done"),
+        s.ohpm_total,
+        s.ohpm_page,
+        s.ohpm_pages
+    );
+    s.ohpm_notice = Some(msg.clone().into());
+    s.status_message = StatusText::Custom(msg.into());
+    dropped
+}
+
+pub(super) fn apply_search_result(
+    s: &mut IdeState,
+    result: OhpmSearchResult,
+    query: &str,
+    source: Option<String>,
+    categories: BTreeSet<String>,
+) -> Option<String> {
+    apply_ohpm_search_result(s, result, query, source, categories)
+}
+
 /// Identity of the displayed page, independent of edits or a failed request.
-pub(crate) fn ohpm_displayed_page() -> (Option<String>, String, u32) {
-    state().with(|s| {
-        (
-            s.ohpm_result_source.clone(),
-            s.ohpm_result_query.clone(),
-            s.ohpm_page,
-        )
+pub(crate) fn ohpm_displayed_page() -> OhpmResultPage {
+    state().with(|s| OhpmResultPage {
+        source: s.ohpm_result_source.clone(),
+        query: s.ohpm_result_query.clone(),
+        categories: s.ohpm_result_categories.clone(),
+        page: s.ohpm_page,
     })
 }
 
@@ -450,16 +832,43 @@ pub fn ohpm_notice() -> Option<SharedString> {
 
 pub fn ohpm_search(next_page: bool) {
     if !next_page {
+        ohpm_ensure_categories();
         request_search(1);
     } else if let Some(page) = adjacent_page(true) {
         request_search(page);
     }
 }
 
+fn category_catalog_ready(s: &IdeState) -> bool {
+    s.ohpm_category_state == CategoryCatalogState::Ready
+        && !s.ohpm_category_catalog.categories.is_empty()
+}
+
 // Keep the currently displayed page and registry intact until the new
 // response arrives. Both directions replace one complete page of results.
-fn request_search(page: u32) {
+pub(super) fn request_search(page: u32) {
     if ohpm_busy() {
+        return;
+    }
+    let local = state().with(|s| {
+        let categories = s.ohpm_selected_categories.clone();
+        if !categories.is_empty() && category_catalog_ready(s) {
+            Some((
+                categories,
+                s.ohpm_search_query.trim().to_owned(),
+                registry(s),
+            ))
+        } else {
+            None
+        }
+    });
+    if let Some((categories, query, source)) = local {
+        let mut dropped = None;
+        state().update(|s| {
+            let result = category_page(&s.ohpm_category_catalog, &categories, &query, page);
+            dropped = apply_ohpm_search_result(s, result, &query, source, categories);
+        });
+        close_detail_if(dropped);
         return;
     }
     let services = app_services();
@@ -490,6 +899,7 @@ fn request_search(page: u32) {
             root,
             query,
             source: host,
+            categories: BTreeSet::new(),
             result,
         });
     });
@@ -790,6 +1200,34 @@ pub(crate) fn seed_ohpm_results(page: u32) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_ohpm_categories(catalog: OhpmCategoryCatalog) {
+    let key = state().with(current_category_key);
+    state().update(|s| {
+        s.ohpm_category_key = Some(key);
+        s.ohpm_category_state = if catalog.available && !catalog.categories.is_empty() {
+            CategoryCatalogState::Ready
+        } else {
+            CategoryCatalogState::Unavailable(None)
+        };
+        s.ohpm_category_catalog = catalog;
+        s.ohpm_selected_categories.clear();
+        s.ohpm_result_categories.clear();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn seed_ohpm_categories_unavailable(error: Option<&str>) {
+    let key = state().with(current_category_key);
+    state().update(|s| {
+        s.ohpm_category_key = Some(key);
+        s.ohpm_category_state = CategoryCatalogState::Unavailable(error.map(ToOwned::to_owned));
+        s.ohpm_category_catalog = Default::default();
+        s.ohpm_selected_categories.clear();
+        s.ohpm_result_categories.clear();
+    });
+}
+
+#[cfg(test)]
 pub(crate) fn seed_ohpm_page(
     query: &str,
     source: Option<&str>,
@@ -841,6 +1279,7 @@ mod tests {
             root: current_project_root(),
             query: query.to_owned(),
             source: source.map(ToOwned::to_owned),
+            categories: state().with_untracked(|s| s.ohpm_selected_categories.clone()),
             result,
         })
         .unwrap();
@@ -875,6 +1314,7 @@ mod tests {
                 name: "alpha".into(),
                 query: "demo".into(),
                 source: None,
+                categories: BTreeSet::new(),
                 page: 1,
             });
         });
@@ -883,10 +1323,12 @@ mod tests {
     #[test]
     fn selection_survives_only_the_same_page_with_the_same_package() {
         let rows = vec![package("alpha"), package("beta")];
+        let categories: BTreeSet<String> = ["AI".to_owned()].into_iter().collect();
         let selection = Some(OhpmResultSelection {
             name: "alpha".into(),
             query: "demo".into(),
             source: Some("https://registry.example.test/ohpm/".into()),
+            categories: categories.clone(),
             page: 1,
         });
         assert_eq!(
@@ -894,45 +1336,66 @@ mod tests {
                 selection.clone(),
                 "demo",
                 Some("https://registry.example.test/ohpm/"),
+                &categories,
                 1,
                 &rows,
             ),
             selection
         );
-        for (query, source, page, rows) in [
+        let other_categories: BTreeSet<String> = ["UI".to_owned()].into_iter().collect();
+        for (query, source, categories, page, rows) in [
             (
                 "other",
                 Some("https://registry.example.test/ohpm/"),
+                categories.clone(),
                 1,
                 rows.clone(),
             ),
             (
                 "demo",
                 Some("https://other.example.test/ohpm/"),
+                categories.clone(),
                 1,
                 rows.clone(),
             ),
             (
                 "demo",
                 Some("https://registry.example.test/ohpm/"),
+                other_categories,
+                1,
+                rows.clone(),
+            ),
+            (
+                "demo",
+                Some("https://registry.example.test/ohpm/"),
+                categories.clone(),
                 2,
                 rows.clone(),
             ),
             (
                 "demo",
                 Some("https://registry.example.test/ohpm/"),
+                categories.clone(),
                 1,
                 vec![package("beta")],
             ),
             (
                 "demo",
                 Some("https://registry.example.test/ohpm/"),
+                categories,
                 1,
                 Vec::new(),
             ),
         ] {
             assert_eq!(
-                keep_selection_after_search(selection.clone(), query, source, page, &rows),
+                keep_selection_after_search(
+                    selection.clone(),
+                    query,
+                    source,
+                    &categories,
+                    page,
+                    &rows
+                ),
                 None
             );
         }
@@ -1044,7 +1507,15 @@ mod tests {
                 assert!(!ohpm_can_prev_page());
                 assert_eq!(adjacent_page(true), Some(2));
                 set_ohpm_search_query("unsubmitted".into());
-                assert_eq!(ohpm_displayed_page(), (None, "demo".into(), 1));
+                assert_eq!(
+                    ohpm_displayed_page(),
+                    OhpmResultPage {
+                        source: None,
+                        query: "demo".into(),
+                        categories: BTreeSet::new(),
+                        page: 1,
+                    }
+                );
                 assert!(!ohpm_can_next_page());
                 assert!(!ohpm_can_prev_page());
             }))
@@ -1107,5 +1578,114 @@ mod tests {
             ui.wait_for("Closed / busy false")?;
         }
         Ok(())
+    }
+    fn category_state_fixture() -> OhpmCategoryCatalog {
+        use open_deveco_core::{OhpmCategory, OhpmCategoryCatalog};
+        OhpmCategoryCatalog {
+            registry: None,
+            available: true,
+            categories: vec![
+                OhpmCategory {
+                    name: "AI".into(),
+                    name_en: Some("AI".into()),
+                    packages: Vec::new(),
+                    children: vec![OhpmCategory {
+                        name: "Chat".into(),
+                        name_en: Some("Chat".into()),
+                        packages: vec!["alpha".into()],
+                        children: Vec::new(),
+                    }],
+                },
+                OhpmCategory {
+                    name: "UI".into(),
+                    name_en: Some("UI".into()),
+                    packages: vec!["beta".into()],
+                    children: Vec::new(),
+                },
+            ],
+            packages: vec![package("alpha"), package("beta")],
+        }
+    }
+
+    fn seed_category_selection_state() {
+        seed_ohpm_categories(category_state_fixture());
+        state().update(|s| {
+            s.ohpm_search_query = String::new();
+            s.ohpm_result_query = String::new();
+            s.ohpm_result_source = None;
+            s.ohpm_resolved_source = None;
+            s.ohpm_page = 2;
+            s.ohpm_pages = 3;
+            s.ohpm_total = 25;
+            s.ohpm_results = vec![package("alpha")];
+            s.ohpm_selected_result = Some(OhpmResultSelection {
+                name: "alpha".into(),
+                query: String::new(),
+                source: None,
+                categories: BTreeSet::new(),
+                page: 2,
+            });
+        });
+    }
+
+    #[component]
+    fn CategoryState() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            seed_category_selection_state();
+        });
+        let chat = categories::category_key("AI", "Chat");
+        let ui = categories::category_key("", "UI");
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "selected={:?} page={} total={} cats={}",
+                    ohpm_selected_result(),
+                    state().with(|s| s.ohpm_page),
+                    state().with(|s| s.ohpm_total),
+                    ohpm_selected_categories().len()
+                )
+            }))
+            .child(primary_button("Select AI", move || {
+                set_ohpm_category(chat.clone(), true)
+            }))
+            .child(primary_button("Select UI", move || {
+                set_ohpm_category(ui.clone(), true)
+            }))
+    }
+
+    #[test]
+    fn category_change_resets_page_and_clears_search_selection() -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            CategoryState,
+        >()))
+        .unwrap();
+        app.wait_for("selected=Some(\"alpha\") page=2 total=25 cats=0")?;
+        app.press("Select AI")?;
+        app.wait_for("selected=None page=1 total=1 cats=1")?;
+        app.press("Select UI")?;
+        app.wait_for("selected=None page=1 total=2 cats=2")?;
+        Ok(())
+    }
+
+    #[test]
+    fn stale_category_selection_is_pruned_and_filtered_results_follow() {
+        let catalog = category_state_fixture();
+        let ai = categories::category_key("AI", "Chat");
+        let ui = categories::category_key("", "UI");
+        let mut selected = BTreeSet::from([ai, ui.clone()]);
+        let mut replaced = catalog.clone();
+        replaced.categories.retain(|category| category.name != "AI");
+        let changed = normalize_selection(&replaced.categories, &mut selected);
+        assert!(changed);
+        assert_eq!(selected, BTreeSet::from([ui.clone()]));
+        let page = category_page(&replaced, &selected, "", 1);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.rows[0].name, "beta");
+        assert_eq!(page.page, 1);
     }
 }

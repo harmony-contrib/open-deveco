@@ -172,7 +172,7 @@
    - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 索引窗口与设置校验（`crates/project` + `crates/ui`）**：
    - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`），双步向导支持 SDK、模块名、设备选择、语言选项以及本地和 HTTPS 模板清单。
-   - OHPM 索引支持停靠、浮动与独立窗口切换，在模式切换间保留检索词、模块、作用域、分页与当前包，并支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
+   - OHPM 索引支持停靠、浮动与独立窗口切换，在模式切换间保留检索词、模块、作用域、分页与当前包，并支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。在线包区从仓库 `tech-map` 元数据加载可展开分类树，支持全选与部分选择状态、多选分类与关键词组合过滤、切换分类重置分页与清除选中，并在仓库未提供分类元数据时提示而不把结果视为空搜索（[#451](https://github.com/harmony-contrib/open-deveco/issues/451)）。
    - 工具链设置窗口支持原生路径浏览（`Browse…`）与实时路径状态校验徽章。
 
 ---

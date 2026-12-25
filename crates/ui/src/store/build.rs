@@ -417,6 +417,7 @@ pub fn poll_runtime_streams() {
                         source: None,
                         root: current_project_root(),
                         query: String::new(),
+                        categories: std::collections::BTreeSet::new(),
                         result: Err(nsh_core::t!("status.task_lost")),
                     })
                 }
@@ -427,6 +428,32 @@ pub fn poll_runtime_streams() {
         }
     }
     .filter(|out| out.root == current_project_root());
+
+    let ohpm_category_done = {
+        let inbox = ohpm_category_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(out) => {
+                    *guard = None;
+                    Some(out)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    state()
+                        .with(|s| s.ohpm_category_key.clone())
+                        .map(|key| OhpmCategoryOutcome {
+                            key,
+                            result: Err(nsh_core::t!("status.task_lost")),
+                        })
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    }
+    .filter(|out| out.key.root == current_project_root());
 
     let ohpm_op_done = {
         let inbox = ohpm_op_rx_slot();
@@ -491,6 +518,7 @@ pub fn poll_runtime_streams() {
         && hilogs.is_empty()
         && finished.is_none()
         && ohpm_search_done.is_none()
+        && ohpm_category_done.is_none()
         && ohpm_op_done.is_none()
         && !debug_changed
     {
@@ -511,6 +539,7 @@ pub fn poll_runtime_streams() {
         );
     }
     let mut dropped_ohpm_selection = None;
+    let mut reload_ohpm_categories = false;
     state().update(|s| {
         s.output.stream(streamed);
         if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
@@ -556,42 +585,27 @@ pub fn poll_runtime_streams() {
             s.ohpm_busy = false;
             match search_out.result {
                 Ok(res) => {
-                    let previous = s.ohpm_selected_result.take();
-                    let kept = super::ohpm::keep_selection_after_search(
-                        previous.clone(),
+                    dropped_ohpm_selection = super::ohpm::apply_search_result(
+                        s,
+                        res,
                         &search_out.query,
-                        search_out.source.as_deref(),
-                        res.page,
-                        &res.rows,
+                        search_out.source,
+                        search_out.categories,
                     );
-                    if kept.is_none()
-                        && let Some(previous) = previous
-                    {
-                        dropped_ohpm_selection = Some(previous.name);
-                    }
-                    s.ohpm_selected_result = kept;
-                    s.ohpm_page = res.page;
-                    s.ohpm_pages = res.pages;
-                    s.ohpm_total = res.total;
-                    s.ohpm_resolved_source = res.registry.or_else(|| search_out.source.clone());
-                    s.ohpm_result_source = search_out.source;
-                    s.ohpm_result_query = search_out.query;
-                    s.ohpm_results = res.rows;
-                    let msg = format!(
-                        "{}{} ({}/{})",
-                        nsh_core::t!("status.ohpm_search_done"),
-                        s.ohpm_total,
-                        s.ohpm_page,
-                        s.ohpm_pages
-                    );
-                    s.ohpm_notice = Some(msg.clone().into());
-                    s.status_message = StatusText::Custom(msg.into());
                 }
                 Err(err) => {
                     s.ohpm_notice = Some(err.clone().into());
                     s.status_message = StatusText::Custom(err.into());
                 }
             }
+        }
+        if let Some(category_out) = ohpm_category_done {
+            let effect =
+                super::ohpm::apply_category_catalog(s, &category_out.key, category_out.result);
+            if let Some(name) = effect.dropped_selection {
+                dropped_ohpm_selection = Some(name);
+            }
+            reload_ohpm_categories = effect.reload_page;
         }
         if let Some(op_out) = ohpm_op_done {
             s.job = None;
@@ -856,6 +870,9 @@ pub fn poll_runtime_streams() {
 
     if let Some(name) = dropped_ohpm_selection {
         super::ohpm::ohpm_detail::close_package(&name);
+    }
+    if reload_ohpm_categories {
+        super::ohpm::request_search(1);
     }
 
     if run_finished {

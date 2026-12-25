@@ -10,14 +10,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 mod registry;
 pub(super) use registry::{
-    fetch_ohpm_package_changelog, fetch_ohpm_package_detail, fetch_ohpm_package_readme,
-    search_ohpm_registry,
+    fetch_ohpm_categories, fetch_ohpm_package_changelog, fetch_ohpm_package_detail,
+    fetch_ohpm_package_readme, search_ohpm_registry,
 };
 
 use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{
-    CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmPackageDetail, OhpmRegistryPackage,
-    OhpmSearchResult,
+    CoreError, CoreResult, OhpmCategory, OhpmDepScope, OhpmModuleDeps, OhpmPackageDetail,
+    OhpmRegistryPackage, OhpmSearchResult,
 };
 use serde_json::Value;
 
@@ -531,6 +531,175 @@ pub fn parse_registry_response(
     })
 }
 
+/// Parse the registry `tech-map` category tree. Nodes without packages or
+/// child categories are omitted so the UI never offers useless empty branches.
+pub(super) fn parse_ohpm_tech_map(raw_json: &str) -> CoreResult<Vec<OhpmCategory>> {
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|err| CoreError::Internal(format!("invalid OHPM category JSON: {err}")))?;
+    let data = root.get("data").unwrap_or(&root);
+    let mut out = Vec::new();
+    for item in data
+        .get("categories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(node) = parse_ohpm_category(item, 0) {
+            out.push(node);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_ohpm_category(value: &Value, depth: usize) -> Option<OhpmCategory> {
+    if depth > 16 || !value.is_object() {
+        return None;
+    }
+    let name = non_empty_str(value.get("categoryName"))
+        .or_else(|| non_empty_str(value.get("categoryNameEn")))?;
+    let name_en = non_empty_str(value.get("categoryNameEn")).filter(|label| label != &name);
+    let mut seen = BTreeSet::new();
+    let packages = value
+        .get("packageList")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| non_empty_str(item.get("packageName")))
+                })
+                .filter(|name| seen.insert(name.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let children = value
+        .get("childCategories")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| parse_ohpm_category(item, depth + 1))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if packages.is_empty() && children.is_empty() {
+        return None;
+    }
+    Some(OhpmCategory {
+        name,
+        name_en,
+        packages,
+        children,
+    })
+}
+
+fn parse_ide_keywords(value: Option<&Value>) -> Vec<String> {
+    let raw = match value {
+        Some(Value::Array(items)) => {
+            return items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+        }
+        Some(Value::String(raw)) => raw.as_str(),
+        _ => return Vec::new(),
+    };
+    let inner = raw
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw);
+    inner
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').trim_matches('\'').trim())
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn parse_ide_package(item: &Value) -> Option<OhpmRegistryPackage> {
+    let name =
+        non_empty_str(item.get("packageName")).or_else(|| non_empty_str(item.get("name")))?;
+    let id = item.get("id").and_then(|v| {
+        v.as_str()
+            .map(ToOwned::to_owned)
+            .or_else(|| v.as_i64().map(|n| n.to_string()))
+    });
+    Some(OhpmRegistryPackage {
+        id,
+        name,
+        description: item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        org: non_empty_str(item.get("org")),
+        author_name: item
+            .get("authorName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        latest_version: item
+            .get("version")
+            .or_else(|| item.get("latestVersion"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        license: item
+            .get("license")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        keywords: parse_ide_keywords(item.get("keywords")),
+        // The preferred-library feed reports 60-day downloads and a score
+        // rather than the search endpoint's likes/popularity counters.
+        likes: item
+            .get("downLoadCount60days")
+            .or_else(|| item.get("downloads"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0),
+        popularity: item
+            .get("score")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0),
+    })
+}
+
+/// Parse the registry's preferred-library feed into package cards used by
+/// category filtering. Duplicate package names keep their first entry.
+pub(super) fn parse_ohpm_ide_page(raw_json: &str) -> CoreResult<Vec<OhpmRegistryPackage>> {
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|err| CoreError::Internal(format!("invalid OHPM category JSON: {err}")))?;
+    let data = root.get("data").unwrap_or(&root);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in data
+        .get("ohpmIdePkgCategories")
+        .or_else(|| data.get("rows"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(package) = parse_ide_package(item)
+            && seen.insert(package.name.clone())
+        {
+            out.push(package);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -700,6 +869,74 @@ mod tests {
         assert_eq!(cust.total, 1);
         assert_eq!(cust.rows[0].name, "@corp/ui-kit");
         assert_eq!(cust.rows[0].latest_version, "1.3.0");
+    }
+
+    #[test]
+    fn parses_ohpm_category_tree_and_preferred_package_feed() {
+        let tech_map = r#"{
+            "code": 200,
+            "data": {
+                "categories": [
+                    {
+                        "categoryName": "AI",
+                        "categoryNameEn": "AI",
+                        "packageList": [{"packageName": "@demo/ai"}],
+                        "childCategories": [
+                            {
+                                "categoryName": "模型",
+                                "categoryNameEn": "Model",
+                                "packageList": [{"packageName": "@demo/model"}, {"packageName": "@demo/model"}],
+                                "childCategories": []
+                            }
+                        ]
+                    },
+                    {
+                        "categoryName": "UI",
+                        "packageList": [],
+                        "childCategories": []
+                    }
+                ]
+            }
+        }"#;
+        let categories = parse_ohpm_tech_map(tech_map).unwrap();
+        assert_eq!(categories.len(), 1);
+        assert_eq!(categories[0].name, "AI");
+        assert_eq!(categories[0].packages, ["@demo/ai"]);
+        assert_eq!(categories[0].children.len(), 1);
+        assert_eq!(categories[0].children[0].name_en.as_deref(), Some("Model"));
+        assert_eq!(categories[0].children[0].packages, ["@demo/model"]);
+
+        let ide_page = r#"{
+            "code": 200,
+            "data": {
+                "ohpmIdePkgCategories": [
+                    {
+                        "packageName": "@demo/ai",
+                        "version": "1.2.0",
+                        "authorName": "Demo",
+                        "score": 42,
+                        "license": "MIT",
+                        "downLoadCount60days": 120,
+                        "description": "AI helpers",
+                        "keywords": "[agent, \"arkts\", ai]"
+                    },
+                    {
+                        "packageName": "@demo/ai",
+                        "version": "9.9.9",
+                        "description": "duplicate is ignored"
+                    }
+                ]
+            }
+        }"#;
+        let packages = parse_ohpm_ide_page(ide_page).unwrap();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "@demo/ai");
+        assert_eq!(packages[0].latest_version, "1.2.0");
+        assert_eq!(packages[0].author_name, "Demo");
+        assert_eq!(packages[0].license, "MIT");
+        assert_eq!(packages[0].keywords, ["agent", "arkts", "ai"]);
+        assert_eq!(packages[0].likes, 120);
+        assert_eq!(packages[0].popularity, 42);
     }
 
     #[test]
