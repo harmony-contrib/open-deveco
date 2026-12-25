@@ -26,35 +26,37 @@ fn linked_label() -> SharedString {
 
 fn header() -> impl IntoElement {
     let tab = store::RightPanelTab::Simulator;
-    view()
-        .w_full()
-        .h(px(40.))
-        .flex_shrink_0()
-        .bg(|| theme().sidebar)
-        .px_2()
-        .flex_row()
-        .items_center()
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
-        .child(
-            icon_button(
-                Lucide::Gauge,
-                tr("simulator.open_profiler"),
-                || false,
-                store::simulator::open_profiler,
-            )
-            .test_id("simulator.open-profiler"),
+    crate::panels::on_header_double_click(
+        view()
+            .w_full()
+            .h(px(40.))
+            .flex_shrink_0()
+            .bg(|| theme().sidebar)
+            .px_2()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(|| theme().border),
+    )
+    .child(crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
+    .child(
+        icon_button(
+            Lucide::Gauge,
+            tr("simulator.open_profiler"),
+            || false,
+            store::simulator::open_profiler,
         )
-        .child(
-            icon_button(
-                Lucide::Minus,
-                tr("explorer.hide_right_panel"),
-                || false,
-                store::toggle_right_panel,
-            )
-            .test_id("simulator.close"),
+        .test_id("simulator.open-profiler"),
+    )
+    .child(
+        icon_button(
+            Lucide::Minus,
+            tr("explorer.hide_right_panel"),
+            || false,
+            store::toggle_right_panel,
         )
+        .test_id("simulator.close"),
+    )
 }
 
 fn target_row() -> impl IntoElement {

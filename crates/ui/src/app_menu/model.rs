@@ -1682,6 +1682,84 @@ mod tests {
             .wait_for("Resize tool window menu")
     }
 
+    #[component]
+    fn MaximizeToolWindowMenu() -> impl IntoElement {
+        use store::dock::{DockEdge, Mode, Slot, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+
+        let maximize_item = || {
+            menus(false)()
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .unwrap()
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.maximize_tool"))
+                .unwrap()
+        };
+
+        let idle = maximize_item();
+        assert_eq!(idle.label, "Maximize Tool Window");
+        assert!(idle.disabled && idle.run.is_none());
+        assert_eq!(
+            idle.detail.as_deref(),
+            Some("Requires an active tool window")
+        );
+
+        let project = Tool::Left(store::LeftToolTab::Project);
+        project.move_to(Slot::LeftTop);
+        let left_item = maximize_item();
+        assert!(!left_item.disabled && left_item.run.is_some());
+        (left_item.run.as_ref().unwrap())();
+        assert_eq!(store::dock::maximized_edge(), Some(DockEdge::Left));
+        let left_restore = maximize_item();
+        assert_eq!(left_restore.label, "Restore Tool Window");
+        (left_restore.run.as_ref().unwrap())();
+        assert_eq!(store::dock::maximized_edge(), None);
+
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.move_to(Slot::RightTop);
+        let right_item = maximize_item();
+        (right_item.run.as_ref().unwrap())();
+        assert_eq!(store::dock::maximized_edge(), Some(DockEdge::Right));
+
+        previewer.set_mode(Mode::Float);
+        assert_eq!(store::dock::maximized_edge(), None);
+        let floating = maximize_item();
+        assert!(floating.disabled && floating.run.is_none());
+        assert_eq!(
+            floating.detail.as_deref(),
+            Some("Dock the tool window to maximize it")
+        );
+
+        previewer.set_mode(Mode::Window);
+        let windowed = maximize_item();
+        assert!(windowed.disabled && windowed.run.is_none());
+        assert_eq!(
+            windowed.detail.as_deref(),
+            Some("Dock the tool window to maximize it")
+        );
+
+        text("Maximize tool window menu ok")
+    }
+
+    #[test]
+    fn active_tool_window_menu_tracks_maximize_across_edges_and_detached_modes()
+    -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<MaximizeToolWindowMenu>());
+        Headless::start(config)
+            .expect("maximize tool window menu")
+            .wait_for("Maximize tool window menu ok")
+    }
+
     #[cfg(feature = "terminal")]
     #[component]
     fn SelectTabsMenuUi() -> impl IntoElement {

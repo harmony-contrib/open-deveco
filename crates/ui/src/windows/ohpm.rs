@@ -453,6 +453,7 @@ fn options_menu() -> impl IntoElement {
         }),
     ));
     menu = menu
+        .child(crate::panels::maximize_context_menu_item(tool))
         .child(menu_divider())
         .child(context_menu_action(
             Some(Lucide::Pin),
@@ -473,22 +474,24 @@ fn options_menu() -> impl IntoElement {
 }
 
 fn docked_header() -> impl IntoElement {
-    view()
-        .test_id("ohpm.tool-header")
-        .w_full()
-        .min_w(px(0.))
-        .h(px(40.))
-        .flex_shrink_0()
-        .px_2()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .bg(|| theme().sidebar)
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
-        .child(options_menu())
-        .child(hide_button())
+    crate::panels::on_header_double_click(
+        view()
+            .test_id("ohpm.tool-header")
+            .w_full()
+            .min_w(px(0.))
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_2()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .bg(|| theme().sidebar)
+            .border_b_1()
+            .border_color(|| theme().border),
+    )
+    .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
+    .child(options_menu())
+    .child(hide_button())
 }
 
 fn window_header(dockable: bool) -> impl IntoElement {
@@ -505,6 +508,11 @@ fn window_header(dockable: bool) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .on_press(move |event: &PressEvent| {
+                    if dockable && event.clicks == 2 {
+                        crate::store::dock::toggle_maximize_tool(Tool::Ohpm);
+                    }
+                })
                 .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
                 .children(dockable.then(dock_button))
                 .children(dockable.then(options_menu))

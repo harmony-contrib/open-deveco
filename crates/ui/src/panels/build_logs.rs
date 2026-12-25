@@ -466,18 +466,7 @@ fn header() -> View {
                     None,
                     analysis::choose_package,
                 ))
-                .child(icon_menu_action(
-                    Some(Lucide::Maximize),
-                    || {
-                        tr(if store::bottom_panel_maximized() {
-                            "terminal.restore"
-                        } else {
-                            "terminal.maximize"
-                        })()
-                    },
-                    None,
-                    store::toggle_bottom_maximize,
-                ))
+                .child(super::maximize_menu_item(true))
                 .child(icon_menu_action(
                     Some(Lucide::Minus),
                     tr("explorer.hide_tool"),

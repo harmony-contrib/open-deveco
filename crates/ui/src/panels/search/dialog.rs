@@ -1058,7 +1058,9 @@ fn tab_bar() -> impl IntoElement {
         .h(px(32.))
         .flex_shrink_0()
         .child(dynamic(move || {
-            let mut bar = view().h(px(30.)).flex_row().items_center();
+            let mut bar = crate::panels::on_header_double_click(
+                view().w_full().h(px(30.)).flex_row().items_center(),
+            );
             for (idx, name) in titles.get().into_iter().enumerate() {
                 let active = move || tabs().with(|t| t.current == idx);
                 bar = bar.child(

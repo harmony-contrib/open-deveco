@@ -546,7 +546,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.breakpoints = debug_breakpoints.breakpoints.clone();
         s.exceptions = debug_breakpoints.exceptions;
         s.native_exceptions = debug_breakpoints.native_exceptions;
-        s.maximized_bottom_tab = None;
+        s.maximized_tool = None;
         super::navigation::install(s, bookmarks);
         s.formats = Default::default();
         s.config_changes.clear();

@@ -480,42 +480,39 @@ pub(crate) fn panel() -> impl IntoElement {
         .min_h(px(0.))
         .flex_col()
         .child(
-            view()
-                .h(px(36.))
-                .w_full()
-                .px_2()
-                .flex_row()
-                .items_center()
-                .child(tool_title(Lucide::Puzzle, tr("kit.title")).flex_1())
-                .child(undo_button())
-                .child(icon_button(
-                    Lucide::ChevronsUpDown,
-                    tr("kit.expand"),
-                    || false,
-                    move || expanded.set((0..kit::catalog().groups.len()).collect()),
-                ))
-                .child(icon_button(
-                    Lucide::ChevronsDownUp,
-                    tr("kit.collapse"),
-                    || false,
-                    move || expanded.set(BTreeSet::new()),
-                ))
-                .child(icon_button(
-                    Lucide::RefreshCw,
-                    tr("kit.refresh"),
-                    || false,
-                    move || {
-                        reset();
-                        kit::dismiss();
-                        kit::load();
-                    },
-                ))
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+            super::on_header_double_click(
+                view().h(px(36.)).w_full().px_2().flex_row().items_center(),
+            )
+            .child(tool_title(Lucide::Puzzle, tr("kit.title")).flex_1())
+            .child(undo_button())
+            .child(icon_button(
+                Lucide::ChevronsUpDown,
+                tr("kit.expand"),
+                || false,
+                move || expanded.set((0..kit::catalog().groups.len()).collect()),
+            ))
+            .child(icon_button(
+                Lucide::ChevronsDownUp,
+                tr("kit.collapse"),
+                || false,
+                move || expanded.set(BTreeSet::new()),
+            ))
+            .child(icon_button(
+                Lucide::RefreshCw,
+                tr("kit.refresh"),
+                || false,
+                move || {
+                    reset();
+                    kit::dismiss();
+                    kit::load();
+                },
+            ))
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(dynamic(|| {
             let msg = if kit::busy() {

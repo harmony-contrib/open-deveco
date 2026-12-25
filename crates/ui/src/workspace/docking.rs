@@ -22,29 +22,31 @@ fn auxiliary_tools() -> View {
         .flex_col()
         .bg(move || theme().card)
         .child(
-            view()
-                .h(px(40.0))
-                .flex_shrink_0()
-                .bg(|| theme().sidebar)
-                .px_3()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    tool_title(
-                        || store::active_right_tab().icon(),
-                        || store::active_right_tab().label(),
-                    )
-                    .flex_1(),
+            crate::panels::on_header_double_click(
+                view()
+                    .h(px(40.0))
+                    .flex_shrink_0()
+                    .bg(|| theme().sidebar)
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(move || theme().border),
+            )
+            .child(
+                tool_title(
+                    || store::active_right_tab().icon(),
+                    || store::active_right_tab().label(),
                 )
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+                .flex_1(),
+            )
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(
             when(
@@ -219,7 +221,7 @@ fn edge(first: Slot, focus: [ElementRef; 6]) -> View {
                         .size(move || both().then(|| px(length.get() * dock::split(a))))
                         .on_resize(move |v: &Points| {
                             let span = length.get_untracked();
-                            if span > 0. {
+                            if span > 0. && dock::maximized_edge().is_none() {
                                 dock::set_split(a, v.0 / span);
                             }
                         })
@@ -288,10 +290,20 @@ fn main_row(focus: [ElementRef; 6]) -> View {
         } else {
             "workspace-right"
         };
+        let edge_kind = if left {
+            dock::DockEdge::Left
+        } else {
+            dock::DockEdge::Right
+        };
+        let maximized =
+            move || !store::distraction_free_layout() && dock::maximized_edge() == Some(edge_kind);
         resizable_panel()
-            .fixed(true)
+            .fixed(move || !maximized())
             .visible(move || {
                 if store::distraction_free_layout() {
+                    return false;
+                }
+                if dock::maximized_edge().is_some_and(|e| e != edge_kind) {
                     return false;
                 }
                 if left {
@@ -300,9 +312,15 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                     store::show_right_panel()
                 }
             })
-            .size(move || px(preferred(slot)))
+            .size(move || {
+                px(if maximized() {
+                    width.get()
+                } else {
+                    preferred(slot)
+                })
+            })
             .min_size(move || {
-                px(if single() {
+                px(if single() || maximized() {
                     width.get()
                 } else if left {
                     dock::LEFT_MIN
@@ -310,14 +328,18 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                     dock::RIGHT_MIN
                 })
             })
-            .max_size(move || Some(limit(left)))
+            .max_size(move || (!maximized()).then(|| limit(left)))
             .on_resize(move |v: &Points| {
-                if width.get_untracked() >= dock::WORKSPACE_COMPACT_WIDTH {
+                if width.get_untracked() >= dock::WORKSPACE_COMPACT_WIDTH
+                    && dock::maximized_edge().is_none()
+                {
                     dock::resize(slot, v.0);
                 }
             })
             .child(edge(slot, focus).test_id(id))
     };
+    let any_maximized =
+        move || !store::distraction_free_layout() && dock::maximized_edge().is_some();
     view()
         .size_full()
         .min_w(px(0.))
@@ -338,8 +360,10 @@ fn main_row(focus: [ElementRef; 6]) -> View {
                     resizable_panel()
                         .visible(move || {
                             store::distraction_free_layout()
-                                || !single()
-                                || !(store::show_left_sidebar() || store::show_right_panel())
+                                || (!any_maximized()
+                                    && (!single()
+                                        || !(store::show_left_sidebar()
+                                            || store::show_right_panel())))
                         })
                         .min_size(move || px(width.get().min(dock::EDITOR_MIN)))
                         .child(editor_pane()),
@@ -393,6 +417,11 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
                                 .px_2()
                                 .flex_row()
                                 .items_center()
+                                .on_press(move |event: &PressEvent| {
+                                    if event.clicks == 2 {
+                                        dock::toggle_maximize_tool(t);
+                                    }
+                                })
                                 .child(tool_title(t.icon(), tr(t.key())).flex_1())
                                 .child(icon_button(
                                     Lucide::PanelBottom,
@@ -447,7 +476,8 @@ pub(super) fn work_area() -> impl IntoElement {
                     .child(
                         resizable_panel()
                             .visible(|| {
-                                store::distraction_free_layout() || !store::bottom_panel_maximized()
+                                store::distraction_free_layout()
+                                    || dock::maximized_edge() != Some(dock::DockEdge::Bottom)
                             })
                             .min_size(move || {
                                 let h = height.get().0;
@@ -457,9 +487,12 @@ pub(super) fn work_area() -> impl IntoElement {
                     )
                     .child(
                         resizable_panel()
-                            .fixed(|| !store::bottom_panel_maximized())
+                            .fixed(|| dock::maximized_edge() != Some(dock::DockEdge::Bottom))
                             .visible(|| {
-                                !store::distraction_free_layout() && store::show_bottom_panel()
+                                !store::distraction_free_layout()
+                                    && store::show_bottom_panel()
+                                    && dock::maximized_edge()
+                                        .is_none_or(|e| e == dock::DockEdge::Bottom)
                             })
                             .size(move || {
                                 px(dock::size(bottom).unwrap_or_else(|| {
@@ -467,7 +500,7 @@ pub(super) fn work_area() -> impl IntoElement {
                                 }))
                             })
                             .on_resize(move |v: &Points| {
-                                if !store::bottom_panel_maximized() {
+                                if dock::maximized_edge().is_none() {
                                     dock::resize(bottom, v.0);
                                 }
                             })
@@ -1232,6 +1265,310 @@ mod tests {
         app.wait_for_gone("id:ohpm.query", Duration::from_secs(1))?;
         app.press_key("x")?;
         app.wait_for("content xabc")?;
+        Ok(())
+    }
+
+    #[component]
+    fn EdgeMaximizeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+
+        let project = Tool::Left(LeftToolTab::Project);
+        let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+        let previewer = Tool::Right(RightPanelTab::Previewer);
+        let assistant = Tool::Right(RightPanelTab::Assistant);
+        let profiler = Tool::Bottom(BottomTab::Profiler);
+        let build = Tool::Bottom(BottomTab::BuildOutput);
+
+        project.move_to(Slot::LeftTop);
+        bookmarks.move_to(Slot::LeftBottom);
+        previewer.move_to(Slot::RightTop);
+        assistant.move_to(Slot::RightBottom);
+        profiler.move_to(Slot::BottomLeft);
+        build.move_to(Slot::BottomRight);
+
+        dock::resize(Slot::LeftTop, 288.);
+        dock::resize(Slot::RightTop, 336.);
+        dock::resize(Slot::BottomLeft, 212.);
+        dock::set_split(Slot::LeftTop, 0.42);
+        dock::set_split(Slot::RightTop, 0.36);
+        dock::set_split(Slot::BottomLeft, 0.45);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || format!("edge={:?}", dock::maximized_edge())))
+                    .child(text(move || {
+                        format!("pslot={:?} pmode={:?}", profiler.slot(), profiler.mode())
+                    }))
+                    .child(text(move || {
+                        format!(
+                            "ls={:?} rs={:?} bs={:?} sp=({:.2},{:.2},{:.2})",
+                            dock::size(Slot::LeftTop),
+                            dock::size(Slot::RightTop),
+                            dock::size(Slot::BottomLeft),
+                            dock::split(Slot::LeftTop),
+                            dock::split(Slot::RightTop),
+                            dock::split(Slot::BottomLeft),
+                        )
+                    })),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn moved_tools_maximize_and_restore_each_edge_with_button_and_double_click()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EdgeMaximizeHarness>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1280.), px(760.));
+        let mut app = Headless::start(config).expect("edge maximize harness");
+
+        app.wait_for("id:profiler-dock")?;
+        app.wait_for("id:dock.LeftTop")?;
+        app.wait_for("id:dock.RightTop")?;
+        app.wait_for("id:dock.BottomLeft")?;
+
+        let bottom_orig = app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds;
+        app.press("id:profiler-dock >> Maximize Tool Window")?;
+        app.wait_for("edge=Some(Bottom)")?;
+        assert!(
+            app.screen()
+                .layout("id:profiler-dock")?
+                .unwrap()
+                .bounds
+                .size
+                .height
+                > px(620.)
+        );
+        assert!(app.screen().layout("id:dock.LeftTop")?.is_none());
+        app.press("id:profiler-dock >> Restore Tool Window")?;
+        app.wait_for("edge=None")?;
+        assert_eq!(
+            app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds,
+            bottom_orig
+        );
+
+        // Move Profiler to LeftTop and verify button + header double-click parity.
+        app.right_click("id:stripe.tool.tabs.profiler >> Profiler")?;
+        app.press("Move to")?;
+        app.press("Left Top")?;
+        app.wait_for("pslot=LeftTop pmode=Dock")?;
+        app.wait_for("id:dock.LeftTop >> id:profiler-dock")?;
+        let left_orig = app.screen().layout("id:dock.LeftTop")?.unwrap().bounds;
+        assert!(
+            (left_orig.size.width.0 - 288.).abs() <= 1.5,
+            "{left_orig:?}"
+        );
+
+        app.press("id:profiler-dock >> Maximize Tool Window")?;
+        app.wait_for("edge=Some(Left)")?;
+        let left_max = app.screen().layout("id:dock.LeftTop")?.unwrap().bounds;
+        assert!(left_max.size.width >= px(1180.), "{left_max:?}");
+        assert!(left_max.size.height > left_orig.size.height, "{left_max:?}");
+        assert!(app.screen().layout("id:dock.RightTop")?.is_none());
+        assert!(app.screen().layout("id:dock.BottomLeft")?.is_none());
+
+        app.press("id:profiler-dock >> Restore Tool Window")?;
+        app.wait_for("edge=None")?;
+        assert_eq!(
+            app.screen().layout("id:dock.LeftTop")?.unwrap().bounds,
+            left_orig
+        );
+        app.wait_for("ls=Some(288.0) rs=Some(336.0) bs=Some(212.0) sp=(0.42,0.36,0.45)")?;
+
+        // Title-bar double-click in LeftTop behaves identically.
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=Some(Left)")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=None")?;
+        assert_eq!(
+            app.screen().layout("id:dock.LeftTop")?.unwrap().bounds,
+            left_orig
+        );
+
+        // Move Profiler to RightTop and verify button + header double-click parity.
+        app.right_click("id:stripe.tool.tabs.profiler >> Profiler")?;
+        app.press("Move to")?;
+        app.press("Right Top")?;
+        app.wait_for("pslot=RightTop pmode=Dock")?;
+        app.wait_for("id:dock.RightTop >> id:profiler-dock")?;
+        let right_orig = app.screen().layout("id:dock.RightTop")?.unwrap().bounds;
+        assert!(
+            (right_orig.size.width.0 - 336.).abs() <= 1.5,
+            "{right_orig:?}"
+        );
+
+        app.press("id:profiler-dock >> Maximize Tool Window")?;
+        app.wait_for("edge=Some(Right)")?;
+        let right_max = app.screen().layout("id:dock.RightTop")?.unwrap().bounds;
+        assert!(right_max.size.width >= px(1180.), "{right_max:?}");
+        assert!(
+            right_max.size.height > right_orig.size.height,
+            "{right_max:?}"
+        );
+        assert!(app.screen().layout("id:dock.LeftTop")?.is_none());
+        assert!(app.screen().layout("id:dock.BottomLeft")?.is_none());
+
+        app.press("id:profiler-dock >> Restore Tool Window")?;
+        app.wait_for("edge=None")?;
+        assert_eq!(
+            app.screen().layout("id:dock.RightTop")?.unwrap().bounds,
+            right_orig
+        );
+        app.wait_for("ls=Some(288.0) rs=Some(336.0) bs=Some(212.0) sp=(0.42,0.36,0.45)")?;
+
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=Some(Right)")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=None")?;
+        assert_eq!(
+            app.screen().layout("id:dock.RightTop")?.unwrap().bounds,
+            right_orig
+        );
+        Ok(())
+    }
+
+    #[component]
+    fn DetachedMaximizeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+
+        let profiler = Tool::Bottom(BottomTab::Profiler);
+        let build = Tool::Bottom(BottomTab::BuildOutput);
+        profiler.move_to(Slot::LeftTop);
+        build.move_to(Slot::BottomLeft);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || format!("edge={:?}", dock::maximized_edge())))
+                    .child(text(move || format!("pmode={:?}", profiler.mode())))
+                    .child(text(move || format!("bmode={:?}", build.mode())))
+                    .child(text(move || format!("pslot={:?}", profiler.slot()))),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn detached_float_and_window_tools_disable_maximize_and_ignore_double_click()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DetachedMaximizeHarness>());
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1280.), px(760.));
+        let mut app = Headless::start(config).expect("detached maximize harness");
+
+        app.wait_for("id:profiler-dock")?;
+        app.wait_for("id:build-content")?;
+        assert!(
+            app.screen()
+                .enabled("id:profiler-dock >> Maximize Tool Window")?
+        );
+
+        // Detach Profiler to Float mode: toolbar Maximize is disabled with localized reason,
+        // double-click is ignored, and workspace remains unmaximized.
+        app.right_click("id:stripe.tool.tabs.profiler >> Profiler")?;
+        app.press("View Mode")?;
+        app.press("Float")?;
+        app.wait_for("pmode=Float")?;
+        assert!(
+            !app.screen()
+                .enabled("id:profiler-dock >> Maximize Tool Window")?
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_description("id:profiler-dock >> Maximize Tool Window")?
+                .as_deref(),
+            Some("Dock the tool window to maximize it")
+        );
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=None")?;
+        app.wait_for("pmode=Float")?;
+        app.wait_for("bmode=Dock")?;
+        app.wait_for("pslot=LeftTop")?;
+
+        // Stripe context menu also shows the disabled reason while detached.
+        app.right_click("id:stripe.tool.tabs.profiler >> Profiler")?;
+        app.wait_for("Dock the tool window to maximize it")?;
+        app.press_key("escape")?;
+        app.wait_for_gone(
+            "Dock the tool window to maximize it",
+            Duration::from_secs(1),
+        )?;
+
+        // Switch Profiler to Window mode: still disabled with localized reason.
+        app.right_click("id:stripe.tool.tabs.profiler >> Profiler")?;
+        app.press("View Mode")?;
+        app.press("Window")?;
+        app.wait_for("pmode=Window")?;
+        assert!(
+            !app.screen()
+                .enabled("id:profiler-dock >> Maximize Tool Window")?
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_description("id:profiler-dock >> Maximize Tool Window")?
+                .as_deref(),
+            Some("Dock the tool window to maximize it")
+        );
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.press("id:profiler-dock >> id:tool-header")?;
+        app.wait_for("edge=None")?;
+        app.wait_for("pmode=Window")?;
+        app.wait_for("bmode=Dock")?;
+        app.wait_for("pslot=LeftTop")?;
+
+        // Dock Profiler back into its preserved LeftTop slot -> Maximize works again.
+        app.press("Dock")?;
+        app.wait_for("pmode=Dock")?;
+        app.wait_for("bmode=Dock")?;
+        app.wait_for("pslot=LeftTop")?;
+        assert!(
+            app.screen()
+                .enabled("id:profiler-dock >> Maximize Tool Window")?
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_description("id:profiler-dock >> Maximize Tool Window")?
+                .as_deref(),
+            Some("Maximize Tool Window")
+        );
+        app.press("id:profiler-dock >> Maximize Tool Window")?;
+        app.wait_for("edge=Some(Left)")?;
+        app.press("id:profiler-dock >> Restore Tool Window")?;
+        app.wait_for("edge=None")?;
+
+        // Detach BuildOutput to Float mode and verify its More menu explains why Maximize is disabled.
+        app.right_click("id:stripe.tool.tabs.build >> Build")?;
+        app.press("View Mode")?;
+        app.press("Float")?;
+        app.wait_for("bmode=Float")?;
+        app.press("Build Options")?;
+        app.wait_for("Maximize Tool Window")?;
+        app.wait_for("Dock the tool window to maximize it")?;
         Ok(())
     }
 }

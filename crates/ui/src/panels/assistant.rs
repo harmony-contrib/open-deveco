@@ -56,26 +56,28 @@ fn muted(s: impl IntoReactive<SharedString>) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 fn header() -> View {
-    let mut head = row()
-        .w_full()
-        .flex_wrap()
-        .px_2()
-        .min_h(px(40.))
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(
-            text(tr("ai.title"))
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
-        )
-        .child(view().flex_1())
-        .child(icon_button(
-            Lucide::Plus,
-            tr("ai.new"),
-            || false,
-            || ai::new_chat(None),
-        ));
+    let mut head = super::on_header_double_click(
+        row()
+            .w_full()
+            .flex_wrap()
+            .px_2()
+            .min_h(px(40.))
+            .border_b_1()
+            .border_color(|| theme().border),
+    )
+    .child(
+        text(tr("ai.title"))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.))
+            .text_color(|| theme().foreground),
+    )
+    .child(view().flex_1())
+    .child(icon_button(
+        Lucide::Plus,
+        tr("ai.new"),
+        || false,
+        || ai::new_chat(None),
+    ));
     for (icon, key, page) in [
         (Lucide::Clock, "ai.history", Page::History),
         (Lucide::Bot, "ai.agent", Page::Agents),

@@ -1102,6 +1102,7 @@ window:
   resize_down: "Растянуть вниз"
   resize_unavailable_inactive: "Требуется активное окно инструментов"
   resize_unavailable_floating: "Закрепите окно инструментов, чтобы изменить размер"
+  maximize_unavailable_detached: "Закрепите окно инструментов, чтобы развернуть его"
   resize_unavailable_edge: "Направление недоступно для текущего края"
   resize_unavailable_space: "Недостаточно места для изменения размера в этом направлении"
   select_next_tab: "Выбрать следующую вкладку"

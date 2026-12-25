@@ -1102,6 +1102,7 @@ window:
   resize_down: "延伸至底部"
   resize_unavailable_inactive: "需要使用中工具視窗"
   resize_unavailable_floating: "請先停靠工具視窗再調整大小"
+  maximize_unavailable_detached: "請先停靠工具視窗再最大化"
   resize_unavailable_edge: "目前停靠邊不支援此方向"
   resize_unavailable_space: "目前方向沒有足夠的調整空間"
   select_next_tab: "選擇下一個標籤頁"

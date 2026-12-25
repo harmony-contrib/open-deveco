@@ -367,30 +367,32 @@ pub(super) fn panel() -> View {
         .bg(|| theme().sidebar)
         .text_color(|| theme().foreground)
         .child(
-            view()
-                .w_full()
-                .h(px(40.))
-                .flex_shrink_0()
-                .px_3()
-                .flex_row()
-                .items_center()
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(
-                    text(tr(TAB.i18n_key()))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(stripes::tool_options(TAB.into(), "learn.options"))
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    close,
-                )),
+            crate::panels::on_header_double_click(
+                view()
+                    .w_full()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(|| theme().border),
+            )
+            .child(
+                text(tr(TAB.i18n_key()))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(stripes::tool_options(TAB.into(), "learn.options"))
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                close,
+            )),
         )
         .child(scroll().w_full().flex_1().min_h(px(0.)).child(resources()))
 }

@@ -229,35 +229,37 @@ fn open_settings() {
 
 fn header() -> impl IntoElement {
     let tab = store::RightPanelTab::GraphicsProfiler;
-    view()
-        .w_full()
-        .h(px(40.))
-        .flex_shrink_0()
-        .bg(|| theme().sidebar)
-        .px_2()
-        .flex_row()
-        .items_center()
-        .border_b_1()
-        .border_color(|| theme().border)
-        .child(tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
-        .child(
-            icon_button(
-                Lucide::Settings,
-                tr("graphics_profiler.settings"),
-                || false,
-                open_settings,
-            )
-            .test_id("graphics-profiler.settings"),
+    crate::panels::on_header_double_click(
+        view()
+            .w_full()
+            .h(px(40.))
+            .flex_shrink_0()
+            .bg(|| theme().sidebar)
+            .px_2()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_color(|| theme().border),
+    )
+    .child(tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
+    .child(
+        icon_button(
+            Lucide::Settings,
+            tr("graphics_profiler.settings"),
+            || false,
+            open_settings,
         )
-        .child(
-            icon_button(
-                Lucide::Minus,
-                tr("explorer.hide_right_panel"),
-                || false,
-                store::toggle_right_panel,
-            )
-            .test_id("graphics-profiler.close"),
+        .test_id("graphics-profiler.settings"),
+    )
+    .child(
+        icon_button(
+            Lucide::Minus,
+            tr("explorer.hide_right_panel"),
+            || false,
+            store::toggle_right_panel,
         )
+        .test_id("graphics-profiler.close"),
+    )
 }
 
 fn toolbar() -> impl IntoElement {

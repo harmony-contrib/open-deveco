@@ -415,17 +415,7 @@ fn options(dock: Dock) -> impl IntoElement {
             menu_action(tr("explorer.restart_terminal"), terminal::restart)
                 .disabled(no_target)
                 .into_element(),
-            menu_action(
-                move || {
-                    nsh_core::t!(if store::bottom_panel_maximized() {
-                        "terminal.restore"
-                    } else {
-                        "terminal.maximize"
-                    })
-                },
-                store::toggle_bottom_maximize,
-            )
-            .into_element(),
+            super::maximize_menu_item(false),
         ],
     )
     .on_open_change(move |event: &nsh_base::MenuEvent| {

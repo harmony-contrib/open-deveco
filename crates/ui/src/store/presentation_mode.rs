@@ -35,7 +35,7 @@ pub(super) struct PresentationMode {
     pub(super) active_left_tab: LeftToolTab,
     pub(super) active_right_tab: RightPanelTab,
     pub(super) active_bottom_tab: BottomTab,
-    pub(super) maximized_bottom_tab: Option<BottomTab>,
+    pub(super) maximized_tool: Option<dock::Tool>,
     pub(super) compact_pane: Option<CompactPane>,
     pub(super) distraction_free: bool,
     pub(super) editor_font_size: u16,
@@ -57,7 +57,7 @@ impl IdeState {
             active_left_tab: self.active_left_tab,
             active_right_tab: self.active_right_tab,
             active_bottom_tab: self.active_bottom_tab,
-            maximized_bottom_tab: self.maximized_bottom_tab,
+            maximized_tool: self.maximized_tool,
             compact_pane: self.compact_pane,
             distraction_free: self.distraction_free,
             editor_font_size: presentation_font_size(&self.preferences),
@@ -75,7 +75,7 @@ impl IdeState {
         self.active_left_tab = mode.active_left_tab;
         self.active_right_tab = mode.active_right_tab;
         self.active_bottom_tab = mode.active_bottom_tab;
-        self.maximized_bottom_tab = mode.maximized_bottom_tab;
+        self.maximized_tool = mode.maximized_tool;
         self.compact_pane = mode.compact_pane;
         self.distraction_free = mode.distraction_free;
         self.groups.presentation = mode.presentations;
@@ -233,7 +233,7 @@ mod tests {
         s.open_tool(dock::Tool::Bottom(BottomTab::Terminal));
         s.active_left_tab = LeftToolTab::Project;
         s.active_bottom_tab = BottomTab::Terminal;
-        s.maximized_bottom_tab = Some(BottomTab::Terminal);
+        s.maximized_tool = Some(dock::Tool::Bottom(BottomTab::Terminal));
         s.compact_pane = Some(CompactPane::Editor);
         s.split_mode = Some(SplitDirection::Right);
         s.split_file_index = Some(0);
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(s.effective_interface().zoom_percent, 150);
         s.open_tool(dock::Tool::Bottom(BottomTab::Problems));
         s.active_bottom_tab = BottomTab::Problems;
-        s.maximized_bottom_tab = None;
+        s.maximized_tool = None;
         s.compact_pane = Some(CompactPane::Left);
         s.groups.presentation.clear();
         s.distraction_free = false;
@@ -277,7 +277,10 @@ mod tests {
         assert_eq!(s.active_left_tab, LeftToolTab::Project);
         assert_eq!(s.active_right_tab, RightPanelTab::Previewer);
         assert_eq!(s.active_bottom_tab, BottomTab::Terminal);
-        assert_eq!(s.maximized_bottom_tab, Some(BottomTab::Terminal));
+        assert_eq!(
+            s.maximized_tool,
+            Some(dock::Tool::Bottom(BottomTab::Terminal))
+        );
         assert_eq!(s.compact_pane, Some(CompactPane::Editor));
         assert!(s.distraction_free);
         assert_eq!(s.groups.presentation, saved_presentations);
