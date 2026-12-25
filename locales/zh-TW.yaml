@@ -4717,6 +4717,8 @@ cloud:
   function_missing: "雲端函式「%{name}」已不存在，已清空請求目標。"
   no_functions: "目前工作區找不到雲端函式。"
   response_empty: "執行雲端函式以檢視回應結果。"
+  retry: "重試"
+  time_range: "時間範圍"
 
 cpp:
   close_hierarchy: "關閉包含階層"

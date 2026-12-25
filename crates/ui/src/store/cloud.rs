@@ -7,11 +7,29 @@ use open_deveco_core::{
     AppServices, CoreError, CoreResult, DebugSessionConfig, SymbolicatedFaultLog,
     cloud::{Resource, *},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
 };
+
+const RANGE_DAYS: [u16; 3] = [1, 7, 30];
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReportKey {
+    app_id: String,
+    days: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReportTarget {
+    app_id: String,
+    days: u16,
+    metrics: bool,
+}
 
 #[derive(Clone)]
 pub(crate) enum Action {
@@ -89,6 +107,8 @@ pub(crate) struct State {
     pub search: String,
     pub faults: Report<Fault>,
     pub metrics: Report<Metric>,
+    fault_cache: BTreeMap<ReportKey, Report<Fault>>,
+    metric_cache: BTreeMap<ReportKey, Report<Metric>>,
     pub selected_fault: Option<usize>,
     pub trace: Trace,
     pub mapping: Option<PathBuf>,
@@ -115,6 +135,7 @@ struct Operation {
     kind: Job,
     receiver: Arc<Mutex<mpsc::Receiver<Event>>>,
     cancel: Arc<AtomicBool>,
+    report: Option<ReportTarget>,
 }
 enum Event {
     Interrupted,
@@ -125,8 +146,8 @@ enum Event {
     Files(Inventory, Vec<PathBuf>),
     Published(Inventory),
     Response(String, Result<String, String>),
-    Faults(Vec<Fault>),
-    Metrics(Vec<Metric>),
+    Faults(ReportKey, Vec<Fault>),
+    Metrics(ReportKey, Vec<Metric>),
     Note(String),
     Done,
     Failed(String),
@@ -225,6 +246,15 @@ fn start(
     + Send
     + 'static,
 ) {
+    start_with_report(kind, None, work);
+}
+fn start_with_report(
+    kind: Job,
+    report: Option<ReportTarget>,
+    work: impl FnOnce(AppServices, Arc<AtomicBool>, &mpsc::Sender<Event>) -> CoreResult<Event>
+    + Send
+    + 'static,
+) {
     if busy() {
         return;
     }
@@ -237,6 +267,7 @@ fn start(
             kind,
             receiver: Arc::new(Mutex::new(rx)),
             cancel: cancel.clone(),
+            report,
         });
     });
     std::thread::spawn(move || {
@@ -376,36 +407,92 @@ impl State {
             self.fault_range
         }
     }
+    fn report_key(&self, metrics: bool) -> Option<ReportKey> {
+        let app = self.app.as_ref()?;
+        let range = if metrics {
+            self.metric_range
+        } else {
+            self.fault_range
+        };
+        Some(ReportKey {
+            app_id: app.id.clone(),
+            days: RANGE_DAYS[range],
+        })
+    }
+    fn cached_faults(&self) -> Report<Fault> {
+        self.report_key(false)
+            .and_then(|key| self.fault_cache.get(&key))
+            .cloned()
+            .unwrap_or(Report::Unrequested)
+    }
+    fn cached_metrics(&self) -> Report<Metric> {
+        self.report_key(true)
+            .and_then(|key| self.metric_cache.get(&key))
+            .cloned()
+            .unwrap_or(Report::Unrequested)
+    }
+    fn clear_loading_report(&mut self, target: &ReportTarget) {
+        let key = ReportKey {
+            app_id: target.app_id.clone(),
+            days: target.days,
+        };
+        if target.metrics {
+            if matches!(self.metric_cache.get(&key), Some(Report::Loading)) {
+                self.metric_cache.remove(&key);
+            }
+            if self.report_key(true).as_ref() == Some(&key)
+                && matches!(self.metrics, Report::Loading)
+            {
+                self.metrics = Report::Unrequested;
+            }
+        } else {
+            if matches!(self.fault_cache.get(&key), Some(Report::Loading)) {
+                self.fault_cache.remove(&key);
+            }
+            if self.report_key(false).as_ref() == Some(&key)
+                && matches!(self.faults, Report::Loading)
+            {
+                self.faults = Report::Unrequested;
+            }
+        }
+    }
     pub fn set_range(&mut self, range: usize) {
         if self.range() == range {
             return;
         }
         // Only the visible page's own query can be superseded. During a
         // different job, poll will start the new range once the slot is free.
-        let loading = if self.showing_metrics() {
+        let metrics = self.showing_metrics();
+        let loading = if metrics {
             matches!(self.metrics, Report::Loading)
         } else {
             matches!(self.faults, Report::Loading)
         };
         if loading && let Some(op) = self.operation.take() {
             op.cancel.store(true, Ordering::Release);
+            if let Some(target) = op.report {
+                self.clear_loading_report(&target);
+            }
         }
-        if self.showing_metrics() {
+        if metrics {
             self.metric_range = range;
-            self.metrics = Report::Unrequested;
+            self.metrics = self.cached_metrics();
         } else {
             self.fault_range = range;
-            self.faults = Report::Unrequested;
-            self.clear_detail();
+            self.faults = self.cached_faults();
+            self.select_first_fault();
         }
     }
     fn needs_report(&self) -> bool {
-        self.app.is_some()
-            && if self.showing_metrics() {
-                matches!(self.metrics, Report::Unrequested)
-            } else {
-                matches!(self.faults, Report::Unrequested)
-            }
+        let metrics = self.showing_metrics();
+        let Some(key) = self.report_key(metrics) else {
+            return false;
+        };
+        if metrics {
+            matches!(self.metrics, Report::Unrequested) && !self.metric_cache.contains_key(&key)
+        } else {
+            matches!(self.faults, Report::Unrequested) && !self.fault_cache.contains_key(&key)
+        }
     }
     pub fn can_choose_app(&self) -> bool {
         !self.apps.is_empty()
@@ -429,6 +516,8 @@ impl State {
         self.app = app;
         // DevEco resets the Reports search to Last Week on app change.
         // Metrics has its own time filter and retains it across apps.
+        self.fault_cache.clear();
+        self.metric_cache.clear();
         self.faults = Report::Unrequested;
         self.metrics = Report::Unrequested;
         self.clear_detail();
@@ -602,16 +691,51 @@ pub(super) fn poll() {
                     }
                 }
             }
-            Event::Faults(faults) => {
-                c.faults = Report::Ready(faults);
-                c.select_first_fault();
+            Event::Faults(key, faults) => {
+                if c.app.as_ref().is_some_and(|a| a.id == key.app_id) {
+                    c.fault_cache
+                        .insert(key.clone(), Report::Ready(faults.clone()));
+                    if c.report_key(false).as_ref() == Some(&key) {
+                        c.faults = Report::Ready(faults);
+                        c.select_first_fault();
+                    }
+                }
             }
-            Event::Metrics(metrics) => c.metrics = Report::Ready(metrics),
-            Event::Failed(note) if matches!(c.faults, Report::Loading) => {
-                c.faults = Report::Failed(note);
+            Event::Metrics(key, metrics) => {
+                if c.app.as_ref().is_some_and(|a| a.id == key.app_id) {
+                    c.metric_cache
+                        .insert(key.clone(), Report::Ready(metrics.clone()));
+                    if c.report_key(true).as_ref() == Some(&key) {
+                        c.metrics = Report::Ready(metrics);
+                    }
+                }
             }
-            Event::Failed(note) if matches!(c.metrics, Report::Loading) => {
-                c.metrics = Report::Failed(note);
+            Event::Failed(note) if op.kind == Job::Report => {
+                if let Some(target) = op.report.as_ref() {
+                    if c.app.as_ref().is_some_and(|a| a.id == target.app_id) {
+                        let key = ReportKey {
+                            app_id: target.app_id.clone(),
+                            days: target.days,
+                        };
+                        if target.metrics {
+                            c.metric_cache
+                                .insert(key.clone(), Report::Failed(note.clone()));
+                            if c.report_key(true).as_ref() == Some(&key) {
+                                c.metrics = Report::Failed(note);
+                            }
+                        } else {
+                            c.fault_cache
+                                .insert(key.clone(), Report::Failed(note.clone()));
+                            if c.report_key(false).as_ref() == Some(&key) {
+                                c.faults = Report::Failed(note);
+                            }
+                        }
+                    }
+                } else if matches!(c.faults, Report::Loading) {
+                    c.faults = Report::Failed(note);
+                } else if matches!(c.metrics, Report::Loading) {
+                    c.metrics = Report::Failed(note);
+                }
             }
             Event::Failed(message) if op.kind == Job::Create => c.draft_error = message,
             Event::Note(note) | Event::Failed(note) => c.status = note,
@@ -934,12 +1058,19 @@ fn remote(
     kind: Job,
     work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send + 'static,
 ) {
+    remote_with_report(kind, None, work);
+}
+fn remote_with_report(
+    kind: Job,
+    report: Option<ReportTarget>,
+    work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send + 'static,
+) {
     if !configured() {
         edit(|s| s.status = nsh_core::t!("cloud.setup"));
         return;
     }
     let account = get(|s| s.account.clone());
-    start(kind, move |svc, cancel, _| {
+    start_with_report(kind, report, move |svc, cancel, _| {
         let provider = svc
             .build
             .cloud_runtime()
@@ -971,23 +1102,42 @@ pub(crate) fn reports() {
         return;
     }
     let (Some(app), days, metrics) =
-        get(|s| (s.app.clone(), [1, 7, 30][s.range()], s.showing_metrics()))
+        get(|s| (s.app.clone(), RANGE_DAYS[s.range()], s.showing_metrics()))
     else {
         return;
     };
+    let target = ReportTarget {
+        app_id: app.id.clone(),
+        days,
+        metrics,
+    };
+    let key = ReportKey {
+        app_id: app.id.clone(),
+        days,
+    };
     edit(|s| {
         if metrics {
+            s.metric_cache.insert(key, Report::Loading);
             s.metrics = Report::Loading;
         } else {
+            s.fault_cache.insert(key, Report::Loading);
             s.faults = Report::Loading;
             s.clear_detail();
         }
     });
-    remote(Job::Report, move |provider, cancel| {
+    let report_key = ReportKey {
+        app_id: app.id.clone(),
+        days,
+    };
+    remote_with_report(Job::Report, Some(target), move |provider, cancel| {
         if metrics {
-            provider.metrics(&app, days, cancel).map(Event::Metrics)
+            provider
+                .metrics(&app, days, cancel)
+                .map(|rows| Event::Metrics(report_key, rows))
         } else {
-            provider.faults(&app, days, cancel).map(Event::Faults)
+            provider
+                .faults(&app, days, cancel)
+                .map(|rows| Event::Faults(report_key, rows))
         }
     })
 }

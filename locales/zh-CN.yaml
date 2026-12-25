@@ -4717,6 +4717,8 @@ cloud:
   function_missing: "云函数「%{name}」已不存在，已清空请求目标。"
   no_functions: "当前工作区未找到云函数。"
   response_empty: "运行云函数以查看响应结果。"
+  retry: "重试"
+  time_range: "时间范围"
 
 cpp:
   close_hierarchy: "关闭包含层次结构"

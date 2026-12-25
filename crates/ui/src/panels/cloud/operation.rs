@@ -36,6 +36,8 @@ fn side() -> View {
                 .items_center()
                 .px_2()
                 .rounded(px(4.))
+                .cursor_pointer()
+                .selected(move || get(|s| s.category == i))
                 .test_id(key)
                 .bg(move || item_background(get(|s| s.category == i), false))
                 .hover(move |v| v.bg(move || item_background(get(|s| s.category == i), true)))
@@ -45,7 +47,20 @@ fn side() -> View {
                         s.select_first_fault()
                     });
                 })
-                .child(label(tr(key))),
+                .child(
+                    text(tr(key))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(move || {
+                            if get(|s| s.category == i) {
+                                theme().sidebar_primary_foreground
+                            } else {
+                                theme().foreground
+                            }
+                        }),
+                ),
         );
     }
     col()
@@ -60,32 +75,52 @@ fn side() -> View {
         )
 }
 fn range() -> impl IntoElement {
-    let mut menu =
-        popup_menu().trigger(trigger(|| get(|s| tr(RANGES[s.range()])())).test_id("cloud.days"));
+    let mut menu = popup_menu().trigger(
+        trigger(|| get(|s| tr(RANGES[s.range()])()))
+            .test_id("cloud.days")
+            .role(AccessibilityRole::Combobox)
+            .tooltip(hint_tooltip(tr("cloud.time_range"))),
+    );
     for (i, key) in RANGES.into_iter().enumerate() {
-        menu = menu.child(menu_action(tr(key), move || {
-            edit(|s| s.set_range(i));
-        }));
+        menu = menu.child(icon_menu_radio_action(
+            move || get(|s| s.range() == i),
+            tr(key),
+            move || {
+                edit(|s| s.set_range(i));
+            },
+        ));
     }
     menu
 }
 fn filter(i: usize, key: &'static str) -> impl IntoElement {
     dynamic(move || {
-        let mut menu = popup_menu().trigger(trigger(move || {
-            get(|s| {
-                if s.filters[i].is_empty() {
-                    tr(key)()
-                } else {
-                    s.filters[i].clone().into()
-                }
+        let mut menu = popup_menu().trigger(
+            trigger(move || {
+                get(|s| {
+                    if s.filters[i].is_empty() {
+                        tr(key)()
+                    } else {
+                        s.filters[i].clone().into()
+                    }
+                })
             })
-        }));
-        menu = menu.child(menu_action(tr(key), move || {
-            edit(|s| {
-                s.filters[i].clear();
-                s.select_first_fault()
-            })
-        }));
+            .role(AccessibilityRole::Combobox)
+            .max_w(px(180.))
+            .tooltip(hint_tooltip(tr(key)))
+            .disabled(move || {
+                get(|s| s.app.is_none() || (s.faults.rows().is_empty() && s.filters[i].is_empty()))
+            }),
+        );
+        menu = menu.child(icon_menu_radio_action(
+            move || get(|s| s.filters[i].is_empty()),
+            tr(key),
+            move || {
+                edit(|s| {
+                    s.filters[i].clear();
+                    s.select_first_fault()
+                })
+            },
+        ));
         let values = get(|s| {
             s.faults
                 .rows()
@@ -96,12 +131,17 @@ fn filter(i: usize, key: &'static str) -> impl IntoElement {
                 .collect::<BTreeSet<_>>()
         });
         for v in values {
-            menu = menu.child(menu_action(v.clone(), move || {
-                edit(|s| {
-                    s.filters[i].clone_from(&v);
-                    s.select_first_fault()
-                })
-            }));
+            let expected = v.clone();
+            menu = menu.child(icon_menu_radio_action(
+                move || get(|s| s.filters[i] == expected),
+                v.clone(),
+                move || {
+                    edit(|s| {
+                        s.filters[i].clone_from(&v);
+                        s.select_first_fault()
+                    })
+                },
+            ));
         }
         menu
     })
@@ -135,13 +175,31 @@ fn filters() -> View {
         )
 }
 fn report_message<T>(report: &Report<T>, has_app: bool) -> View {
-    let pane = col().flex_1().items_center().justify_center();
+    let pane = col()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .p_3()
+        .gap_2()
+        .items_center()
+        .justify_center();
     match report {
         Report::Unrequested if !has_app => pane.child(caption("cloud.select_app")),
         Report::Unrequested | Report::Loading => pane
             .test_id("cloud.report-loading")
             .child(crate::controls::spinner_icon(16., || color(theme().ring))),
-        Report::Failed(message) => pane.child(label(message.clone())),
+        Report::Failed(message) => {
+            let message = message.clone();
+            pane.test_id("cloud.report-error")
+                .child(super::super::error_banner(move || {
+                    SharedString::from(message.clone())
+                }))
+                .child(
+                    secondary_button(tr("cloud.retry"), cloud::reports)
+                        .test_id("cloud.retry")
+                        .disabled(no_app),
+                )
+        }
         Report::Ready(_) => pane.child(caption("cloud.empty")),
     }
 }
@@ -177,6 +235,7 @@ fn faults() -> View {
     }
     let mut list = col().w_full().p_3();
     for (index, title, time, selected) in items {
+        let tooltip = SharedString::from(title.clone());
         let mut item = button()
             .test_id(&format!("cloud.report.{index}"))
             .w_full()
@@ -188,24 +247,39 @@ fn faults() -> View {
             .border_b_1()
             .border_color(|| theme().border)
             .rounded(px(if selected { 8. } else { 0. }))
+            .cursor_pointer()
+            .selected(move || selected)
+            .tooltip(hint_tooltip(tooltip))
             .flex_col()
             .justify_between()
-            .bg(move || item_background(false, selected))
-            .hover(|s| s.bg(|| theme().accent).rounded(px(8.)))
+            .bg(move || item_background(selected, false))
+            .hover(move |s| {
+                s.bg(move || item_background(selected, true))
+                    .rounded(px(8.))
+            })
             .on_press(move || cloud::inspect(index))
             .child(
                 text(title)
                     .text_size(px(13.))
                     .w_full()
+                    .min_w(px(0.))
                     .truncate()
-                    .text_color(|| theme().foreground),
+                    .text_color(move || {
+                        if selected {
+                            theme().sidebar_primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    }),
             );
         if !time.trim().is_empty() {
-            item = item.child(
-                text(time)
-                    .text_size(px(12.))
-                    .text_color(|| theme().muted_foreground),
-            );
+            item = item.child(text(time).text_size(px(12.)).text_color(move || {
+                if selected {
+                    theme().sidebar_primary_foreground.opacity(0.85)
+                } else {
+                    theme().muted_foreground
+                }
+            }));
         }
         list = list.child(item);
     }
@@ -231,9 +305,21 @@ fn detail() -> View {
         fault.title
     };
     let fields = fault_fields(&[&fault.fingerprint, &fault.timestamp, &fault.app_version]);
-    let mut info = col().p_2().gap_1().w_full().child(label(title));
+    let mut info = col().p_2().gap_1().w_full().min_w(px(0.)).child(
+        text(title)
+            .w_full()
+            .min_w(px(0.))
+            .text_size(px(12.5))
+            .text_color(|| theme().foreground),
+    );
     if !fields.is_empty() {
-        info = info.child(label(fields));
+        info = info.child(
+            text(fields)
+                .w_full()
+                .min_w(px(0.))
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
+        );
     }
     let (symbolicated, has_map) = get(|s| (s.symbolicated, s.mapping.is_some()));
     let mut modes = row().flex_wrap().gap_1();
@@ -266,7 +352,16 @@ fn detail() -> View {
                     ),
             );
         }
-        Trace::Failed(message) => info = info.child(label(message)),
+        Trace::Failed(message) => {
+            info = info.child(
+                view()
+                    .w_full()
+                    .min_w(px(0.))
+                    .child(super::super::error_banner(move || {
+                        SharedString::from(message.clone())
+                    })),
+            )
+        }
         Trace::Ready(trace) => {
             show_raw = trace.frames.is_empty();
             for warning in trace.warnings {
@@ -366,12 +461,20 @@ fn metrics() -> View {
     for m in data {
         list = list.child(
             row()
-                .h(px(28.))
+                .min_h(px(28.))
                 .justify_between()
+                .gap_2()
                 .px_2()
                 .border_b_1()
                 .border_color(|| theme().border)
-                .child(label(m.name))
+                .child(
+                    text(m.name)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(|| theme().foreground),
+                )
                 .child(label(format!("{} {}", m.value, m.unit)))
                 .child(label(m.timestamp)),
         );

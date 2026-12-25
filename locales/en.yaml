@@ -4717,6 +4717,8 @@ cloud:
   function_missing: "Cloud function '%{name}' no longer exists. Requestor target was cleared."
   no_functions: "No Cloud Functions found in this workspace."
   response_empty: "Run a Cloud Function to view the response."
+  retry: "Retry"
+  time_range: "Time Range"
 
 cpp:
   close_hierarchy: "Close Import Hierarchy"
