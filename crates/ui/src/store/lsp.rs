@@ -1907,6 +1907,141 @@ pub fn workspace_symbol_results() -> Vec<WorkspaceSymbol> {
     state().with(|s| s.workspace_symbol_results.clone())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceSymbolLocation {
+    pub prefix: String,
+    pub file_line: String,
+    pub full: String,
+}
+
+fn normalize_slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn module_rel_path<'a>(
+    file: &Path,
+    root: &Path,
+    modules: &'a [open_deveco_core::ModuleInfo],
+) -> Option<(&'a open_deveco_core::ModuleInfo, String)> {
+    let mut best: Option<(&open_deveco_core::ModuleInfo, usize, String)> = None;
+    for module in modules {
+        if module.root.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate_root = if module.root.is_absolute() || root.as_os_str().is_empty() {
+            module.root.clone()
+        } else {
+            root.join(&module.root)
+        };
+        if let Some(rel) = open_deveco_core::path::to_posix_rel_path(&candidate_root, file) {
+            let depth = normalize_slashes(&candidate_root)
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .count();
+            if best
+                .as_ref()
+                .is_none_or(|(_, best_depth, _)| depth > *best_depth)
+            {
+                best = Some((module, depth, rel));
+            }
+        }
+    }
+    best.map(|(m, _, rel)| (m, rel))
+}
+
+pub(crate) fn workspace_symbol_location(
+    symbol: &WorkspaceSymbol,
+    root: &Path,
+    modules: &[open_deveco_core::ModuleInfo],
+) -> WorkspaceSymbolLocation {
+    let line = symbol.range.start.line + 1;
+    let file_name = symbol
+        .file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let file_line = format!("{file_name}:{line}");
+    let full = format!("{}:{line}", normalize_slashes(&symbol.file));
+
+    let prefix = if let Some((module, mod_rel)) = module_rel_path(&symbol.file, root, modules) {
+        let dir = mod_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        match (module.name.is_empty(), dir.is_empty()) {
+            (false, true) => format!("{}/", module.name),
+            (false, false) => format!("{}/{dir}/", module.name),
+            (true, true) => String::new(),
+            (true, false) => format!("{dir}/"),
+        }
+    } else if !root.as_os_str().is_empty()
+        && let Some(rel) = open_deveco_core::path::to_posix_rel_path(root, &symbol.file)
+    {
+        let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        }
+    } else {
+        let parent = symbol
+            .file
+            .parent()
+            .map(normalize_slashes)
+            .unwrap_or_default();
+        if parent.is_empty() {
+            String::new()
+        } else if parent.ends_with('/') {
+            parent
+        } else {
+            format!("{parent}/")
+        }
+    };
+
+    WorkspaceSymbolLocation {
+        prefix,
+        file_line,
+        full,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_workspace_symbol_fixture(
+    root: PathBuf,
+    modules: Vec<open_deveco_core::ModuleInfo>,
+    files: Vec<PathBuf>,
+) {
+    let content: SharedString = "struct HomePage {}\n".repeat(12).into();
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.root = root.clone();
+        s.project.modules = modules;
+        s.files = files
+            .iter()
+            .map(|full_path| {
+                let rel = open_deveco_core::path::to_posix_rel_path(&root, full_path)
+                    .unwrap_or_else(|| normalize_slashes(full_path));
+                let display_name = full_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_owned();
+                FileEntry {
+                    full_path: full_path.clone(),
+                    path: rel.into(),
+                    display_name: display_name.into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(content.clone()),
+                    dirty: false,
+                    pinned: false,
+                }
+            })
+            .collect();
+        s.open_tabs = (0..s.files.len()).collect();
+        s.active_file_index = None;
+        s.workspace_symbol_query.clear();
+        s.workspace_symbol_results.clear();
+        s.show_workspace_symbol_modal = false;
+    });
+}
+
 /// Revoke old index entries immediately and schedule parsing off the UI thread.
 pub(super) fn update_plugin_inventory() {
     Query::Index.cancel();
@@ -3009,6 +3144,106 @@ mod tests {
             Some("greet")
         );
         assert_eq!(symbol_word_at("  greet('hi');", 0, 99).as_deref(), None);
+    }
+
+    #[test]
+    fn workspace_symbol_location_distinguishes_same_file_across_modules_and_dirs() {
+        let root = PathBuf::from("/workspace/demo");
+        let modules = vec![
+            open_deveco_core::ModuleInfo {
+                name: "moduleA".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: root.join("moduleA"),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            },
+            open_deveco_core::ModuleInfo {
+                name: "checkout".into(),
+                kind: open_deveco_core::ModuleKind::Feature,
+                root: PathBuf::from("packages").join("pay"),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            },
+        ];
+        let sym = |file: PathBuf, line: u32| WorkspaceSymbol {
+            name: "HomePage".into(),
+            kind: CompletionKind::Struct,
+            container: None,
+            file,
+            range: range(line, 0, 8),
+        };
+
+        let loc_a = workspace_symbol_location(
+            &sym(
+                root.join("moduleA")
+                    .join("src")
+                    .join("main")
+                    .join("ets")
+                    .join("pages")
+                    .join("Index.ets"),
+                9,
+            ),
+            &root,
+            &modules,
+        );
+        assert_eq!(loc_a.prefix, "moduleA/src/main/ets/pages/");
+        assert_eq!(loc_a.file_line, "Index.ets:10");
+        assert_eq!(
+            loc_a.full,
+            format!(
+                "{}:10",
+                normalize_slashes(
+                    &root
+                        .join("moduleA")
+                        .join("src")
+                        .join("main")
+                        .join("ets")
+                        .join("pages")
+                        .join("Index.ets")
+                )
+            )
+        );
+
+        let loc_b = workspace_symbol_location(
+            &sym(
+                root.join("packages")
+                    .join("pay")
+                    .join("src")
+                    .join("main")
+                    .join("ets")
+                    .join("pages")
+                    .join("Index.ets"),
+                9,
+            ),
+            &root,
+            &modules,
+        );
+        assert_eq!(loc_b.prefix, "checkout/src/main/ets/pages/");
+        assert_eq!(loc_b.file_line, "Index.ets:10");
+        assert_ne!(loc_a.prefix, loc_b.prefix);
+
+        let unmapped = workspace_symbol_location(
+            &sym(root.join("moduleC").join("Index.ets"), 4),
+            &root,
+            &modules,
+        );
+        assert_eq!(unmapped.prefix, "moduleC/");
+        assert_eq!(unmapped.file_line, "Index.ets:5");
+
+        let root_file =
+            workspace_symbol_location(&sym(root.join("hvigorfile.ts"), 0), &root, &modules);
+        assert_eq!(root_file.prefix, "");
+        assert_eq!(root_file.file_line, "hvigorfile.ts:1");
+
+        let external = workspace_symbol_location(
+            &sym(PathBuf::from("/sdk/api14/Index.ets"), 2),
+            &root,
+            &modules,
+        );
+        assert_eq!(external.prefix, "/sdk/api14/");
+        assert_eq!(external.file_line, "Index.ets:3");
     }
 }
 
