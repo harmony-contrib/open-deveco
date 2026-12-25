@@ -3392,6 +3392,8 @@ lookup:
   add_variant: "Add Qualifier"
   target: "Resource directory"
   other: "Other"
+  table_no_directory: "No resource directory available."
+  table_unsupported: "Resource Matrix does not support %{kind} resources."
 
 attach:
   menu: "Attach Debugger to Process…"

@@ -80,7 +80,7 @@ fn save() {
 }
 
 fn switch(directory: Option<PathBuf>, kind: Option<&str>) {
-    if locked() {
+    if locked() || kind.is_some_and(|k| supported_kind(k).is_none()) {
         return;
     }
     state().update(|s| {
