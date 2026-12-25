@@ -2697,6 +2697,8 @@ vcs:
   create_patch_file: "建立修補檔…"
   inspect_staged_hint: "顯示已暫存變更（HEAD 與索引）"
   inspect_unstaged_hint: "顯示未暫存變更（索引與工作區）"
+  diff_stale: "差異內容可能已過期，請重新整理以載入目前變更。"
+  refresh_diff: "重新整理"
 source:
   expand_all: "全部展開"
   pin: "釘選分頁"

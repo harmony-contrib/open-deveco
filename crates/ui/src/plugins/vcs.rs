@@ -148,6 +148,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
         }
     });
     preview::clear::<false>(true);
+    diff_tabs::repository_changed(next);
     graph::reset();
     lists::reset();
     merge::reset();
@@ -274,6 +275,8 @@ fn apply_index_in_project(root: &std::path::Path, operation: Operation) -> bool 
     let generation = catalog().generation;
     let project = app_services().project;
     let root = root.to_owned();
+    let callback_root = root.clone();
+    let refresh_path = operation.path().map(str::to_owned);
     let pending = crate::projects::local::<IndexWrite>();
     pending.set(IndexWrite(true));
     background_task(
@@ -285,7 +288,15 @@ fn apply_index_in_project(root: &std::path::Path, operation: Operation) -> bool 
         move |result| {
             pending.set(IndexWrite(false));
             store::git::refresh();
-            if let Err(error) = result.unwrap_or_else(|detail| Err(IndexFailure::Backend(detail))) {
+            let outcome = result.unwrap_or_else(|detail| Err(IndexFailure::Backend(detail)));
+            if outcome.is_ok() {
+                if let Some(path) = refresh_path.as_deref() {
+                    diff_tabs::refresh_path(&callback_root, path);
+                } else {
+                    diff_tabs::refresh_for_status(&callback_root, &[]);
+                }
+            }
+            if let Err(error) = outcome {
                 let message = match error {
                     IndexFailure::State(key) => nsh_core::t!(key),
                     IndexFailure::Backend(detail) => detail,
@@ -367,8 +378,20 @@ fn current(window: &Window) -> bool {
 }
 
 pub(crate) fn live_status(answer: Result<Response, String>) {
-    if let Ok(Response::Status { changes, .. }) = &answer {
-        lists::refresh_search(changes);
+    let selected_root = store::git::selected();
+    match &answer {
+        Ok(Response::Status { changes, .. }) => {
+            lists::refresh_search(changes);
+            if let Some(root) = &selected_root {
+                diff_tabs::refresh_for_status(root, changes);
+            }
+        }
+        Err(_) => {
+            if let Some(root) = &selected_root {
+                diff_tabs::mark_stale(root);
+            }
+        }
+        _ => {}
     }
     let signal = crate::projects::local::<Window>();
     if !signal.with_untracked(|w| {
@@ -750,6 +773,13 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                 } else {
                     store::git::refresh();
                 }
+                if provider.id.is_empty() {
+                    if let Some(path) = operation.path() {
+                        diff_tabs::refresh_path(&root, path);
+                    } else {
+                        diff_tabs::refresh_for_status(&root, &[]);
+                    }
+                }
             }
             if !crate::projects::local::<Window>().with_untracked(|w| w.serial == serial) {
                 return;
@@ -788,6 +818,15 @@ fn submit_in_project(operation: Operation, intent: Intent) {
             {
                 workflows::seed_reword(message);
             }
+            let refreshed = if provider.id.is_empty() {
+                match &result {
+                    Ok(Response::Status { changes, .. }) => Ok(Some(changes.clone())),
+                    Err(_) if matches!(operation, Operation::Status) && !cancelled => Err(()),
+                    _ => Ok(None),
+                }
+            } else {
+                Ok(None)
+            };
             crate::projects::local::<Window>().update(|w| {
                 w.busy = false;
                 w.warnings = warnings;
@@ -841,6 +880,11 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                     }
                 }
             });
+            match refreshed {
+                Ok(Some(changes)) => diff_tabs::refresh_for_status(&root, &changes),
+                Err(()) => diff_tabs::mark_stale(&root),
+                Ok(None) => {}
+            }
             if let Some(remaining) = remaining_conflicts
                 && merge::take_resolution_pending()
             {

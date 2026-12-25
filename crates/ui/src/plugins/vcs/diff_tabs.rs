@@ -16,6 +16,16 @@ struct Preview {
     result: Option<Result<Arc<Response>, String>>,
     line: Option<u32>,
     unified: bool,
+    stale: bool,
+}
+
+fn is_working_tree_diff(operation: &Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Inspect { .. }
+            | Operation::Compare { .. }
+            | Operation::CompareWorkingTree { .. }
+    )
 }
 
 impl Preview {
@@ -76,6 +86,7 @@ pub(super) fn active_patch(split: bool) -> String {
         t.groups[split as usize]
             .preview
             .as_ref()
+            .filter(|p| !p.stale)
             .and_then(|p| p.patch())
             .unwrap_or_default()
             .to_owned()
@@ -224,6 +235,158 @@ fn jump_source(split: bool, root: &Path, path: &str, line: u32) {
     store::open_diagnostic_location(file, line, 1);
 }
 
+fn read_preview(slot: usize, serial: u64, root: PathBuf, operation: Operation, jump: bool) {
+    let split = slot != 0;
+    let state = tabs();
+    graph::read(root, operation, move |result| {
+        let mut target = None;
+        state.update(|t| {
+            let g = &mut t.groups[slot];
+            if g.serial != serial {
+                return;
+            }
+            let Some(p) = &mut g.preview else { return };
+            p.stale = false;
+            p.result = Some(result.map(Arc::new));
+            if jump
+                && g.active
+                && let Some(path) = p.path()
+            {
+                target = Some((
+                    p.root.clone(),
+                    path.to_owned(),
+                    p.patch().and_then(first_change).unwrap_or(1),
+                ));
+            }
+        });
+        if let Some((root, path, line)) = target
+            && store::split_focused() == split
+            && !review(split)
+        {
+            jump_source(split, &root, &path, line);
+        }
+    });
+}
+
+fn refresh_slot(slot: usize) {
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
+    let state = tabs();
+    let target = state.with_untracked(|t| {
+        let g = &t.groups[slot];
+        let p = g.preview.as_ref()?;
+        is_working_tree_diff(&p.operation)
+            .then(|| (g.serial + 1, p.root.clone(), p.operation.clone()))
+    });
+    let Some((serial, root, operation)) = target else {
+        return;
+    };
+    let repos = store::git::roots().repos;
+    if !repos.contains(&root) {
+        state.update(|t| {
+            let g = &mut t.groups[slot];
+            if !repos.is_empty() {
+                g.serial += 1;
+                g.preview = None;
+                g.active = false;
+            } else if let Some(p) = &mut g.preview
+                && is_working_tree_diff(&p.operation)
+            {
+                g.serial = serial;
+                p.line = None;
+                p.stale = true;
+            }
+        });
+        return;
+    }
+    state.update(|t| {
+        let g = &mut t.groups[slot];
+        if let Some(p) = &mut g.preview
+            && is_working_tree_diff(&p.operation)
+            && p.root == root
+            && p.operation == operation
+        {
+            g.serial = serial;
+            p.line = None;
+            p.stale = true;
+            p.result = None;
+        }
+    });
+    read_preview(slot, serial, root, operation, false);
+}
+
+pub(crate) fn refresh_for_status(root: &Path, _changes: &[VcsChange]) {
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
+    for slot in 0..2 {
+        let matches = tabs().with_untracked(|t| {
+            t.groups[slot]
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.root == root && is_working_tree_diff(&p.operation))
+        });
+        if matches {
+            refresh_slot(slot);
+        }
+    }
+}
+
+pub(crate) fn refresh_path(root: &Path, relative: &str) {
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
+    for slot in 0..2 {
+        let matches = tabs().with_untracked(|t| {
+            t.groups[slot].preview.as_ref().is_some_and(|p| {
+                p.root == root
+                    && is_working_tree_diff(&p.operation)
+                    && p.path().is_none_or(|path| path == relative)
+            })
+        });
+        if matches {
+            refresh_slot(slot);
+        }
+    }
+}
+
+pub(crate) fn mark_stale(root: &Path) {
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
+    tabs().update(|t| {
+        for g in &mut t.groups {
+            if let Some(p) = &mut g.preview
+                && p.root == root
+                && is_working_tree_diff(&p.operation)
+            {
+                g.serial += 1;
+                p.line = None;
+                p.stale = true;
+            }
+        }
+    });
+}
+
+pub(crate) fn repository_changed(next: Option<&Path>) {
+    if nsh_core::prelude::try_global::<()>().is_none() {
+        return;
+    }
+    tabs().update(|t| {
+        for g in &mut t.groups {
+            if let Some(p) = &g.preview
+                && is_working_tree_diff(&p.operation)
+                && next != Some(p.root.as_path())
+            {
+                g.serial += 1;
+                g.preview = None;
+                g.active = false;
+            }
+        }
+    });
+}
+
 fn open(root: PathBuf, operation: Operation, jump: bool, line: Option<u32>) {
     if !matches!(
         operation,
@@ -250,36 +413,11 @@ fn open(root: PathBuf, operation: Operation, jump: bool, line: Option<u32>) {
             result: None,
             line,
             unified: g.preview.as_ref().is_some_and(|p| p.unified),
+            stale: false,
         });
     });
     activate(split, true);
-    graph::read(root, operation, move |result| {
-        let mut target = None;
-        state.update(|t| {
-            let g = &mut t.groups[slot];
-            if g.serial != serial {
-                return;
-            }
-            let Some(p) = &mut g.preview else { return };
-            p.result = Some(result.map(Arc::new));
-            if jump
-                && g.active
-                && let Some(path) = p.path()
-            {
-                target = Some((
-                    p.root.clone(),
-                    path.to_owned(),
-                    p.patch().and_then(first_change).unwrap_or(1),
-                ));
-            }
-        });
-        if let Some((root, path, line)) = target
-            && store::split_focused() == split
-            && !review(split)
-        {
-            jump_source(split, &root, &path, line);
-        }
-    });
+    read_preview(slot, serial, root, operation, jump);
 }
 
 fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoElement {
@@ -581,12 +719,39 @@ fn render(split: bool, p: Preview) -> AnyElement {
     let Some(patch) = p.patch() else {
         return view().p_3().child(note(tr("vcs.no_diff"))).into_element();
     };
-    let first = (patch.len() <= super::panel::RICH_PATCH)
+    let empty = patch.is_empty();
+    let first = (!p.stale && !empty && patch.len() <= super::panel::RICH_PATCH)
         .then(|| first_change(patch))
         .flatten();
     let initial = p.line.or(first).unwrap_or(1);
     let dv = component_ref::<DiffView>();
-    let body = if first.is_none() {
+    let body = if p.stale {
+        view()
+            .test_id("git.diff.stale")
+            .p_3()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(
+                text(tr("vcs.diff_stale"))
+                    .text_size(px(12.5))
+                    .text_color(crate::theme::warning),
+            )
+            .child(
+                crate::controls::secondary_button(tr("vcs.refresh_diff"), move || {
+                    refresh_slot(split as usize);
+                    store::git::refresh();
+                })
+                .test_id("git.diff.refresh"),
+            )
+            .into_element()
+    } else if empty {
+        view()
+            .test_id("git.diff.empty")
+            .p_3()
+            .child(note(tr("vcs.no_diff")))
+            .into_element()
+    } else if first.is_none() {
         super::panel::diff(patch)
     } else {
         let value = SharedString::from(patch.to_owned());
@@ -791,7 +956,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
     let anchor = element_ref();
     if let Some(path) = p.path().map(str::to_owned) {
         let root = p.root.clone();
-        let missing = !owned_file(&root, &path) || !root.join(&path).is_file();
+        let disabled = p.stale || empty || !owned_file(&root, &path) || !root.join(&path).is_file();
         let jump = stored(move || {
             let line = dv
                 .api::<DiffViewApi>()
@@ -810,7 +975,7 @@ fn render(split: bool, p: Preview) -> AnyElement {
         });
         anchor.on_focus_out(move || focus.set(false));
         effect(move || {
-            if !missing && focus.get() {
+            if !disabled && focus.get() {
                 on_key_with(
                     "f4",
                     KeyOptions {
@@ -829,10 +994,12 @@ fn render(split: bool, p: Preview) -> AnyElement {
                 move || jump.with(|f| f()),
             )
             .test_id("git.diff.source")
-            .disabled(missing),
+            .disabled(disabled),
         );
     }
-    if matches!(p.operation, Operation::Inspect { .. })
+    if !p.stale
+        && !empty
+        && matches!(p.operation, Operation::Inspect { .. })
         && matches!(result,Ok(r) if matches!(r.as_ref(), Response::Patch{hunks,..} if !hunks.is_empty()))
     {
         toolbar = toolbar.child(secondary_button(tr("vcs.review_hunks"), move || {
@@ -893,6 +1060,7 @@ mod tests {
                     patch: "Binary files differ".into(),
                 }))),
                 unified: false,
+                stale: false,
             },
         )
     }
@@ -941,6 +1109,7 @@ mod tests {
                             hunks: vec![],
                         }))),
                         unified: false,
+                        stale: false,
                     });
                 });
                 activate(split, true);
@@ -1270,6 +1439,1051 @@ mod tests {
                 },
             ]
         );
+        Ok(())
+    }
+
+    struct TempWorkdir(PathBuf);
+
+    impl TempWorkdir {
+        fn new(prefix: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "open-deveco-diff-tabs-{prefix}-{}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp workdir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempWorkdir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct RestoreDiffServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreDiffServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct AsyncSlowGate {
+        entered_tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        finished_tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: (std::sync::Mutex<bool>, std::sync::Condvar),
+    }
+
+    #[derive(Default)]
+    struct DiffMockState {
+        patches: std::collections::HashMap<(PathBuf, String, bool), String>,
+        compare_patch: String,
+        compare_wt_patch: String,
+        commit_patch: String,
+        status_by_repo: std::collections::HashMap<PathBuf, Result<Vec<VcsChange>, String>>,
+        workspace_changes: Option<Vec<PathBuf>>,
+        git_changed: bool,
+        recorded: Vec<(PathBuf, Operation)>,
+        slow_gate: Option<Arc<AsyncSlowGate>>,
+    }
+
+    struct DiffRefreshProject {
+        state: Arc<std::sync::Mutex<DiffMockState>>,
+    }
+
+    impl open_deveco_core::ProjectService for DiffRefreshProject {
+        fn name(&self) -> &'static str {
+            "diff-refresh-test"
+        }
+
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "open-deveco".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn list_project_files(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            if root.join("active.ets").is_file() {
+                Ok(vec![open_deveco_core::ProjectTreeItem {
+                    relative_path: "active.ets".into(),
+                    name: "active.ets".into(),
+                    parent_relative_path: None,
+                    depth: 0,
+                    is_dir: false,
+                    language: Some(open_deveco_core::LanguageId::ArkTs),
+                    directory_role: None,
+                    module_kind: None,
+                    modified_ms: None,
+                }])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(std::fs::read_to_string(path).unwrap_or_default())
+        }
+
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+
+        fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+            self.state.lock().unwrap().workspace_changes.take()
+        }
+
+        fn take_git_changed(&self) -> bool {
+            std::mem::take(&mut self.state.lock().unwrap().git_changed)
+        }
+
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn git_roots(&self, folders: &[PathBuf]) -> open_deveco_core::CoreResult<Vec<PathBuf>> {
+            Ok(folders.to_vec())
+        }
+
+        fn git_change_lists(
+            &self,
+            _: &Path,
+            _: &open_deveco_core::change_lists::Request,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::change_lists::Snapshot> {
+            Ok(Default::default())
+        }
+
+        fn git_vcs(
+            &self,
+            root: &Path,
+            request: &Request,
+        ) -> open_deveco_core::CoreResult<Response> {
+            let slow_gate = {
+                let mut st = self.state.lock().unwrap();
+                st.recorded
+                    .push((root.to_path_buf(), request.operation.clone()));
+                if matches!(
+                    &request.operation,
+                    Operation::Inspect { path, .. } if path == "slow.ets"
+                ) {
+                    st.slow_gate.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(gate) = slow_gate {
+                if let Some(tx) = gate.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, cvar) = &gate.release;
+                let guard = lock.lock().unwrap();
+                let _ =
+                    cvar.wait_timeout_while(guard, std::time::Duration::from_secs(2), |released| {
+                        !*released
+                    });
+                let st = self.state.lock().unwrap();
+                let patch: Arc<str> = st
+                    .patches
+                    .get(&(root.to_path_buf(), "slow.ets".into(), false))
+                    .map_or_else(|| Arc::from(""), |s| Arc::from(s.as_str()));
+                if let Some(tx) = gate.finished_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                return Ok(Response::Patch {
+                    patch,
+                    hunks: vec![],
+                });
+            }
+            let st = self.state.lock().unwrap();
+            match &request.operation {
+                Operation::Status => match st.status_by_repo.get(root) {
+                    Some(Err(err)) => Err(open_deveco_core::CoreError::ProcessFailed(err.clone())),
+                    Some(Ok(changes)) => Ok(Response::Status {
+                        branch: "main".into(),
+                        changes: changes.clone(),
+                    }),
+                    None => Ok(Response::Status {
+                        branch: "main".into(),
+                        changes: vec![],
+                    }),
+                },
+                Operation::References => Ok(Response::References { items: vec![] }),
+                Operation::Query(vcs::Query::Progress) => {
+                    Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
+                }
+                Operation::Inspect { path, staged } => {
+                    let patch: Arc<str> = st
+                        .patches
+                        .get(&(root.to_path_buf(), path.clone(), *staged))
+                        .map_or_else(|| Arc::from(""), |s| Arc::from(s.as_str()));
+                    Ok(Response::Patch {
+                        patch,
+                        hunks: vec![],
+                    })
+                }
+                Operation::Compare { .. } => Ok(Response::Patch {
+                    patch: Arc::from(st.compare_patch.as_str()),
+                    hunks: vec![],
+                }),
+                Operation::CompareWorkingTree { .. } => Ok(Response::Patch {
+                    patch: Arc::from(st.compare_wt_patch.as_str()),
+                    hunks: vec![],
+                }),
+                Operation::CommitDiff { .. } | Operation::CompareCommits { .. } => {
+                    Ok(Response::Patch {
+                        patch: Arc::from(st.commit_patch.as_str()),
+                        hunks: vec![],
+                    })
+                }
+                Operation::StageGroup { .. } => {
+                    if request.confirmation.is_some() {
+                        Ok(Response::Applied {
+                            summary: String::new(),
+                        })
+                    } else {
+                        Ok(Response::Preview(vcs::Preview {
+                            provider: request.provider.clone(),
+                            generation: request.generation,
+                            operation: request.operation.clone(),
+                            detail: "Stage".into(),
+                            patch: None,
+                            revision: "head".into(),
+                            target_revision: None,
+                        }))
+                    }
+                }
+                _ => Err(open_deveco_core::CoreError::NotImplemented(
+                    "unexpected test git operation",
+                )),
+            }
+        }
+    }
+
+    fn make_patch(file: &str, old: &str, new: &str) -> String {
+        format!(
+            "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,4 +1,4 @@\n head\n line2\n line3\n-{old}\n+{new}\n"
+        )
+    }
+
+    #[derive(Clone)]
+    struct HarnessContext {
+        root: PathBuf,
+        other_root: PathBuf,
+        state: Arc<std::sync::Mutex<DiffMockState>>,
+    }
+
+    static HARNESS_CTX: std::sync::Mutex<Option<HarnessContext>> = std::sync::Mutex::new(None);
+
+    fn screen_has(app: &Headless, needle: &str) -> bool {
+        app.screen()
+            .texts()
+            .iter()
+            .any(|item| item.contains(needle))
+    }
+
+    #[test]
+    fn working_tree_diffs_refresh_on_stage_revert_same_status_save_and_watcher_across_themes()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let workdir = TempWorkdir::new("refresh");
+            let root = workdir.0.clone();
+            std::fs::write(root.join("active.ets"), "head\nline2\nline3\nline4\n")
+                .map_err(|e| e.to_string())?;
+
+            let initial_status = vec![VcsChange {
+                path: "active.ets".into(),
+                status: ChangeKind::Modified,
+                staged: false,
+                previous: None,
+                message: String::new(),
+            }];
+            let mut patches = std::collections::HashMap::new();
+            patches.insert(
+                (root.clone(), "active.ets".into(), false),
+                make_patch("active.ets", "line4", "unstaged_v1"),
+            );
+            let mut status_by_repo = std::collections::HashMap::new();
+            status_by_repo.insert(root.clone(), Ok(initial_status.clone()));
+
+            let state = Arc::new(std::sync::Mutex::new(DiffMockState {
+                patches,
+                compare_patch: make_patch("active.ets", "line4", "cmp_v1"),
+                compare_wt_patch: make_patch("active.ets", "line4", "wt_v1"),
+                status_by_repo,
+                ..Default::default()
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreDiffServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: Arc::new(DiffRefreshProject {
+                    state: state.clone(),
+                }),
+                ..original
+            });
+
+            *HARNESS_CTX.lock().unwrap() = Some(HarnessContext {
+                root: root.clone(),
+                other_root: PathBuf::new(),
+                state: state.clone(),
+            });
+
+            #[component]
+            fn RefreshTestHarness() -> impl IntoElement {
+                let ctx = HARNESS_CTX.lock().unwrap().clone().unwrap();
+                let (root, mock) = (ctx.root, ctx.state);
+                let root_init = root.clone();
+                untracked(|| {
+                    crate::projects::test_scope();
+                    crate::projects::test_focus_scope();
+                    crate::theme::apply_ide_theme();
+                    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                    crate::plugins::initialize();
+                    store::open_here(vec![root_init.clone()]);
+                    store::open_diagnostic_location(root_init.join("active.ets"), 1, 1);
+                    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                        selected: root_init.clone(),
+                        repos: vec![root_init.clone()],
+                        ready: true,
+                        ..Default::default()
+                    });
+                    crate::projects::local::<Window>().set(Window {
+                        root: Some(root_init),
+                        provider: Some(Provider::git()),
+                        generation: catalog().generation,
+                        operation: Some(Operation::Status),
+                        ..Default::default()
+                    });
+                });
+                let root_gutter = root.clone();
+                let root_wt = root.clone();
+                let root_status = root.clone();
+                let mock_status = mock.clone();
+                let root_stage = root.clone();
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(secondary_button("Open Gutter", move || {
+                                gutter_diff(root_gutter.clone(), PathBuf::from("active.ets"), 4);
+                            }))
+                            .child(secondary_button("Open CompareWT", move || {
+                                history_detail(
+                                    root_wt.clone(),
+                                    Operation::CompareWorkingTree {
+                                        reference: "deadbeef".into(),
+                                    },
+                                    false,
+                                );
+                            }))
+                            .child(secondary_button("Open Unstaged", || {
+                                preview_change(&VcsChange {
+                                    path: "active.ets".into(),
+                                    status: ChangeKind::Modified,
+                                    staged: false,
+                                    previous: None,
+                                    message: String::new(),
+                                });
+                            }))
+                            .child(secondary_button("Trigger Live Status", move || {
+                                let res = match mock_status
+                                    .lock()
+                                    .unwrap()
+                                    .status_by_repo
+                                    .get(&root_status)
+                                {
+                                    Some(Ok(changes)) => Ok(Response::Status {
+                                        branch: "main".into(),
+                                        changes: changes.clone(),
+                                    }),
+                                    Some(Err(err)) => Err(err.clone()),
+                                    None => Ok(Response::Status {
+                                        branch: "main".into(),
+                                        changes: vec![],
+                                    }),
+                                };
+                                super::live_status(res);
+                            }))
+                            .child(secondary_button("Save Active", || {
+                                store::save_active_file();
+                            }))
+                            .child(secondary_button("Stage Group", move || {
+                                let change = VcsChange {
+                                    path: "active.ets".into(),
+                                    status: ChangeKind::Modified,
+                                    staged: false,
+                                    previous: None,
+                                    message: String::new(),
+                                };
+                                let _ = super::apply_index(
+                                    &root_stage,
+                                    Operation::StageGroup {
+                                        changes: vec![change],
+                                    },
+                                );
+                            }))
+                            .child(secondary_button("Poll Watcher", || {
+                                store::poll_workspace_fs_changes();
+                            }))
+                            .child(secondary_button("Submit Status", || {
+                                super::run(Operation::Status);
+                            })),
+                    )
+                    .child(text(|| {
+                        let line =
+                            tabs().with(|t| t.groups[0].preview.as_ref().and_then(|p| p.line));
+                        SharedString::from(format!("Line0:{line:?}"))
+                    }))
+                    .child(text(|| {
+                        SharedString::from(format!("Patch0:{}", active_patch(false)))
+                    }))
+                    .child(strip(false))
+                    .child(view().flex_1().min_h(px(0.)).child(content(false)))
+            }
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RefreshTestHarness>());
+            cfg.environment.os = Os::MacOs;
+            cfg.environment.idiom = Idiom::Desktop;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+            let mut app = Headless::start(cfg).unwrap();
+            app.wait_for("Open Gutter")?;
+
+            // Gutter Compare diff caches line 4, then clears it on status refresh.
+            app.press("Open Gutter")?;
+            app.wait_for("cmp_v1")?;
+            app.wait_for("Line0:Some(4)")?;
+            state.lock().unwrap().compare_patch = make_patch("active.ets", "line4", "cmp_v2");
+            app.press("Trigger Live Status")?;
+            app.wait_for("cmp_v2")?;
+            app.wait_for("Line0:None")?;
+            assert!(screen_has(&app, "cmp_v2"));
+            assert!(!screen_has(&app, "cmp_v1"));
+
+            // CompareWorkingTree depends on the working tree and refreshes on status update.
+            app.press("Open CompareWT")?;
+            app.wait_for("wt_v1")?;
+            state.lock().unwrap().compare_wt_patch = make_patch("active.ets", "line4", "wt_v2");
+            app.press("Trigger Live Status")?;
+            app.wait_for("wt_v2")?;
+            assert!(!screen_has(&app, "wt_v1"));
+
+            // External edit keeping the exact same Modified status still refreshes Inspect.
+            app.press("Open Unstaged")?;
+            app.wait_for("unstaged_v1")?;
+            assert!(app.screen().enabled("id:git.diff.source")?);
+            state.lock().unwrap().patches.insert(
+                (root.clone(), "active.ets".into(), false),
+                make_patch("active.ets", "line4", "same_status_v2"),
+            );
+            app.press("Trigger Live Status")?;
+            app.wait_for("same_status_v2")?;
+            assert!(!screen_has(&app, "unstaged_v1"));
+
+            // Editor save refreshes matching diff tab via diff_tabs::refresh_path.
+            state.lock().unwrap().patches.insert(
+                (root.clone(), "active.ets".into(), false),
+                make_patch("active.ets", "line4", "saved_v3"),
+            );
+            app.press("Save Active")?;
+            app.wait_for("saved_v3")?;
+            assert!(!screen_has(&app, "same_status_v2"));
+
+            // Partial stage via StageGroup triggers refresh via apply_index_in_project.
+            state.lock().unwrap().patches.insert(
+                (root.clone(), "active.ets".into(), false),
+                make_patch("active.ets", "line4", "after_partial_stage"),
+            );
+            app.press("Stage Group")?;
+            app.wait_for("after_partial_stage")?;
+            assert!(!screen_has(&app, "saved_v3"));
+
+            // Workspace watcher refreshes matching diff tab via poll_workspace_fs_changes.
+            {
+                let mut st = state.lock().unwrap();
+                st.patches.insert(
+                    (root.clone(), "active.ets".into(), false),
+                    make_patch("active.ets", "line4", "watcher_v4"),
+                );
+                st.workspace_changes = Some(vec![root.join("active.ets")]);
+            }
+            app.press("Poll Watcher")?;
+            app.wait_for("watcher_v4")?;
+            assert!(!screen_has(&app, "after_partial_stage"));
+
+            // Reverting cleanly to HEAD via Status renders empty state and disables jump controls.
+            {
+                let mut st = state.lock().unwrap();
+                st.patches
+                    .insert((root.clone(), "active.ets".into(), false), String::new());
+                st.status_by_repo.insert(root.clone(), Ok(vec![]));
+            }
+            app.press("Submit Status")?;
+            app.wait_for("id:git.diff.empty")?;
+            app.wait_for("No differences")?;
+            assert!(!screen_has(&app, "watcher_v4"));
+            for id in [
+                "id:git.diff.source",
+                "id:git.diff.prev",
+                "id:git.diff.next",
+                "id:git.diff.layout",
+            ] {
+                assert!(!app.screen().enabled(id)?, "{id} should be disabled");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_warning_recovery_and_repo_switch_keep_commit_diffs_stable() -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let dir_a = TempWorkdir::new("repo-a");
+            let dir_b = TempWorkdir::new("repo-b");
+            let repo_a = dir_a.0.clone();
+            let repo_b = dir_b.0.clone();
+            std::fs::write(repo_a.join("a.ets"), "head\nline2\nline3\nline4\n")
+                .map_err(|e| e.to_string())?;
+            std::fs::write(repo_b.join("b.ets"), "head\n").map_err(|e| e.to_string())?;
+
+            let mut patches = std::collections::HashMap::new();
+            patches.insert(
+                (repo_a.clone(), "a.ets".into(), false),
+                make_patch("a.ets", "line4", "patch_a_v1"),
+            );
+            let mut status_by_repo = std::collections::HashMap::new();
+            status_by_repo.insert(
+                repo_a.clone(),
+                Ok(vec![VcsChange {
+                    path: "a.ets".into(),
+                    status: ChangeKind::Modified,
+                    staged: false,
+                    previous: None,
+                    message: String::new(),
+                }]),
+            );
+
+            let state = Arc::new(std::sync::Mutex::new(DiffMockState {
+                patches,
+                commit_patch: make_patch("a.ets", "line4", "commit_abcdef12"),
+                status_by_repo,
+                ..Default::default()
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreDiffServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: Arc::new(DiffRefreshProject {
+                    state: state.clone(),
+                }),
+                ..original
+            });
+
+            *HARNESS_CTX.lock().unwrap() = Some(HarnessContext {
+                root: repo_a.clone(),
+                other_root: repo_b.clone(),
+                state: state.clone(),
+            });
+
+            #[component]
+            fn RepoSwitchHarness() -> impl IntoElement {
+                let ctx = HARNESS_CTX.lock().unwrap().clone().unwrap();
+                let (repo_a, repo_b, mock) = (ctx.root, ctx.other_root, ctx.state);
+                let repo_a_init = repo_a.clone();
+                let repo_b_init = repo_b.clone();
+                untracked(|| {
+                    crate::projects::test_scope();
+                    crate::theme::apply_ide_theme();
+                    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                    crate::plugins::initialize();
+                    store::seed_plugin_editor();
+                    store::split_tab(0, store::SplitDirection::Right);
+                    store::focus_group(false);
+                    crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                        selected: repo_a_init.clone(),
+                        repos: vec![repo_a_init.clone(), repo_b_init],
+                        ready: true,
+                        ..Default::default()
+                    });
+                    crate::projects::local::<Window>().set(Window {
+                        root: Some(repo_a_init),
+                        provider: Some(Provider::git()),
+                        generation: catalog().generation,
+                        operation: Some(Operation::Status),
+                        ..Default::default()
+                    });
+                });
+                let repo_a_commit = repo_a.clone();
+                let repo_a_status = repo_a.clone();
+                let mock_status = mock.clone();
+                let repo_b_sel = repo_b.clone();
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(secondary_button("Open A Inspect", || {
+                                store::focus_group(false);
+                                preview_change(&VcsChange {
+                                    path: "a.ets".into(),
+                                    status: ChangeKind::Modified,
+                                    staged: false,
+                                    previous: None,
+                                    message: String::new(),
+                                });
+                            }))
+                            .child(secondary_button("Open Commit Diff Split", move || {
+                                store::focus_group(true);
+                                history_detail(
+                                    repo_a_commit.clone(),
+                                    Operation::CommitDiff {
+                                        id: "abcdef123456".into(),
+                                        path: Some("a.ets".into()),
+                                    },
+                                    false,
+                                );
+                            }))
+                            .child(secondary_button("Emit Live Status", move || {
+                                let res = match mock_status
+                                    .lock()
+                                    .unwrap()
+                                    .status_by_repo
+                                    .get(&repo_a_status)
+                                {
+                                    Some(Ok(changes)) => Ok(Response::Status {
+                                        branch: "main".into(),
+                                        changes: changes.clone(),
+                                    }),
+                                    Some(Err(err)) => Err(err.clone()),
+                                    None => Ok(Response::Status {
+                                        branch: "main".into(),
+                                        changes: vec![],
+                                    }),
+                                };
+                                super::live_status(res);
+                            }))
+                            .child(secondary_button("Submit Status", || {
+                                super::run(Operation::Status);
+                            }))
+                            .child(secondary_button("Select Repo B", move || {
+                                let _ = store::git::select(repo_b_sel.clone());
+                            })),
+                    )
+                    .child(text(|| {
+                        let h0 = has_tabs(false);
+                        let h1 = has_tabs(true);
+                        SharedString::from(format!("HasTabs:{h0}:{h1}"))
+                    }))
+                    .child(text(|| {
+                        let p0 = active_patch(false);
+                        let p1 = active_patch(true);
+                        SharedString::from(format!("P0:{p0} P1:{p1}"))
+                    }))
+                    .child(
+                        view()
+                            .flex_1()
+                            .flex_row()
+                            .min_h(px(0.))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .flex_col()
+                                    .min_w(px(0.))
+                                    .min_h(px(0.))
+                                    .child(strip(false))
+                                    .child(view().flex_1().min_h(px(0.)).child(content(false))),
+                            )
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .flex_col()
+                                    .min_w(px(0.))
+                                    .min_h(px(0.))
+                                    .child(strip(true))
+                                    .child(view().flex_1().min_h(px(0.)).child(content(true))),
+                            ),
+                    )
+            }
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RepoSwitchHarness>());
+            cfg.environment.os = Os::MacOs;
+            cfg.environment.idiom = Idiom::Desktop;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1200.), px(720.));
+            let mut app = Headless::start(cfg).unwrap();
+            app.wait_for("Open A Inspect")?;
+
+            // Phase A: verify stale state UI & recovery while only split 0 has controls.
+            app.press("Open A Inspect")?;
+            app.wait_for("patch_a_v1")?;
+            assert!(app.screen().enabled("id:git.diff.source")?);
+
+            state
+                .lock()
+                .unwrap()
+                .status_by_repo
+                .insert(repo_a.clone(), Err("git status locked".into()));
+            app.press("Emit Live Status")?;
+            app.wait_for("id:git.diff.stale")?;
+            app.wait_for("Diff may be out of date. Refresh to load current changes.")?;
+            app.wait_for("id:git.diff.refresh")?;
+            assert!(!screen_has(&app, "patch_a_v1"));
+            for id in [
+                "id:git.diff.source",
+                "id:git.diff.prev",
+                "id:git.diff.next",
+                "id:git.diff.layout",
+            ] {
+                assert!(!app.screen().enabled(id)?, "{id} disabled when stale");
+            }
+
+            // Recover via Refresh button.
+            {
+                let mut st = state.lock().unwrap();
+                st.patches.insert(
+                    (repo_a.clone(), "a.ets".into(), false),
+                    make_patch("a.ets", "line4", "patch_a_v2"),
+                );
+                st.status_by_repo.insert(
+                    repo_a.clone(),
+                    Ok(vec![VcsChange {
+                        path: "a.ets".into(),
+                        status: ChangeKind::Modified,
+                        staged: false,
+                        previous: None,
+                        message: String::new(),
+                    }]),
+                );
+            }
+            app.press("id:git.diff.refresh")?;
+            app.wait_for("patch_a_v2")?;
+            app.wait_for_gone("id:git.diff.stale", std::time::Duration::from_secs(1))?;
+            assert!(app.screen().enabled("id:git.diff.source")?);
+
+            // Phase B: open immutable CommitDiff in split 1; verify Submit Status failure
+            // only marks mutable split 0 stale and repo switch preserves CommitDiff.
+            app.press("Open Commit Diff Split")?;
+            app.wait_for("commit_abcdef12")?;
+            let commit_calls_before = state
+                .lock()
+                .unwrap()
+                .recorded
+                .iter()
+                .filter(|(_, op)| matches!(op, Operation::CommitDiff { .. }))
+                .count();
+            assert_eq!(commit_calls_before, 1);
+
+            state
+                .lock()
+                .unwrap()
+                .status_by_repo
+                .insert(repo_a.clone(), Err("temporary status error".into()));
+            app.press("Submit Status")?;
+            app.wait_for("id:git.diff.stale")?;
+            assert!(screen_has(&app, "commit_abcdef12"));
+            assert!(!screen_has(&app, "patch_a_v2"));
+
+            // Recover and then switch repository to repo_b.
+            state.lock().unwrap().status_by_repo.insert(
+                repo_a.clone(),
+                Ok(vec![VcsChange {
+                    path: "a.ets".into(),
+                    status: ChangeKind::Modified,
+                    staged: false,
+                    previous: None,
+                    message: String::new(),
+                }]),
+            );
+            app.press("Emit Live Status")?;
+            app.wait_for("patch_a_v2")?;
+            app.press("Select Repo B")?;
+            app.wait_for("HasTabs:false:true")?;
+            app.wait_for_gone("id:git-diff-tab", std::time::Duration::from_secs(1))?;
+            assert!(!screen_has(&app, "patch_a_v2"));
+            assert!(screen_has(&app, "commit_abcdef12"));
+
+            let commit_calls_after = state
+                .lock()
+                .unwrap()
+                .recorded
+                .iter()
+                .filter(|(_, op)| matches!(op, Operation::CommitDiff { .. }))
+                .count();
+            assert_eq!(commit_calls_after, 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_async_inspect_response_is_ignored_without_overwriting_newer_or_jumping()
+    -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let workdir = TempWorkdir::new("async-race");
+        let root = workdir.0.clone();
+        std::fs::write(root.join("slow.ets"), "head\nline2\nline3\nslow\n")
+            .map_err(|e| e.to_string())?;
+        std::fs::write(root.join("fast.ets"), "head\nline2\nline3\nfast\n")
+            .map_err(|e| e.to_string())?;
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let slow_gate = Arc::new(AsyncSlowGate {
+            entered_tx: std::sync::Mutex::new(Some(entered_tx)),
+            finished_tx: std::sync::Mutex::new(Some(finished_tx)),
+            release: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        });
+
+        let mut patches = std::collections::HashMap::new();
+        patches.insert(
+            (root.clone(), "slow.ets".into(), false),
+            make_patch("slow.ets", "line4", "slow_stale_patch"),
+        );
+        patches.insert(
+            (root.clone(), "fast.ets".into(), false),
+            make_patch("fast.ets", "line4", "fast_fresh_patch"),
+        );
+
+        let state = Arc::new(std::sync::Mutex::new(DiffMockState {
+            patches,
+            slow_gate: Some(slow_gate.clone()),
+            ..Default::default()
+        }));
+
+        let original = crate::services::app_services();
+        let _restore = RestoreDiffServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: Arc::new(DiffRefreshProject {
+                state: state.clone(),
+            }),
+            ..original
+        });
+
+        *HARNESS_CTX.lock().unwrap() = Some(HarnessContext {
+            root: root.clone(),
+            other_root: PathBuf::new(),
+            state: state.clone(),
+        });
+
+        #[component]
+        fn AsyncRaceHarness() -> impl IntoElement {
+            let root = HARNESS_CTX.lock().unwrap().clone().unwrap().root;
+            let echo = signal(0usize);
+            let root_init = root.clone();
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                store::seed_plugin_editor_arkts("original");
+                crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                    selected: root_init.clone(),
+                    repos: vec![root_init],
+                    ready: true,
+                    ..Default::default()
+                });
+            });
+            let root_fast = root.clone();
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(secondary_button("Slow Jump", || {
+                            edit_change(&VcsChange {
+                                path: "slow.ets".into(),
+                                status: ChangeKind::Modified,
+                                staged: false,
+                                previous: None,
+                                message: String::new(),
+                            });
+                        }))
+                        .child(secondary_button("Newer Diff", move || {
+                            open(
+                                root_fast.clone(),
+                                Operation::Inspect {
+                                    path: "fast.ets".into(),
+                                    staged: false,
+                                },
+                                false,
+                                None,
+                            );
+                        }))
+                        .child(secondary_button("Echo", move || {
+                            echo.update(|n| *n += 1);
+                        })),
+                )
+                .child(text(move || {
+                    SharedString::from(format!("Echo:{}", echo.get()))
+                }))
+                .child(text(|| {
+                    SharedString::from(format!("Content:{}", store::pane_content(false)))
+                }))
+                .child(text(|| {
+                    SharedString::from(format!("Patch:{}", active_patch(false)))
+                }))
+                .child(strip(false))
+                .child(view().flex_1().min_h(px(0.)).child(content(false)))
+        }
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AsyncRaceHarness>());
+        cfg.environment.os = Os::MacOs;
+        cfg.environment.idiom = Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Slow Jump")?;
+
+        app.press("Slow Jump")?;
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "slow inspect did not enter git_vcs".to_string())?;
+
+        app.press("Newer Diff")?;
+        app.wait_for("fast_fresh_patch")?;
+        app.wait_for("Unstaged: fast.ets")?;
+
+        {
+            let (lock, cvar) = &slow_gate.release;
+            let mut released = lock.lock().unwrap();
+            *released = true;
+            cvar.notify_all();
+        }
+        finished_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "slow inspect did not finish git_vcs".to_string())?;
+
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        app.press("Echo")?;
+        app.wait_for("Echo:1")?;
+        app.press("Echo")?;
+        app.wait_for("Echo:2")?;
+
+        assert!(screen_has(&app, "fast_fresh_patch"));
+        assert!(screen_has(&app, "Unstaged: fast.ets"));
+        assert!(!screen_has(&app, "slow_stale_patch"));
+        assert!(screen_has(&app, "Content:original"));
         Ok(())
     }
 }
