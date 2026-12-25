@@ -54,6 +54,7 @@ fn local_state() -> Signal<OhpmWindowLocalState> {
 pub(crate) fn reset_workspace() {
     local_state().set(Default::default());
     pending_removal().set(None);
+    store::reset_ohpm_search_error();
     graph::reset_workspace();
     detail::reset();
     store::ohpm_tools::reset();
@@ -480,7 +481,7 @@ fn docked_header() -> impl IntoElement {
         .child(hide_button())
 }
 
-fn window_header() -> impl IntoElement {
+fn window_header(dockable: bool) -> impl IntoElement {
     crate::controls::viewport::title_bar(34.)
         .bg(|| theme().sidebar)
         .border_b_1()
@@ -495,8 +496,8 @@ fn window_header() -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(crate::controls::tool_title(Lucide::Package, tr("tabs.ohpm")).flex_1())
-                .child(dock_button())
-                .child(options_menu())
+                .children(dockable.then(dock_button))
+                .children(dockable.then(options_menu))
                 .child(hide_button()),
         )
 }
@@ -516,7 +517,7 @@ pub(crate) fn panel() -> impl IntoElement {
         .child(ohpm_window_content())
 }
 
-fn standalone_body() -> impl IntoElement {
+fn standalone_body(dockable: bool) -> impl IntoElement {
     track_tool_focus("tabs.ohpm");
     crate::controls::isolate_floating_menus();
     view()
@@ -528,7 +529,7 @@ fn standalone_body() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_header())
+        .child(window_header(dockable))
         .child(ohpm_window_content())
         .child(crate::controls::floating_context_menu_layer())
 }
@@ -552,11 +553,11 @@ pub(crate) fn detached_window(mode: Mode) -> nsh_core::element::desktop::Window 
                 tool.set_mode(Mode::Dock);
             }
         },
-        standalone_body,
+        move || standalone_body(true),
     )
 }
 
-/// Inline/embedded OHPM Index host used where native child windows do not exist.
+/// Standalone or inline OHPM Index host used on the Welcome screen and embedded hosts.
 pub fn ohpm_window() -> impl IntoElement {
     tool_window(
         "open-deveco-ohpm",
@@ -569,7 +570,7 @@ pub fn ohpm_window() -> impl IntoElement {
                 store::set_ohpm_window_open(false);
             }
         },
-        standalone_body,
+        move || standalone_body(false),
     )
 }
 
@@ -581,9 +582,12 @@ fn ohpm_window_content() -> impl IntoElement {
     effect(move || {
         // The embedded host itself counts as an inline tool in modals::is_open;
         // it still owns Escape while the OHPM layer is on top.
-        let covered = store::ohpm_detail::visible() || (!inline && crate::modals::is_open());
+        let covered = store::ohpm_detail::visible()
+            || local_state().with(|s| s.categories_open)
+            || (!inline && crate::modals::is_open());
         let active = inline
             || focused.get()
+            || super::tool_focused("tabs.ohpm")
             || pending_removal().with(Option::is_some)
             || store::pending_registry().is_some()
             || tools::visible();
@@ -711,6 +715,7 @@ fn compact_toolbar_button(
     };
     action
         .accessibility_label(tr(label_key))
+        .tooltip(hint_tooltip(tr(label_key)))
         .disabled(disabled)
         .h(px(26.0))
         .gap_1()
@@ -810,12 +815,16 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                                 )
                             },
                         ))
-                        .child(icon_button(
-                            Lucide::RefreshCw,
-                            tr("panels.ohpm_refresh"),
-                            || false,
-                            store::refresh_ohpm_modules,
-                        )),
+                        .child(
+                            icon_button(
+                                Lucide::RefreshCw,
+                                tr("panels.ohpm_refresh"),
+                                || false,
+                                store::refresh_ohpm_modules,
+                            )
+                            .test_id("ohpm.refresh-modules")
+                            .disabled(store::ohpm_busy),
+                        ),
                 )
                 .child(
                     view()
@@ -881,6 +890,12 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
+                            .tooltip(hint_tooltip(move || -> SharedString {
+                                store::ohpm_active_module()
+                                    .map(|m| m.oh_package_path.display().to_string())
+                                    .unwrap_or_default()
+                                    .into()
+                            }))
                             .child(crate::controls::semantic_icon(
                                 crate::icons::file_icon_for_path("oh-package.json5", None),
                                 14.,
@@ -976,9 +991,49 @@ fn status_notice_banner() -> impl IntoElement {
                 )
         }))
         .child(when(
-            move || !store::ohpm_busy() && store::ohpm_notice().is_some(),
+            move || !store::ohpm_busy() && store::ohpm_search_error().is_some(),
             || {
                 view()
+                    .test_id("ohpm.error")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px_3()
+                    .py_1p5()
+                    .bg(move || theme().destructive.opacity(0.08))
+                    .border_b_1()
+                    .border_color(move || theme().destructive.opacity(0.45))
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(lucide_icon(
+                        Lucide::CircleExclamationPoint,
+                        12.5,
+                        move || color(theme().destructive),
+                    ))
+                    .child(
+                        text(move || store::ohpm_search_error().unwrap_or_default())
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().destructive),
+                    )
+                    .child(
+                        secondary_button(tr("panels.ohpm_retry"), || store::ohpm_search(false))
+                            .test_id("ohpm.retry"),
+                    )
+            },
+        ))
+        .child(when(
+            move || {
+                !store::ohpm_busy()
+                    && store::ohpm_notice().is_some()
+                    && store::ohpm_search_error().is_none()
+            },
+            || {
+                view()
+                    .test_id("ohpm.notice")
                     .w_full()
                     .min_w(px(0.0))
                     .px_3()
@@ -1082,6 +1137,7 @@ fn category_row(
         header = header.child(
             button()
                 .test_id(&format!("ohpm.category.expand.{expand_path}"))
+                .cursor_pointer()
                 .accessibility_label(move || {
                     let action = if category_expanded(&label_key) {
                         tr("panels.ohpm_categories_collapse")()
@@ -1336,6 +1392,8 @@ fn category_filter() -> impl IntoElement {
     let trigger = button()
         .element_ref(&trigger_ref)
         .test_id("ohpm.categories")
+        .cursor_pointer()
+        .tooltip(hint_tooltip(tr("panels.ohpm_categories")))
         .role(AccessibilityRole::Button)
         .accessibility_label(move || {
             let label = tr("panels.ohpm_categories")();
@@ -1495,6 +1553,7 @@ fn ohpm_online_column() -> impl IntoElement {
                         .child(
                             field_frame()
                                 .flex_1()
+                                .style_when(store::ohpm_busy, |s| s.opacity(0.55))
                                 .child(lucide_icon(Lucide::Search, 12.5, move || {
                                     color(theme().muted_foreground)
                                 }))
@@ -1520,7 +1579,9 @@ fn ohpm_online_column() -> impl IntoElement {
                                     || {
                                         button()
                                             .accessibility_label(tr("panels.ohpm_clear_search"))
+                                            .tooltip(hint_tooltip(tr("panels.ohpm_clear_search")))
                                             .test_id("ohpm.clear-query")
+                                            .cursor_pointer()
                                             .disabled(store::ohpm_busy)
                                             .disabled_style(|s| s.opacity(0.45))
                                             .on_press(|| {
@@ -1602,6 +1663,26 @@ fn ohpm_online_column() -> impl IntoElement {
                                 store::ohpm_results().is_empty()
                                     && !store::ohpm_busy()
                                     && !store::ohpm_category_filter_active()
+                                    && store::ohpm_search_error().is_some()
+                            },
+                            || {
+                                view()
+                                    .test_id("ohpm.empty-error")
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .child(empty_state_card(
+                                        Lucide::CircleExclamationPoint,
+                                        tr("panels.ohpm_search_failed"),
+                                        move || store::ohpm_search_error().unwrap_or_default(),
+                                    ))
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                store::ohpm_results().is_empty()
+                                    && !store::ohpm_busy()
+                                    && !store::ohpm_category_filter_active()
+                                    && store::ohpm_search_error().is_none()
                             },
                             || {
                                 empty_state_card(
@@ -1655,6 +1736,8 @@ fn custom_host_section() -> impl IntoElement {
         .gap_1p5()
         .child(
             button()
+                .test_id("ohpm.custom-host-toggle")
+                .cursor_pointer()
                 .selected(store::ohpm_use_custom_host)
                 .disabled(store::ohpm_busy)
                 .disabled_style(|s| s.opacity(0.45))
@@ -1722,6 +1805,7 @@ fn custom_host_section() -> impl IntoElement {
         )
         .child(when(store::ohpm_use_custom_host, || {
             text_field()
+                .test_id("ohpm.custom-host-input")
                 .w_full()
                 .h(px(28.0))
                 .value(store::ohpm_custom_host)
@@ -1799,6 +1883,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
             ..Default::default()
         })
         .focusable(true)
+        .cursor_pointer()
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .on_press(move |_: &PressEvent| {
             detail::open(pkg_for_card.clone(), Some(row_anchor));
@@ -2148,7 +2233,9 @@ fn ohpm_pagination_bar() -> impl IntoElement {
             button()
                 .accessibility_label(tr("panels.ohpm_prev_page"))
                 .test_id("ohpm.previous")
+                .cursor_pointer()
                 .disabled(prev_disabled)
+                .disabled_style(|s| s.opacity(0.45))
                 .on_press(store::ohpm_prev_page)
                 .h(px(26.0))
                 .px_2()
@@ -2161,7 +2248,6 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .hover(|s| s.bg(move || theme().accent))
                 .active(|s| s.opacity(0.82))
-                .style_when(prev_disabled, |s| s.opacity(0.45))
                 .child(lucide_icon(Lucide::ChevronLeft, 12.5, move || {
                     color(theme().secondary_foreground)
                 }))
@@ -2196,7 +2282,9 @@ fn ohpm_pagination_bar() -> impl IntoElement {
             button()
                 .accessibility_label(tr("panels.ohpm_next_page"))
                 .test_id("ohpm.next")
+                .cursor_pointer()
                 .disabled(next_disabled)
+                .disabled_style(|s| s.opacity(0.45))
                 .on_press(|| store::ohpm_search(true))
                 .h(px(26.0))
                 .px_2()
@@ -2209,7 +2297,6 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .hover(|s| s.bg(move || theme().accent))
                 .active(|s| s.opacity(0.82))
-                .style_when(next_disabled, |s| s.opacity(0.45))
                 .child(
                     text(tr("panels.ohpm_next_page"))
                         .text_size(px(11.5))
@@ -2253,18 +2340,43 @@ fn ohpm_installed_column() -> impl IntoElement {
                     ),
                 ))
                 .child(
-                    text(move || -> SharedString {
-                        store::ohpm_active_module()
-                            .map(|m| display_manifest_path(&m.oh_package_path))
-                            .unwrap_or_else(|| nsh_core::t!("panels.ohpm_no_modules"))
-                            .into()
-                    })
-                    .w_full()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .text_size(px(11.0))
-                    .line_height(LineHeight::Normal)
-                    .text_color(move || theme().muted_foreground),
+                    when(
+                        move || store::ohpm_active_module().is_some(),
+                        || {
+                            view()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .tooltip(hint_tooltip(move || -> SharedString {
+                                    store::ohpm_active_module()
+                                        .map(|m| m.oh_package_path.display().to_string())
+                                        .unwrap_or_default()
+                                        .into()
+                                }))
+                                .child(
+                                    text(move || -> SharedString {
+                                        store::ohpm_active_module()
+                                            .map(|m| display_manifest_path(&m.oh_package_path))
+                                            .unwrap_or_default()
+                                            .into()
+                                    })
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground),
+                                )
+                        },
+                    )
+                    .otherwise(|| {
+                        text(tr("panels.ohpm_no_modules"))
+                            .w_full()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(11.0))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground)
+                    }),
                 ),
         )
         .child(
@@ -2431,7 +2543,9 @@ fn installed_filter_bar() -> impl IntoElement {
             || {
                 button()
                     .accessibility_label(tr("panels.ohpm_clear_search"))
+                    .tooltip(hint_tooltip(tr("panels.ohpm_clear_search")))
                     .test_id("ohpm.clear-installed")
+                    .cursor_pointer()
                     .disabled(store::ohpm_busy)
                     .disabled_style(|s| s.opacity(0.45))
                     .on_press(|| {
@@ -2480,6 +2594,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                 .child(
                     button()
                         .selected(move || selected_scope() == scope)
+                        .cursor_pointer()
                         .on_press(move || set_selected_scope(scope))
                         .flex_1()
                         .min_w(px(0.0))
