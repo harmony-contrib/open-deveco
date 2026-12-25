@@ -2,7 +2,8 @@
 //! copy so changing rows or pressing Escape never mutates an in-flight request.
 use open_deveco_core::{
     AppAnalyzerCategory, BuildMode, BuildRequest, BuildTarget, BuildTask, CloudTestRequest,
-    ModuleInfo, ModuleKind, ProjectInfo, RunConfiguration, RunConfigurations, ToolchainSettings,
+    Deployment, ModuleInfo, ModuleKind, ProjectInfo, RunConfiguration, RunConfigurations,
+    ToolchainSettings,
 };
 
 use super::{IdeState, StatusText, app_services, push_log, state};
@@ -15,6 +16,7 @@ pub(crate) struct Draft {
     pub launch_flags: String,
     pub install_flags: String,
     pub port: String,
+    pub saved_environment: Vec<(String, String)>,
 }
 
 impl From<RunConfiguration> for Draft {
@@ -24,16 +26,87 @@ impl From<RunConfiguration> for Draft {
             install_flags: shell_words::join(&config.install_args),
             port: config.lldb_port.to_string(),
             launch_flags: shell_words::join(&config.launch_args),
+            saved_environment: config.environment.clone(),
             config,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidationField {
+    Name,
+    Variant,
+    BuildFlags,
+    InstallFlags,
+    LaunchFlags,
+    EnvironmentKey(usize),
+    Port,
+    HvigorBinxo,
+}
+
+impl ValidationField {
+    pub(crate) fn tab(self) -> Option<usize> {
+        match self {
+            Self::Name => None,
+            Self::Variant
+            | Self::BuildFlags
+            | Self::InstallFlags
+            | Self::LaunchFlags
+            | Self::EnvironmentKey(_) => Some(0),
+            Self::Port => Some(1),
+            Self::HvigorBinxo => Some(3),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ValidationIssue {
+    pub row: usize,
+    pub field: ValidationField,
+    pub nonce: u64,
+    pub focus_pending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ValidationError {
+    row: usize,
+    field: ValidationField,
+    key: &'static str,
 }
 
 #[derive(Clone)]
 pub(super) struct Editor {
     rows: Vec<Draft>,
     selected: usize,
+    tab: usize,
     error: Option<String>,
+    issue: Option<ValidationIssue>,
+    next_nonce: u64,
+}
+
+impl Editor {
+    fn new(rows: Vec<Draft>, selected: usize) -> Self {
+        Self {
+            rows,
+            selected,
+            tab: 0,
+            error: None,
+            issue: None,
+            next_nonce: 0,
+        }
+    }
+}
+
+pub(crate) fn install_flags_active(config: &RunConfiguration) -> bool {
+    config.target == BuildTarget::Hap && config.deployment != Deployment::LaunchOnly
+}
+
+pub(crate) fn launch_flags_active(config: &RunConfiguration) -> bool {
+    config.target == BuildTarget::Hap && config.deployment != Deployment::InstallOnly
+}
+
+fn environment_active(config: &RunConfiguration) -> bool {
+    !matches!(config.target, BuildTarget::ArkUiX(_))
 }
 
 fn targets_for(module: &ModuleInfo, product: &str) -> Vec<String> {
@@ -389,6 +462,7 @@ pub(super) fn persist(profiles: RunConfigurations) -> bool {
         state().update(|s| {
             if let Some(editor) = &mut s.profile_editor {
                 editor.error = Some(e.to_string());
+                editor.issue = None;
             }
             s.status_message = StatusText::Custom(e.to_string().into());
             push_log(s, format!("[configurations] {e}"));
@@ -437,11 +511,10 @@ pub(crate) fn edit_config(index: usize) {
         } else {
             s.profiles.active
         };
-        s.profile_editor = Some(Editor {
-            rows: s.profiles.items.iter().cloned().map(Draft::from).collect(),
+        s.profile_editor = Some(Editor::new(
+            s.profiles.items.iter().cloned().map(Draft::from).collect(),
             selected,
-            error: None,
-        });
+        ));
     });
 }
 
@@ -572,11 +645,10 @@ pub(crate) fn is_open() -> bool {
 
 pub(crate) fn open() {
     state().update(|s| {
-        s.profile_editor = Some(Editor {
-            rows: s.profiles.items.iter().cloned().map(Draft::from).collect(),
-            selected: s.profiles.active,
-            error: None,
-        });
+        s.profile_editor = Some(Editor::new(
+            s.profiles.items.iter().cloned().map(Draft::from).collect(),
+            s.profiles.active,
+        ));
     });
 }
 
@@ -611,10 +683,53 @@ pub(crate) fn error() -> Option<String> {
     state().with(|s| s.profile_editor.as_ref().and_then(|e| e.error.clone()))
 }
 
+pub(crate) fn active_tab() -> usize {
+    state().with(|s| s.profile_editor.as_ref().map_or(0, |e| e.tab))
+}
+
+pub(crate) fn select_tab(tab: usize) {
+    state().update(|s| {
+        if let Some(e) = &mut s.profile_editor {
+            e.tab = tab;
+        }
+    });
+}
+
+pub(crate) fn active_issue() -> Option<ValidationIssue> {
+    state().with(|s| {
+        let e = s.profile_editor.as_ref()?;
+        e.issue
+            .as_ref()
+            .filter(|issue| issue.row == e.selected)
+            .cloned()
+    })
+}
+
+pub(crate) fn is_field_invalid(field: ValidationField) -> bool {
+    active_issue().is_some_and(|issue| issue.field == field)
+}
+
+pub(crate) fn take_focus(nonce: u64) -> bool {
+    let mut claimed = false;
+    state().update(|s| {
+        if let Some(e) = &mut s.profile_editor
+            && let Some(issue) = &mut e.issue
+            && issue.row == e.selected
+            && issue.nonce == nonce
+            && issue.focus_pending
+        {
+            issue.focus_pending = false;
+            claimed = true;
+        }
+    });
+    claimed
+}
+
 fn edit(change: impl FnOnce(&mut Editor, &ProjectInfo)) {
     state().update(|s| {
         if let Some(e) = &mut s.profile_editor {
             e.error = None;
+            e.issue = None;
             change(e, &s.project);
         }
     });
@@ -855,13 +970,17 @@ pub(crate) fn set(field: Field, value: &str) {
     })
 }
 
-fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usize, &'static str)> {
+fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, ValidationError> {
     let mut items = Vec::<RunConfiguration>::new();
     for (i, row) in e.rows.iter().enumerate() {
         let mut c = row.config.clone();
         c.name = c.name.trim().to_owned();
         if c.name.is_empty() || items.iter().any(|other| other.name == c.name) {
-            return Err((i, "run_config.invalid_name"));
+            return Err(ValidationError {
+                row: i,
+                field: ValidationField::Name,
+                key: "run_config.invalid_name",
+            });
         }
         if !project.modules.is_empty()
             && (!project.products.iter().any(|p| p.name == c.product_name)
@@ -870,21 +989,13 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usiz
                         && targets_for(m, &c.product_name).contains(&c.target_name)
                 }))
         {
-            return Err((i, "run_config.invalid_variant"));
-        }
-        if c.debugger != open_deveco_core::DebuggerType::ArkTs {
-            c.lldb_port = row
-                .port
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0 && row.port.bytes().all(|b| b.is_ascii_digit()))
-                .ok_or((i, "run_config.invalid_port"))?;
+            return Err(ValidationError {
+                row: i,
+                field: ValidationField::Variant,
+                key: "run_config.invalid_variant",
+            });
         }
         retain_deployable(project, &mut c);
-        c.extra_args =
-            shell_words::split(&row.build_flags).map_err(|_| (i, "run_config.invalid_args"))?;
-        c.install_args =
-            shell_words::split(&row.install_flags).map_err(|_| (i, "run_config.invalid_args"))?;
         if !c.specified_ability
             && let Some(ability) = project
                 .modules
@@ -894,16 +1005,54 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usiz
         {
             c.ability_name.clone_from(ability);
         }
-        let mut keys = std::collections::HashSet::new();
-        if c.environment.iter().any(|(k, _)| {
-            k.is_empty()
-                || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || !keys.insert(k)
-        }) {
-            return Err((i, "run_config.invalid_environment"));
+        if install_flags_active(&c) {
+            c.install_args =
+                shell_words::split(&row.install_flags).map_err(|_| ValidationError {
+                    row: i,
+                    field: ValidationField::InstallFlags,
+                    key: "run_config.invalid_install_args",
+                })?;
         }
-        c.launch_args =
-            shell_words::split(&row.launch_flags).map_err(|_| (i, "run_config.invalid_args"))?;
+        if launch_flags_active(&c) {
+            c.launch_args = shell_words::split(&row.launch_flags).map_err(|_| ValidationError {
+                row: i,
+                field: ValidationField::LaunchFlags,
+                key: "run_config.invalid_launch_args",
+            })?;
+        }
+        if environment_active(&c) {
+            let mut keys = std::collections::HashSet::new();
+            if let Some((idx, _)) = c.environment.iter().enumerate().find(|(_, (k, _))| {
+                k.is_empty()
+                    || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || !keys.insert(k)
+            }) {
+                return Err(ValidationError {
+                    row: i,
+                    field: ValidationField::EnvironmentKey(idx),
+                    key: "run_config.invalid_environment",
+                });
+            }
+        } else {
+            c.environment.clone_from(&row.saved_environment);
+        }
+        c.extra_args = shell_words::split(&row.build_flags).map_err(|_| ValidationError {
+            row: i,
+            field: ValidationField::BuildFlags,
+            key: "run_config.invalid_build_args",
+        })?;
+        if c.debugger != open_deveco_core::DebuggerType::ArkTs {
+            c.lldb_port = row
+                .port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0 && row.port.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(ValidationError {
+                    row: i,
+                    field: ValidationField::Port,
+                    key: "run_config.invalid_port",
+                })?;
+        }
         items.push(c);
     }
     Ok(RunConfigurations {
@@ -931,25 +1080,55 @@ pub(crate) fn apply(finish: bool) -> bool {
                         == open_deveco_core::BuildBackend::Hvigor
                     && cfg.sanitizer != Some(open_deveco_core::Sanitizer::HardwareAddress)
             }) {
-                return Err((index, "run_config.hvigor_binxo"));
+                return Err(ValidationError {
+                    row: index,
+                    field: ValidationField::HvigorBinxo,
+                    key: "run_config.hvigor_binxo",
+                });
             }
             Ok(profiles)
         })
     });
     match result {
         Some(Ok(profiles)) => {
-            if !persist(profiles) {
+            let unchanged = state().with_untracked(|s| s.profiles == profiles);
+            if !unchanged && !persist(profiles) {
                 return false;
             }
             if finish {
                 close();
+            } else if !unchanged {
+                state().update(|s| {
+                    if let Some(e) = &mut s.profile_editor {
+                        for (row, saved) in e.rows.iter_mut().zip(&s.profiles.items) {
+                            row.config.name.clone_from(&saved.name);
+                            row.config.extra_args.clone_from(&saved.extra_args);
+                            row.config.install_args.clone_from(&saved.install_args);
+                            row.config.launch_args.clone_from(&saved.launch_args);
+                            row.config.lldb_port = saved.lldb_port;
+                            row.config.ability_name.clone_from(&saved.ability_name);
+                            row.config.deploy_modules.clone_from(&saved.deploy_modules);
+                            row.saved_environment.clone_from(&saved.environment);
+                        }
+                    }
+                });
             }
             true
         }
-        Some(Err((i, key))) => {
+        Some(Err(err)) => {
             edit(|e, _| {
-                e.selected = i;
-                e.error = Some(nsh_core::t!(key));
+                e.selected = err.row;
+                if let Some(tab) = err.field.tab() {
+                    e.tab = tab;
+                }
+                e.error = Some(nsh_core::t!(err.key));
+                e.next_nonce += 1;
+                e.issue = Some(ValidationIssue {
+                    row: err.row,
+                    field: err.field,
+                    nonce: e.next_nonce,
+                    focus_pending: true,
+                });
             });
             false
         }
@@ -1064,6 +1243,14 @@ pub(crate) fn seed_quality_fixture(project: ProjectInfo, profile: RunConfigurati
 }
 
 #[cfg(test)]
+pub(crate) fn seed_profiles_for_test(project: ProjectInfo, profiles: RunConfigurations) {
+    state().update(|s| {
+        s.project = project;
+        s.profiles = profiles;
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1107,16 +1294,16 @@ mod tests {
         let s = IdeState::default();
         let mut config = active(&s).clone();
         config.debugger = open_deveco_core::DebuggerType::Native;
-        let mut editor = Editor {
-            rows: vec![config.clone().into()],
-            selected: 0,
-            error: None,
-        };
+        let mut editor = Editor::new(vec![config.clone().into()], 0);
         for port in ["", "0", "1x", "-1", "65536"] {
             editor.rows[0].port = port.into();
             assert_eq!(
                 collect(&editor, &s.project).unwrap_err(),
-                (0, "run_config.invalid_port")
+                ValidationError {
+                    row: 0,
+                    field: ValidationField::Port,
+                    key: "run_config.invalid_port",
+                }
             );
             assert_eq!(editor.rows[0].config.lldb_port, config.lldb_port);
         }
@@ -1280,5 +1467,122 @@ mod tests {
         assert_eq!(active_bundle(&s), "org.example.fromprofile");
         choose_product(&s.project, &mut s.profiles.items[0], "other");
         assert_eq!(active(&s).product_name, "pro");
+    }
+
+    #[test]
+    fn switching_to_launch_only_skips_hidden_install_flags_and_preserves_draft_and_saved_args() {
+        let project = IdeState::default().project;
+        let saved = RunConfiguration {
+            deployment: Deployment::InstallAndLaunch,
+            install_args: vec!["-g".into()],
+            launch_args: vec!["--ps".into(), "key".into(), "val".into()],
+            ..Default::default()
+        };
+        let mut editor = Editor::new(vec![saved.into()], 0);
+        editor.rows[0].install_flags = "-g 'unclosed".into();
+        assert_eq!(
+            collect(&editor, &project).unwrap_err(),
+            ValidationError {
+                row: 0,
+                field: ValidationField::InstallFlags,
+                key: "run_config.invalid_install_args",
+            }
+        );
+
+        editor.rows[0].config.deployment = Deployment::LaunchOnly;
+        editor.rows[0].config.specified_ability = true;
+        editor.rows[0].launch_flags = "--ps env prod".into();
+        let collected = collect(&editor, &project).expect("launch-only skips hidden install flags");
+        assert_eq!(collected.items[0].deployment, Deployment::LaunchOnly);
+        assert_eq!(collected.items[0].install_args, vec!["-g"]);
+        assert_eq!(collected.items[0].launch_args, vec!["--ps", "env", "prod"]);
+        assert_eq!(editor.rows[0].install_flags, "-g 'unclosed");
+    }
+
+    #[test]
+    fn switching_to_install_only_skips_hidden_launch_flags_and_preserves_draft_and_saved_args() {
+        let project = IdeState::default().project;
+        let saved = RunConfiguration {
+            deployment: Deployment::InstallAndLaunch,
+            install_args: vec!["-g".into()],
+            launch_args: vec!["--ps".into(), "key".into(), "val".into()],
+            ..Default::default()
+        };
+        let mut editor = Editor::new(vec![saved.into()], 0);
+        editor.rows[0].launch_flags = "--ps 'unclosed".into();
+        assert_eq!(
+            collect(&editor, &project).unwrap_err(),
+            ValidationError {
+                row: 0,
+                field: ValidationField::LaunchFlags,
+                key: "run_config.invalid_launch_args",
+            }
+        );
+
+        editor.rows[0].config.deployment = Deployment::InstallOnly;
+        editor.rows[0].config.specified_ability = false;
+        editor.rows[0].install_flags = "-u 100".into();
+        let collected = collect(&editor, &project).expect("install-only skips hidden launch flags");
+        assert_eq!(collected.items[0].deployment, Deployment::InstallOnly);
+        assert_eq!(collected.items[0].install_args, vec!["-u", "100"]);
+        assert_eq!(collected.items[0].launch_args, vec!["--ps", "key", "val"]);
+        assert_eq!(editor.rows[0].launch_flags, "--ps 'unclosed");
+    }
+
+    #[test]
+    fn switching_target_away_from_hap_skips_hidden_install_launch_and_environment() {
+        let project = IdeState::default().project;
+        let saved = RunConfiguration {
+            target: BuildTarget::Hap,
+            install_args: vec!["-g".into()],
+            launch_args: vec!["-R".into()],
+            environment: vec![("GOOD_KEY".into(), "1".into())],
+            ..Default::default()
+        };
+        let mut editor = Editor::new(vec![saved.into()], 0);
+        editor.rows[0].install_flags = "'bad-install".into();
+        editor.rows[0].launch_flags = "'bad-launch".into();
+        editor.rows[0].config.environment = vec![("bad key".into(), "2".into())];
+        editor.rows[0].config.target = BuildTarget::Har;
+
+        assert_eq!(
+            collect(&editor, &project).unwrap_err(),
+            ValidationError {
+                row: 0,
+                field: ValidationField::EnvironmentKey(0),
+                key: "run_config.invalid_environment",
+            }
+        );
+
+        editor.rows[0].config.target =
+            BuildTarget::ArkUiX(open_deveco_core::arkui_x::ArkUiXTarget::AndroidApk);
+        let collected = collect(&editor, &project).expect("arkui-x skips hidden hap/native fields");
+        assert_eq!(collected.items[0].install_args, vec!["-g"]);
+        assert_eq!(collected.items[0].launch_args, vec!["-R"]);
+        assert_eq!(
+            collected.items[0].environment,
+            vec![("GOOD_KEY".into(), "1".into())]
+        );
+        assert_eq!(editor.rows[0].install_flags, "'bad-install");
+        assert_eq!(editor.rows[0].launch_flags, "'bad-launch");
+    }
+
+    #[test]
+    fn active_validation_errors_report_exact_field_and_tab() {
+        let project = IdeState::default().project;
+        let mut editor = Editor::new(vec![RunConfiguration::default().into()], 0);
+
+        editor.rows[0].build_flags = "'unclosed".into();
+        let build_err = collect(&editor, &project).unwrap_err();
+        assert_eq!(build_err.field, ValidationField::BuildFlags);
+        assert_eq!(build_err.field.tab(), Some(0));
+        assert_eq!(build_err.key, "run_config.invalid_build_args");
+
+        editor.rows[0].build_flags.clear();
+        editor.rows[0].config.environment =
+            vec![("VALID".into(), "1".into()), ("".into(), "2".into())];
+        let env_err = collect(&editor, &project).unwrap_err();
+        assert_eq!(env_err.field, ValidationField::EnvironmentKey(1));
+        assert_eq!(env_err.field.tab(), Some(0));
     }
 }

@@ -14,7 +14,10 @@ macro_rules! check {
 }
 
 fn fold(key: &'static str, initially: bool, body: impl Fn() -> View + 'static) -> View {
-    let open = signal(initially);
+    fold_with(key, signal(initially), body)
+}
+
+fn fold_with(key: &'static str, open: Signal<bool>, body: impl Fn() -> View + 'static) -> View {
     view()
         .w_full()
         .flex_col()
@@ -22,6 +25,7 @@ fn fold(key: &'static str, initially: bool, body: impl Fn() -> View + 'static) -
         .child(
             button()
                 .on_press(move || open.set(!open.get()))
+                .cursor_pointer()
                 .w_full()
                 .h(px(26.))
                 .px_1()
@@ -68,6 +72,15 @@ fn arkdown_build() -> bool {
 }
 
 pub(super) fn general() -> impl IntoElement {
+    let env_open = signal(false);
+    effect(move || {
+        if matches!(
+            profiles::active_issue().map(|issue| issue.field),
+            Some(ValidationField::EnvironmentKey(_))
+        ) {
+            env_open.set(true);
+        }
+    });
     form()
         .child(row(
             "run_config.type",
@@ -87,7 +100,7 @@ pub(super) fn general() -> impl IntoElement {
             || {
                 row(
                     "run_config.hvigor_task",
-                    text_field()
+                    form_text_field()
                         .test_id("run-config-hvigor-task")
                         .w_full()
                         .placeholder(tr_string("run_config.hvigor_task_hint"))
@@ -109,7 +122,7 @@ pub(super) fn general() -> impl IntoElement {
             || {
                 row(
                     "run_config.test_filter",
-                    text_field()
+                    form_text_field()
                         .test_id("run-config-test-filter")
                         .w_full()
                         .placeholder(tr_string("run_config.test_filter_hint"))
@@ -125,7 +138,7 @@ pub(super) fn general() -> impl IntoElement {
             || {
                 row(
                     "run_config.attach_process",
-                    text_field()
+                    form_text_field()
                         .test_id("run-config-attach-process")
                         .w_full()
                         .placeholder(tr_string("run_config.attach_process_hint"))
@@ -147,8 +160,8 @@ pub(super) fn general() -> impl IntoElement {
             || profiles::draft().config.target == BuildTarget::Hap,
             deploy_options,
         ))
-        .child(when(native_build, || {
-            fold("run_config.environment", false, environment)
+        .child(when(native_build, move || {
+            fold_with("run_config.environment", env_open, environment)
         }))
         .child(fold("run_config.before", true, before_launch_pipeline))
         .child(
@@ -199,7 +212,8 @@ pub(super) fn general() -> impl IntoElement {
             || {
                 row(
                     "run_config.build_flags",
-                    text_field()
+                    validated_text_field(ValidationField::BuildFlags)
+                        .test_id("run-config-build-flags")
                         .w_full()
                         .placeholder(tr_string("cross.flags_hint"))
                         .value(|| profiles::draft().build_flags)
@@ -211,7 +225,8 @@ pub(super) fn general() -> impl IntoElement {
             form()
                 .child(row(
                     "run_config.build_flags",
-                    text_field()
+                    validated_text_field(ValidationField::BuildFlags)
+                        .test_id("run-config-build-flags")
                         .w_full()
                         .placeholder(tr_string("hvigor.flags_hint"))
                         .value(|| profiles::draft().build_flags)
@@ -392,6 +407,7 @@ fn before_launch_pipeline() -> View {
                         .border_1()
                         .border_color(|| theme().border)
                         .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .child(lucide_icon(Lucide::Plus, 12., || color(theme().foreground)))
                         .child(text(tr("run_config.add_step")).text_size(px(12.))),
                 )
@@ -425,20 +441,23 @@ fn before_launch_pipeline() -> View {
                         })
                     })
                 }))
-                .child(menu_action(tr("run_config.step_config"), || {
-                    let other = profiles::rows()
-                        .1
-                        .into_iter()
-                        .find(|n| *n != profiles::draft().config.name)
-                        .unwrap_or_default();
-                    if !other.is_empty() {
-                        profiles::update(|d| {
-                            d.config
-                                .before_launch
-                                .push(BeforeLaunchStep::RunConfiguration { name: other })
-                        });
-                    }
-                })),
+                .child(
+                    menu_action(tr("run_config.step_config"), || {
+                        let other = profiles::rows()
+                            .1
+                            .into_iter()
+                            .find(|n| *n != profiles::draft().config.name)
+                            .unwrap_or_default();
+                        if !other.is_empty() {
+                            profiles::update(|d| {
+                                d.config
+                                    .before_launch
+                                    .push(BeforeLaunchStep::RunConfiguration { name: other })
+                            });
+                        }
+                    })
+                    .disabled(move || profiles::rows().1.len() < 2),
+                ),
         ))
 }
 
@@ -455,11 +474,11 @@ fn deploy_options() -> impl IntoElement {
         (LaunchOnly, true, "run_config.launch"),
     ];
     form()
-        .child(section("run_config.installation"))
         .child(when(
-            || profiles::draft().config.deployment != LaunchOnly,
+            || profiles::install_flags_active(&profiles::draft().config),
             || {
                 form()
+                    .child(section("run_config.installation"))
                     .child(indented(check!("replace", replace)))
                     .child(indented(check!("dependencies", auto_dependencies)))
                     .child(indented(check!("webview", auto_webview)))
@@ -473,9 +492,9 @@ fn deploy_options() -> impl IntoElement {
                     ))
                     .child(row(
                         "run_config.install_flags",
-                        text_field()
+                        validated_text_field(ValidationField::InstallFlags)
+                            .test_id("run-config-install-flags")
                             .w_full()
-                            .h(px(28.))
                             .placeholder(tr_string("run_config.install_hint"))
                             .value(|| profiles::draft().install_flags)
                             .on_change(|v: &str| profiles::update(|d| d.install_flags = v.into())),
@@ -499,24 +518,36 @@ fn deploy_options() -> impl IntoElement {
                     nsh_core::t!(key)
                 }))
                 .children(options.map(|(mode, specified, key)| {
-                    menu_action(tr(key), move || {
-                        profiles::update(|d| {
-                            d.config.deployment = mode;
-                            d.config.specified_ability = specified;
-                        })
-                    })
+                    icon_menu_radio_action(
+                        move || {
+                            let c = profiles::draft().config;
+                            c.deployment == mode
+                                && (mode != InstallAndLaunch || c.specified_ability == specified)
+                        },
+                        tr(key),
+                        move || {
+                            profiles::update(|d| {
+                                d.config.deployment = mode;
+                                d.config.specified_ability = specified;
+                            })
+                        },
+                    )
                     .into_element()
                 })),
         ))
         .child(when(
-            || profiles::draft().config.specified_ability,
+            || {
+                let c = profiles::draft().config;
+                c.deployment != InstallOnly && c.specified_ability
+            },
             || {
                 when(
                     || profiles::options(Field::Ability).is_empty(),
                     || {
                         row(
                             "run_config.ability",
-                            text_field()
+                            form_text_field()
+                                .test_id("run-config-ability")
                                 .w_full()
                                 .value(|| profiles::draft().config.ability_name)
                                 .on_change(|v: &str| profiles::set(Field::Ability, v)),
@@ -527,13 +558,13 @@ fn deploy_options() -> impl IntoElement {
             },
         ))
         .child(when(
-            || profiles::draft().config.deployment != InstallOnly,
+            || profiles::launch_flags_active(&profiles::draft().config),
             || {
                 row(
                     "run_config.launch_flags",
-                    text_field()
+                    validated_text_field(ValidationField::LaunchFlags)
+                        .test_id("run-config-launch-flags")
                         .w_full()
-                        .h(px(28.))
                         .placeholder(tr_string("run_config.launch_hint"))
                         .value(|| profiles::draft().launch_flags)
                         .on_change(|v: &str| profiles::update(|d| d.launch_flags = v.into())),
@@ -548,12 +579,17 @@ fn environment() -> View {
         .flex_col()
         .border_1()
         .border_color(|| theme().border)
+        .bg(|| theme().background)
         .child(
             view()
                 .w_full()
+                .h(px(28.))
                 .flex_row()
                 .items_center()
                 .px_2()
+                .bg(|| theme().card)
+                .border_b_1()
+                .border_color(|| theme().border)
                 .child(text(tr("run_config.name")).flex_1().text_size(px(12.)))
                 .child(text(tr("run_config.value")).flex_1().text_size(px(12.)))
                 .child(icon_button(
@@ -573,7 +609,8 @@ fn environment() -> View {
                     .flex_row()
                     .items_center()
                     .child(
-                        text_field()
+                        validated_text_field(ValidationField::EnvironmentKey(i))
+                            .test_id(&format!("run-config-env-key-{i}"))
                             .flex_1()
                             .min_w(px(0.))
                             .value(move || {
@@ -593,7 +630,8 @@ fn environment() -> View {
                             }),
                     )
                     .child(
-                        text_field()
+                        form_text_field()
+                            .test_id(&format!("run-config-env-value-{i}"))
                             .flex_1()
                             .min_w(px(0.))
                             .value(move || {
@@ -649,9 +687,11 @@ pub(super) fn debugger() -> impl IntoElement {
                     nsh_core::t!(key)
                 }))
                 .children(modes.map(|(ty, key)| {
-                    menu_action(tr(key), move || {
-                        profiles::update(|d| d.config.debugger = ty)
-                    })
+                    icon_menu_radio_action(
+                        move || profiles::draft().config.debugger == ty,
+                        tr(key),
+                        move || profiles::update(|d| d.config.debugger = ty),
+                    )
                     .into_element()
                 })),
         ))
@@ -668,7 +708,7 @@ pub(super) fn debugger() -> impl IntoElement {
                     ))
                     .child(row(
                         "run_config.port",
-                        text_field()
+                        validated_text_field(ValidationField::Port)
                             .test_id("run_config.port")
                             .w(px(100.))
                             .value(|| profiles::draft().port)
@@ -820,6 +860,7 @@ fn symbols() -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .justify_start()
+                    .cursor_pointer()
                     .selected(active)
                     .test_id(&format!("run_config.symbol.{i}"))
                     .on_press(move || selected.set(Some((profiles::rows().0, item.get().1))))
@@ -912,6 +953,7 @@ pub(super) fn multi() -> impl IntoElement {
                                         .justify_start()
                                         .gap_2()
                                         .rounded(px(4.))
+                                        .cursor_pointer()
                                         .hover(|s| s.bg(|| theme().accent))
                                         .focus_visible(|s| {
                                             s.outline(px(2.)).outline_color(|| theme().ring)
@@ -970,6 +1012,8 @@ fn diagnostic(option: impl IntoElement, help: Option<&'static str>) -> View {
 
 fn sanitizers() -> View {
     use Sanitizer::*;
+    let binxo_ref = element_ref();
+    attach_validation_focus(binxo_ref, ValidationField::HvigorBinxo);
     form()
         .child(section("run_config.runtime"))
         .children(
@@ -995,7 +1039,11 @@ fn sanitizers() -> View {
                 .into_element()
             }),
         )
-        .child(indented(indented(check!("binxo", binxo))))
+        .child(indented(indented(
+            check!("binxo", binxo)
+                .test_id("run-config-binxo")
+                .element_ref(&binxo_ref),
+        )))
         .child(when(
             || {
                 let config = profiles::draft().config;
