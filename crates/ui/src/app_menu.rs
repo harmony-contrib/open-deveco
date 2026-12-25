@@ -1205,6 +1205,28 @@ fn active_tool_tab_item(key: &'static str, enabled: bool, detail: &'static str) 
     }
 }
 
+fn active_tool_resize_item(
+    key: &'static str,
+    availability: store::dock::ResizeAvailability,
+) -> Item {
+    let enabled = availability.enabled();
+    let action = crate::workbench::action(key);
+    let item = with_shortcut(command(tr_string(key)(), enabled, action.run), key).keyed(key);
+    match availability.detail_key() {
+        Some(detail) if !enabled => item.detail(tr_string(detail)()),
+        _ => item,
+    }
+}
+
+fn resize_menu(resize: store::dock::ResizeState) -> Item {
+    menu(
+        "window.resize",
+        store::dock::ResizeDirection::ALL.map(|direction| {
+            active_tool_resize_item(direction.action_key(), resize.get(direction))
+        }),
+    )
+}
+
 fn active_tool_menu() -> Item {
     use store::dock::Mode;
     let state = store::dock::menu_state();
@@ -1244,6 +1266,7 @@ fn active_tool_menu() -> Item {
                 ],
             ),
             group_tabs,
+            resize_menu(state.resize),
             Item::separator(),
             active_tool_tab_item(
                 "window.select_next_tab",

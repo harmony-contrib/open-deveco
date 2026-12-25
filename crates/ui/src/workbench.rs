@@ -260,6 +260,10 @@ actions! {
     }
     "menu.window" {
         "window.group_tabs", "", "", store::dock::can_group_active_tabs, store::dock::toggle_active_tabs_grouped;
+        "window.resize_left", "ctrl+alt+shift+left", "ctrl+alt+shift+left", || store::dock::can_resize_active(store::dock::ResizeDirection::Left), || store::dock::resize_active(store::dock::ResizeDirection::Left);
+        "window.resize_right", "ctrl+alt+shift+right", "ctrl+alt+shift+right", || store::dock::can_resize_active(store::dock::ResizeDirection::Right), || store::dock::resize_active(store::dock::ResizeDirection::Right);
+        "window.resize_up", "ctrl+alt+shift+up", "ctrl+alt+shift+up", || store::dock::can_resize_active(store::dock::ResizeDirection::Up), || store::dock::resize_active(store::dock::ResizeDirection::Up);
+        "window.resize_down", "ctrl+alt+shift+down", "ctrl+alt+shift+down", || store::dock::can_resize_active(store::dock::ResizeDirection::Down), || store::dock::resize_active(store::dock::ResizeDirection::Down);
         "window.select_next_tab", "mod+shift+]", "", store::dock::can_select_active_tabs, store::dock::select_next_active_tab;
         "window.select_previous_tab", "mod+shift+[", "", store::dock::can_select_active_tabs, store::dock::select_previous_active_tab;
         "window.close_active_tab", "ctrl+shift+f4", "", store::dock::can_close_active_tab, store::dock::close_active_tab;
@@ -459,7 +463,48 @@ impl Action {
         })
     }
 
+    fn resize_key(&self, apple: bool) -> Option<&'static str> {
+        Some(match self.id {
+            "window.resize_left" => {
+                if apple {
+                    "ctrl+alt+left"
+                } else {
+                    "ctrl+alt+shift+left"
+                }
+            }
+            "window.resize_right" => {
+                if apple {
+                    "ctrl+alt+right"
+                } else {
+                    "ctrl+alt+shift+right"
+                }
+            }
+            "window.resize_up" => {
+                if apple {
+                    "ctrl+alt+up"
+                } else {
+                    "ctrl+alt+shift+up"
+                }
+            }
+            "window.resize_down" => {
+                if apple {
+                    "ctrl+alt+down"
+                } else {
+                    "ctrl+alt+shift+down"
+                }
+            }
+            _ => return None,
+        })
+    }
+
     fn default_key(&self, preset: KeymapPreset, apple: bool) -> &'static str {
+        if let Some(key) = self.resize_key(apple) {
+            return if preset == KeymapPreset::Eclipse {
+                ""
+            } else {
+                key
+            };
+        }
         // Type Info is a DevEco shortcut; other presets keep their own
         // Ctrl+Shift+P / Cmd+Shift+P command palette binding.
         if self.id == "source.type_info" && preset != KeymapPreset::DevEco {
@@ -741,10 +786,11 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
 // inputs own Ctrl+T, Ctrl+H and printable Option combinations. The native
 // application menu must use the same policy, including user overrides.
 pub(crate) fn editor_only(id: &str) -> bool {
+    let apple = nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"));
     id.starts_with("editing.")
         || id.starts_with("refactor_tools.")
         || matches!(id, "navigation.next_match" | "modals.code_actions_title")
-        || (apple_keys() && matches!(id, "source.show_api" | "source.this" | "source.types"))
+        || (apple && matches!(id, "source.show_api" | "source.this" | "source.types"))
 }
 
 pub(crate) fn bind(welcome: bool) {
@@ -959,8 +1005,11 @@ mod tests {
                     for key in action.keys(&prefs, apple) {
                         let stroke = Keystroke::parse_with(key, apple).unwrap();
                         if let Some((_, other)) = seen.iter().find(|(s, _)| *s == stroke) {
+                            let disjoint_editor = editor_only(action.id) != editor_only(other);
                             assert!(
-                                contextual_shortcut(action.id) || contextual_shortcut(other),
+                                contextual_shortcut(action.id)
+                                    || contextual_shortcut(other)
+                                    || disjoint_editor,
                                 "{preset:?} {key} {} duplicates {other}",
                                 action.id
                             );
@@ -969,6 +1018,66 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tool_window_resize_shortcuts_follow_platform_and_preset() {
+        fn action(id: &str) -> &'static Action {
+            ACTIONS.iter().find(|a| a.id == id).unwrap()
+        }
+        for preset in [
+            KeymapPreset::DevEco,
+            KeymapPreset::VsCode,
+            KeymapPreset::VisualStudio,
+        ] {
+            let prefs = KeymapSettings {
+                preset,
+                ..Default::default()
+            };
+            assert_eq!(
+                action("window.resize_left").keys(&prefs, true),
+                ["ctrl+alt+left"]
+            );
+            assert_eq!(
+                action("window.resize_right").keys(&prefs, true),
+                ["ctrl+alt+right"]
+            );
+            assert_eq!(
+                action("window.resize_up").keys(&prefs, true),
+                ["ctrl+alt+up"]
+            );
+            assert_eq!(
+                action("window.resize_down").keys(&prefs, true),
+                ["ctrl+alt+down"]
+            );
+            assert_eq!(
+                action("window.resize_left").keys(&prefs, false),
+                ["ctrl+alt+shift+left"]
+            );
+            assert_eq!(
+                action("window.resize_right").keys(&prefs, false),
+                ["ctrl+alt+shift+right"]
+            );
+            assert_eq!(
+                action("window.resize_up").keys(&prefs, false),
+                ["ctrl+alt+shift+up"]
+            );
+            assert_eq!(
+                action("window.resize_down").keys(&prefs, false),
+                ["ctrl+alt+shift+down"]
+            );
+        }
+        let eclipse = KeymapSettings {
+            preset: KeymapPreset::Eclipse,
+            ..Default::default()
+        };
+        for apple in [false, true] {
+            assert!(
+                action("window.resize_left")
+                    .keys(&eclipse, apple)
+                    .is_empty()
+            );
         }
     }
 
