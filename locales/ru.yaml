@@ -4923,6 +4923,7 @@ markdown:
   image_error: "Изображение не загружено"
   code_block: "Блок кода"
   blocked_path: "Разрешены только локальные файлы в этой папке проекта."
+  anchor_missing: "Якорь заголовка не найден."
   front_matter: "Метаданные (YAML)"
   preview: "Предпросмотр Markdown"
   mode_editor: "Редактор"

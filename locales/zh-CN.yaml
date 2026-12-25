@@ -4923,6 +4923,7 @@ markdown:
   image_error: "图片未加载"
   code_block: "代码块"
   blocked_path: "仅允许使用此项目文件夹内的本地文件。"
+  anchor_missing: "未找到标题锚点。"
   front_matter: "前置元数据 (YAML)"
   preview: "Markdown 预览"
   mode_editor: "编辑"

@@ -4923,6 +4923,7 @@ markdown:
   image_error: "圖片未載入"
   code_block: "程式碼區塊"
   blocked_path: "僅允許使用此專案資料夾內的本機檔案。"
+  anchor_missing: "找不到標題錨點。"
   front_matter: "前置中繼資料 (YAML)"
   preview: "Markdown 預覽"
   mode_editor: "編輯"

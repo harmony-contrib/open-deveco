@@ -4923,6 +4923,7 @@ markdown:
   image_error: "Image not loaded"
   code_block: "Code block"
   blocked_path: "Only local files within this project folder are allowed."
+  anchor_missing: "Heading anchor not found."
   front_matter: "Front Matter (YAML)"
   preview: "Markdown Preview"
   mode_editor: "Editor"
