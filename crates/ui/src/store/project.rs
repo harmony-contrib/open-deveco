@@ -1838,6 +1838,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         super::banners::note_watched(s, paths);
         push_log(s, log_owned);
     });
+    crate::editor::media::invalidate_paths(paths);
     super::navigation::flush();
     if let Some((missing_files, data)) = pruned_breakpoints {
         super::debug::persist_breakpoints_for(&root, &data);

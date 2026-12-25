@@ -9,7 +9,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use open_deveco_core::{MediaKind, MediaPreview};
 
-use crate::controls::{button, hint_tooltip, icon_button, lucide_icon, scope_chip};
+use crate::controls::{button, hint_tooltip, icon_button, lucide_icon, scope_chip, spinner_icon};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
@@ -82,16 +82,60 @@ fn tid<const SPLIT: bool>(single: &'static str, split: &'static str) -> &'static
     if SPLIT { split } else { single }
 }
 
+const MAX_DIGEST_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiskStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    // Hash small/medium images so same-length overwrites within coarse mtime resolution invalidate.
+    digest: Option<u64>,
+}
+
+impl DiskStamp {
+    fn capture(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let len = meta.len();
+        let modified = meta.modified().ok();
+        let digest = (len <= MAX_DIGEST_BYTES)
+            .then(|| std::fs::read(path).ok().map(|bytes| fnv1a64(&bytes)))
+            .flatten();
+        Some(Self {
+            len,
+            modified,
+            digest,
+        })
+    }
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 #[derive(Clone)]
 struct LoadedMedia {
     path: PathBuf,
+    revision: u64,
+    stamp: Option<DiskStamp>,
     preview: Result<Arc<MediaPreview>, String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PendingMedia {
+    path: PathBuf,
+    revision: u64,
+    stamp: Option<DiskStamp>,
 }
 
 #[derive(Clone, Default)]
 struct MediaState<const SPLIT: bool> {
     loaded: Option<LoadedMedia>,
-    pending: Option<PathBuf>,
+    pending: Option<PendingMedia>,
     zoom: MediaZoom,
     background: MediaBackground,
     grid: Option<bool>,
@@ -125,8 +169,52 @@ fn reset<const SPLIT: bool>() {
 }
 
 fn request_current<const SPLIT: bool>(path: &Path, generation: u64) -> bool {
-    state::<SPLIT>()
-        .with_untracked(|s| s.generation == generation && s.pending.as_deref() == Some(path))
+    state::<SPLIT>().with_untracked(|s| {
+        s.generation == generation
+            && s.pending
+                .as_ref()
+                .is_some_and(|pending| pending.path.as_path() == path)
+    })
+}
+
+fn invalidate_in<const SPLIT: bool>(matches: impl Fn(&Path) -> bool) {
+    state::<SPLIT>().update(|s| {
+        let mut invalidated = false;
+        if s.loaded
+            .as_ref()
+            .is_some_and(|loaded| matches(&loaded.path))
+        {
+            s.loaded = None;
+            invalidated = true;
+        }
+        if s.pending
+            .as_ref()
+            .is_some_and(|pending| matches(&pending.path))
+        {
+            s.pending = None;
+            invalidated = true;
+        }
+        if invalidated {
+            s.generation += 1;
+        }
+    });
+    hover_state::<SPLIT>().update(|h| h.0 = None);
+}
+
+pub(crate) fn invalidate_pane_path(split: bool, path: &Path) {
+    if split {
+        invalidate_in::<true>(|candidate| candidate == path);
+    } else {
+        invalidate_in::<false>(|candidate| candidate == path);
+    }
+}
+
+pub(crate) fn invalidate_paths(paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    invalidate_in::<false>(|candidate| paths.iter().any(|p| p == candidate));
+    invalidate_in::<true>(|candidate| paths.iter().any(|p| p == candidate));
 }
 
 #[cfg(test)]
@@ -152,7 +240,11 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
         set_background::<false>(background_for(id));
         set_background::<true>(background_for(1 - id));
         state::<false>().update(|s| {
-            s.pending = Some(file.into());
+            s.pending = Some(PendingMedia {
+                path: file.into(),
+                revision: 0,
+                stamp: None,
+            });
             s.grid = Some(id == 0);
         });
     });
@@ -165,7 +257,13 @@ pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))
         let generation = state::<false>().with_untracked(|s| s.generation);
         assert!(request_current::<false>(file, generation));
         reset_workspace();
-        state::<false>().update(|s| s.pending = Some(file.into()));
+        state::<false>().update(|s| {
+            s.pending = Some(PendingMedia {
+                path: file.into(),
+                revision: 0,
+                stamp: None,
+            });
+        });
         assert!(!request_current::<false>(file, generation));
         assert_eq!(zoom::<false>(), MediaZoom::Fit);
         assert_eq!(zoom::<true>(), MediaZoom::Fit);
@@ -218,22 +316,35 @@ pub(super) fn media_root(folders: Vec<PathBuf>, path: &Path) -> Option<PathBuf> 
         .max_by_key(|folder| folder.components().count())
 }
 
-fn ensure_loaded<const SPLIT: bool>(path: &Path) {
+fn ensure_loaded<const SPLIT: bool>(path: &Path, retry_errors: bool) {
     let requested = path.to_path_buf();
+    let revision = store::preview_revision();
+    let stamp = DiskStamp::capture(&requested);
     let should_load = state::<SPLIT>().with_untracked(|s| {
-        !s.loaded
-            .as_ref()
-            .is_some_and(|loaded| loaded.path == requested)
-            && s.pending.as_ref() != Some(&requested)
+        let fresh_loaded = s.loaded.as_ref().is_some_and(|loaded| {
+            loaded.path == requested
+                && loaded.revision == revision
+                && loaded.stamp == stamp
+                && (loaded.preview.is_ok() || !retry_errors)
+        });
+        let same_pending = s.pending.as_ref().is_some_and(|pending| {
+            pending.path == requested && pending.revision == revision && pending.stamp == stamp
+        });
+        !fresh_loaded && !same_pending
     });
     if !should_load {
         return;
     }
+    let pending_entry = PendingMedia {
+        path: requested.clone(),
+        revision,
+        stamp: stamp.clone(),
+    };
     state::<SPLIT>().update(|s| {
         s.generation += 1;
-        // A rapid switch back to the previous image must supersede this request too.
+        // A rapid switch back to the previous image or stale revision must supersede prior work.
         s.loaded = None;
-        s.pending = Some(requested.clone());
+        s.pending = Some(pending_entry);
     });
     hover_state::<SPLIT>().update(|h| h.0 = None);
     let generation = state::<SPLIT>().with_untracked(|s| s.generation);
@@ -258,6 +369,8 @@ fn ensure_loaded<const SPLIT: bool>(path: &Path) {
                 s.pending = None;
                 s.loaded = Some(LoadedMedia {
                     path: requested,
+                    revision,
+                    stamp,
                     preview: result.map(Arc::new),
                 });
             });
@@ -890,17 +1003,25 @@ pub fn media_preview_view(path: &Path) -> impl IntoElement {
 pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
     let requested = path.to_path_buf();
     let load_path = path.to_path_buf();
+    let retry_errors = signal(true);
     // Trigger the async load from an effect so rendering stays a pure read.
-    effect(move || ensure_loaded::<SPLIT>(&load_path));
+    effect(move || {
+        let retry = retry_errors.get_untracked();
+        retry_errors.set(false);
+        ensure_loaded::<SPLIT>(&load_path, retry);
+    });
     let fit = signal(1.0f32);
     dynamic(move || {
         let Some(loaded) = current_preview::<SPLIT>().filter(|loaded| loaded.path == requested)
         else {
             return view()
+                .test_id(tid::<SPLIT>("media.loading", "media.split.loading"))
                 .w_full()
                 .h_full()
                 .items_center()
                 .justify_center()
+                .gap_2()
+                .child(spinner_icon(14.0, || color(theme().ring)))
                 .child(text(tr("media.loading")).text_color(|| theme().muted_foreground))
                 .into_element();
         };
@@ -914,8 +1035,10 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
                     .child(toolbar::<SPLIT>(&loaded.path, None, fit))
                     .child(
                         view()
+                            .test_id(tid::<SPLIT>("media.error", "media.split.error"))
                             .flex_1()
                             .w_full()
+                            .min_w(px(0.0))
                             .items_center()
                             .justify_center()
                             .flex_col()
@@ -931,11 +1054,15 @@ pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
                             )
                             .child(
                                 text(tr("media.repair_hint"))
+                                    .min_w(px(0.0))
+                                    .whitespace_normal()
                                     .text_size(px(12.))
                                     .text_color(|| theme().muted_foreground),
                             )
                             .child(
                                 text(SharedString::from(err.clone()))
+                                    .min_w(px(0.0))
+                                    .whitespace_normal()
                                     .text_size(px(12.0))
                                     .text_color(|| theme().destructive),
                             ),
@@ -1571,6 +1698,458 @@ mod tests {
         app.press("id:media.svg.mode-split")?;
         app.wait_for("id:workspace-editor")?;
         app.wait_for("id:svg-preview")?;
+        Ok(())
+    }
+
+    struct DecodeGate {
+        expected: String,
+        state: std::sync::Mutex<(bool, bool, bool)>,
+        cvar: std::sync::Condvar,
+    }
+
+    struct DiskMediaService {
+        root: PathBuf,
+        gate: Arc<std::sync::Mutex<Option<Arc<DecodeGate>>>>,
+    }
+
+    impl DiskMediaService {
+        fn parse_test_image(raw: &str) -> Result<MediaPreview, String> {
+            let mut parts = raw.split_whitespace();
+            if parts.next() != Some("IMG") {
+                return Err("corrupt image".into());
+            }
+            let width: u32 = parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "corrupt image".to_owned())?;
+            let height: u32 = parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "corrupt image".to_owned())?;
+            let rgba = vec![255; (width as usize) * (height as usize) * 4];
+            Ok(MediaPreview {
+                kind: MediaKind::Raster,
+                width,
+                height,
+                byte_len: rgba.len() as u64,
+                rgba: Some(rgba),
+                svg: None,
+            })
+        }
+    }
+
+    impl LspService for DiskMediaService {
+        fn name(&self) -> &'static str {
+            "disk-media-lsp"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+            Ok(content.to_owned())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl ProjectService for DiskMediaService {
+        fn name(&self) -> &'static str {
+            "disk-media-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                name: "DiskMedia".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+                arkui_x: None,
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            let mut items = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        items.push(ProjectTreeItem {
+                            relative_path: name.clone(),
+                            name,
+                            parent_relative_path: None,
+                            depth: 0,
+                            is_dir: false,
+                            language: None,
+                            directory_role: None,
+                            module_kind: None,
+                            modified_ms: None,
+                        });
+                    }
+                }
+            }
+            items.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            Ok(items)
+        }
+        fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+            Ok(std::fs::read_to_string(path).unwrap_or_default())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+            Ok(ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn read_media_preview(&self, _: &Path, file: &Path) -> CoreResult<MediaPreview> {
+            let raw = std::fs::read_to_string(file)
+                .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+            let maybe_gate = {
+                let mut slot = self.gate.lock().unwrap();
+                if slot.as_ref().is_some_and(|g| raw.trim() == g.expected) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(gate) = maybe_gate {
+                let mut state = gate.state.lock().unwrap();
+                state.0 = true;
+                gate.cvar.notify_all();
+                let mut state = gate
+                    .cvar
+                    .wait_timeout_while(state, std::time::Duration::from_secs(5), |s| !s.1)
+                    .unwrap()
+                    .0;
+                state.2 = true;
+                gate.cvar.notify_all();
+            }
+            Self::parse_test_image(&raw).map_err(CoreError::InvalidInput)
+        }
+        fn create_layered_icon(
+            &self,
+            _: &Path,
+            req: &LayeredIconRequest,
+        ) -> CoreResult<LayeredIconResult> {
+            Ok(LayeredIconResult {
+                config_path: req.media_dir.join("icon.json"),
+                files: Vec::new(),
+            })
+        }
+    }
+
+    impl LogService for DiskMediaService {
+        fn name(&self) -> &'static str {
+            "disk-media-log"
+        }
+        fn level(&self) -> LogRecordLevel {
+            LogRecordLevel::Error
+        }
+        fn set_level(&self, _: LogRecordLevel) {}
+        fn log_dir(&self) -> PathBuf {
+            self.root.join("logs")
+        }
+        fn current_log_file(&self) -> PathBuf {
+            self.root.join("logs/open-deveco.log")
+        }
+        fn write(&self, _: LogRecordLevel, _: &str, _: &str) -> CoreResult<bool> {
+            Ok(false)
+        }
+        fn recent_lines(&self, _: usize) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn install_disk_media(
+        root: PathBuf,
+        gate: Arc<std::sync::Mutex<Option<Arc<DecodeGate>>>>,
+    ) -> Restore {
+        let prev = app_services();
+        let restore = Restore(prev.clone());
+        let mock = Arc::new(DiskMediaService { root, gate });
+        let stub = Arc::new(crate::services::test_services());
+        set_app_services(AppServices {
+            ai: None,
+            tests: prev.tests,
+            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+            syntax: Arc::new(open_deveco_core::NoSyntax),
+            lsp: mock.clone(),
+            project: mock.clone(),
+            sdk: prev.sdk,
+            build: prev.build,
+            device: prev.device,
+            dap: prev.dap,
+            preview: prev.preview,
+            profiler: prev.profiler,
+            terminal: prev.terminal,
+            log: mock,
+            cj: stub.cj.clone(),
+            rs: stub.rs.clone(),
+            cpp: stub.cpp.clone(),
+        });
+        restore
+    }
+
+    #[component]
+    fn ReloadHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let root = app_services().log.log_dir().parent().unwrap().to_path_buf();
+        store::open_here(vec![root.clone()]);
+        store::close_active_tab();
+        let logo = root.join("logo.png");
+        let broken = root.join("broken.png");
+        view()
+            .w(px(900.0))
+            .h(px(620.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .p_1()
+                    .child(
+                        button()
+                            .test_id("reload.open_logo")
+                            .on_press(move || store::open_diagnostic_location(logo.clone(), 1, 1))
+                            .child("Open Logo"),
+                    )
+                    .child(
+                        button()
+                            .test_id("reload.open_broken")
+                            .on_press(move || store::open_diagnostic_location(broken.clone(), 1, 1))
+                            .child("Open Broken"),
+                    )
+                    .child(
+                        button()
+                            .test_id("reload.close")
+                            .on_press(store::close_active_tab)
+                            .child("Close Tab"),
+                    )
+                    .child(
+                        button()
+                            .test_id("reload.refresh")
+                            .on_press(store::refresh_workspace_tree)
+                            .child("Refresh Tree"),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(super::super::pane::editor_pane()),
+            )
+    }
+
+    #[test]
+    fn reopening_replaced_or_repaired_media_invalidates_stale_cache_and_errors()
+    -> Result<(), String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let logo = root.join("logo.png");
+        let broken = root.join("broken.png");
+        std::fs::write(&logo, b"IMG 6 4").unwrap();
+        std::fs::write(&broken, b"BAD 00000").unwrap();
+
+        let _restore = install_disk_media(root, Arc::new(std::sync::Mutex::new(None)));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ReloadHarness>());
+        config.viewport = Size::new(Points(900.0), Points(620.0));
+        let mut app = Headless::start(config).unwrap();
+        let timeout = std::time::Duration::from_secs(1);
+
+        // Open logo.png, observe initial 6x4 dimensions, zoom to 100%, then close tab.
+        app.wait_for("Open Logo")?;
+        app.press("id:reload.open_logo")?;
+        app.wait_for("text:/6 × 4/")?;
+        app.press("id:media.actual")?;
+        app.wait_for("100%")?;
+        app.press("id:reload.close")?;
+        app.wait_for_gone("id:media.zoom-toolbar", timeout)?;
+
+        // Replace logo.png with different dimensions, refresh tree, and reopen directly.
+        std::fs::write(&logo, b"IMG 16 12").unwrap();
+        app.press("id:reload.refresh")?;
+        app.press("id:reload.open_logo")?;
+        app.wait_for("text:/16 × 12/")?;
+        assert!(!app.screen().matches("text:/6 × 4/")?);
+        app.press("id:reload.close")?;
+        app.wait_for_gone("id:media.zoom-toolbar", timeout)?;
+
+        // Open corrupt broken.png, observe error state, close, repair with same byte length, reopen.
+        app.press("id:reload.open_broken")?;
+        app.wait_for("id:media.error")?;
+        app.wait_for("Image not loaded")?;
+        app.wait_for("invalid input: corrupt image")?;
+        app.press("id:reload.close")?;
+        app.wait_for_gone("id:media.error", timeout)?;
+
+        std::fs::write(&broken, b"IMG 08 04").unwrap();
+        app.press("id:reload.open_broken")?;
+        app.wait_for("text:/8 × 4/")?;
+        assert!(!app.screen().matches("id:media.error")?);
+        Ok(())
+    }
+
+    #[component]
+    fn SplitReloadHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let root = app_services().log.log_dir().parent().unwrap().to_path_buf();
+        store::open_here(vec![root.clone()]);
+        store::close_active_tab();
+        let logo = root.join("logo.png");
+        store::open_diagnostic_location(logo.clone(), 1, 1);
+        store::split_tab(
+            store::active_file_index().unwrap(),
+            store::SplitDirection::Right,
+        );
+        view()
+            .w(px(960.0))
+            .h(px(620.0))
+            .flex_col()
+            .child(
+                button()
+                    .test_id("split.bump")
+                    .on_press(store::bump_preview_revision)
+                    .child("Bump Preview"),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_row()
+                    .child(view().flex_1().h_full().child(media_preview_view(&logo)))
+                    .child(
+                        view()
+                            .flex_1()
+                            .h_full()
+                            .child(super::super::pane::split_editor_view()),
+                    ),
+            )
+    }
+
+    #[test]
+    fn stale_async_decode_never_overwrites_newer_revision_and_splits_refresh_independently()
+    -> Result<(), String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let logo = root.join("logo.png");
+        std::fs::write(&logo, b"IMG 6 4").unwrap();
+        let gate_slot = Arc::new(std::sync::Mutex::new(None));
+        let _restore = install_disk_media(root, gate_slot.clone());
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SplitReloadHarness>());
+        config.viewport = Size::new(Points(960.0), Points(620.0));
+        let mut app = Headless::start(config).unwrap();
+        let timeout = std::time::Duration::from_secs(1);
+
+        // Both panes open with independent zoom controls.
+        app.wait_for("id:media.actual")?;
+        app.wait_for("id:media.split.double")?;
+        app.wait_for("text:/6 × 4/")?;
+        app.press("id:media.actual")?;
+        app.press("id:media.split.double")?;
+        app.wait_for("100%")?;
+        app.wait_for("200%")?;
+
+        // Refresh while both panes stay open updates both panes while preserving per-pane zoom.
+        std::fs::write(&logo, b"IMG 10 5").unwrap();
+        app.press("id:split.bump")?;
+        app.wait_for_gone("text:/6 × 4/", timeout)?;
+        app.wait_for("text:/10 × 5/")?;
+        app.wait_for("100%")?;
+        app.wait_for("200%")?;
+
+        // Slow decode #1 (12x6) enters gate, gets superseded by 24x12, and late return cannot overwrite 24x12.
+        let gate = Arc::new(DecodeGate {
+            expected: "IMG 12 6".into(),
+            state: std::sync::Mutex::new((false, false, false)),
+            cvar: std::sync::Condvar::new(),
+        });
+        *gate_slot.lock().unwrap() = Some(gate.clone());
+        std::fs::write(&logo, b"IMG 12 6").unwrap();
+        app.press("id:split.bump")?;
+        app.wait_until(
+            "slow decode entered gate",
+            std::time::Duration::from_secs(3),
+            |_| gate.state.lock().unwrap().0,
+        )?;
+
+        std::fs::write(&logo, b"IMG 24 12").unwrap();
+        app.press("id:split.bump")?;
+        app.wait_for("id:media.surface")?;
+        app.wait_for("id:media.split.surface")?;
+        app.wait_for("text:/24 × 12/")?;
+
+        {
+            let mut state = gate.state.lock().unwrap();
+            state.1 = true;
+            gate.cvar.notify_all();
+            let state = gate
+                .cvar
+                .wait_timeout_while(state, std::time::Duration::from_secs(3), |s| !s.2)
+                .unwrap()
+                .0;
+            assert!(state.2, "stale decode thread should exit gate");
+        }
+        // Pump the engine loop through real UI interactions after the stale result returns.
+        app.press("id:media.fit")?;
+        app.press("id:media.actual")?;
+        app.wait_for("100%")?;
+        app.wait_for("200%")?;
+        app.wait_for("text:/24 × 12/")?;
+        assert!(!app.screen().matches("text:/12 × 6/")?);
         Ok(())
     }
 }
