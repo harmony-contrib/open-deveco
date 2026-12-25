@@ -322,6 +322,36 @@ pub(super) fn apply(prepared: Option<Prepared>) -> CoreResult<()> {
     Ok(())
 }
 
+fn open_editor_paths(s: &IdeState) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut seen = HashSet::new();
+    let mut editors = Vec::new();
+    let mut open_indices = HashSet::new();
+    let mut push_index = |index: usize| {
+        if let Some(file) = s.files.get(index) {
+            open_indices.insert(index);
+            if seen.insert(file.full_path.clone()) {
+                editors.push(file.full_path.clone());
+            }
+        }
+    };
+    for &index in &s.open_tabs {
+        push_index(index);
+    }
+    for id in s.groups.group_ids() {
+        for index in s.group_tabs(id) {
+            push_index(index);
+        }
+    }
+    let active_index = s
+        .pane_index(s.groups.focused)
+        .or(s.active_file_index)
+        .filter(|index| open_indices.contains(index));
+    let active = active_index
+        .and_then(|i| s.files.get(i))
+        .map(|f| f.full_path.clone());
+    (editors, active)
+}
+
 pub(super) fn snapshot() -> View {
     let busy = build_busy() || debug_active();
     let diagnostics = diagnostics();
@@ -336,22 +366,17 @@ pub(super) fn snapshot() -> View {
                 .collect()
         })
         .unwrap_or_default();
-    state().with(|s| View {
-        editors: s
-            .open_tabs
-            .iter()
-            .filter_map(|i| s.files.get(*i))
-            .map(|f| f.full_path.clone())
-            .collect(),
-        active: s
-            .active_file_index
-            .and_then(|i| s.files.get(i))
-            .map(|f| f.full_path.clone()),
-        profiles: Some(s.profiles.clone()),
-        debug_session: s.live_session_id().map(str::to_owned),
-        diagnostics,
-        busy,
-        build_log,
+    state().with(|s| {
+        let (editors, active) = open_editor_paths(s);
+        View {
+            editors,
+            active,
+            profiles: Some(s.profiles.clone()),
+            debug_session: s.live_session_id().map(str::to_owned),
+            diagnostics,
+            busy,
+            build_log,
+        }
     })
 }
 pub(super) fn editor(request: open_deveco_core::mcp::EditorRequest) -> Result<String, String> {
@@ -545,6 +570,232 @@ mod tests {
             assert_eq!(DECISION.lock().unwrap().take(), Some((73, permit)));
         }
         Ok(())
+    }
+
+    type CapturedSnapshots = std::sync::Mutex<Vec<(Vec<PathBuf>, Option<PathBuf>)>>;
+
+    #[derive(Default)]
+    struct PollCaptureSession {
+        snapshots: CapturedSnapshots,
+    }
+
+    impl PollCaptureSession {
+        fn last(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
+            self.snapshots.lock().unwrap().last().cloned().unwrap()
+        }
+    }
+
+    impl Session for PollCaptureSession {
+        fn port(&self) -> u16 {
+            64342
+        }
+
+        fn snippet(&self, _: &str, _: Transport) -> CoreResult<String> {
+            unreachable!()
+        }
+
+        fn poll(&self, view: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>) {
+            let snapshot = view();
+            self.snapshots
+                .lock()
+                .unwrap()
+                .push((snapshot.editors, snapshot.active));
+            (None, Vec::new())
+        }
+
+        fn decide(&self, _: u64, _: bool) {}
+
+        fn stop(&self) {}
+    }
+
+    #[component]
+    fn SplitMcpHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        let root = PathBuf::from("/samples/SplitMcp");
+        let a = root.join("entry/A.ets");
+        let b = root.join("entry/B.ets");
+        let c = root.join("entry/C.ets");
+        let session = Arc::new(PollCaptureSession::default());
+        state().update(|s| {
+            s.project.root = root.clone();
+            s.screen = AppScreen::Workspace;
+            s.mcp.live = Some(session.clone());
+            s.files = vec![
+                FileEntry {
+                    full_path: a.clone(),
+                    path: "entry/A.ets".into(),
+                    display_name: "A.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("export const a = 1;".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: b.clone(),
+                    path: "entry/B.ets".into(),
+                    display_name: "B.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("export const b = 2;".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: c.clone(),
+                    path: "entry/C.ets".into(),
+                    display_name: "C.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some("export const c = 3;".into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ];
+            s.open_tabs = vec![0, 1];
+            s.active_file_index = Some(0);
+        });
+
+        let poll_now = || {
+            poll();
+            session.last()
+        };
+
+        // 1. Baseline single pane: A & B open, A active.
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+
+        // 2. Same document A split across both panes: still deduplicated on either focus side.
+        super::super::editor::split_tab(0, SplitDirection::Right);
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+        focus_group(GroupId::PRIMARY);
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+
+        // 3. Different documents (A on Left, B on Right): focus left <-> right updates only active.
+        focus_group(GroupId::SPLIT);
+        select_file(1);
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(b.clone())));
+        focus_group(GroupId::PRIMARY);
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+        focus_group(GroupId::SPLIT);
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(b.clone())));
+
+        // 4. Close split pane cleanly: tabs remain deduplicated and focused pane active holds.
+        super::super::editor::close_split();
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+
+        // 5. Exclusive tab C in secondary pane stays listed regardless of left/right focus.
+        select_file(2);
+        let split =
+            super::super::editor::split_tab_in(2, GroupId::PRIMARY, SplitDirection::Right, true)
+                .expect("exclusive split group");
+        assert_eq!(
+            poll_now(),
+            (vec![a.clone(), b.clone(), c.clone()], Some(c.clone()))
+        );
+        focus_group(GroupId::PRIMARY);
+        assert_eq!(
+            poll_now(),
+            (vec![a.clone(), b.clone(), c.clone()], Some(a.clone()))
+        );
+
+        // 6. Closing the exclusive secondary tab collapses the split and updates open/active files.
+        focus_group(split);
+        assert_eq!(
+            poll_now(),
+            (vec![a.clone(), b.clone(), c.clone()], Some(c.clone()))
+        );
+        super::super::editor::close_active_tab();
+        assert_eq!(poll_now(), (vec![a.clone(), b.clone()], Some(a.clone())));
+
+        state().update(|s| s.mcp.live = None);
+        view().size_full().test_id("split-mcp-ok")
+    }
+
+    #[test]
+    fn split_panes_deduplicate_open_files_and_track_focused_active_tab() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            SplitMcpHarness,
+        >()))
+        .expect("split mcp harness");
+        app.wait_for("id:split-mcp-ok")
+    }
+
+    #[test]
+    fn open_editor_paths_deduplicates_identical_paths_and_ignores_stale_active() {
+        let root = PathBuf::from("/samples/UnitSplit");
+        let a = root.join("A.ets");
+        let b = root.join("B.ets");
+        let c = root.join("C.ets");
+
+        // Duplicate index and duplicate FileEntry path plus secondary group active index.
+        let mut s = IdeState {
+            files: vec![
+                FileEntry {
+                    full_path: a.clone(),
+                    path: "A.ets".into(),
+                    display_name: "A.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: b.clone(),
+                    path: "B.ets".into(),
+                    display_name: "B.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: a.clone(),
+                    path: "A.ets".into(),
+                    display_name: "A.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    full_path: c.clone(),
+                    path: "C.ets".into(),
+                    display_name: "C.ets".into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(String::new().into()),
+                    dirty: false,
+                    pinned: false,
+                },
+            ],
+            open_tabs: vec![0, 1, 0, 2],
+            ..IdeState::default()
+        };
+        let split = s
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        s.join_group(3, split);
+        s.set_group_active(split, Some(3));
+        s.groups.focused = GroupId::PRIMARY;
+        s.active_file_index = Some(0);
+        assert_eq!(
+            open_editor_paths(&s),
+            (vec![a.clone(), b.clone(), c.clone()], Some(a.clone()))
+        );
+
+        s.change_group(split);
+        assert_eq!(
+            open_editor_paths(&s),
+            (vec![a.clone(), b.clone(), c.clone()], Some(c.clone()))
+        );
+
+        // Unsplit merges secondary tabs back cleanly without duplicates.
+        s.unsplit();
+        assert_eq!(open_editor_paths(&s), (vec![a, b, c.clone()], Some(c)));
+
+        // Stale active index after clearing open tabs and groups must not report a closed file.
+        s.open_tabs.clear();
+        s.active_file_index = Some(0);
+        assert_eq!(open_editor_paths(&s), (Vec::new(), None));
     }
 }
 

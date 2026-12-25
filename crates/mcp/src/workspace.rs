@@ -21,6 +21,34 @@ pub(super) fn err(e: CoreError) -> String {
     e.to_string()
 }
 
+pub(crate) fn relative_path(root: &Path, file: &Path) -> Option<String> {
+    let path = file
+        .strip_prefix(root)
+        .ok()?
+        .to_str()?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    files::allowed(&path).then_some(path)
+}
+
+pub(crate) fn open_file_paths(root: &Path, view: mcp::View) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for path in &view.editors {
+        if let Some(rel) = relative_path(root, path)
+            && seen.insert(rel.clone())
+        {
+            files.push(rel);
+        }
+    }
+    let active = view.active.and_then(|f| relative_path(root, &f));
+    if let Some(active_path) = &active
+        && seen.insert(active_path.clone())
+    {
+        files.push(active_path.clone());
+    }
+    json!({"files": files, "active": active})
+}
+
 impl Workspace {
     pub fn new(
         services: AppServices,
@@ -38,12 +66,7 @@ impl Workspace {
     }
 
     fn relative(&self, file: &Path) -> Option<String> {
-        let path = file
-            .strip_prefix(&self.project.root)
-            .ok()?
-            .to_str()?
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        files::allowed(&path).then_some(path)
+        relative_path(&self.project.root, file)
     }
 
     fn modules(&self) -> Value {
@@ -220,14 +243,7 @@ impl Backend for Workspace {
             | "search_text"
             | "search_regex" => self.search(name, args, cancel),
             "get_all_open_file_paths" => {
-                let view = self.bridge.snapshot()?;
-                let files = view
-                    .editors
-                    .iter()
-                    .filter_map(|f| self.relative(f))
-                    .collect::<Vec<_>>();
-                let active = view.active.and_then(|f| self.relative(&f));
-                Ok(json!({"files":files,"active":active}))
+                Ok(open_file_paths(&self.project.root, self.bridge.snapshot()?))
             }
             "get_file_text_by_path" | "read_file" => Ok(json!({"text":self.document(path)?})),
             "get_editor_text" => Ok(json!({"text":self.buffer(path,None,cancel)?})),
