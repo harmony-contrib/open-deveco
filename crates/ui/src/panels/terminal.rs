@@ -31,11 +31,28 @@ struct Dock {
     target: Signal<Option<Surface>>,
     searching: Signal<bool>,
     focus: Signal<bool>,
+    selection_rev: Signal<u64>,
 }
 
 impl Dock {
     fn api(self) -> Option<Rc<GhosttyTerminalApi>> {
         self.target.get_untracked()?.api()
+    }
+
+    fn has_target(self) -> bool {
+        self.target.get().is_some()
+    }
+
+    fn has_selection(self) -> bool {
+        self.selection_rev.get();
+        self.target
+            .get()
+            .and_then(|surface| surface.api::<GhosttyTerminalApi>())
+            .is_some_and(|api| !api.selection_text().is_empty())
+    }
+
+    fn refresh_selection(self) {
+        self.selection_rev.update(|r| *r = r.wrapping_add(1));
     }
 
     fn copy(self) {
@@ -63,6 +80,7 @@ impl Dock {
     fn select_all(self) {
         if let Some(api) = self.api() {
             api.select_all();
+            self.refresh_selection();
         }
     }
 
@@ -70,6 +88,7 @@ impl Dock {
         if let Some(api) = self.api() {
             api.clear_scrollback();
             api.focus();
+            self.refresh_selection();
         }
     }
 
@@ -95,6 +114,7 @@ fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {
         target: signal(None),
         searching: signal(false),
         focus: signal(false),
+        selection_rev: signal(0),
     };
     let panel = element_ref();
     panel.on_focus_in(move || dock.focus.set(true));
@@ -239,7 +259,11 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
                             .flex_col()
                             .gap_1()
                             .w(px(210.))
-                            .child(text(tr("terminal.session_name")).text_size(px(12.)))
+                            .child(
+                                text(tr("terminal.session_name"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().popover_foreground),
+                            )
                             .child(
                                 field_frame().child(
                                     inline_input()
@@ -313,7 +337,7 @@ fn action(
     icon_button(icon, tr(label), || false, press).flex_shrink_0()
 }
 
-fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> impl IntoElement {
+fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> nsh_base::MenuElement {
     crate::controls::icon_menu(icon, label, 26.).children(items)
 }
 
@@ -343,6 +367,7 @@ fn presets(service: &dyn TerminalService) -> impl IntoElement + use<> {
 }
 
 fn options(dock: Dock) -> impl IntoElement {
+    let no_target = move || !dock.has_target();
     dropdown(
         Lucide::EllipsisVertical,
         "terminal.options",
@@ -350,17 +375,30 @@ fn options(dock: Dock) -> impl IntoElement {
             menu_action(tr("terminal.split_right"), || {
                 terminal::split(Direction::Right)
             })
+            .disabled(no_target)
             .into_element(),
             menu_action(tr("terminal.split_down"), || {
                 terminal::split(Direction::Down)
             })
+            .disabled(no_target)
             .into_element(),
-            menu_action(tr("terminal.close_pane"), terminal::close_pane).into_element(),
+            menu_action(tr("terminal.close_pane"), terminal::close_pane)
+                .disabled(no_target)
+                .into_element(),
             menu_divider().into_element(),
-            menu_action(tr("terminal.find"), move || dock.searching.set(true)).into_element(),
-            menu_action(tr("terminal.copy"), move || dock.copy()).into_element(),
-            menu_action(tr("terminal.paste"), move || dock.paste()).into_element(),
-            menu_action(tr("terminal.select_all"), move || dock.select_all()).into_element(),
+            menu_action(tr("terminal.find"), move || dock.searching.set(true))
+                .disabled(no_target)
+                .into_element(),
+            menu_action(tr("terminal.copy"), move || dock.copy())
+                .test_id("terminal-options-copy")
+                .disabled(move || !dock.has_selection())
+                .into_element(),
+            menu_action(tr("terminal.paste"), move || dock.paste())
+                .disabled(no_target)
+                .into_element(),
+            menu_action(tr("terminal.select_all"), move || dock.select_all())
+                .disabled(no_target)
+                .into_element(),
             menu_divider().into_element(),
             menu_action(tr("terminal.bottom"), move || {
                 if let Some(api) = dock.api() {
@@ -368,10 +406,15 @@ fn options(dock: Dock) -> impl IntoElement {
                     api.focus();
                 }
             })
+            .disabled(no_target)
             .into_element(),
-            menu_action(tr("terminal.clear"), move || dock.clear_scrollback()).into_element(),
+            menu_action(tr("terminal.clear"), move || dock.clear_scrollback())
+                .disabled(no_target)
+                .into_element(),
             menu_divider().into_element(),
-            menu_action(tr("explorer.restart_terminal"), terminal::restart).into_element(),
+            menu_action(tr("explorer.restart_terminal"), terminal::restart)
+                .disabled(no_target)
+                .into_element(),
             menu_action(
                 move || {
                     nsh_core::t!(if store::bottom_panel_maximized() {
@@ -385,6 +428,11 @@ fn options(dock: Dock) -> impl IntoElement {
             .into_element(),
         ],
     )
+    .on_open_change(move |event: &nsh_base::MenuEvent| {
+        if let nsh_base::MenuEvent::OpenChange(true, _) = event {
+            dock.refresh_selection();
+        }
+    })
 }
 
 fn grouped_toolbar_tabs() -> impl IntoElement {
@@ -459,11 +507,15 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
                     action(Lucide::Search, "terminal.find", move || {
                         dock.searching.set(true)
                     })
+                    .disabled(move || !dock.has_target())
                     .test_id("terminal-find"),
                 )
-                .child(action(Lucide::Eraser, "terminal.clear", move || {
-                    dock.clear_scrollback()
-                }))
+                .child(
+                    action(Lucide::Eraser, "terminal.clear", move || {
+                        dock.clear_scrollback()
+                    })
+                    .disabled(move || !dock.has_target()),
+                )
                 .child(options(dock))
                 .child(
                     action(Lucide::Minus, "terminal.hide", store::toggle_bottom_panel)

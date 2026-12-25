@@ -188,6 +188,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
         let poll = poll.clone();
         if shown {
             dock.target.set(Some(surface));
+            dock.refresh_selection();
         } else {
             context.update(|m| m.at = None);
         }
@@ -255,6 +256,11 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .on_data(move |data: &SharedString| input.send(data))
+                .on_selection_change(move |_: &SharedString| {
+                    if active.get_untracked() {
+                        dock.refresh_selection();
+                    }
+                })
                 .on_context_menu(move |event: &GhosttyTerminalEvent| {
                     // Ghostty keeps mouse events requested by a TUI. A forwarded
                     // click carries coordinates relative to this grid.
@@ -363,6 +369,7 @@ mod tests {
             target: signal(None),
             searching: signal(false),
             focus: signal(false),
+            selection_rev: signal(0),
         };
         let context = signal(Context::default());
         let point = move |id: &'static str, x: f32, y: f32, empty: bool| {
