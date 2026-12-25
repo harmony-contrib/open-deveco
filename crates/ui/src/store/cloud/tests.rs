@@ -1826,7 +1826,7 @@ fn requestor_function_selector_distinguishes_busy_state_for_pointer_and_keyboard
             disabled_hovered.background_color
         );
 
-        // Re-enabled after completion: keyboard can open and switch functions again.
+        // Re-enabled after completion: both pointer and keyboard can open and switch functions.
         release.send(()).unwrap();
         ui.wait_for("hello replied {}")?;
         ui.wait_for_gone("Cancel >> nth=0", Duration::from_secs(2))?;
@@ -1842,16 +1842,41 @@ fn requestor_function_selector_distinguishes_busy_state_for_pointer_and_keyboard
         ui.wait_for("id:cloud.requestor.function.world")?;
         ui.press_key("escape")?;
         ui.wait_for_gone("id:cloud.requestor.function.world", Duration::from_secs(1))?;
-        ui.press_key("down")?;
-        ui.wait_for("id:cloud.requestor.function.world")?;
+
+        ui.type_text("id:cloud.body", "")?;
+        let mut opened_by_keyboard = false;
+        for _ in 0..5 {
+            ui.press_key("shift+tab")?;
+            ui.press_key("down")?;
+            if ui.screen().count("id:cloud.requestor.function.world")? > 0 {
+                opened_by_keyboard = true;
+                break;
+            }
+        }
+        assert!(
+            opened_by_keyboard,
+            "shift+tab should focus enabled selector"
+        );
         ui.press_key("down")?;
         ui.press_key("return")?;
         ui.wait_for("id:cloud.functions >> world")?;
 
         // When focus already sits on the selector and an invocation starts, keyboard keys must
         // not expand the menu; cancelling must discard the response and re-enable switching.
-        ui.press("id:cloud.functions")?;
-        ui.wait_for("id:cloud.requestor.function.hello")?;
+        ui.type_text("id:cloud.body", "")?;
+        let mut refocused = false;
+        for _ in 0..5 {
+            ui.press_key("shift+tab")?;
+            ui.press_key("down")?;
+            if ui.screen().count("id:cloud.requestor.function.hello")? > 0 {
+                refocused = true;
+                break;
+            }
+        }
+        assert!(
+            refocused,
+            "shift+tab should focus selector before invocation"
+        );
         ui.press_key("escape")?;
         ui.wait_for_gone("id:cloud.requestor.function.hello", Duration::from_secs(1))?;
         let (waiting, release) = pause(&backend, Step::Invocation);
@@ -1866,6 +1891,12 @@ fn requestor_function_selector_distinguishes_busy_state_for_pointer_and_keyboard
                     .expanded,
                 Some(false)
             );
+        }
+        ui.type_text("id:cloud.body", "")?;
+        for _ in 0..5 {
+            ui.press_key("shift+tab")?;
+            ui.press_key("down")?;
+            assert_eq!(ui.screen().count("id:cloud.requestor.function.hello")?, 0);
         }
 
         ui.press("Cancel >> nth=0")?;
@@ -1894,12 +1925,20 @@ fn requestor_function_selector_distinguishes_busy_state_for_pointer_and_keyboard
             Some("Select Cloud Function")
         );
 
-        ui.press("id:cloud.functions")?;
-        ui.wait_for("id:cloud.requestor.function.world")?;
-        ui.press_key("escape")?;
-        ui.wait_for_gone("id:cloud.requestor.function.world", Duration::from_secs(1))?;
-        ui.press_key("down")?;
-        ui.wait_for("id:cloud.requestor.function.world")?;
+        ui.type_text("id:cloud.body", "")?;
+        let mut reopened_after_error = false;
+        for _ in 0..5 {
+            ui.press_key("shift+tab")?;
+            ui.press_key("down")?;
+            if ui.screen().count("id:cloud.requestor.function.world")? > 0 {
+                reopened_after_error = true;
+                break;
+            }
+        }
+        assert!(
+            reopened_after_error,
+            "selector should re-enter Tab order after error"
+        );
         ui.press_key("down")?;
         ui.press_key("return")?;
         ui.wait_for("id:cloud.functions >> world")?;
