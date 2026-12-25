@@ -194,6 +194,40 @@ pub enum DeviceState {
     Unauthorized,
 }
 
+/// Reliable operating system family parsed from device OS metadata (never guessed from model name).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum DevicePlatform {
+    HarmonyOs,
+    OpenHarmony,
+    #[default]
+    Unknown,
+}
+
+impl DevicePlatform {
+    /// Parse platform strictly from OS version/fullname metadata such as `const.ohos.fullname`.
+    pub fn from_os_fullname(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.contains("openharmony") {
+            Self::OpenHarmony
+        } else if lower.contains("harmonyos") {
+            Self::HarmonyOs
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 /// 已连接的真机或模拟器信息。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceInfo {

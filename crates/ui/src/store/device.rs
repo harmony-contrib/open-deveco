@@ -168,6 +168,45 @@ pub fn devices() -> Vec<DeviceInfo> {
     state().with(|s| s.devices.clone())
 }
 
+pub(crate) fn device_platforms()
+-> std::collections::BTreeMap<String, open_deveco_core::DevicePlatform> {
+    state().with(|s| s.device_platforms.clone())
+}
+
+#[allow(dead_code)]
+pub(crate) fn set_device_platform(id: String, platform: open_deveco_core::DevicePlatform) {
+    state().update(|s| {
+        if platform == open_deveco_core::DevicePlatform::Unknown {
+            s.device_platforms.remove(&id);
+        } else {
+            s.device_platforms.insert(id, platform);
+        }
+    });
+}
+
+/// Group online devices strictly by recorded platform metadata without guessing from names.
+pub(crate) fn group_online_devices<'a>(
+    online: &'a [&'a DeviceInfo],
+    platforms: &std::collections::BTreeMap<String, open_deveco_core::DevicePlatform>,
+) -> (
+    Vec<&'a DeviceInfo>,
+    Vec<&'a DeviceInfo>,
+    Vec<&'a DeviceInfo>,
+) {
+    use open_deveco_core::DevicePlatform;
+    let mut openharmony = Vec::new();
+    let mut harmonyos = Vec::new();
+    let mut unknown = Vec::new();
+    for device in online {
+        match platforms.get(&device.id).copied().unwrap_or_default() {
+            DevicePlatform::OpenHarmony => openharmony.push(*device),
+            DevicePlatform::HarmonyOs => harmonyos.push(*device),
+            DevicePlatform::Unknown => unknown.push(*device),
+        }
+    }
+    (openharmony, harmonyos, unknown)
+}
+
 pub fn device_history() -> Vec<DeviceInfo> {
     state().with(|s| s.device_history.clone())
 }
@@ -1118,5 +1157,55 @@ mod tests {
         assert_eq!(history.len(), MAX_DEVICE_HISTORY - 1);
         history.clear();
         assert!(history.is_empty());
+    }
+
+    #[test]
+    fn groups_online_devices_strictly_by_platform_metadata() {
+        use open_deveco_core::DevicePlatform;
+        let d_oh = DeviceInfo {
+            id: "oh-1".into(),
+            name: "RK3568".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        };
+        let d_hmos = DeviceInfo {
+            id: "hmos-1".into(),
+            name: "Pura 70".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        };
+        // Even with a HarmonyOS-sounding model name, missing OS metadata stays Unknown.
+        let d_unknown = DeviceInfo {
+            id: "unk-1".into(),
+            name: "Mate 60 Pro".into(),
+            is_emulator: false,
+            state: DeviceState::Online,
+        };
+        let mut platforms = std::collections::BTreeMap::new();
+        platforms.insert(
+            "oh-1".into(),
+            DevicePlatform::from_os_fullname("OpenHarmony-5.0.1"),
+        );
+        platforms.insert(
+            "hmos-1".into(),
+            DevicePlatform::from_os_fullname("HarmonyOS-5.0.0.102"),
+        );
+        assert_eq!(
+            DevicePlatform::from_os_fullname("Mate 60 Pro"),
+            DevicePlatform::Unknown
+        );
+        assert_eq!(
+            DevicePlatform::from_os_fullname(""),
+            DevicePlatform::Unknown
+        );
+
+        let refs = vec![&d_oh, &d_hmos, &d_unknown];
+        let (oh, hmos, unk) = group_online_devices(&refs, &platforms);
+        assert_eq!(oh.len(), 1);
+        assert_eq!(oh[0].id, "oh-1");
+        assert_eq!(hmos.len(), 1);
+        assert_eq!(hmos[0].id, "hmos-1");
+        assert_eq!(unk.len(), 1);
+        assert_eq!(unk[0].id, "unk-1");
     }
 }
