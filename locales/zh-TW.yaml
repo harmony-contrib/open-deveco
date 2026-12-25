@@ -1670,6 +1670,8 @@ panels:
   ohpm_no_modules: "工作區內未偵測到 oh-package.json5 模組"
   ohpm_no_deps: "目前模組 oh-package.json5 暫無依賴"
   ohpm_empty_results: "輸入關鍵字搜尋 OpenHarmony OHPM 官方倉或自建私服套件。"
+  ohpm_search_failed: "OHPM 倉庫搜尋失敗。"
+  ohpm_retry: "重試"
   ohpm_categories: "分類"
   ohpm_categories_all: "全選"
   ohpm_categories_selected: "已選 %{selected}/%{total}"

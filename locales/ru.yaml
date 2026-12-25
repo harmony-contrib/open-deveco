@@ -1670,6 +1670,8 @@ panels:
   ohpm_no_modules: "Модули oh-package.json5 в проекте не найдены"
   ohpm_no_deps: "В выбранном oh-package.json5 нет зависимостей"
   ohpm_empty_results: "Введите запрос для поиска пакетов в реестре OpenHarmony OHPM."
+  ohpm_search_failed: "Не удалось выполнить поиск в реестре OHPM."
+  ohpm_retry: "Повторить"
   ohpm_categories: "Категории"
   ohpm_categories_all: "Все"
   ohpm_categories_selected: "Выбрано %{selected} из %{total}"

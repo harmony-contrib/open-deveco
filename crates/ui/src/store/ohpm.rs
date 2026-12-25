@@ -37,6 +37,29 @@ pub(crate) struct OhpmResultPage {
     pub(crate) page: u32,
 }
 
+#[derive(Clone, Default)]
+struct OhpmSearchStatus {
+    error: Option<SharedString>,
+}
+
+fn search_status() -> Signal<OhpmSearchStatus> {
+    crate::projects::local::<OhpmSearchStatus>()
+}
+
+/// Last OHPM registry search error message while that error notice remains active.
+pub fn ohpm_search_error() -> Option<SharedString> {
+    let error = search_status().with(|status| status.error.clone())?;
+    (ohpm_notice().as_ref() == Some(&error)).then_some(error)
+}
+
+pub(crate) fn reset_ohpm_search_error() {
+    search_status().set(OhpmSearchStatus::default());
+}
+
+fn set_ohpm_search_error(error: Option<SharedString>) {
+    search_status().set(OhpmSearchStatus { error });
+}
+
 fn selection_matches_page(s: &IdeState, selection: &OhpmResultSelection) -> bool {
     selection.query == s.ohpm_result_query
         && selection.source == s.ohpm_result_source
@@ -135,7 +158,20 @@ pub(crate) fn prepare_open() {
 pub(crate) fn closed() {
     ohpm_detail::reset();
     ohpm_tools::reset();
-    state().update(|s| s.ohpm_confirmation = None);
+    let had_search_error = ohpm_search_error().is_some();
+    let busy = ohpm_busy();
+    state().update(|s| {
+        s.ohpm_confirmation = None;
+        if !s.ohpm_busy {
+            s.ohpm_notice = None;
+            if had_search_error && s.ohpm_results.is_empty() {
+                s.ohpm_auto_loaded_root = None;
+            }
+        }
+    });
+    if !busy {
+        reset_ohpm_search_error();
+    }
 }
 
 pub fn open_ohpm_window() {
@@ -224,12 +260,15 @@ pub(crate) fn reset_project_categories(s: &mut IdeState) {
 }
 
 /// Load registry category metadata for the active project/module/registry.
-/// A cached loading, ready or unavailable result for the same origin is kept.
+/// Retry transient category fetch errors on subsequent opens or searches.
 pub(crate) fn ohpm_ensure_categories() {
     let key = state().with(current_category_key);
     let needed = state().with(|s| {
         s.ohpm_category_key.as_ref() != Some(&key)
-            || matches!(s.ohpm_category_state, CategoryCatalogState::Idle)
+            || matches!(
+                s.ohpm_category_state,
+                CategoryCatalogState::Idle | CategoryCatalogState::Unavailable(Some(_))
+            )
     });
     if needed {
         request_categories(key);
@@ -356,6 +395,7 @@ fn apply_category_selection(next: BTreeSet<String>) {
     }
     let mut dropped = None;
     let mut reload = false;
+    let mut applied = false;
     state().update(|s| {
         if s.ohpm_selected_categories == next || !category_catalog_ready(s) {
             return;
@@ -375,8 +415,12 @@ fn apply_category_selection(next: BTreeSet<String>) {
             if lost.is_some() {
                 dropped = lost;
             }
+            applied = true;
         }
     });
+    if applied {
+        reset_ohpm_search_error();
+    }
     close_detail_if(dropped);
     if reload {
         request_search(1);
@@ -788,16 +832,6 @@ fn apply_ohpm_search_result(
     dropped
 }
 
-pub(super) fn apply_search_result(
-    s: &mut IdeState,
-    result: OhpmSearchResult,
-    query: &str,
-    source: Option<String>,
-    categories: BTreeSet<String>,
-) -> Option<String> {
-    apply_ohpm_search_result(s, result, query, source, categories)
-}
-
 /// Identity of the displayed page, independent of edits or a failed request.
 pub(crate) fn ohpm_displayed_page() -> OhpmResultPage {
     state().with(|s| OhpmResultPage {
@@ -868,6 +902,7 @@ pub(super) fn request_search(page: u32) {
             let result = category_page(&s.ohpm_category_catalog, &categories, &query, page);
             dropped = apply_ohpm_search_result(s, result, &query, source, categories);
         });
+        reset_ohpm_search_error();
         close_detail_if(dropped);
         return;
     }
@@ -889,6 +924,7 @@ pub(super) fn request_search(page: u32) {
         s.ohpm_notice = Some(nsh_core::t!("status.ohpm_searching").into());
         s.status_message = StatusText::Key("status.ohpm_searching");
     });
+    reset_ohpm_search_error();
 
     std::thread::spawn(move || {
         let result = services
@@ -1158,6 +1194,131 @@ pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
         format!("https://ohpm.openharmony.cn/#/cn/detail/{encoded}")
     };
     drop(nsh_core::element::open_url(url));
+}
+
+/// Poll in-flight OHPM registry search and category catalog streams regardless
+/// of whether a workspace or only the welcome screen is currently mounted.
+pub fn poll_ohpm_streams() {
+    let current_root = state().with_untracked(|s| s.project.root.clone());
+    let mut stale_search = false;
+    let search_done = {
+        let inbox = ohpm_search_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(out) => {
+                    *guard = None;
+                    if out.root == current_root {
+                        Some(out)
+                    } else {
+                        stale_search = true;
+                        None
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    Some(OhpmSearchOutcome {
+                        source: None,
+                        root: current_root.clone(),
+                        query: String::new(),
+                        categories: BTreeSet::new(),
+                        result: Err(nsh_core::t!("status.task_lost")),
+                    })
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    };
+
+    let category_done = {
+        let inbox = ohpm_category_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(out) => {
+                    *guard = None;
+                    Some(out)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    state()
+                        .with(|s| s.ohpm_category_key.clone())
+                        .map(|key| OhpmCategoryOutcome {
+                            key,
+                            result: Err(nsh_core::t!("status.task_lost")),
+                        })
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    }
+    .filter(|out| out.key.root == current_root);
+
+    if !stale_search && search_done.is_none() && category_done.is_none() {
+        return;
+    }
+
+    let mut dropped_selection = None;
+    let mut reload_categories = false;
+    let mut next_search_error: Option<Option<SharedString>> = None;
+    let window_open = show_ohpm_window();
+
+    state().update(|s| {
+        if stale_search && s.job.is_none() {
+            s.ohpm_busy = false;
+            if s.ohpm_results.is_empty() {
+                s.ohpm_auto_loaded_root = None;
+            }
+            s.ohpm_notice = None;
+            next_search_error = Some(None);
+        }
+        if let Some(search_out) = search_done {
+            s.ohpm_busy = false;
+            match search_out.result {
+                Ok(res) => {
+                    next_search_error = Some(None);
+                    if s.ohpm_auto_loaded_root.is_none() {
+                        s.ohpm_auto_loaded_root = Some(s.project.root.clone());
+                    }
+                    dropped_selection = apply_ohpm_search_result(
+                        s,
+                        res,
+                        &search_out.query,
+                        search_out.source,
+                        search_out.categories,
+                    );
+                }
+                Err(err) => {
+                    if !window_open && s.ohpm_results.is_empty() {
+                        s.ohpm_auto_loaded_root = None;
+                    }
+                    let msg: SharedString = err.into();
+                    s.ohpm_notice = Some(msg.clone());
+                    s.status_message = StatusText::Custom(msg.clone());
+                    next_search_error = Some(Some(msg));
+                }
+            }
+        }
+        if let Some(category_out) = category_done {
+            let effect = apply_category_catalog(s, &category_out.key, category_out.result);
+            if let Some(name) = effect.dropped_selection {
+                dropped_selection = Some(name);
+            }
+            reload_categories = effect.reload_page;
+        }
+    });
+
+    if let Some(err) = next_search_error {
+        set_ohpm_search_error(err);
+    }
+    close_detail_if(dropped_selection);
+    if reload_categories {
+        request_search(1);
+    }
 }
 
 #[cfg(test)]

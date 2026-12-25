@@ -1670,6 +1670,8 @@ panels:
   ohpm_no_modules: "工作区内未检测到 oh-package.json5 模块"
   ohpm_no_deps: "当前模块 oh-package.json5 暂无依赖"
   ohpm_empty_results: "输入关键词搜索 OpenHarmony OHPM 官方仓或自建私服三方包。"
+  ohpm_search_failed: "OHPM 仓库搜索失败。"
+  ohpm_retry: "重试"
   ohpm_categories: "分类"
   ohpm_categories_all: "全选"
   ohpm_categories_selected: "已选 %{selected}/%{total}"

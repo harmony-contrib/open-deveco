@@ -1670,6 +1670,8 @@ panels:
   ohpm_no_modules: "No oh-package.json5 module found in workspace"
   ohpm_no_deps: "No dependencies in selected oh-package.json5"
   ohpm_empty_results: "Enter a keyword to search OpenHarmony OHPM or custom registry packages."
+  ohpm_search_failed: "OHPM registry search failed."
+  ohpm_retry: "Retry"
   ohpm_categories: "Categories"
   ohpm_categories_all: "All"
   ohpm_categories_selected: "%{selected} of %{total} selected"
