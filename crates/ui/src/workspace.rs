@@ -2042,7 +2042,7 @@ pub(crate) fn test_run_controls() -> impl IntoElement {
         .child(toolbar::run_actions())
 }
 
-fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String) -> impl IntoElement {
+fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String, pinned: bool) -> impl IntoElement {
     let open = signal(false);
     let focused = signal(false);
     effect(move || {
@@ -2062,6 +2062,7 @@ fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String) -> impl IntoEleme
     });
     let header_name = SharedString::from(name.clone());
     let edit_name = name.clone();
+    let pin_name = name.clone();
     let reason_name = name.clone();
     let can_name = name.clone();
     let delete_name = name;
@@ -2102,6 +2103,14 @@ fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String) -> impl IntoEleme
                 menu.dispatch(|| profiles::edit_config_named(idx, &edit_name));
             },
         ))
+        .child(toolbar::config_menu_pin_action(
+            format!("toolbar.pin-config.{idx}"),
+            pinned,
+            move || {
+                open.set(false);
+                menu.dispatch(|| profiles::toggle_pin_config(idx, &pin_name));
+            },
+        ))
         .child(toolbar::config_menu_delete_action(
             format!("toolbar.delete-config.{idx}"),
             move || profiles::config_delete_disabled_reason(idx, &reason_name),
@@ -2111,6 +2120,140 @@ fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String) -> impl IntoEleme
                 menu.dispatch(|| profiles::request_delete_config(idx, &delete_name));
             },
         ))
+}
+
+fn config_menu_row(menu: ToolbarPopup, cfg: profiles::ConfigSummary) -> View {
+    let idx = cfg.index;
+    let active = cfg.active;
+    let pinned = cfg.pinned;
+    let kind_icon = if matches!(cfg.target, BuildTarget::Har | BuildTarget::Hsp) {
+        (Lucide::Package, crate::icons::Tone::Data)
+    } else {
+        (Lucide::AppWindow, crate::icons::Tone::Code)
+    };
+    let subtitle = format!(
+        "{} · {} · {}",
+        cfg.product_name,
+        cfg.build_mode.as_str(),
+        cfg.target.as_str().to_uppercase()
+    );
+    let name_row = view().w_full().flex_row().items_center().gap_1().child(
+        text(cfg.name.clone())
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(12.5))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(|| theme().popover_foreground),
+    );
+    let name_row = if pinned {
+        name_row.child(
+            view()
+                .test_id(&format!("toolbar.pinned-config.{idx}"))
+                .accessible(true)
+                .label(tr("run_config.pinned"))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .tooltip(hint_tooltip(tr("run_config.pinned")))
+                .child(lucide_icon(Lucide::Pin, 11.5, || color(theme().ring))),
+        )
+    } else {
+        name_row
+    };
+    view()
+        .h(px(36.))
+        .w_full()
+        .px_1p5()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(px(4.))
+        .bg(move || item_background(active, false))
+        .hover(move |s| s.bg(move || item_background(active, true)))
+        .child(
+            crate::controls::button()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap_2()
+                .cursor_pointer()
+                .on_press(move || {
+                    menu.dispatch(|| profiles::choose(idx));
+                })
+                .child(view().w(px(14.)).items_center().child(when(
+                    move || active,
+                    move || {
+                        view()
+                            .test_id(&format!("toolbar.active-config.{idx}"))
+                            .child(lucide_icon(Lucide::Check, 13.5, || color(theme().ring)))
+                    },
+                )))
+                .child(lucide_icon(kind_icon.0, 14.5, move || {
+                    color(kind_icon.1.color())
+                }))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex_col()
+                        .child(name_row)
+                        .child(
+                            text(subtitle)
+                                .w_full()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .child({
+                    let row_target = cfg.target;
+                    let run_disabled = move || {
+                        store::run_output::conflicting_busy()
+                            || !store::arkui_x::target_allows_run(row_target)
+                    };
+                    inline_deploy_button(
+                        Lucide::Play,
+                        "toolbar.run",
+                        row_target,
+                        run_disabled,
+                        move || {
+                            menu.dispatch(|| store::run_config(idx));
+                        },
+                    )
+                    .test_id(&format!("toolbar.run-config.{idx}"))
+                })
+                .child({
+                    let row_target = cfg.target;
+                    let debug_disabled = move || {
+                        !store::debug_sessions::can_launch()
+                            || !store::arkui_x::target_allows_debug(row_target)
+                    };
+                    inline_deploy_button(
+                        Lucide::Bug,
+                        "toolbar.debug",
+                        row_target,
+                        debug_disabled,
+                        move || {
+                            menu.dispatch(|| store::debug_config(idx));
+                        },
+                    )
+                    .test_id(&format!("toolbar.debug-config.{idx}"))
+                })
+                .child(row_more_menu(menu, idx, cfg.name, pinned)),
+        )
 }
 
 fn module_config_menu() -> impl IntoElement {
@@ -2148,138 +2291,36 @@ fn module_config_menu() -> impl IntoElement {
                     .p_1()
                     .flex_col()
                     .gap_0p5()
-                    .child(project_menu_heading("run_config.group"))
                     .child(dynamic(move || {
-                        configs
-                            .get()
-                            .into_iter()
-                            .map(move |cfg| {
-                                let idx = cfg.index;
-                                let active = cfg.active;
-                                let kind_icon =
-                                    if matches!(cfg.target, BuildTarget::Har | BuildTarget::Hsp) {
-                                        (Lucide::Package, crate::icons::Tone::Data)
-                                    } else {
-                                        (Lucide::AppWindow, crate::icons::Tone::Code)
-                                    };
-                                let subtitle = format!(
-                                    "{} · {} · {}",
-                                    cfg.product_name,
-                                    cfg.build_mode.as_str(),
-                                    cfg.target.as_str().to_uppercase()
-                                );
+                        let (pinned, others): (Vec<_>, Vec<_>) =
+                            configs.get().into_iter().partition(|cfg| cfg.pinned);
+                        let has_pinned = !pinned.is_empty();
+                        let mut sections = Vec::new();
+                        if has_pinned {
+                            sections.push(
                                 view()
-                                    .h(px(36.))
-                                    .w_full()
-                                    .px_1p5()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .rounded(px(4.))
-                                    .bg(move || item_background(active, false))
-                                    .hover(move |s| s.bg(move || item_background(active, true)))
-                                    .child(
-                                        crate::controls::button()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .h_full()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_start()
-                                            .gap_2()
-                                            .cursor_pointer()
-                                            .on_press(move || {
-                                                menu.dispatch(|| profiles::choose(idx));
-                                            })
-                                            .child(view().w(px(14.)).items_center().child(when(
-                                                move || active,
-                                                || {
-                                                    lucide_icon(Lucide::Check, 13.5, || {
-                                                        color(theme().ring)
-                                                    })
-                                                },
-                                            )))
-                                            .child(lucide_icon(kind_icon.0, 14.5, move || {
-                                                color(kind_icon.1.color())
-                                            }))
-                                            .child(
-                                                view()
-                                                    .flex_1()
-                                                    .min_w(px(0.))
-                                                    .flex_col()
-                                                    .child(
-                                                        text(cfg.name.clone())
-                                                            .w_full()
-                                                            .truncate()
-                                                            .text_size(px(12.5))
-                                                            .font_weight(if active {
-                                                                FontWeight::SEMIBOLD
-                                                            } else {
-                                                                FontWeight::MEDIUM
-                                                            })
-                                                            .text_color(|| {
-                                                                theme().popover_foreground
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        text(subtitle)
-                                                            .w_full()
-                                                            .truncate()
-                                                            .text_size(px(11.))
-                                                            .text_color(|| {
-                                                                theme().muted_foreground
-                                                            }),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_0p5()
-                                            .child({
-                                                let row_target = cfg.target;
-                                                let run_disabled = move || {
-                                                    store::run_output::conflicting_busy()
-                                                        || !store::arkui_x::target_allows_run(
-                                                            row_target,
-                                                        )
-                                                };
-                                                inline_deploy_button(
-                                                    Lucide::Play,
-                                                    "toolbar.run",
-                                                    row_target,
-                                                    run_disabled,
-                                                    move || {
-                                                        menu.dispatch(|| store::run_config(idx));
-                                                    },
-                                                )
-                                                .test_id(&format!("toolbar.run-config.{idx}"))
-                                            })
-                                            .child({
-                                                let row_target = cfg.target;
-                                                let debug_disabled = move || {
-                                                    !store::debug_sessions::can_launch()
-                                                        || !store::arkui_x::target_allows_debug(
-                                                            row_target,
-                                                        )
-                                                };
-                                                inline_deploy_button(
-                                                    Lucide::Bug,
-                                                    "toolbar.debug",
-                                                    row_target,
-                                                    debug_disabled,
-                                                    move || {
-                                                        menu.dispatch(|| store::debug_config(idx));
-                                                    },
-                                                )
-                                                .test_id(&format!("toolbar.debug-config.{idx}"))
-                                            })
-                                            .child(row_more_menu(menu, idx, cfg.name)),
-                                    )
-                                    .into_element()
-                            })
-                            .collect::<Vec<_>>()
+                                    .test_id("toolbar.run_config.pinned")
+                                    .child(project_menu_heading("run_config.pinned_group"))
+                                    .into_element(),
+                            );
+                            sections.extend(
+                                pinned
+                                    .into_iter()
+                                    .map(|cfg| config_menu_row(menu, cfg).into_element()),
+                            );
+                            if !others.is_empty() {
+                                sections.push(menu_divider().into_element());
+                            }
+                        }
+                        if !others.is_empty() || !has_pinned {
+                            sections.push(project_menu_heading("run_config.group").into_element());
+                            sections.extend(
+                                others
+                                    .into_iter()
+                                    .map(|cfg| config_menu_row(menu, cfg).into_element()),
+                            );
+                        }
+                        sections
                     }))
                     .child(menu_divider())
                     .child(project_menu_heading("run_config.quick_actions"))
@@ -3666,7 +3707,18 @@ mod tests {
         }
     }
 
-    struct MockCrossConfigProject(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    struct MockCrossConfigProject {
+        saves: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        saved: std::sync::Mutex<Option<open_deveco_core::RunConfigurations>>,
+    }
+    impl MockCrossConfigProject {
+        fn new(saves: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+            Self {
+                saves,
+                saved: std::sync::Mutex::new(None),
+            }
+        }
+    }
     impl open_deveco_core::ProjectService for MockCrossConfigProject {
         fn name(&self) -> &'static str {
             "mock-config-project"
@@ -3783,12 +3835,20 @@ mod tests {
         ) -> open_deveco_core::CoreResult<Option<String>> {
             Ok(None)
         }
+        fn load_run_configurations(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::RunConfigurations>> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
         fn save_run_configurations(
             &self,
             _: &std::path::Path,
-            _: &open_deveco_core::RunConfigurations,
+            profiles: &open_deveco_core::RunConfigurations,
         ) -> open_deveco_core::CoreResult<()> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.saves
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *self.saved.lock().unwrap() = Some(profiles.clone());
             Ok(())
         }
     }
@@ -3878,7 +3938,7 @@ mod tests {
         let saves = Arc::new(AtomicUsize::new(0));
         let _restore = RestoreConfigServices(crate::services::default_services());
         let mut services = crate::services::test_services();
-        services.project = Arc::new(MockCrossConfigProject(Arc::clone(&saves)));
+        services.project = Arc::new(MockCrossConfigProject::new(Arc::clone(&saves)));
         crate::services::set_app_services(services);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<InlineDebugHarness>());
@@ -4072,7 +4132,7 @@ mod tests {
         let saves = Arc::new(AtomicUsize::new(0));
         let _restore = RestoreConfigServices(crate::services::default_services());
         let mut services = crate::services::test_services();
-        services.project = Arc::new(MockCrossConfigProject(Arc::clone(&saves)));
+        services.project = Arc::new(MockCrossConfigProject::new(Arc::clone(&saves)));
         crate::services::set_app_services(services);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<InlineRunHarness>());
@@ -4236,7 +4296,7 @@ mod tests {
             let saves = Arc::new(AtomicUsize::new(0));
             let mut services = crate::services::app_services();
             let _restore = RestoreConfigServices(services.clone());
-            services.project = Arc::new(MockCrossConfigProject(saves.clone()));
+            services.project = Arc::new(MockCrossConfigProject::new(saves.clone()));
             crate::services::set_app_services(services);
 
             #[component]
@@ -4441,6 +4501,233 @@ mod tests {
             assert_eq!(saves.load(Ordering::Relaxed), 2);
             app.wait_for("count=2")?;
             app.wait_for("active=HarmonyApp")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn row_more_actions_pin_and_unpin_persist_without_switching_active_or_leaking()
+    -> Result<(), String> {
+        use open_deveco_core::{RunConfiguration, RunConfigurations};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        fn three_configs(
+            root: &std::path::Path,
+        ) -> (open_deveco_core::ProjectInfo, RunConfigurations) {
+            let cfg = |name: &str| RunConfiguration {
+                name: name.into(),
+                module_name: "entry".into(),
+                product_name: "default".into(),
+                ability_name: "EntryAbility".into(),
+                ..Default::default()
+            };
+            (
+                arkui_x_test_project(root),
+                RunConfigurations {
+                    items: vec![cfg("HarmonyApp"), cfg("SecondConfig"), cfg("ThirdConfig")],
+                    active: 0,
+                },
+            )
+        }
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let mut services = crate::services::app_services();
+            let _restore = RestoreConfigServices(services.clone());
+            services.project = Arc::new(MockCrossConfigProject::new(saves.clone()));
+            crate::services::set_app_services(services);
+
+            #[component]
+            fn RowPinActionsHarness() -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::store::seed_plugin_editor();
+                store::simulate(None, None);
+                let root = std::env::temp_dir().join("open-deveco-test-row-pin-actions");
+                let (project, configs) = three_configs(&root);
+                profiles::seed_profiles_for_test(project, configs);
+                view()
+                    .w_full()
+                    .flex_col()
+                    .child(test_run_controls())
+                    .child(view().flex_row().items_center().gap_1().child(
+                        crate::controls::secondary_button("Reload Saved Configs", || {
+                            let root =
+                                std::env::temp_dir().join("open-deveco-test-row-pin-actions");
+                            let project = arkui_x_test_project(&root);
+                            let blank = three_configs(&root).1;
+                            profiles::seed_profiles_for_test(project.clone(), blank);
+                            if let Ok(Some(reloaded)) = crate::services::app_services()
+                                .project
+                                .load_run_configurations(&root)
+                            {
+                                profiles::seed_profiles_for_test(project, reloaded);
+                            }
+                        }),
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(text(|| format!("active={}", profiles::active_name())))
+                            .child(text(|| {
+                                let pinned = profiles::summaries()
+                                    .into_iter()
+                                    .filter(|c| c.pinned)
+                                    .map(|c| c.name)
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                format!("pinned=[{pinned}]")
+                            }))
+                            .child(text(|| {
+                                format!(
+                                    "run_tabs={} debug_tabs={}",
+                                    store::run_output::tabs().len(),
+                                    store::debug_sessions::tabs().len()
+                                )
+                            })),
+                    )
+                    .child(crate::windows::configurations::window())
+                    .child(crate::windows::configurations::delete_dialog())
+            }
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<RowPinActionsHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(780.));
+            let mut app = Headless::start(config).expect("row pin actions harness");
+            let gone = std::time::Duration::from_secs(1);
+
+            app.wait_for("id:toolbar.run_config")?;
+            app.wait_for("active=HarmonyApp")?;
+            app.wait_for("pinned=[]")?;
+            app.wait_for("run_tabs=0 debug_tabs=0")?;
+
+            // Keyboard Tab to inactive ThirdConfig's More menu -> Right opens it -> Escape cancels
+            // only the submenu without closing the dropdown, running, or switching active config.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.2")?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.pinned")?
+                    .is_none()
+            );
+            for _ in 0..13 {
+                app.press_key("tab")?;
+            }
+            app.press_key("right")?;
+            app.wait_for("id:toolbar.pin-config.2")?;
+            app.wait_for("Pin")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.pin-config.2", gone)?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.actions")?
+                    .is_some()
+            );
+            app.wait_for("active=HarmonyApp")?;
+            app.wait_for("pinned=[]")?;
+            app.wait_for("run_tabs=0 debug_tabs=0")?;
+
+            // Return re-opens Row 2's More menu -> Down + Return toggles Pin on ThirdConfig.
+            app.press_key("return")?;
+            app.wait_for("id:toolbar.pin-config.2")?;
+            app.press_key("down")?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:toolbar.run_config.actions", gone)?;
+            app.wait_for("pinned=[ThirdConfig]")?;
+            app.wait_for("active=HarmonyApp")?;
+            app.wait_for("run_tabs=0 debug_tabs=0")?;
+            assert_eq!(saves.load(Ordering::Relaxed), 1);
+
+            // Simulate project reload and reopen dropdown -> Pinned group places ThirdConfig above
+            // active HarmonyApp with distinct indicators and Unpin label on its row More menu.
+            app.press("Reload Saved Configs")?;
+            app.wait_for("pinned=[ThirdConfig]")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.run_config.pinned")?;
+            app.wait_for("id:toolbar.pinned-config.2")?;
+            app.wait_for("id:toolbar.active-config.0")?;
+            let pinned_pos = app
+                .screen()
+                .layout("id:toolbar.pinned-config.2")?
+                .unwrap()
+                .bounds;
+            let active_pos = app
+                .screen()
+                .layout("id:toolbar.active-config.0")?
+                .unwrap()
+                .bounds;
+            assert!(pinned_pos.origin.y < active_pos.origin.y);
+
+            app.press("id:toolbar.more-config.2")?;
+            app.wait_for("id:toolbar.pin-config.2")?;
+            app.wait_for("Unpin")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.pin-config.2", gone)?;
+
+            // Pinning active HarmonyApp displays both active checkmark and pinned badge separately.
+            app.press("id:toolbar.more-config.0")?;
+            app.wait_for("id:toolbar.pin-config.0")?;
+            app.press("id:toolbar.pin-config.0")?;
+            app.wait_for_gone("id:toolbar.run_config.actions", gone)?;
+            app.wait_for("pinned=[HarmonyApp,ThirdConfig]")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.active-config.0")?;
+            app.wait_for("id:toolbar.pinned-config.0")?;
+            let check_layout = app.screen().layout("id:toolbar.active-config.0")?.unwrap();
+            let badge_layout = app.screen().layout("id:toolbar.pinned-config.0")?.unwrap();
+            assert!(!check_layout.clipped);
+            assert!(!badge_layout.clipped);
+            assert!(
+                check_layout.bounds.origin.x + check_layout.bounds.size.width
+                    <= badge_layout.bounds.origin.x
+            );
+
+            // Deleting unpinned SecondConfig keeps HarmonyApp and ThirdConfig (now index 1) pinned.
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            app.press("id:toolbar.delete-config.1")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            app.wait_for("pinned=[HarmonyApp,ThirdConfig]")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            // Unpinning all removes the Pinned section cleanly.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.pin-config.1")?;
+            app.press("id:toolbar.pin-config.1")?;
+            app.wait_for("pinned=[HarmonyApp]")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.0")?;
+            app.press("id:toolbar.more-config.0")?;
+            app.wait_for("id:toolbar.pin-config.0")?;
+            app.press("id:toolbar.pin-config.0")?;
+            app.wait_for("pinned=[]")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.0")?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.pinned")?
+                    .is_none()
+            );
+            assert!(app.screen().layout("id:toolbar.pinned-config.0")?.is_none());
         }
         Ok(())
     }

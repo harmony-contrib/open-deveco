@@ -3224,6 +3224,7 @@ mod configuration_tests {
                     target: BuildTarget::Hsp,
                     build_mode: BuildMode::Custom("test".into()),
                     auto_apply: true,
+                    pinned: true,
                     build_backend: Some(open_deveco_core::BuildBackend::Arkdown),
                     deployment: Deployment::InstallOnly,
                     extra_args: vec!["--coverage".into()],
@@ -3264,6 +3265,7 @@ mod configuration_tests {
         let shared: RunConfigurations = serde_json::from_str(&json).unwrap();
         assert_eq!(shared.items.len(), 1);
         assert_eq!(shared.items[0].name, "free lite");
+        assert!(shared.items[0].pinned);
         saved.items[1].store_as_file = false;
         reopened.save_run_configurations(root, &saved).unwrap();
         assert!(!file.exists());

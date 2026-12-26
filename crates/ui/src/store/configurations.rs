@@ -383,6 +383,7 @@ pub(crate) struct ConfigSummary {
     pub build_mode: BuildMode,
     pub target: BuildTarget,
     pub active: bool,
+    pub pinned: bool,
 }
 
 pub(crate) fn selected_module_label() -> SharedString {
@@ -408,6 +409,7 @@ pub(crate) fn summaries() -> Vec<ConfigSummary> {
                 build_mode: c.build_mode.clone(),
                 target: c.target,
                 active: index == s.profiles.active,
+                pinned: c.pinned,
             })
             .collect()
     })
@@ -574,6 +576,15 @@ pub(crate) fn edit_config_named(index: usize, expected_name: &str) {
     if let Some(idx) = target {
         edit_config(idx);
     }
+}
+
+pub(crate) fn toggle_pin_config(index: usize, expected_name: &str) {
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    let Some(idx) = resolve_config_index(&profiles.items, index, expected_name) else {
+        return;
+    };
+    profiles.items[idx].pinned = !profiles.items[idx].pinned;
+    persist(profiles);
 }
 
 fn active_execution_busy() -> bool {
@@ -942,10 +953,15 @@ pub(crate) fn select(i: usize) {
     });
 }
 
-pub(crate) fn grouped_rows() -> (
-    usize,
-    Vec<(usize, String, open_deveco_core::RunConfigurationKind)>,
-) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditorRowSummary {
+    pub index: usize,
+    pub name: String,
+    pub kind: open_deveco_core::RunConfigurationKind,
+    pub pinned: bool,
+}
+
+pub(crate) fn grouped_rows() -> (usize, Vec<EditorRowSummary>) {
     state().with(|s| {
         s.profile_editor
             .as_ref()
@@ -955,7 +971,12 @@ pub(crate) fn grouped_rows() -> (
                     e.rows
                         .iter()
                         .enumerate()
-                        .map(|(i, d)| (i, d.config.name.clone(), d.config.kind))
+                        .map(|(index, d)| EditorRowSummary {
+                            index,
+                            name: d.config.name.clone(),
+                            kind: d.config.kind,
+                            pinned: d.config.pinned,
+                        })
                         .collect(),
                 )
             })
@@ -1085,7 +1106,9 @@ pub(crate) fn set_module_target(module: &str, target: &str) {
 pub(crate) fn add(copy: bool) {
     edit(|e, p| {
         let mut row = if copy {
-            e.rows[e.selected].clone()
+            let mut duplicated = e.rows[e.selected].clone();
+            duplicated.config.pinned = false;
+            duplicated
         } else {
             let initial = defaults(p);
             initial.items[initial.active].clone().into()
@@ -1293,6 +1316,7 @@ pub(crate) fn apply(finish: bool) -> bool {
                     if let Some(e) = &mut s.profile_editor {
                         for (row, saved) in e.rows.iter_mut().zip(&s.profiles.items) {
                             row.config.name.clone_from(&saved.name);
+                            row.config.pinned = saved.pinned;
                             row.config.extra_args.clone_from(&saved.extra_args);
                             row.config.install_args.clone_from(&saved.install_args);
                             row.config.launch_args.clone_from(&saved.launch_args);
@@ -2269,5 +2293,156 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Row Target Actions")?;
         app.press("Verify Row Target Actions")
+    }
+
+    #[test]
+    fn toggle_pin_preserves_active_resolves_snapshot_and_keeps_neighbors_unpinned()
+    -> Result<(), String> {
+        #[component]
+        fn RowPinActionsGuard() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            let root = std::env::temp_dir().join("open-deveco-test-row-pin-actions");
+            let project = ProjectInfo {
+                arkui_x: None,
+                name: "row-pin-actions".into(),
+                root: root.clone(),
+                bundle_name: Some("com.example.rowpin".into()),
+                modules: vec![ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: Vec::new(),
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: Vec::new(),
+                }],
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            };
+            let cfg = |name: &str, pinned: bool| RunConfiguration {
+                name: name.into(),
+                module_name: "entry".into(),
+                ability_name: "EntryAbility".into(),
+                pinned,
+                ..Default::default()
+            };
+            view().child(crate::controls::primary_button(
+                "Verify Row Pin Actions",
+                move || {
+                    crate::store::open_here(vec![root.clone()]);
+                    crate::store::simulate(None, None);
+
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: vec![
+                                cfg("First", false),
+                                cfg("Middle", false),
+                                cfg("Last", false),
+                            ],
+                            active: 0,
+                        },
+                    );
+
+                    // Pinning inactive Middle leaves First active and persists pinned flag.
+                    toggle_pin_config(1, "Middle");
+                    assert_eq!(active_name(), "First");
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert_eq!(
+                        summaries()
+                            .into_iter()
+                            .map(|s| (s.name, s.pinned))
+                            .collect::<Vec<_>>(),
+                        vec![
+                            ("First".into(), false),
+                            ("Middle".into(), true),
+                            ("Last".into(), false),
+                        ]
+                    );
+
+                    // Stale name snapshot does nothing and never leaks onto Last at index 1.
+                    toggle_pin_config(1, "Missing");
+                    assert_eq!(
+                        summaries()
+                            .into_iter()
+                            .map(|s| (s.name, s.pinned))
+                            .collect::<Vec<_>>(),
+                        vec![
+                            ("First".into(), false),
+                            ("Middle".into(), true),
+                            ("Last".into(), false),
+                        ]
+                    );
+
+                    // Reindexing snapshot: First removed externally before toggle unpins Middle cleanly.
+                    state().update(|s| {
+                        s.profiles.items.remove(0);
+                        s.profiles.active = 1;
+                    });
+                    toggle_pin_config(1, "Middle");
+                    assert_eq!(active_name(), "Last");
+                    assert_eq!(
+                        summaries()
+                            .into_iter()
+                            .map(|s| (s.name, s.pinned))
+                            .collect::<Vec<_>>(),
+                        vec![("Middle".into(), false), ("Last".into(), false)]
+                    );
+
+                    // Deleting pinned First keeps unpinned Middle unpinned and pinned Last intact.
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: vec![
+                                cfg("First", true),
+                                cfg("Middle", false),
+                                cfg("Last", true),
+                            ],
+                            active: 2,
+                        },
+                    );
+                    request_delete_config(0, "First");
+                    confirm_delete();
+                    assert_eq!(active_name(), "Last");
+                    assert_eq!(
+                        summaries()
+                            .into_iter()
+                            .map(|s| (s.name, s.pinned))
+                            .collect::<Vec<_>>(),
+                        vec![("Middle".into(), false), ("Last".into(), true)]
+                    );
+
+                    // Duplicating a pinned configuration starts the copy unpinned.
+                    edit_config_named(1, "Last");
+                    add(true);
+                    let rows = state().with_untracked(|s| {
+                        s.profile_editor
+                            .as_ref()
+                            .unwrap()
+                            .rows
+                            .iter()
+                            .map(|d| (d.config.name.clone(), d.config.pinned))
+                            .collect::<Vec<_>>()
+                    });
+                    assert_eq!(
+                        rows,
+                        vec![
+                            ("Middle".into(), false),
+                            ("Last".into(), true),
+                            ("Last (2)".into(), false),
+                        ]
+                    );
+                    close();
+                },
+            ))
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<RowPinActionsGuard>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Row Pin Actions")?;
+        app.press("Verify Row Pin Actions")
     }
 }
