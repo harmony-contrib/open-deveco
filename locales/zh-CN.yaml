@@ -2404,6 +2404,7 @@ vcs:
   branch_settings: "设置"
   restore_popup_size: "恢复弹层大小"
   show_actions_in_search: "在搜索结果中显示操作"
+  group_by_prefix: "按前缀分组"
   resize_popup_width: "调整分支弹层宽度"
   resize_popup_height: "调整分支弹层高度"
   parents: "父提交"

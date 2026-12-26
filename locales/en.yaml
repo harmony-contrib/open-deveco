@@ -2404,6 +2404,7 @@ vcs:
   branch_settings: "Settings"
   restore_popup_size: "Restore Popup Size"
   show_actions_in_search: "Show Actions in Search Results"
+  group_by_prefix: "Group by Prefix"
   resize_popup_width: "Resize Branch Popup Width"
   resize_popup_height: "Resize Branch Popup Height"
   parents: "Parents"

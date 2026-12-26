@@ -436,6 +436,14 @@ pub(crate) fn set_show_search_actions(show: bool) {
     super::settings::quick_preference(|prefs| prefs.branch_search_actions = show);
 }
 
+pub(crate) fn group_by_prefix() -> bool {
+    super::settings::editor_pref(|prefs| prefs.branch_group_by_prefix)
+}
+
+pub(crate) fn set_group_by_prefix(grouped: bool) {
+    super::settings::quick_preference(|prefs| prefs.branch_group_by_prefix = grouped);
+}
+
 pub(crate) fn toggle_annotation() {
     crate::projects::local::<Overlay>().update(|o| o.annotated = !o.annotated);
 }
