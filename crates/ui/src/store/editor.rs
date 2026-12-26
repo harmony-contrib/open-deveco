@@ -2728,6 +2728,27 @@ pub(crate) fn ensure_compare_split(direction: SplitDirection) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_test_files(entries: &[(&str, &str, bool, bool)]) {
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.files = entries
+            .iter()
+            .map(|&(name, content, pinned, dirty)| FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.to_owned().into(),
+                display_name: name.to_owned().into(),
+                language: open_deveco_core::LanguageId::ArkTs,
+                content: Some(content.to_owned().into()),
+                dirty,
+                pinned,
+            })
+            .collect();
+        s.open_tabs = (0..entries.len()).collect();
+        s.active_file_index = (!entries.is_empty()).then_some(0);
+    });
+}
+
+#[cfg(test)]
 mod tab_tests {
     use super::*;
 
@@ -3026,10 +3047,12 @@ mod tab_tests {
         };
 
         // Single source file + Git diff preview in the primary group.
-        let mut single = IdeState::default();
-        single.files.push(make_file("main.ets", false, false));
-        single.open_tabs = vec![0];
-        single.active_file_index = Some(0);
+        let single = IdeState {
+            files: vec![make_file("main.ets", false, false)],
+            open_tabs: vec![0],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
         assert!(can_close_batch(
             &single,
             GroupId::PRIMARY,
@@ -3073,13 +3096,15 @@ mod tab_tests {
         assert_eq!(right.git, preview_only);
 
         // Split group with pinned, clean target, dirty file, Git preview, and Git review tab.
-        let mut split = IdeState::default();
-        split.files = vec![
-            make_file("pinned.ets", true, false),
-            make_file("target.ets", false, false),
-            make_file("dirty.ets", false, true),
-        ];
-        split.open_tabs = vec![0, 1, 2];
+        let mut split = IdeState {
+            files: vec![
+                make_file("pinned.ets", true, false),
+                make_file("target.ets", false, false),
+                make_file("dirty.ets", false, true),
+            ],
+            open_tabs: vec![0, 1, 2],
+            ..Default::default()
+        };
         let right_group = split
             .groups
             .split_group(GroupId::PRIMARY, SplitDirection::Right)
@@ -3246,25 +3271,4 @@ mod tab_tests {
         app.press("id:close-discard")?;
         app.wait_for("State A [0, 1] false B [3] true")
     }
-}
-
-#[cfg(test)]
-pub(crate) fn seed_test_files(entries: &[(&str, &str, bool, bool)]) {
-    state().update(|s| {
-        s.screen = AppScreen::Workspace;
-        s.files = entries
-            .iter()
-            .map(|&(name, content, pinned, dirty)| FileEntry {
-                full_path: PathBuf::from(name),
-                path: name.to_owned().into(),
-                display_name: name.to_owned().into(),
-                language: open_deveco_core::LanguageId::ArkTs,
-                content: Some(content.to_owned().into()),
-                dirty,
-                pinned,
-            })
-            .collect();
-        s.open_tabs = (0..entries.len()).collect();
-        s.active_file_index = (!entries.is_empty()).then_some(0);
-    });
 }
