@@ -352,6 +352,22 @@ impl ProjectDb {
         self.save_setting(key, value)
     }
 
+    /// Persist multiple settings rows within a single SQLite transaction.
+    pub fn save_settings_pub(&self, entries: &[(&str, Option<&str>)]) -> CoreResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.open_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| CoreError::Internal(format!("begin settings transaction: {err}")))?;
+        for &(key, value) in entries {
+            Self::write_setting(&tx, key, value)?;
+        }
+        tx.commit()
+            .map_err(|err| CoreError::Internal(format!("commit settings transaction: {err}")))
+    }
+
     fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
         Self::read_setting(&self.open_conn()?, key)
     }

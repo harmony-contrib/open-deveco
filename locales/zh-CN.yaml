@@ -1232,6 +1232,7 @@ settings:
   quality_project: "打开项目后可编辑这些项目设置。"
   sdk_cancel_failed: "取消 SDK 任务失败"
   sdk_config_failed: "SDK 配置失败"
+  sdk_rollback_failed: "恢复原工具链配置也失败"
   sdk_fetching: "正在获取 SDK 清单…"
   sdk_manifest_failed: "获取 SDK 清单失败"
   sdk_stage_cancelled: "已取消"

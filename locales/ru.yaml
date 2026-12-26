@@ -1232,6 +1232,7 @@ settings:
   quality_project: "Чтобы изменить эти настройки, откройте проект."
   sdk_cancel_failed: "Не удалось отменить задачу SDK"
   sdk_config_failed: "Ошибка конфигурации SDK"
+  sdk_rollback_failed: "Также не удалось восстановить прежнюю конфигурацию инструментов"
   sdk_fetching: "Загрузка манифеста SDK…"
   sdk_manifest_failed: "Не удалось загрузить манифест SDK"
   sdk_stage_cancelled: "Отменено"

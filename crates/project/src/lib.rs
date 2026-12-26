@@ -1973,18 +1973,18 @@ impl open_deveco_core::SdkService for ProjectManager {
     }
 
     fn save_sdk_manager_config(&self, config: &SdkManagerConfig) -> CoreResult<()> {
-        self.db.save_setting_pub(
-            sdk_manager::CONFIG_KEY_INSTALL_DIR,
-            config.install_dir.as_deref(),
-        )?;
-        self.db
-            .save_setting_pub(sdk_manager::CONFIG_KEY_MIRROR, config.mirror_url.as_deref())?;
-        self.db
-            .save_setting_pub(sdk_manager::CONFIG_KEY_PROXY, config.proxy_url.as_deref())?;
-        self.db.save_setting_pub(
-            sdk_manager::CONFIG_KEY_ACTIVE_VERSION,
-            config.active_version.as_deref(),
-        )
+        self.db.save_settings_pub(&[
+            (
+                sdk_manager::CONFIG_KEY_INSTALL_DIR,
+                config.install_dir.as_deref(),
+            ),
+            (sdk_manager::CONFIG_KEY_MIRROR, config.mirror_url.as_deref()),
+            (sdk_manager::CONFIG_KEY_PROXY, config.proxy_url.as_deref()),
+            (
+                sdk_manager::CONFIG_KEY_ACTIVE_VERSION,
+                config.active_version.as_deref(),
+            ),
+        ])
     }
 
     fn cancel_sdk_task(&self) -> CoreResult<()> {
@@ -2600,6 +2600,57 @@ mod tests {
             .unwrap();
         assert!(!api.join("ets").exists());
         assert!(api.join("toolchains").exists());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn sdk_manager_save_config_rolls_back_all_keys_on_partial_sqlite_failure() {
+        let temp_root = temp_test_dir("sdk_atomic_cfg");
+        let db_path = temp_root.join("db/sdk.db");
+        let pm = ProjectManager::with_db_path(db_path.clone());
+
+        let initial = open_deveco_core::SdkManagerConfig {
+            install_dir: Some(temp_root.join("sdk-a").display().to_string()),
+            mirror_url: Some("https://mirror-a.example/manifest.json".into()),
+            proxy_url: Some("http://127.0.0.1:7890".into()),
+            active_version: Some("API14".into()),
+        };
+        open_deveco_core::SdkService::save_sdk_manager_config(&pm, &initial).unwrap();
+
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let active_key = sdk_manager::CONFIG_KEY_ACTIVE_VERSION.replace('\'', "''");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER abort_active_insert BEFORE INSERT ON settings
+             WHEN NEW.key = '{active_key}'
+             BEGIN SELECT RAISE(ABORT, 'simulated write error'); END;
+             CREATE TRIGGER abort_active_update BEFORE UPDATE ON settings
+             WHEN NEW.key = '{active_key}'
+             BEGIN SELECT RAISE(ABORT, 'simulated write error'); END;"
+        ))
+        .unwrap();
+
+        let replacement = open_deveco_core::SdkManagerConfig {
+            install_dir: Some(temp_root.join("sdk-b").display().to_string()),
+            mirror_url: Some("https://mirror-b.example/manifest.json".into()),
+            proxy_url: None,
+            active_version: Some("API15".into()),
+        };
+        let err =
+            open_deveco_core::SdkService::save_sdk_manager_config(&pm, &replacement).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Internal(ref msg) if msg.contains("simulated write error")),
+            "unexpected error: {err:?}"
+        );
+
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS abort_active_insert;
+             DROP TRIGGER IF EXISTS abort_active_update;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let loaded = open_deveco_core::SdkService::load_sdk_manager_config(&pm).unwrap();
+        assert_eq!(loaded, initial);
         let _ = fs::remove_dir_all(&temp_root);
     }
 

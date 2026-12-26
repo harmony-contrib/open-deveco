@@ -57,6 +57,20 @@ pub(crate) fn sdk_message() -> Option<(SharedString, bool)> {
     })
 }
 
+pub(crate) fn clear_sdk_message() {
+    manager().update(|m| m.message = None);
+}
+
+#[cfg(test)]
+pub(crate) fn sync_test_sdk_toolchain(toolchain: ToolchainSettings) {
+    state().update(|s| {
+        s.toolchain = toolchain.clone();
+        s.toolchain_persisted = toolchain.clone();
+        s.toolchain_base = toolchain.clone();
+        s.toolchain_draft = toolchain;
+    });
+}
+
 fn notify(text: StatusText, error: bool) {
     state().update(|s| s.status_message = text.clone());
     manager().update(|m| m.message = Some((text, error)));
@@ -863,11 +877,15 @@ fn apply_activation(
     tools: ToolchainSettings,
 ) -> CoreResult<()> {
     let services = app_services();
-    let saved = state().with_untracked(|s| s.toolchain.clone());
+    let saved_persisted = state().with_untracked(|s| s.toolchain_persisted.clone());
     services.project.save_toolchain_settings(&tools)?;
     if let Err(error) = persist_activation(root, active) {
-        if let Err(rollback) = services.project.save_toolchain_settings(&saved) {
+        if let Err(rollback) = services.project.save_toolchain_settings(&saved_persisted) {
             log::error!("Restoring SDK paths after activation failed: {rollback}");
+            return Err(CoreError::Internal(format!(
+                "{error} ({}: {rollback})",
+                nsh_core::t!("settings.sdk_rollback_failed")
+            )));
         }
         return Err(error);
     }
@@ -1228,5 +1246,465 @@ mod tests {
         assert_eq!(draft.node_path, None);
         assert_eq!(draft.hdc_path.as_deref(), Some("mine/hdc"));
         assert!(draft.disable_build_cache);
+    }
+
+    #[test]
+    fn set_active_sdk_version_rolls_back_persisted_toolchain_and_isolates_downstream()
+    -> Result<(), String> {
+        type ToolchainHook = std::sync::Mutex<Option<String>>;
+        type ToolchainCallLog = std::sync::Mutex<Vec<ToolchainSettings>>;
+        type LspCallLog = std::sync::Mutex<Vec<(PathBuf, ToolchainSettings)>>;
+
+        struct MockAtomicServices {
+            fallback: Arc<dyn ProjectService>,
+            installed: Vec<SdkInstalledVersion>,
+            persisted_toolchain: std::sync::Mutex<ToolchainSettings>,
+            save_toolchain_calls: ToolchainCallLog,
+            fail_save_toolchain: ToolchainHook,
+            fail_save_toolchain_on_match: ToolchainHook,
+            config: std::sync::Mutex<SdkManagerConfig>,
+            fail_save_config: ToolchainHook,
+            device_calls: ToolchainCallLog,
+            lsp_calls: LspCallLog,
+        }
+
+        impl ProjectService for MockAtomicServices {
+            fn name(&self) -> &'static str {
+                "mock-atomic-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                self.fallback.detect_project(root)
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                self.fallback.list_recent_projects()
+            }
+            fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
+                self.fallback.save_recent_project(project)
+            }
+            fn list_project_files(&self, root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                self.fallback.list_project_files(root)
+            }
+            fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
+                self.fallback.read_project_file(file_path)
+            }
+            fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
+                self.fallback.write_project_file(file_path, content)
+            }
+            fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
+                self.fallback.rename_project_file(old_path, new_path)
+            }
+            fn create_project_entry(
+                &self,
+                workspace_root: &Path,
+                relative_path: &Path,
+                is_dir: bool,
+            ) -> CoreResult<()> {
+                self.fallback
+                    .create_project_entry(workspace_root, relative_path, is_dir)
+            }
+            fn delete_project_entry(
+                &self,
+                workspace_root: &Path,
+                relative_path: &Path,
+            ) -> CoreResult<()> {
+                self.fallback
+                    .delete_project_entry(workspace_root, relative_path)
+            }
+            fn index_resources(&self, root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                self.fallback.index_resources(root)
+            }
+            fn extract_outline(
+                &self,
+                file_path: &Path,
+                content: &str,
+            ) -> CoreResult<Vec<OutlineSymbol>> {
+                self.fallback.extract_outline(file_path, content)
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(self.persisted_toolchain.lock().unwrap().clone())
+            }
+            fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+                self.save_toolchain_calls
+                    .lock()
+                    .unwrap()
+                    .push(settings.clone());
+                if let Some(msg) = self.fail_save_toolchain.lock().unwrap().clone() {
+                    return Err(CoreError::Internal(msg));
+                }
+                if let Some(needle) = self.fail_save_toolchain_on_match.lock().unwrap().clone()
+                    && settings
+                        .hdc_path
+                        .as_deref()
+                        .is_some_and(|path| path.contains(&needle))
+                {
+                    return Err(CoreError::Internal("rollback write rejected".into()));
+                }
+                *self.persisted_toolchain.lock().unwrap() = settings.clone();
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                self.fallback.load_ui_locale()
+            }
+            fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+                self.fallback.save_ui_locale(locale)
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                self.fallback.load_log_level()
+            }
+            fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()> {
+                self.fallback.save_log_level(level)
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, root: &Path) -> CoreResult<()> {
+                self.fallback.watch_workspace(root)
+            }
+            fn take_workspace_changed(&self) -> bool {
+                self.fallback.take_workspace_changed()
+            }
+            fn resolve_resource(
+                &self,
+                workspace_root: &Path,
+                resource_expr: &str,
+            ) -> CoreResult<Option<String>> {
+                self.fallback
+                    .resolve_resource(workspace_root, resource_expr)
+            }
+            fn sdk_version_paths(
+                &self,
+                tools: &mut ToolchainSettings,
+                root: &Path,
+                version: &SdkInstalledVersion,
+            ) {
+                tools.sdk_path = Some(root.display().to_string());
+                tools.hdc_path = Some(
+                    root.join(&version.api_version)
+                        .join("toolchains")
+                        .join("hdc")
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+
+        impl SdkService for MockAtomicServices {
+            fn name(&self) -> &'static str {
+                "mock-atomic-sdk"
+            }
+            fn scan_installed_versions(
+                &self,
+                _sdk_root: &Path,
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                Ok(self.installed.clone())
+            }
+            fn list_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+            ) -> CoreResult<Vec<SdkPackageInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                _packages: &[SdkPackageInfo],
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+                _progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+                _cancelled: &(dyn Fn() -> bool + Send + Sync),
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                Ok(self.installed.clone())
+            }
+            fn uninstall_sdk_package(
+                &self,
+                _sdk_root: &Path,
+                _api_version: &str,
+                _component: Option<&str>,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_sdk_manager_config(&self) -> CoreResult<SdkManagerConfig> {
+                Ok(self.config.lock().unwrap().clone())
+            }
+            fn save_sdk_manager_config(&self, config: &SdkManagerConfig) -> CoreResult<()> {
+                if let Some(msg) = self.fail_save_config.lock().unwrap().clone() {
+                    return Err(CoreError::Internal(msg));
+                }
+                *self.config.lock().unwrap() = config.clone();
+                Ok(())
+            }
+        }
+
+        impl DeviceService for MockAtomicServices {
+            fn name(&self) -> &'static str {
+                "mock-atomic-device"
+            }
+            fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn configure_toolchain(&self, toolchain: &ToolchainSettings) {
+                self.device_calls.lock().unwrap().push(toolchain.clone());
+            }
+        }
+
+        impl LspService for MockAtomicServices {
+            fn name(&self) -> &'static str {
+                "mock-atomic-lsp"
+            }
+            fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+                Ok(content.to_string())
+            }
+            fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
+                self.lsp_calls
+                    .lock()
+                    .unwrap()
+                    .push((workspace_root.to_path_buf(), toolchain.clone()));
+            }
+        }
+
+        struct RestoreServices(AppServices);
+        impl Drop for RestoreServices {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        let sdk_root = std::env::temp_dir().join("atomic-sdk");
+        let api14 = SdkInstalledVersion {
+            api_version: "API14".into(),
+            root: sdk_root.join("API14"),
+            components: vec![SdkComponentKind::Ets, SdkComponentKind::Toolchains],
+            disk_size_bytes: 120,
+        };
+        let api15 = SdkInstalledVersion {
+            api_version: "API15".into(),
+            root: sdk_root.join("API15"),
+            components: vec![SdkComponentKind::Ets, SdkComponentKind::Toolchains],
+            disk_size_bytes: 150,
+        };
+        let api14_persisted = ToolchainSettings {
+            sdk_path: Some(sdk_root.display().to_string()),
+            hdc_path: Some(
+                sdk_root
+                    .join("API14")
+                    .join("toolchains")
+                    .join("hdc")
+                    .display()
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+
+        let base = crate::services::test_services();
+        let mock = Arc::new(MockAtomicServices {
+            fallback: base.project.clone(),
+            installed: vec![api14.clone(), api15.clone()],
+            persisted_toolchain: std::sync::Mutex::new(api14_persisted.clone()),
+            save_toolchain_calls: std::sync::Mutex::new(Vec::new()),
+            fail_save_toolchain: std::sync::Mutex::new(None),
+            fail_save_toolchain_on_match: std::sync::Mutex::new(None),
+            config: std::sync::Mutex::new(SdkManagerConfig {
+                install_dir: Some(sdk_root.display().to_string()),
+                active_version: Some("API14".into()),
+                ..Default::default()
+            }),
+            fail_save_config: std::sync::Mutex::new(None),
+            device_calls: std::sync::Mutex::new(Vec::new()),
+            lsp_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let previous = crate::services::default_services();
+        let _restore = RestoreServices(previous);
+        crate::services::set_app_services(AppServices {
+            project: mock.clone(),
+            sdk: mock.clone(),
+            device: mock.clone(),
+            lsp: mock.clone(),
+            ..base
+        });
+
+        static PHASE_MOCK: std::sync::Mutex<Option<Arc<MockAtomicServices>>> =
+            std::sync::Mutex::new(None);
+        *PHASE_MOCK.lock().unwrap() = Some(mock);
+
+        #[component]
+        fn AtomicScenarioRunner() -> impl IntoElement {
+            crate::i18n::init_i18n(crate::LanguageOption::En);
+            let services = PHASE_MOCK.lock().unwrap().clone().unwrap();
+            let root = std::env::temp_dir().join("atomic-sdk");
+            let ws_root = std::env::temp_dir().join("atomic-ws");
+            let api14_hdc = root
+                .join("API14")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
+            let api15_hdc = root
+                .join("API15")
+                .join("toolchains")
+                .join("hdc")
+                .display()
+                .to_string();
+            let api14_persisted = ToolchainSettings {
+                sdk_path: Some(root.display().to_string()),
+                hdc_path: Some(api14_hdc),
+                ..Default::default()
+            };
+            let api14_runtime = ToolchainSettings {
+                node_path: Some("/auto-detected/node".into()),
+                ..api14_persisted.clone()
+            };
+            let installed = services.installed.clone();
+            let api15 = installed[1].clone();
+            manager().update(|m| {
+                m.install_dir = Some(root.display().to_string());
+                m.inventory_root = Some(root.clone());
+                m.cleared = false;
+                m.message = None;
+            });
+            state().update(|s| {
+                s.project.root = ws_root.clone();
+                s.sdk_installed = installed;
+                s.sdk_active_version = Some("API14".into());
+                s.toolchain_persisted = api14_persisted.clone();
+                s.toolchain = api14_runtime.clone();
+                s.toolchain_base = api14_runtime.clone();
+                s.toolchain_draft = api14_runtime.clone();
+            });
+            services.device_calls.lock().unwrap().clear();
+            services.lsp_calls.lock().unwrap().clear();
+
+            // 1. Failure in save_toolchain_settings: zero downstream/state writes.
+            *services.fail_save_toolchain.lock().unwrap() = Some("disk full".into());
+            set_active_sdk_version(api15.clone());
+            assert_eq!(sdk_active_version().as_deref(), Some("API14"));
+            assert_eq!(
+                sdk_message(),
+                Some((
+                    "SDK configuration failed: internal error: disk full".into(),
+                    true
+                ))
+            );
+            assert_eq!(
+                services.config.lock().unwrap().active_version.as_deref(),
+                Some("API14")
+            );
+            assert_eq!(
+                *services.persisted_toolchain.lock().unwrap(),
+                api14_persisted
+            );
+            assert!(services.device_calls.lock().unwrap().is_empty());
+            assert!(services.lsp_calls.lock().unwrap().is_empty());
+            state().with_untracked(|s| {
+                assert_eq!(s.toolchain, api14_runtime);
+                assert_eq!(s.toolchain_persisted, api14_persisted);
+            });
+
+            // 2. Failure in save_sdk_manager_config: rolls back using toolchain_persisted
+            //    (preserving node_path = None instead of unpersisted /auto-detected/node).
+            *services.fail_save_toolchain.lock().unwrap() = None;
+            services.save_toolchain_calls.lock().unwrap().clear();
+            *services.fail_save_config.lock().unwrap() = Some("sqlite locked".into());
+            set_active_sdk_version(api15.clone());
+            {
+                let calls = services.save_toolchain_calls.lock().unwrap();
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0].hdc_path.as_deref(), Some(api15_hdc.as_str()));
+                assert_eq!(calls[1], api14_persisted);
+            }
+            assert_eq!(
+                *services.persisted_toolchain.lock().unwrap(),
+                api14_persisted
+            );
+            assert_eq!(
+                services.config.lock().unwrap().active_version.as_deref(),
+                Some("API14")
+            );
+            assert_eq!(sdk_active_version().as_deref(), Some("API14"));
+            assert!(services.device_calls.lock().unwrap().is_empty());
+            assert!(services.lsp_calls.lock().unwrap().is_empty());
+            state().with_untracked(|s| {
+                assert_eq!(s.toolchain, api14_runtime);
+                assert_eq!(s.toolchain_persisted, api14_persisted);
+            });
+            assert_eq!(
+                sdk_message(),
+                Some((
+                    "SDK configuration failed: internal error: sqlite locked".into(),
+                    true
+                ))
+            );
+            clear_sdk_message();
+            assert_eq!(sdk_message(), None);
+
+            // 3. Failure in save_sdk_manager_config AND rollback: combined error surfaced,
+            //    state/device/lsp remain untouched.
+            *services.fail_save_toolchain_on_match.lock().unwrap() = Some("API14".into());
+            set_active_sdk_version(api15.clone());
+            assert_eq!(sdk_active_version().as_deref(), Some("API14"));
+            assert!(services.device_calls.lock().unwrap().is_empty());
+            assert!(services.lsp_calls.lock().unwrap().is_empty());
+            let (combined_msg, is_error) = sdk_message().expect("rollback failure message");
+            assert!(is_error);
+            assert!(combined_msg.contains("SDK configuration failed"));
+            assert!(combined_msg.contains("sqlite locked"));
+            assert!(combined_msg.contains("Previous toolchain rollback also failed"));
+            assert!(combined_msg.contains("rollback write rejected"));
+            state().with_untracked(|s| {
+                assert_eq!(s.toolchain, api14_runtime);
+                assert_eq!(s.toolchain_persisted, api14_persisted);
+            });
+
+            // 4. Clean retry succeeds across UI, persisted config/toolchain reload, Device & LSP.
+            *services.fail_save_toolchain_on_match.lock().unwrap() = None;
+            *services.fail_save_config.lock().unwrap() = None;
+            *services.persisted_toolchain.lock().unwrap() = api14_persisted.clone();
+            set_active_sdk_version(api15);
+            assert_eq!(sdk_active_version().as_deref(), Some("API15"));
+            assert_eq!(
+                sdk_message(),
+                Some(("Active SDK version switched to: API15".into(), false))
+            );
+            assert_eq!(
+                app_services()
+                    .sdk
+                    .load_sdk_manager_config()
+                    .unwrap()
+                    .active_version
+                    .as_deref(),
+                Some("API15")
+            );
+            let reloaded_tools = app_services().project.load_toolchain_settings().unwrap();
+            assert_eq!(reloaded_tools.hdc_path.as_deref(), Some(api15_hdc.as_str()));
+            state().with_untracked(|s| {
+                assert_eq!(s.toolchain.hdc_path.as_deref(), Some(api15_hdc.as_str()));
+                assert_eq!(
+                    s.toolchain_persisted.hdc_path.as_deref(),
+                    Some(api15_hdc.as_str())
+                );
+            });
+            assert_eq!(services.device_calls.lock().unwrap().len(), 1);
+            assert_eq!(services.lsp_calls.lock().unwrap().len(), 1);
+            assert_eq!(services.lsp_calls.lock().unwrap()[0].0, ws_root);
+            text("Atomic Scenarios Passed")
+        }
+
+        let cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AtomicScenarioRunner>());
+        let mut app = nsh_testing::Headless::start(cfg).expect("scenario runner should start");
+        let res = app.wait_for("Atomic Scenarios Passed");
+        *PHASE_MOCK.lock().unwrap() = None;
+        res
     }
 }
