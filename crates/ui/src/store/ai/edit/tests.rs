@@ -234,6 +234,14 @@ impl AiProvider for MockProvider {
         ));
         if request.prompt.contains("LazyForEach") {
             emit("```ets\nLazyForEach\nTWO\nthree\n```");
+        } else if request.prompt.contains("EmbeddedBackticks") {
+            emit(
+                "Intro\n```ets\nconst literal = \"before ``` after\";\n/*\n * ```\n */\nconst tail = 9;\n```\nOutro",
+            );
+        } else if request.prompt.contains("FourBackticks") {
+            emit("````ets\n```ets\nconst nested = 4;\n```\n````\n");
+        } else if request.prompt.contains("UnclosedFence") {
+            emit("Intro\n```ets\nconst trap = \"```\";\nconst unclosed = 1;");
         } else {
             emit("```ets\nONE\nTWO\nthree\n```");
         }
@@ -331,4 +339,51 @@ fn hunk_shortcuts_step_accept_selected_and_escape_closes() -> Result<(), String>
     app.press_key("escape")?;
     app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))?;
     app.wait_for("Buffer one|two|THREE")
+}
+
+#[test]
+fn inline_edit_preserves_embedded_backticks_four_ticks_and_rejects_unclosed() -> Result<(), String>
+{
+    let (_provider, _restore) = mock_services();
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_engine::Size::new(px(1050.), px(730.));
+    let mut app = nsh_testing::Headless::start(config).unwrap();
+    app.wait_for("Buffer one|two|three")?;
+
+    // 1. Embedded triple backticks in string literal and comment must not truncate code.
+    app.press("Focus editor")?;
+    app.press_key("mod+a")?;
+    app.press_key("mod+i")?;
+    app.wait_for("id:ai-instruction")?;
+    app.type_text("id:ai-instruction", "EmbeddedBackticks")?;
+    app.press("id:ai-submit")?;
+    app.wait_for("id:ai-accept-0")?;
+    app.press("id:ai-accept-0")?;
+    app.wait_for("Buffer const literal = \"before ``` after\";|/*| * ```| */|const tail = 9;")?;
+
+    // 2. Outer four-backtick fence wraps inner triple-backtick markdown lines verbatim.
+    app.press("Focus editor")?;
+    app.press_key("mod+a")?;
+    app.press_key("mod+i")?;
+    app.wait_for("id:ai-instruction")?;
+    app.type_text("id:ai-instruction", "FourBackticks")?;
+    app.press("id:ai-submit")?;
+    app.wait_for("id:ai-accept-0")?;
+    app.press("id:ai-accept-0")?;
+    app.wait_for("Buffer ```ets|const nested = 4;|```")?;
+
+    // 3. Unclosed fence containing inline backticks must fail cleanly without partial diff.
+    app.press("Focus editor")?;
+    app.press_key("mod+a")?;
+    app.press_key("mod+i")?;
+    app.wait_for("id:ai-instruction")?;
+    app.type_text("id:ai-instruction", "UnclosedFence")?;
+    app.press("id:ai-submit")?;
+    app.wait_for("Expected one complete code block. Adjust the prompt and retry.")?;
+    assert_eq!(app.screen().count("id:ai-accept-0")?, 0);
+    assert_eq!(app.screen().count("id:ai-accept-all-0")?, 0);
+    app.press("id:ai-close")?;
+    app.wait_for_gone("id:ai-instruction", Duration::from_secs(1))?;
+    app.wait_for("Buffer ```ets|const nested = 4;|```")
 }

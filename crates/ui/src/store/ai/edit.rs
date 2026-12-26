@@ -743,37 +743,140 @@ pub(crate) enum Part<'a> {
     Code { language: &'a str, value: &'a str },
 }
 
+struct LineSpan {
+    start: usize,
+    content_end: usize,
+    next_start: usize,
+}
+
+fn next_line(text: &str, from: usize) -> Option<LineSpan> {
+    if from >= text.len() {
+        return None;
+    }
+    let rest = &text[from..];
+    match rest.find('\n') {
+        Some(rel) => {
+            let nl = from + rel;
+            let content_end = if nl > from && text.as_bytes()[nl - 1] == b'\r' {
+                nl - 1
+            } else {
+                nl
+            };
+            Some(LineSpan {
+                start: from,
+                content_end,
+                next_start: nl + 1,
+            })
+        }
+        None => {
+            let content_end = if rest.ends_with('\r') {
+                text.len() - 1
+            } else {
+                text.len()
+            };
+            Some(LineSpan {
+                start: from,
+                content_end,
+                next_start: text.len(),
+            })
+        }
+    }
+}
+
+struct Fence<'a> {
+    marker: u8,
+    len: usize,
+    language: &'a str,
+}
+
+fn parse_open_fence(line: &str) -> Option<Fence<'_>> {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let marker = *rest.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let len = rest.bytes().take_while(|&b| b == marker).count();
+    if len < 3 {
+        return None;
+    }
+    let info = &rest[len..];
+    if marker == b'`' && info.contains('`') {
+        return None;
+    }
+    Some(Fence {
+        marker,
+        len,
+        language: info.split_whitespace().next().unwrap_or_default(),
+    })
+}
+
+fn is_close_fence(line: &str, marker: u8, open_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    let len = rest.bytes().take_while(|&b| b == marker).count();
+    if len < open_len {
+        return false;
+    }
+    rest[len..].bytes().all(|b| b == b' ' || b == b'\t')
+}
+
 // An unterminated fence is explanatory text, never an actionable edit.
-pub(crate) fn parts(mut reply: &str) -> Vec<Part<'_>> {
-    let fence = "\u{60}\u{60}\u{60}";
+pub(crate) fn parts(reply: &str) -> Vec<Part<'_>> {
     let mut result = Vec::new();
-    while let Some((text, rest)) = reply.split_once(fence) {
-        let Some((lang, content)) = rest.split_once('\n') else {
+    let mut text_start = 0;
+    let mut cursor = 0;
+    while let Some(line) = next_line(reply, cursor) {
+        let Some(open) = parse_open_fence(&reply[line.start..line.content_end]) else {
+            cursor = line.next_start;
+            continue;
+        };
+        let code_start = line.next_start;
+        let mut scan = code_start;
+        let mut closed = None;
+        while let Some(candidate) = next_line(reply, scan) {
+            if is_close_fence(
+                &reply[candidate.start..candidate.content_end],
+                open.marker,
+                open.len,
+            ) {
+                closed = Some((candidate.start, candidate.next_start));
+                break;
+            }
+            scan = candidate.next_start;
+        }
+        let Some((code_end, after_close)) = closed else {
             break;
         };
-        if lang.contains(fence) {
-            break;
+        let text = reply[text_start..line.start].trim();
+        if !text.is_empty() {
+            result.push(Part::Text(text));
         }
-        let Some((code, tail)) = content.split_once(fence) else {
-            break;
-        };
-        if !text.trim().is_empty() {
-            result.push(Part::Text(text.trim()));
-        }
+        let code = &reply[code_start..code_end];
         if !code.trim().is_empty() {
             let value = code
                 .strip_suffix("\r\n")
                 .or_else(|| code.strip_suffix('\n'))
                 .unwrap_or(code);
             result.push(Part::Code {
-                language: lang.split_whitespace().next().unwrap_or_default(),
+                language: open.language,
                 value,
             });
         }
-        reply = tail;
+        text_start = after_close;
+        cursor = after_close;
     }
-    if !reply.trim().is_empty() {
-        result.push(Part::Text(reply.trim()));
+    let tail = reply[text_start..].trim();
+    if !tail.is_empty() {
+        result.push(Part::Text(tail));
     }
     result
 }
@@ -799,4 +902,56 @@ fn only_complete_blocks_offer_edits_in_order() {
             Part::Text(&format!("{fence}ets\nc"))
         ]
     );
+}
+
+#[test]
+fn fence_parser_preserves_embedded_backticks_outer_four_backticks_and_rejects_unclosed() {
+    let code_with_backticks = concat!(
+        "const literal = \"before ``` after\";\n",
+        "/*\n",
+        " * ```\n",
+        "    ```\n",
+        " */\n",
+        "const after = 42;"
+    );
+    let reply = format!("Intro\n```ets\n{code_with_backticks}\n```\nOutro");
+    assert_eq!(
+        parts(&reply),
+        [
+            Part::Text("Intro"),
+            Part::Code {
+                language: "ets",
+                value: code_with_backticks,
+            },
+            Part::Text("Outro"),
+        ]
+    );
+
+    let nested_md = "```ets\nconst inner = 1;\n```";
+    let four_tick = format!("````markdown\n{nested_md}\n````\nDone");
+    assert_eq!(
+        parts(&four_tick),
+        [
+            Part::Code {
+                language: "markdown",
+                value: nested_md,
+            },
+            Part::Text("Done"),
+        ]
+    );
+
+    let tilde = "~~~ets\nconst tick = \"```\";\n~~~\n";
+    assert_eq!(
+        parts(tilde),
+        [Part::Code {
+            language: "ets",
+            value: "const tick = \"```\";",
+        }]
+    );
+
+    let unclosed = "Header\n```ets\nconst trap = \"```\";\nconst trailing = 1;";
+    assert_eq!(parts(unclosed), [Part::Text(unclosed)]);
+
+    let inline_backticks = "Use ```inline``` syntax.";
+    assert_eq!(parts(inline_backticks), [Part::Text(inline_backticks)]);
 }
