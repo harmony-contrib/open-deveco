@@ -690,3 +690,189 @@ fn mixed_dotted_colon_and_long_mcp_tool_names_preserve_original_names_on_list_an
     assert_eq!(requests[4].1["params"]["name"], "ns:find");
     assert_eq!(requests[5].1["params"]["name"], long_name);
 }
+
+#[test]
+fn mcp_tool_and_rpc_errors_preserve_session_while_invalid_protocol_resets_it() {
+    let (url, server) = mock(vec![
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup","inputSchema":{}}]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"code":"EACCES"},"content":[{"type":"text","text":"Permission denied"},{"type":"text","text":"for secret-mcp-tok"}],"isError":true}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Missing param 'path' from https://alice:secret@host/mcp"}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":999,"result":{"content":[]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"recovered"}]}}"#,
+        ),
+    ]);
+    let service = Assistant::default();
+    service
+        .configure_with_mcp(
+            AiSettings {
+                mcp_endpoint: url,
+                ..settings("https://example.org/v1".into())
+            },
+            "model-only".into(),
+            "secret-mcp-tok".into(),
+        )
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let provider = service.provider().unwrap();
+    assert_eq!(provider.tools(&cancel).unwrap()[0].name, "lookup");
+
+    let tool_err = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    match &tool_err {
+        CoreError::ProcessFailed(msg) => {
+            assert!(msg.starts_with("MCP tool error: "), "{msg}");
+            assert!(msg.contains("Permission denied for •••"), "{msg}");
+            assert!(!msg.contains("secret-mcp-tok"), "{msg}");
+        }
+        other => panic!("expected ProcessFailed tool error, got {other:?}"),
+    }
+
+    let rpc_err = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    match &rpc_err {
+        CoreError::ProcessFailed(msg) => {
+            assert!(
+                msg.starts_with("MCP server error (-32602): Missing param 'path'"),
+                "{msg}"
+            );
+            assert!(msg.contains("https://•••@host/mcp"), "{msg}");
+            assert!(!msg.contains("alice:secret"), "{msg}");
+        }
+        other => panic!("expected ProcessFailed rpc error, got {other:?}"),
+    }
+
+    let proto_err = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    match &proto_err {
+        CoreError::InvalidInput(msg) => {
+            assert!(
+                msg.contains("Invalid MCP protocol response: mismatched response id"),
+                "{msg}"
+            );
+        }
+        other => panic!("expected InvalidInput protocol error, got {other:?}"),
+    }
+
+    let ok = provider.call_tool("lookup", "{}", &cancel).unwrap();
+    assert!(ok.contains("recovered"), "{ok}");
+
+    let requests = server.join().unwrap();
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|(_, body)| body["method"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        methods,
+        vec![
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+            "tools/call",
+            "tools/call",
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+        ]
+    );
+}
+
+#[test]
+fn mcp_protocol_malformed_shapes_and_oversized_messages_are_handled() {
+    let huge = format!("overflow: {}", "x".repeat(4096));
+    let rpc_huge: &'static str = Box::leak(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": {"code": -32000, "message": huge}
+        })
+        .to_string()
+        .into_boxed_str(),
+    );
+    let (url, server) = mock(vec![
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        ("application/json", rpc_huge),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":"yes"}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"dup"},"result":{"content":[]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        ("text/html", "<!DOCTYPE html><html>not json</html>"),
+    ]);
+    let service = Assistant::default();
+    service
+        .configure_with_mcp(
+            AiSettings {
+                mcp_endpoint: url,
+                ..settings("https://example.org/v1".into())
+            },
+            "model-only".into(),
+            String::new(),
+        )
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let provider = service.provider().unwrap();
+
+    let huge_err = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    let CoreError::ProcessFailed(msg) = huge_err else {
+        panic!("expected ProcessFailed, got {huge_err:?}");
+    };
+    assert!(msg.starts_with("MCP server error (-32000): "), "{msg}");
+    assert!(msg.ends_with('…'), "{msg}");
+    assert!(msg.chars().count() <= 270, "len={}", msg.chars().count());
+
+    let bad_flag = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    assert!(matches!(bad_flag, CoreError::InvalidInput(ref s) if s.contains("isError")));
+
+    let both_fields = provider.call_tool("lookup", "{}", &cancel).unwrap_err();
+    assert!(matches!(
+        both_fields,
+        CoreError::InvalidInput(ref s) if s.contains("cannot contain both result and error")
+    ));
+
+    let html_err = provider.tools(&cancel).unwrap_err();
+    assert!(matches!(
+        html_err,
+        CoreError::InvalidInput(ref s) if s.contains("Invalid MCP protocol response: malformed JSON")
+    ));
+
+    let _ = server.join().unwrap();
+}
