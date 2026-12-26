@@ -47,6 +47,7 @@ pub(crate) fn is_open() -> bool {
         || crate::plugins::vcs::workflows::visible()
         || crate::editor::templates::catalog_open()
         || crate::modals::reformat::is_open()
+        || crate::modals::run_anything::is_open()
         || crate::store::refactor_preview_visible()
         || crate::store::undo_prompt_visible()
 }
@@ -73,6 +74,7 @@ pub(crate) mod module_load;
 pub(crate) mod navigation;
 mod refactor;
 pub mod reformat;
+pub(crate) mod run_anything;
 pub(crate) mod scratch;
 mod templates;
 pub use refactor::{refactor_dialog, refactor_preview_dialog, undo_dialog};

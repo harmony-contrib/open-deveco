@@ -388,6 +388,7 @@ actions! {
         "testing.run_all", "", "", store::testing::can_run, store::testing::run_all;
         "testing.rerun", "", "", store::testing::can_rerun, store::testing::rerun_failed;
         "testing.local_coverage", "", "", store::testing::can_cover, store::testing::run_coverage;
+        "toolbar.run_anything", "", "", always, crate::modals::run_anything::open;
     }
     "menu.tools" {
         "coverage.import", "", "", can_import_coverage, store::import_report;

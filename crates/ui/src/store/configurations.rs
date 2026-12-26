@@ -494,21 +494,38 @@ pub(crate) fn choose(i: usize) {
     activate(i);
 }
 
+fn run_config_guard(index: usize) -> Result<(), String> {
+    let target_ok = state().with(|s| {
+        s.profiles
+            .items
+            .get(index)
+            .is_some_and(|cfg| super::arkui_x::target_allows_run(cfg.target))
+    });
+    if !target_ok {
+        return Err(nsh_core::t!("run_anything.target_unavailable"));
+    }
+    if super::run_output::conflicting_busy() {
+        return Err(nsh_core::t!("run_anything.busy"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn can_run_config(index: usize) -> bool {
-    state().with(|s| {
-        s.profiles.items.get(index).is_some_and(|cfg| {
-            !super::run_output::conflicting_busy() && super::arkui_x::target_allows_run(cfg.target)
-        })
-    })
+    run_config_guard(index).is_ok()
 }
 
 pub(crate) fn run_config(index: usize) {
-    if !can_run_config(index) {
-        return;
+    let _ = try_run_config(index);
+}
+
+pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
+    run_config_guard(index)?;
+    if !activate(index) {
+        return Err(super::status_message().to_string());
     }
-    if activate(index) {
-        super::trigger_run();
-    }
+    super::trigger_run();
+    Ok(())
 }
 
 pub(crate) fn can_debug_config(index: usize) -> bool {

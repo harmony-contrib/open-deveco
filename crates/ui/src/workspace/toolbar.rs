@@ -11,14 +11,11 @@ const LEADING_UTILITIES: [Action; 1] = [(
     "signing.structure",
     crate::windows::signing::open_structure,
 )];
-const TRAILING_UTILITIES: [Action; 2] = [
-    (
-        Lucide::Search,
-        "workbench.everywhere",
-        crate::plugins::open_everywhere,
-    ),
-    (Lucide::Settings, "menu.settings", store::open_preferences),
-];
+const TRAILING_UTILITIES: [Action; 1] = [(
+    Lucide::Search,
+    "workbench.everywhere",
+    crate::plugins::open_everywhere,
+)];
 
 pub(super) fn menu_bar_row() -> impl IntoElement {
     // Measure the content after NSH reserves the native window controls.
@@ -170,6 +167,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                     TRAILING_UTILITIES
                                         .map(|(icon, key, run)| toolbar_action(icon, key, run)),
                                 )
+                                .child(settings_menu())
                         },
                     )
                     .otherwise(move || overflow(compact, plugins)),
@@ -802,6 +800,99 @@ fn account_overflow_submenu() -> impl IntoElement {
     )
 }
 
+#[derive(Clone, Copy)]
+enum SettingsAction {
+    RunAnything,
+    Preferences,
+}
+
+struct SettingsMenuSpec {
+    icon: Option<Lucide>,
+    label_key: &'static str,
+    dropdown_id: &'static str,
+    overflow_id: &'static str,
+    action: SettingsAction,
+}
+
+const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
+    SettingsMenuSpec {
+        icon: Some(Lucide::Terminal),
+        label_key: "toolbar.run_anything",
+        dropdown_id: "toolbar.settings.run_anything",
+        overflow_id: "toolbar.overflow.run_anything",
+        action: SettingsAction::RunAnything,
+    },
+    SettingsMenuSpec {
+        icon: Some(Lucide::Settings),
+        label_key: "menu.settings",
+        dropdown_id: "toolbar.settings.preferences",
+        overflow_id: "toolbar.overflow.settings",
+        action: SettingsAction::Preferences,
+    },
+];
+
+fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2);
+    for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
+        if idx > 0 {
+            entries.push(menu_divider().into_element());
+        }
+        let action = spec.action;
+        let item_id = if overflow_menu {
+            spec.overflow_id
+        } else {
+            spec.dropdown_id
+        };
+        entries.push(
+            command_menu_action(spec.icon, spec.label_key, move || match action {
+                SettingsAction::RunAnything => crate::modals::run_anything::open_after_menu(),
+                SettingsAction::Preferences => store::open_preferences(),
+            })
+            .test_id(item_id)
+            .into_element(),
+        );
+    }
+    entries
+}
+
+fn settings_menu() -> impl IntoElement {
+    popup_menu()
+        .align(Align::End)
+        .trigger(
+            view()
+                .test_id("menu.settings")
+                .accessible(true)
+                .focusable(true)
+                .label(tr("toolbar.ide_settings"))
+                .tooltip(hint_tooltip(tr("toolbar.ide_settings")))
+                .cursor_pointer()
+                .w(px(30.))
+                .h(px(30.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| {
+                    s.bg(|| theme().accent)
+                        .outline(px(2.))
+                        .outline_color(|| theme().ring)
+                })
+                .child(lucide_icon(Lucide::Settings, 17., || {
+                    color(theme().sidebar_foreground)
+                })),
+        )
+        .children(settings_menu_entries(false))
+}
+
+fn settings_overflow_submenu() -> impl IntoElement {
+    context_submenu(
+        Some(Lucide::Settings),
+        tr("toolbar.ide_settings"),
+        settings_menu_entries(true),
+    )
+}
+
 fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
     popup_menu()
         .align(Align::End)
@@ -832,6 +923,7 @@ fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
         .children(
             TRAILING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
         )
+        .child(settings_overflow_submenu())
         .child(when(
             move || !plugins.get(),
             || {
@@ -1691,7 +1783,7 @@ mod tests {
                     continue;
                 }
                 app.press("id:toolbar.overflow")?;
-                for label in ["项目结构", "随处搜索", "设置…"] {
+                for label in ["项目结构", "随处搜索", "IDE 和项目设置"] {
                     app.wait_for(label)?;
                 }
                 if compact {
@@ -1710,6 +1802,8 @@ mod tests {
                 app.press_key("escape")?;
             }
             app.press("id:toolbar.overflow")?;
+            app.press("IDE 和项目设置")?;
+            app.wait_for("运行任何内容…")?;
             app.press("设置…")?;
             app.wait_for("settings opened")?;
         }
@@ -2967,6 +3061,375 @@ mod tests {
             app.wait_for("id:toolbar.account.configure")?;
             app.press_key("escape")?;
             app.wait_for_gone("id:toolbar.account.popover", gone)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn settings_gear_opens_run_anything_first_and_runs_only_on_confirmation_across_themes()
+    -> Result<(), String> {
+        use nsh_core::platform::ColorScheme;
+        use open_deveco_core::{
+            BuildArtifact, BuildReport, BuildRequest, BuildService, BuildTarget, CoreResult,
+            HvigorTask, OhpmOperation, RunConfiguration, RunConfigurationKind, RunConfigurations,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct RunAnythingBuildMock {
+            hvigor_tasks: Mutex<Vec<String>>,
+            ohpm_ops: Mutex<Vec<String>>,
+            builds: Mutex<Vec<String>>,
+            syncs: std::sync::atomic::AtomicUsize,
+        }
+
+        impl BuildService for RunAnythingBuildMock {
+            fn name(&self) -> &'static str {
+                "run-anything-mock"
+            }
+            fn build(
+                &self,
+                _: &std::path::Path,
+                _: BuildTarget,
+                _: bool,
+            ) -> CoreResult<BuildArtifact> {
+                unreachable!()
+            }
+            fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+                self.builds
+                    .lock()
+                    .unwrap()
+                    .push(format!("{:?}:{}", req.task, req.module_name));
+                Ok(BuildReport {
+                    success: true,
+                    ..Default::default()
+                })
+            }
+            fn run_hvigor_task(
+                &self,
+                req: &BuildRequest,
+                task: &HvigorTask,
+            ) -> CoreResult<BuildReport> {
+                let target = match &task.module {
+                    Some((m, _)) => format!("{m}:{}", task.name),
+                    None => task.name.clone(),
+                };
+                self.hvigor_tasks
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{target}", req.workspace_root.display()));
+                Ok(BuildReport {
+                    success: true,
+                    ..Default::default()
+                })
+            }
+            fn run_ohpm_with_proxy(
+                &self,
+                dir: &std::path::Path,
+                op: &OhpmOperation,
+                _: Option<&str>,
+                _: Option<&str>,
+            ) -> CoreResult<BuildReport> {
+                self.ohpm_ops
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{op:?}", dir.display()));
+                Ok(BuildReport {
+                    success: true,
+                    ..Default::default()
+                })
+            }
+            fn sync_project(&self, _: &std::path::Path) -> CoreResult<()> {
+                self.syncs.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                Ok(())
+            }
+            fn run_sync_for(&self, _: &BuildRequest) -> CoreResult<BuildReport> {
+                self.syncs.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                Ok(BuildReport {
+                    success: true,
+                    ..Default::default()
+                })
+            }
+        }
+
+        struct RestoreServices(open_deveco_core::AppServices);
+        impl Drop for RestoreServices {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        #[component]
+        fn RunAnythingHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            store::seed_plugin_editor();
+            let root = std::env::temp_dir().join("open-deveco-test-run-anything");
+            let mut project = config_more_test_project(&root);
+            project.name = "RunAnythingApp".into();
+            profiles::seed_profiles_for_test(
+                project,
+                RunConfigurations {
+                    items: vec![
+                        RunConfiguration {
+                            name: "HarmonyApp".into(),
+                            module_name: "entry".into(),
+                            product_name: "default".into(),
+                            ability_name: "EntryAbility".into(),
+                            ..Default::default()
+                        },
+                        RunConfiguration {
+                            name: "BuildAppTask".into(),
+                            kind: RunConfigurationKind::HvigorTask,
+                            module_name: "entry".into(),
+                            product_name: "default".into(),
+                            hvigor_task: "hvigorw assembleApp".into(),
+                            pinned: true,
+                            ..Default::default()
+                        },
+                    ],
+                    active: 0,
+                },
+            );
+            view()
+                .size_full()
+                .flex_col()
+                .child(menu_bar_row())
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(text(|| format!("active={}", profiles::active_name())))
+                        .child(when(store::show_settings_modal, || text("settings opened")))
+                        .child(crate::controls::secondary_button(
+                            "Close Settings",
+                            store::close_settings_modal,
+                        ))
+                        .child(crate::controls::secondary_button("Idle Reset", || {
+                            store::simulate(None, None);
+                        }))
+                        .child(crate::controls::secondary_button("Close Project", || {
+                            store::back_to_welcome();
+                        })),
+                )
+                .child(when(
+                    crate::modals::run_anything::is_open,
+                    crate::modals::run_anything::dialog,
+                ))
+        }
+
+        let step_wait = |app: &mut Headless, label: &str, sel: &str| -> Result<(), String> {
+            app.wait_for(sel)
+                .map_err(|e| format!("{label} ({sel}): {e}"))
+        };
+        let gone = std::time::Duration::from_secs(2);
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let build = Arc::new(RunAnythingBuildMock::default());
+            let saves = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut services = crate::services::test_services();
+            let _restore = RestoreServices(crate::services::app_services());
+            services.build = build.clone();
+            services.project = Arc::new(MockConfigMoreProject {
+                saves: saves.clone(),
+            });
+            crate::services::set_app_services(services);
+
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<RunAnythingHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(760.));
+            let mut app = Headless::start(config).expect("run anything harness");
+
+            step_wait(&mut app, "init", "id:menu.settings")?;
+            let everywhere = app.screen().layout("id:workbench.everywhere")?.unwrap();
+            let gear = app.screen().layout("id:menu.settings")?.unwrap();
+            assert!(!gear.clipped);
+            assert!(everywhere.bounds.right() <= gear.bounds.origin.x);
+
+            // 1. Wide toolbar gear menu puts Run Anything… first above Settings…, and Settings… stays reachable.
+            app.press("id:menu.settings")?;
+            step_wait(&mut app, "step1", "id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step1", "id:toolbar.settings.preferences")?;
+            let run_anything_layout = app
+                .screen()
+                .layout("id:toolbar.settings.run_anything")?
+                .unwrap();
+            let prefs_layout = app
+                .screen()
+                .layout("id:toolbar.settings.preferences")?
+                .unwrap();
+            assert!(run_anything_layout.bounds.origin.y < prefs_layout.bounds.origin.y);
+            app.press("id:toolbar.settings.preferences")?;
+            step_wait(&mut app, "step1", "settings opened")?;
+            app.press("Close Settings")?;
+            app.wait_for_gone("settings opened", gone)?;
+
+            // 2. Narrow overflow exposes the IDE and Project Settings submenu -> Run Anything…
+            app.set_viewport(Size::new(px(490.), px(760.)))?;
+            step_wait(&mut app, "step2", "id:toolbar.overflow")?;
+            app.press("id:toolbar.overflow")?;
+            step_wait(&mut app, "step2", "IDE and Project Settings")?;
+            app.press("IDE and Project Settings")?;
+            step_wait(&mut app, "step2", "id:toolbar.overflow.run_anything")?;
+            step_wait(&mut app, "step2", "id:toolbar.overflow.settings")?;
+            app.press("id:toolbar.overflow.run_anything")?;
+            step_wait(&mut app, "step2", "id:run-anything-modal")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+
+            // 3. Keyboard entry via wide gear button: Tab -> menu.settings -> Return -> Run Anything…
+            app.set_viewport(Size::new(px(1240.), px(760.)))?;
+            step_wait(&mut app, "step3", "id:menu.settings")?;
+            app.hover("Idle Reset")?;
+            let gear_idle_bg = app
+                .screen()
+                .view_style("id:menu.settings")?
+                .unwrap()
+                .background_color;
+            assert_eq!(gear_idle_bg, None);
+            let mut focused_gear = false;
+            for _ in 0..45 {
+                app.press_key("tab")?;
+                if app
+                    .screen()
+                    .view_style("id:menu.settings")?
+                    .is_some_and(|s| s.background_color != gear_idle_bg)
+                {
+                    focused_gear = true;
+                    break;
+                }
+            }
+            assert!(focused_gear, "expected Tab to focus id:menu.settings");
+            app.press_key("return")?;
+            step_wait(&mut app, "step3", "id:toolbar.settings.run_anything")?;
+            app.press_key("return")?;
+            step_wait(&mut app, "step3", "id:run-anything-modal")?;
+            step_wait(&mut app, "step3", "id:run-anything-query")?;
+
+            // 4. Prioritization: active + pinned configs appear before tasks; typing & Up/Down never run anything.
+            step_wait(&mut app, "step4", "id:run-anything-row-0")?;
+            assert!(
+                app.screen()
+                    .accessibility_state("id:run-anything-row-0")?
+                    .selected
+            );
+            assert!(
+                app.screen()
+                    .texts()
+                    .iter()
+                    .any(|t| *t == "HarmonyApp" || *t == "BuildAppTask")
+            );
+            app.press_key("down")?;
+            assert!(
+                app.screen()
+                    .accessibility_state("id:run-anything-row-1")?
+                    .selected
+            );
+            app.press_key("up")?;
+            assert!(
+                app.screen()
+                    .accessibility_state("id:run-anything-row-0")?
+                    .selected
+            );
+            app.type_text("id:run-anything-query", "clean")?;
+            step_wait(&mut app, "step4", "id:run-anything-row-0")?;
+            assert!(build.hvigor_tasks.lock().unwrap().is_empty());
+            assert!(build.builds.lock().unwrap().is_empty());
+            assert!(build.ohpm_ops.lock().unwrap().is_empty());
+            assert_eq!(build.syncs.load(std::sync::atomic::Ordering::Acquire), 0);
+
+            // 5. Escape restores focus to id:menu.settings without running anything; backdrop click also cancels cleanly.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+            assert!(build.hvigor_tasks.lock().unwrap().is_empty());
+            assert!(build.builds.lock().unwrap().is_empty());
+            app.press_key("return")?;
+            step_wait(&mut app, "step5", "id:toolbar.settings.run_anything")?;
+            app.press("id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step5", "id:run-anything-backdrop")?;
+            app.press_at(
+                "id:run-anything-backdrop",
+                nsh_core::geometry::point(px(12.), px(12.)),
+            )?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+            assert!(build.hvigor_tasks.lock().unwrap().is_empty());
+
+            // 6. Unmatched query renders empty state, Enter keeps modal open with error feedback.
+            app.press("id:menu.settings")?;
+            step_wait(&mut app, "step6", "id:toolbar.settings.run_anything")?;
+            app.press("id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step6", "id:run-anything-query")?;
+            app.type_text("id:run-anything-query", "zzz-unsupported-cmd")?;
+            step_wait(&mut app, "step6", "id:run-anything-empty")?;
+            app.press_key("return")?;
+            step_wait(&mut app, "step6", "id:run-anything-error")?;
+            assert!(app.screen().layout("id:run-anything-modal")?.is_some());
+
+            // 7. Typed hvigorw command runs only after confirmation against the current project.
+            app.clear("id:run-anything-query")?;
+            app.type_text("id:run-anything-query", "hvigorw :entry:assembleHap")?;
+            step_wait(&mut app, "step7", "id:run-anything-row-0")?;
+            assert!(build.hvigor_tasks.lock().unwrap().is_empty());
+            app.press_key("return")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+            app.wait_until("hvigor task recorded", gone, |_| {
+                !build.hvigor_tasks.lock().unwrap().is_empty()
+            })?;
+            assert!(
+                build
+                    .hvigor_tasks
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .contains("entry:assembleHap")
+            );
+            app.press("Idle Reset")?;
+
+            // 8. Typed ohpm install runs against current project cleanly.
+            app.press("id:menu.settings")?;
+            step_wait(&mut app, "step8", "id:toolbar.settings.run_anything")?;
+            app.press("id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step8", "id:run-anything-query")?;
+            app.type_text("id:run-anything-query", "ohpm install")?;
+            step_wait(&mut app, "step8", "id:run-anything-row-0")?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+            app.wait_until("ohpm install recorded", gone, |_| {
+                !build.ohpm_ops.lock().unwrap().is_empty()
+            })?;
+            app.press("Idle Reset")?;
+
+            // 9. Confirming a Run Configuration activates & executes it cleanly.
+            app.press("id:menu.settings")?;
+            step_wait(&mut app, "step9", "id:toolbar.settings.run_anything")?;
+            app.press("id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step9", "id:run-anything-query")?;
+            app.type_text("id:run-anything-query", "BuildAppTask")?;
+            step_wait(&mut app, "step9", "id:run-anything-row-0")?;
+            let hv_count = build.hvigor_tasks.lock().unwrap().len();
+            app.press_key("return")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
+            step_wait(&mut app, "step9", "active=BuildAppTask")?;
+            app.wait_until("run config hvigor task ran", gone, |_| {
+                build.hvigor_tasks.lock().unwrap().len() > hv_count
+            })?;
+            app.press("Idle Reset")?;
+
+            // 10. Closed project shows explicit warning & surfaces error on Enter without execution.
+            let prev_hv = build.hvigor_tasks.lock().unwrap().len();
+            app.press("Close Project")?;
+            app.press("id:menu.settings")?;
+            step_wait(&mut app, "step10", "id:toolbar.settings.run_anything")?;
+            app.press("id:toolbar.settings.run_anything")?;
+            step_wait(&mut app, "step10", "id:run-anything-no-project")?;
+            app.type_text("id:run-anything-query", "hvigorw clean")?;
+            app.press_key("return")?;
+            step_wait(&mut app, "step10", "id:run-anything-error")?;
+            assert_eq!(build.hvigor_tasks.lock().unwrap().len(), prev_hv);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:run-anything-modal", gone)?;
         }
         Ok(())
     }
