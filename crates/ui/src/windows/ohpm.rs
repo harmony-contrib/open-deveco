@@ -264,6 +264,10 @@ fn open_active_manifest() {
     }
 }
 
+fn package_job_busy() -> bool {
+    store::activity() == Some(store::Activity::Packages)
+}
+
 fn package_actions_disabled() -> bool {
     store::ohpm_busy()
         || store::build_busy()
@@ -1680,7 +1684,7 @@ fn ohpm_online_column() -> impl IntoElement {
                         .child(
                             field_frame()
                                 .flex_1()
-                                .style_when(store::ohpm_busy, |s| s.opacity(0.55))
+                                .style_when(package_job_busy, |s| s.opacity(0.55))
                                 .child(lucide_icon(Lucide::Search, 12.5, move || {
                                     color(theme().muted_foreground)
                                 }))
@@ -1689,7 +1693,7 @@ fn ohpm_online_column() -> impl IntoElement {
                                         .flex_1()
                                         .h(px(24.0))
                                         .test_id("ohpm.query")
-                                        .disabled(store::ohpm_busy)
+                                        .disabled(package_job_busy)
                                         .value(store::ohpm_search_query)
                                         .on_change(move |val: &str| {
                                             store::set_ohpm_search_query(val.to_owned())
@@ -2527,6 +2531,54 @@ fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
         )
 }
 
+fn ohpm_page_button(
+    test_id: &'static str,
+    label_key: &'static str,
+    icon: Lucide,
+    icon_first: bool,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let icon_el = lucide_icon(icon, 12.5, move || color(theme().secondary_foreground));
+    let label_el = text(tr(label_key))
+        .text_size(px(11.5))
+        .line_height(LineHeight::Normal)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(move || theme().secondary_foreground);
+    let mut btn = button()
+        .accessibility_label(tr(label_key))
+        .tooltip(hint_tooltip(move || -> SharedString {
+            if store::ohpm_pagination_stale() {
+                nsh_core::t!("panels.ohpm_pagination_stale_hint").into()
+            } else {
+                nsh_core::t!(label_key).into()
+            }
+        }))
+        .test_id(test_id)
+        .cursor_pointer()
+        .disabled(disabled)
+        .disabled_style(|s| s.opacity(0.45))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .on_press(on_press)
+        .h(px(26.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || theme().secondary)
+        .border_1()
+        .border_color(move || theme().border)
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.opacity(0.82));
+    if icon_first {
+        btn = btn.child(icon_el).child(label_el);
+    } else {
+        btn = btn.child(label_el).child(icon_el);
+    }
+    btn
+}
+
 fn ohpm_pagination_bar() -> impl IntoElement {
     let prev_disabled = || !store::ohpm_can_prev_page();
     let next_disabled = || !store::ohpm_can_next_page();
@@ -2539,36 +2591,14 @@ fn ohpm_pagination_bar() -> impl IntoElement {
         .items_center()
         .justify_between()
         .gap_1p5()
-        .child(
-            button()
-                .accessibility_label(tr("panels.ohpm_prev_page"))
-                .test_id("ohpm.previous")
-                .cursor_pointer()
-                .disabled(prev_disabled)
-                .disabled_style(|s| s.opacity(0.45))
-                .on_press(store::ohpm_prev_page)
-                .h(px(26.0))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .rounded(move || theme().radius)
-                .bg(move || theme().secondary)
-                .border_1()
-                .border_color(move || theme().border)
-                .hover(|s| s.bg(move || theme().accent))
-                .active(|s| s.opacity(0.82))
-                .child(lucide_icon(Lucide::ChevronLeft, 12.5, move || {
-                    color(theme().secondary_foreground)
-                }))
-                .child(
-                    text(tr("panels.ohpm_prev_page"))
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().secondary_foreground),
-                ),
-        )
+        .child(ohpm_page_button(
+            "ohpm.previous",
+            "panels.ohpm_prev_page",
+            Lucide::ChevronLeft,
+            true,
+            prev_disabled,
+            store::ohpm_prev_page,
+        ))
         .child(
             view()
                 .flex_1()
@@ -2588,36 +2618,14 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 ),
         )
-        .child(
-            button()
-                .accessibility_label(tr("panels.ohpm_next_page"))
-                .test_id("ohpm.next")
-                .cursor_pointer()
-                .disabled(next_disabled)
-                .disabled_style(|s| s.opacity(0.45))
-                .on_press(|| store::ohpm_search(true))
-                .h(px(26.0))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .rounded(move || theme().radius)
-                .bg(move || theme().secondary)
-                .border_1()
-                .border_color(move || theme().border)
-                .hover(|s| s.bg(move || theme().accent))
-                .active(|s| s.opacity(0.82))
-                .child(
-                    text(tr("panels.ohpm_next_page"))
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().secondary_foreground),
-                )
-                .child(lucide_icon(Lucide::ChevronRight, 12.5, move || {
-                    color(theme().secondary_foreground)
-                })),
-        )
+        .child(ohpm_page_button(
+            "ohpm.next",
+            "panels.ohpm_next_page",
+            Lucide::ChevronRight,
+            false,
+            next_disabled,
+            || store::ohpm_search(true),
+        ))
 }
 
 fn ohpm_installed_column() -> impl IntoElement {
@@ -3717,6 +3725,16 @@ mod tests {
     type ChangelogCalls = Vec<(String, Option<String>, Option<String>)>;
     type ReadmeCalls = Vec<(String, Option<String>, Option<String>)>;
     type SourceCalls = Vec<(String, Option<String>)>;
+    type SearchCallLog = Vec<(String, u32, Option<String>)>;
+    type SearchHandler = std::sync::Arc<
+        dyn Fn(
+                &str,
+                u32,
+                Option<&str>,
+            ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmSearchResult>
+            + Send
+            + Sync,
+    >;
 
     #[derive(Default)]
     struct DetailStubState {
@@ -3729,6 +3747,8 @@ mod tests {
         modules: std::sync::Mutex<Vec<OhpmModuleDeps>>,
         enrolled_registries: std::sync::Mutex<Vec<String>>,
         repository_calls: std::sync::Mutex<Vec<(String, bool)>>,
+        search_calls: std::sync::Mutex<SearchCallLog>,
+        search_handler: std::sync::Mutex<Option<SearchHandler>>,
     }
 
     #[derive(Clone, Default)]
@@ -3850,13 +3870,21 @@ mod tests {
             &self,
             _: &Path,
             custom_host: Option<&str>,
-            _: &str,
+            keywords: &str,
             page: u32,
         ) -> open_deveco_core::CoreResult<open_deveco_core::OhpmSearchResult> {
             let host = custom_host
                 .map(str::trim)
                 .filter(|host| !host.is_empty())
                 .map(ToOwned::to_owned);
+            self.0
+                .search_calls
+                .lock()
+                .unwrap()
+                .push((keywords.to_owned(), page, host.clone()));
+            if let Some(handler) = self.0.search_handler.lock().unwrap().clone() {
+                return handler(keywords, page, host.as_deref());
+            }
             let (registry, id) = match host.as_deref() {
                 Some("https://repo-a.example.test/ohpm/") => (
                     "https://repo-a.example.test/ohpm/".to_owned(),
@@ -5191,6 +5219,221 @@ mod tests {
                 (store::DEFAULT_OHPM_REGISTRY.into(), false),
             ]
         );
+        Ok(())
+    }
+
+    type SearchGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+    #[component]
+    fn PaginationHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::set_ohpm_search_query(String::new());
+            store::clear_ohpm_results();
+            if store::ohpm_use_custom_host() {
+                store::toggle_ohpm_custom_host();
+            }
+            store::set_ohpm_custom_host(String::new());
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(view().flex_1().min_h(px(0.)).child(ohpm_online_column()))
+    }
+
+    fn wait_flag(flag: &SearchGate) {
+        let (lock, cvar) = &**flag;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = cvar.wait(ready).unwrap();
+        }
+    }
+
+    fn signal_flag(flag: &SearchGate) {
+        let (lock, cvar) = &**flag;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+
+    #[test]
+    fn query_edit_locks_old_pagination_ignores_stale_responses_and_resets_submit_to_page_one()
+    -> Result<(), String> {
+        let wait_timeout = std::time::Duration::from_secs(2);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let original = crate::services::app_services();
+            let _restore = RestoreServices(original.clone());
+            let gate_entered: SearchGate =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let gate_release: SearchGate =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let gate_finished: SearchGate =
+                std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let gate_armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+            let entered = gate_entered.clone();
+            let release = gate_release.clone();
+            let finished = gate_finished.clone();
+            let armed = gate_armed.clone();
+
+            let stub = DetailStub::default();
+            *stub.0.search_handler.lock().unwrap() =
+                Some(std::sync::Arc::new(move |keywords, page, host| {
+                    if keywords == "alpha"
+                        && page == 2
+                        && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        signal_flag(&entered);
+                        wait_flag(&release);
+                        signal_flag(&finished);
+                    }
+                    let (total, prefix) = match keywords {
+                        "alpha" => (12, "alpha"),
+                        "beta" => (8, "beta"),
+                        "gamma" => (4, "gamma"),
+                        other => (1, other),
+                    };
+                    let host_name = host.map(ToOwned::to_owned);
+                    let row = |suffix: &str| {
+                        let mut pkg = selection_fixture(
+                            &format!("{prefix}-p{page}-{suffix}"),
+                            "1.0.0",
+                            &format!("{prefix} result page {page}"),
+                        );
+                        pkg.id = host_name.clone();
+                        pkg
+                    };
+                    Ok(open_deveco_core::OhpmSearchResult {
+                        registry: host_name.clone(),
+                        total,
+                        page,
+                        pages: 2,
+                        rows: vec![row("a"), row("b")],
+                    })
+                }));
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(stub.clone()),
+                ..original
+            });
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<PaginationHarness>());
+            config.viewport = Size::new(Points(760.), Points(760.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:ohpm.query")?;
+            app.wait_for("id:ohpm.search")?;
+
+            // 1. Search A ("alpha") with 2 pages.
+            app.type_text("id:ohpm.query", "alpha")?;
+            app.press("id:ohpm.search")?;
+            app.wait_for("alpha-p1-a")?;
+            app.wait_for("12 · 1/2")?;
+            assert!(!app.screen().enabled("id:ohpm.previous")?);
+            assert!(app.screen().enabled("id:ohpm.next")?);
+
+            // 2. Edit query A -> B without Enter: old pagination locks so B cannot request page 2.
+            app.clear("id:ohpm.query")?;
+            app.type_text("id:ohpm.query", "beta")?;
+            app.wait_until("stale query locks next button", wait_timeout, |screen| {
+                screen.enabled("id:ohpm.next") == Ok(false)
+            })?;
+            assert!(!app.screen().enabled("id:ohpm.previous")?);
+            assert!(app.screen().matches("alpha-p1-a")?);
+            assert!(app.screen().matches("12 · 1/2")?);
+            assert!(app.press("id:ohpm.next").is_err());
+            assert_eq!(
+                stub.0.search_calls.lock().unwrap().as_slice(),
+                &[("alpha".to_owned(), 1, None)]
+            );
+
+            // 3. Submit B with Enter -> resets cleanly to page 1 of B with zero A rows, then pages to 2.
+            app.press_key("return")?;
+            app.wait_for("beta-p1-a")?;
+            app.wait_for("8 · 1/2")?;
+            assert!(!app.screen().matches("alpha-p1-a")?);
+            assert!(!app.screen().enabled("id:ohpm.previous")?);
+            assert!(app.screen().enabled("id:ohpm.next")?);
+            assert!(
+                stub.0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .contains(&("beta".to_owned(), 1, None))
+            );
+            assert!(
+                !stub
+                    .0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .contains(&("beta".to_owned(), 2, None))
+            );
+
+            app.press("id:ohpm.next")?;
+            app.wait_for("beta-p2-a")?;
+            app.wait_for("8 · 2/2")?;
+            assert!(!app.screen().matches("beta-p1-a")?);
+            assert!(app.screen().enabled("id:ohpm.previous")?);
+            assert!(!app.screen().enabled("id:ohpm.next")?);
+
+            // 4. Stale in-flight page-2 request returning after editing to C ("gamma") cannot overwrite state.
+            app.clear("id:ohpm.query")?;
+            app.type_text("id:ohpm.query", "alpha")?;
+            app.press("id:ohpm.search")?;
+            app.wait_for("alpha-p1-a")?;
+            app.wait_for("12 · 1/2")?;
+
+            gate_armed.store(true, std::sync::atomic::Ordering::SeqCst);
+            app.press("id:ohpm.next")?;
+            wait_flag(&gate_entered);
+            assert!(!app.screen().enabled("id:ohpm.search")?);
+            assert!(!app.screen().enabled("id:ohpm.next")?);
+            assert!(app.screen().enabled("id:ohpm.query")?);
+
+            app.clear("id:ohpm.query")?;
+            app.type_text("id:ohpm.query", "gamma")?;
+            app.wait_until("search re-enabled on draft edit", wait_timeout, |screen| {
+                screen.enabled("id:ohpm.search") == Ok(true)
+            })?;
+            assert!(!app.screen().enabled("id:ohpm.next")?);
+
+            signal_flag(&gate_release);
+            wait_flag(&gate_finished);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            app.wait_for("alpha-p1-a")?;
+            app.wait_for("12 · 1/2")?;
+            assert!(!app.screen().matches("alpha-p2-a")?);
+            assert!(!app.screen().matches("12 · 2/2")?);
+
+            app.press("id:ohpm.search")?;
+            app.wait_for("gamma-p1-a")?;
+            app.wait_for("4 · 1/2")?;
+            assert!(!app.screen().matches("alpha-p1-a")?);
+            assert!(!app.screen().matches("alpha-p2-a")?);
+            assert!(app.screen().enabled("id:ohpm.next")?);
+
+            // 5. Editing the active registry host also locks stale pagination in both Light & Dark themes.
+            app.press("id:ohpm.custom-host-toggle")?;
+            app.wait_for("id:ohpm.custom-host-input")?;
+            app.type_text(
+                "id:ohpm.custom-host-input",
+                "https://repo-b.example.test/ohpm/",
+            )?;
+            app.wait_for("id:ohpm.stale-source")?;
+            assert!(!app.screen().enabled("id:ohpm.previous")?);
+            assert!(!app.screen().enabled("id:ohpm.next")?);
+        }
         Ok(())
     }
 }

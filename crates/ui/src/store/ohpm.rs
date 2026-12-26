@@ -469,8 +469,10 @@ fn apply_category_selection(next: BTreeSet<String>) {
             .take()
             .map(|selection| selection.name);
         if next.is_empty() {
+            invalidate_pending_search(s);
             reload = true;
         } else {
+            invalidate_pending_search(s);
             let query = s.ohpm_search_query.trim().to_owned();
             let source = registry(s);
             let result = category_page(&s.ohpm_category_catalog, &next, &query, 1);
@@ -613,11 +615,30 @@ pub fn ohpm_search_query() -> String {
     state().with(|s| s.ohpm_search_query.clone())
 }
 
+fn invalidate_pending_search(s: &mut IdeState) {
+    s.ohpm_search_serial = s.ohpm_search_serial.wrapping_add(1);
+    if s.job.is_none() && s.ohpm_busy {
+        *s.inboxes.search.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.ohpm_busy = false;
+        let searching: SharedString = nsh_core::t!("status.ohpm_searching").into();
+        if s.ohpm_notice.as_ref() == Some(&searching) {
+            s.ohpm_notice = None;
+        }
+        if matches!(s.status_message, StatusText::Key("status.ohpm_searching")) {
+            s.status_message = StatusText::Key("status.ready");
+        }
+    }
+}
+
 pub fn set_ohpm_search_query(query: String) {
     let mut dropped = None;
     state().update(|s| {
+        let trimmed_changed = s.ohpm_search_query.trim() != query.trim();
         let changed = s.ohpm_search_query != query;
         s.ohpm_search_query = query;
+        if trimmed_changed {
+            invalidate_pending_search(s);
+        }
         if changed && s.ohpm_search_query.trim() != s.ohpm_result_query {
             dropped = s
                 .ohpm_selected_result
@@ -633,6 +654,7 @@ pub fn ohpm_use_custom_host() -> bool {
 }
 
 pub(super) fn on_registry_changed(s: &mut IdeState) -> Option<String> {
+    invalidate_pending_search(s);
     let dropped = s
         .ohpm_selected_result
         .take()
@@ -693,6 +715,7 @@ pub fn ohpm_select_module(index: usize) {
     if state().with_untracked(|s| index < s.ohpm_modules.len() && s.ohpm_selected_module != index) {
         ohpm_tools::invalidate();
         state().update(|s| {
+            invalidate_pending_search(s);
             s.ohpm_results.clear();
             s.ohpm_page = 1;
             s.ohpm_pages = 0;
@@ -735,9 +758,14 @@ pub fn ohpm_ensure_initial_search() {
 
 fn current_search(s: &IdeState) -> bool {
     !s.ohpm_busy
+        && !s.ohpm_results.is_empty()
         && s.ohpm_search_query.trim() == s.ohpm_result_query
-        && registry(s) == s.ohpm_result_source
+        && results_match_active_registry(s)
         && s.ohpm_selected_categories == s.ohpm_result_categories
+}
+
+pub(crate) fn ohpm_pagination_stale() -> bool {
+    state().with(|s| !s.ohpm_busy && !s.ohpm_results.is_empty() && !current_search(s))
 }
 
 fn adjacent_page(next: bool) -> Option<u32> {
@@ -918,26 +946,28 @@ pub(crate) fn ohpm_source_matches_active_registry(entry_source: &str) -> bool {
     })
 }
 
+fn results_match_active_registry(s: &IdeState) -> bool {
+    if s.ohpm_results.is_empty() {
+        return true;
+    }
+    match (registry(s), s.ohpm_result_source.as_deref()) {
+        (None, None) => true,
+        (Some(active), Some(result)) => same_registry(&active, result),
+        (Some(active), None) => s
+            .ohpm_resolved_source
+            .as_deref()
+            .is_some_and(|resolved| same_registry(&active, resolved)),
+        (None, Some(result)) => {
+            is_default_registry(result)
+                && s.ohpm_resolved_source
+                    .as_deref()
+                    .is_none_or(is_default_registry)
+        }
+    }
+}
+
 pub(crate) fn ohpm_results_match_active_registry() -> bool {
-    state().with(|s| {
-        if s.ohpm_results.is_empty() {
-            return true;
-        }
-        match (registry(s), s.ohpm_result_source.as_deref()) {
-            (None, None) => true,
-            (Some(active), Some(result)) => same_registry(&active, result),
-            (Some(active), None) => s
-                .ohpm_resolved_source
-                .as_deref()
-                .is_some_and(|resolved| same_registry(&active, resolved)),
-            (None, Some(result)) => {
-                is_default_registry(result)
-                    && s.ohpm_resolved_source
-                        .as_deref()
-                        .is_none_or(is_default_registry)
-            }
-        }
-    })
+    state().with(results_match_active_registry)
 }
 
 pub(crate) fn ohpm_stale_result_source() -> Option<String> {
@@ -960,6 +990,7 @@ pub(crate) fn clear_ohpm_results() {
     }
     let mut dropped = None;
     state().update(|s| {
+        invalidate_pending_search(s);
         s.ohpm_results.clear();
         s.ohpm_page = 1;
         s.ohpm_pages = 0;
@@ -1115,7 +1146,10 @@ pub(super) fn request_search(page: u32) {
         .map(|m| m.package_dir)
         .unwrap_or_else(|| root.clone());
     let (tx, rx) = mpsc::channel();
+    let mut serial = 0;
     state().update(|s| {
+        s.ohpm_search_serial = s.ohpm_search_serial.wrapping_add(1);
+        serial = s.ohpm_search_serial;
         *s.inboxes.search.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
         s.ohpm_busy = true;
         s.ohpm_notice = Some(nsh_core::t!("status.ohpm_searching").into());
@@ -1129,6 +1163,7 @@ pub(super) fn request_search(page: u32) {
             .search_ohpm_registry_in(&dir, host.as_deref(), &query, page)
             .map_err(|e| e.to_string());
         let _ = tx.send(OhpmSearchOutcome {
+            serial,
             root,
             query,
             source: host,
@@ -1435,37 +1470,56 @@ pub(crate) fn ohpm_open_detail_url(
 /// Poll in-flight OHPM registry search and category catalog streams regardless
 /// of whether a workspace or only the welcome screen is currently mounted.
 pub fn poll_ohpm_streams() {
-    let current_root = state().with_untracked(|s| s.project.root.clone());
+    let (current_root, current_serial) =
+        state().with_untracked(|s| (s.project.root.clone(), s.ohpm_search_serial));
     let mut stale_search = false;
     let search_done = {
         let inbox = ohpm_search_rx_slot();
         let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rx) = guard.as_ref() {
-            match rx.try_recv() {
-                Ok(out) => {
-                    *guard = None;
-                    if out.root == current_root {
-                        Some(out)
-                    } else {
-                        stale_search = true;
-                        None
+        let mut clear_rx = false;
+        let outcome = if let Some(rx) = guard.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(out) => {
+                        if out.root != current_root {
+                            clear_rx = true;
+                            stale_search = true;
+                            break None;
+                        }
+                        if out.serial != current_serial {
+                            if !state().with_untracked(|s| s.ohpm_busy) {
+                                clear_rx = true;
+                                break None;
+                            }
+                            continue;
+                        }
+                        clear_rx = true;
+                        break Some(out);
                     }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        clear_rx = true;
+                        if !state().with_untracked(|s| s.ohpm_busy) {
+                            break None;
+                        }
+                        break Some(OhpmSearchOutcome {
+                            serial: current_serial,
+                            source: None,
+                            root: current_root.clone(),
+                            query: String::new(),
+                            categories: BTreeSet::new(),
+                            result: Err(nsh_core::t!("status.task_lost")),
+                        });
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break None,
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    *guard = None;
-                    Some(OhpmSearchOutcome {
-                        source: None,
-                        root: current_root.clone(),
-                        query: String::new(),
-                        categories: BTreeSet::new(),
-                        result: Err(nsh_core::t!("status.task_lost")),
-                    })
-                }
-                Err(mpsc::TryRecvError::Empty) => None,
             }
         } else {
             None
+        };
+        if clear_rx {
+            *guard = None;
         }
+        outcome
     };
 
     let category_done = {
@@ -1553,6 +1607,11 @@ pub fn poll_ohpm_streams() {
     }
     close_detail_if(dropped_selection);
     if reload_categories {
+        state().update(|s| {
+            if s.job.is_none() {
+                invalidate_pending_search(s);
+            }
+        });
         request_search(1);
     }
 }
@@ -1674,11 +1733,14 @@ mod tests {
 
     fn finish_search(query: &str, source: Option<&str>, result: Result<OhpmSearchResult, String>) {
         let (tx, rx) = mpsc::channel();
+        let mut serial = 0;
         state().update(|s| {
             s.ohpm_busy = true;
+            serial = s.ohpm_search_serial;
             *s.inboxes.search.lock().unwrap() = Some(rx);
         });
         tx.send(OhpmSearchOutcome {
+            serial,
             root: current_project_root(),
             query: query.to_owned(),
             source: source.map(ToOwned::to_owned),
@@ -1941,6 +2003,154 @@ mod tests {
         app.wait_for("25 · 1/3")?;
         app.wait_for("first")?;
         assert!(!app.screen().matches("second")?);
+        Ok(())
+    }
+
+    #[component]
+    fn StalePaginationStore() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            state().update(|s| {
+                s.ohpm_use_custom_host = false;
+                s.ohpm_custom_host.clear();
+                s.ohpm_selected_categories.clear();
+                s.ohpm_result_categories.clear();
+                s.ohpm_search_query = "alpha".into();
+                s.ohpm_result_query = "alpha".into();
+                s.ohpm_result_source = None;
+                s.ohpm_resolved_source = None;
+                s.ohpm_page = 1;
+                s.ohpm_pages = 2;
+                s.ohpm_total = 12;
+                s.ohpm_results = vec![OhpmResultEntry::new(package("alpha-1"), None, None)];
+                s.ohpm_busy = false;
+                s.ohpm_notice = None;
+            });
+            reset_ohpm_search_error();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let first = ohpm_results()
+                    .first()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "none".into());
+                let page = ohpm_displayed_page();
+                format!(
+                    "busy={} stale={} prev={} next={} query={} page={} first={} err={}",
+                    ohpm_busy(),
+                    ohpm_pagination_stale(),
+                    ohpm_can_prev_page(),
+                    ohpm_can_next_page(),
+                    page.query,
+                    page.page,
+                    first,
+                    ohpm_search_error().is_some(),
+                )
+            }))
+            .child(primary_button(
+                "Verify stale edit and serial filter",
+                || {
+                    let (tx_alpha, rx_alpha) = mpsc::channel();
+                    let mut stale_serial = 0;
+                    state().update(|s| {
+                        s.ohpm_search_serial = s.ohpm_search_serial.wrapping_add(1);
+                        stale_serial = s.ohpm_search_serial;
+                        s.ohpm_busy = true;
+                        *s.inboxes.search.lock().unwrap() = Some(rx_alpha);
+                    });
+                    set_ohpm_search_query("beta".into());
+                    assert!(!ohpm_busy());
+                    assert!(!ohpm_can_prev_page());
+                    assert!(!ohpm_can_next_page());
+                    assert!(ohpm_pagination_stale());
+                    assert!(
+                        tx_alpha
+                            .send(OhpmSearchOutcome {
+                                serial: stale_serial,
+                                source: None,
+                                root: current_project_root(),
+                                query: "alpha".into(),
+                                categories: BTreeSet::new(),
+                                result: Ok(search_page(2, vec![package("alpha-2")])),
+                            })
+                            .is_err()
+                    );
+                    ohpm_search(true);
+                    assert!(!ohpm_busy());
+
+                    let (tx_mixed, rx_mixed) = mpsc::channel();
+                    let mut active_serial = 0;
+                    state().update(|s| {
+                        s.ohpm_search_serial = s.ohpm_search_serial.wrapping_add(1);
+                        active_serial = s.ohpm_search_serial;
+                        s.ohpm_busy = true;
+                        *s.inboxes.search.lock().unwrap() = Some(rx_mixed);
+                    });
+                    tx_mixed
+                        .send(OhpmSearchOutcome {
+                            serial: stale_serial,
+                            source: None,
+                            root: current_project_root(),
+                            query: "alpha".into(),
+                            categories: BTreeSet::new(),
+                            result: Err("stale timeout".into()),
+                        })
+                        .unwrap();
+                    poll_runtime_streams();
+                    assert!(ohpm_busy());
+                    assert!(ohpm_search_error().is_none());
+                    assert_eq!(ohpm_displayed_page().query, "alpha");
+
+                    tx_mixed
+                        .send(OhpmSearchOutcome {
+                            serial: active_serial,
+                            source: None,
+                            root: current_project_root(),
+                            query: "beta".into(),
+                            categories: BTreeSet::new(),
+                            result: Ok(OhpmSearchResult {
+                                page: 1,
+                                total: 8,
+                                pages: 2,
+                                registry: None,
+                                rows: vec![package("beta-1")],
+                            }),
+                        })
+                        .unwrap();
+                    poll_runtime_streams();
+                    assert!(!ohpm_busy());
+                    assert!(ohpm_can_next_page());
+                    assert!(!ohpm_pagination_stale());
+                },
+            ))
+            .child(primary_button("Switch registry", || {
+                set_ohpm_custom_host("https://repo-b.example.test/ohpm/".into());
+                toggle_ohpm_custom_host();
+                ohpm_search(true);
+                assert!(!ohpm_busy());
+            }))
+    }
+
+    #[test]
+    fn query_or_source_edit_invalidates_pending_search_and_drops_stale_responses()
+    -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            StalePaginationStore,
+        >()))
+        .unwrap();
+        app.wait_for("busy=false stale=false prev=false next=true query=alpha page=1 first=alpha-1 err=false")?;
+        app.press("Verify stale edit and serial filter")?;
+        app.wait_for(
+            "busy=false stale=false prev=false next=true query=beta page=1 first=beta-1 err=false",
+        )?;
+        app.press("Switch registry")?;
+        app.wait_for(
+            "busy=false stale=true prev=false next=false query=beta page=1 first=beta-1 err=false",
+        )?;
         Ok(())
     }
 

@@ -1788,6 +1788,7 @@ panels:
   ohpm_manual_add_source_hint: "Add from active registry: %{source}"
   ohpm_install_source_hint: "Install from %{source}"
   ohpm_update_source_hint: "Update from %{source}"
+  ohpm_pagination_stale_hint: "Search criteria changed. Press Search to restart from page 1."
   search_placeholder: "Search text in workspace..."
   search_btn: "Search"
   search_case: "Match Case"
