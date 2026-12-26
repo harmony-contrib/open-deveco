@@ -731,6 +731,8 @@ pub(super) struct OhpmOpOutcome {
     manifest: PathBuf,
     project_scope: bool,
     pkg_name: String,
+    op: open_deveco_core::OhpmOperation,
+    before_deps: Option<open_deveco_core::OhpmModuleDeps>,
     report: Result<BuildReport, String>,
 }
 

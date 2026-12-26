@@ -2351,6 +2351,8 @@ mod tests {
                         manifest: PathBuf::new(),
                         project_scope: false,
                         pkg_name: String::new(),
+                        op: open_deveco_core::OhpmOperation::Install,
+                        before_deps: None,
                         report: Err("old project".into())
                     })
                     .is_err()
