@@ -243,7 +243,7 @@ pub(super) fn inputs_changed() {
     super::lsp::close_code_actions();
     state().update(|s| super::lsp::refresh_active_lsp_analysis(&services, s));
     super::inspection::changed();
-    if retire_scan() {
+    if retire_scan() || assistant().with_untracked(|a| a.migrate_visible) {
         configure();
     }
     ensure_model_versions();
@@ -262,6 +262,7 @@ fn retire_scan() -> bool {
         excluded: old.excluded,
         settings: old.settings,
         migrate_visible: old.migrate_visible,
+        migrate_categories: old.migrate_categories,
         model_target: old.model_target,
         ..Default::default()
     });
@@ -831,7 +832,10 @@ fn ensure_model_versions() {
     let has_markers = has_project_metadata
         || root.join("build-profile.json5").is_file()
         || root.join("hvigorfile.ts").is_file()
-        || root.join("hvigorfile.js").is_file();
+        || root.join("hvigorfile.js").is_file()
+        || root.join("hvigor/hvigor-config.json5").is_file()
+        || root.join("hvigor-config.json5").is_file()
+        || root.join("oh-package.json5").is_file();
     let query_root = root.clone();
     let finish_root = root;
     let project = app_services().project;
@@ -1451,6 +1455,100 @@ mod tests {
         ui.wait_for_gone(result, Duration::from_secs(1))?;
         ui.press("id:migration.start")?;
         ui.wait_for("Scan 12 to 18 in 1 modules with 3072 MB")?;
+        Ok(())
+    }
+
+    #[component]
+    fn MigrateOnlyInputsScreen() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        state().update(|s| {
+            s.project.root = "workspace".into();
+            s.project.products = vec![
+                ProductInfo {
+                    name: "default".into(),
+                    compile_sdk_version: Some("26.0.0(26)".into()),
+                    compatible_sdk_version: Some("12".into()),
+                    ..Default::default()
+                },
+                ProductInfo {
+                    name: "pro".into(),
+                    compile_sdk_version: Some("18".into()),
+                    compatible_sdk_version: Some("12".into()),
+                    ..Default::default()
+                },
+            ];
+            s.project.modules = vec![ModuleInfo {
+                name: "entry".into(),
+                root: s.project.root.join("entry"),
+                kind: ModuleKind::Entry,
+                targets: vec![],
+                abilities: vec![],
+                device_types: vec![],
+            }];
+        });
+        open_migrate();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        let previous = configurations::active_product();
+                        state().update(|s| {
+                            s.profiles.items[s.profiles.active].product_name = "pro".into()
+                        });
+                        product_changed(&previous);
+                    })
+                    .child(text("Switch migrate product")),
+            )
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        store::set_draft_sdk_path("migrate-sdk".into());
+                        store::apply_toolchain_draft();
+                    })
+                    .child(text("Switch migrate SDK")),
+            )
+            .child(text(|| {
+                assistant().with(|a| {
+                    format!(
+                        "MigReady {} {} {}..{} {} {:?}",
+                        a.migrate_visible,
+                        a.visible,
+                        a.from,
+                        a.to,
+                        a.migrate_categories.len(),
+                        a.levels.keys().collect::<Vec<_>>()
+                    )
+                })
+            }))
+            .child(crate::panels::migration::migrate_panel())
+    }
+
+    #[test]
+    fn product_and_sdk_changes_reconfigure_migrate_assistant_without_opening_api_change()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Stub::default()),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MigrateOnlyInputsScreen>());
+        config.viewport = nsh_engine::Size::new(px(1150.), px(720.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("MigReady true false 12..26 5 [12, 18, 26]")?;
+        ui.press("Switch migrate product")?;
+        ui.wait_for("MigReady true false 12..18 5 [12, 18, 26]")?;
+        assert!(ui.screen().enabled("id:migration.migrate.start")?);
+
+        ui.press("Switch migrate SDK")?;
+        ui.wait_for("MigReady true false 12..18 5 [12, 18, 20]")?;
+        assert!(ui.screen().enabled("id:migration.migrate.start")?);
         Ok(())
     }
 }

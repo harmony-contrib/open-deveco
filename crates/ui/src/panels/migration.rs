@@ -350,11 +350,26 @@ pub(crate) fn panel() -> View {
         )
 }
 
+#[derive(Clone, Default)]
+struct SettingsReturn(Option<ElementRef>);
+
+fn restore_migrate_focus() {
+    if !migration::migrate_visible() {
+        return;
+    }
+    crate::projects::local::<SettingsReturn>().with_untracked(|ret| {
+        if let Some(panel) = ret.0 {
+            crate::projects::after_render(move || panel.focus());
+        }
+    });
+}
+
 fn close() {
-    assistant().update(|s| s.settings = false)
+    assistant().update(|s| s.settings = false);
+    restore_migrate_focus();
 }
 pub(crate) fn settings() -> View {
-    crate::modals::dismiss_on_escape(close);
+    escape_to(close);
     let draft = signal(assistant().with_untracked(|a| a.memory.to_string()));
     let value = move || draft.with(|d| d.trim().parse::<u32>().ok().filter(|v| *v > 0));
     let save = move || {
@@ -362,7 +377,8 @@ pub(crate) fn settings() -> View {
             assistant().update(|a| {
                 a.memory = n;
                 a.settings = false
-            })
+            });
+            restore_migrate_focus();
         }
     };
     let help = signal(false);
@@ -1897,8 +1913,13 @@ fn report_step() -> AnyElement {
         .into_element()
 }
 
-fn confirm_modal() -> AnyElement {
-    escape_to(migration::migrate_cancel_confirm);
+fn confirm_modal(panel: ElementRef) -> AnyElement {
+    let cancel = element_ref();
+    nsh_core::element::after_render(move || cancel.focus());
+    escape_to(move || {
+        migration::migrate_cancel_confirm();
+        crate::projects::after_render(move || panel.focus());
+    });
     let (count, files) = assistant().with(|a| {
         let Some(plan) = &a.migrate_plan else {
             return (0, Vec::new());
@@ -1952,8 +1973,12 @@ fn confirm_modal() -> AnyElement {
                 row()
                     .justify_end()
                     .child(
-                        secondary_button(tr("modals.cancel"), migration::migrate_cancel_confirm)
-                            .test_id("migration.confirm.cancel"),
+                        secondary_button(tr("modals.cancel"), move || {
+                            migration::migrate_cancel_confirm();
+                            crate::projects::after_render(move || panel.focus());
+                        })
+                        .element_ref(&cancel)
+                        .test_id("migration.confirm.cancel"),
                     )
                     .child(
                         primary_button(tr("migration.confirm_apply"), migration::migrate_apply)
@@ -1971,6 +1996,7 @@ pub(crate) fn migrate_panel() -> View {
     let focused = signal(false);
     panel.on_focus_in(move || focused.set(true));
     panel.on_focus_out(move || focused.set(false));
+    crate::projects::local::<SettingsReturn>().set(SettingsReturn(Some(panel)));
     nsh_core::element::after_render(move || panel.focus());
     effect(move || {
         if focused.get()
@@ -2021,7 +2047,7 @@ pub(crate) fn migrate_panel() -> View {
             if assistant().with(|a| a.model_confirm) {
                 vec![model_confirm_modal(model_focus)]
             } else if assistant().with(|a| a.migrate_confirm) {
-                vec![confirm_modal()]
+                vec![confirm_modal(panel)]
             } else {
                 Vec::new()
             }
@@ -3002,6 +3028,156 @@ mod tests {
             app.wait_for("id:migration.panel")?;
             app.wait_for("Vis true true false")?;
         }
+        Ok(())
+    }
+
+    #[component]
+    fn SettingsAndConfirmHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                button()
+                    .test_id("seed-step1-review")
+                    .on_press(|| {
+                        store::seed_plugin_editor();
+                        let root = PathBuf::from("/workspace");
+                        store::seed_project_context(root.clone(), "ModalFocus", Vec::new());
+                        let cfg = change(
+                            "cfg",
+                            MigrationCategory::Configuration,
+                            DiagnosticSeverity::Warning,
+                            false,
+                        );
+                        assistant().update(|a| {
+                            a.migrate_visible = true;
+                            a.levels.insert(12, "API 12".into());
+                            a.levels.insert(26, "API 26".into());
+                            a.from = 12;
+                            a.to = 26;
+                            a.modules = vec!["entry".into()];
+                            a.migrate_categories = MigrationCategory::ALL.into_iter().collect();
+                            a.migrate_step = 1;
+                            a.migrate_plan = Some(Arc::new(MigrationPlan {
+                                files: 1,
+                                changes: vec![cfg.clone()],
+                                notes: Vec::new(),
+                            }));
+                            a.migrate_selected.insert(cfg.id);
+                        });
+                    })
+                    .child(text("Seed Step1")),
+            )
+            .child(when(store::migration::migrate_visible, migrate_panel))
+            .child(when(store::migration::settings_open, settings))
+    }
+
+    #[test]
+    fn settings_and_confirm_modals_restore_focus_so_escape_closes_migrate_assistant()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let _restore = install(Arc::new(ModelMock::new()));
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SettingsAndConfirmHarness,
+        >());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(780.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:seed-step1-review")?;
+        app.press("id:seed-step1-review")?;
+        app.wait_for("id:migration.migrate.panel")?;
+
+        // Opening Settings focuses migration.memory; Escape closes Settings and restores panel focus so next Escape closes Migrate Assistant.
+        app.press("id:migration.migrate.settings")?;
+        app.wait_for("id:migration.dialog")?;
+        app.wait_for("id:migration.memory")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:migration.dialog", timeout)?;
+        app.wait_for("id:migration.migrate.panel")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:migration.migrate.panel", timeout)?;
+
+        // Opening step-1 confirm_modal and cancelling with Escape also restores panel focus cleanly.
+        app.press("id:seed-step1-review")?;
+        app.wait_for("id:migration.migrate.panel")?;
+        app.press("id:migration.apply")?;
+        app.wait_for("id:migration.confirm")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:migration.confirm", timeout)?;
+        app.wait_for("id:migration.migrate.panel")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:migration.migrate.panel", timeout)?;
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_files_without_model_version_still_pass_compatibility_precheck() -> Result<(), String>
+    {
+        let mock = Arc::new(ModelMock::incompatible());
+        let _restore = install(mock.clone());
+
+        #[component]
+        fn UndeclaredManifestHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::bind(false);
+            let dir = std::rc::Rc::new(tempfile::tempdir().unwrap());
+            let _ = std::fs::create_dir_all(dir.path().join("hvigor"));
+            let _ = std::fs::write(
+                dir.path().join("hvigor/hvigor-config.json5"),
+                "{ dependencies: {} }\n",
+            );
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    button()
+                        .test_id("open-undeclared")
+                        .on_press(move || {
+                            store::seed_project_context(
+                                dir.path().to_path_buf(),
+                                "UndeclaredManifest",
+                                Vec::new(),
+                            );
+                            assistant().set(store::migration::Assistant::default());
+                            store::dock::Tool::Bottom(BottomTab::MigrateAssistant).toggle();
+                        })
+                        .child(text("Open Undeclared")),
+                )
+                .child(text(|| {
+                    assistant().with(|a| {
+                        format!(
+                            "Loaded {} Compat {} Error {}",
+                            a.model_loaded,
+                            a.model_compatible,
+                            a.model_error.is_some()
+                        )
+                    })
+                }))
+                .child(when(store::migration::migrate_visible, migrate_panel))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            UndeclaredManifestHarness,
+        >());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1150.), px(780.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:open-undeclared")?;
+        app.press("id:open-undeclared")?;
+        app.wait_for("Loaded true Compat true Error false")?;
+        app.wait_for("id:migration.ops.overview")?;
+        app.wait_for("id:migration.model.target >> 26.0.0")?;
+        assert!(app.screen().enabled("id:migration.model.target")?);
+        assert_eq!(app.screen().count("id:migration.incompatible")?, 0);
+        assert_eq!(mock.apply_calls.load(Ordering::SeqCst), 0);
         Ok(())
     }
 }
