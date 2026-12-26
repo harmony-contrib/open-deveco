@@ -83,8 +83,27 @@ pub(crate) struct Chat {
     pub error: String,
     pub tool_result: String,
     pub inline: bool,
+    pub focus_consent: u64,
     pending: Option<std::rc::Rc<Pending>>,
     suggestion: Option<(EditorTarget, Arc<AtomicBool>)>,
+}
+
+fn abort_pending(c: &mut Chat) {
+    let pending = c.pending.take();
+    if let Some(consent) = c.consent.take() {
+        if let agent::Permit::Workspace(local_id) = consent.permit
+            && let Some(local) = pending.as_ref().and_then(|p| p.local.as_ref())
+        {
+            local.decide(local_id, false);
+        }
+        consent.invalidate();
+    }
+    if let Some(pending) = pending {
+        pending.cancel.store(true, Ordering::Release);
+        if let Some(local) = &pending.local {
+            local.stop();
+        }
+    }
 }
 
 pub(crate) fn chat() -> Signal<Chat> {
@@ -93,6 +112,7 @@ pub(crate) fn chat() -> Signal<Chat> {
 pub(crate) fn reset() {
     edit::reset();
     chat().update(|c| {
+        abort_pending(c);
         if let Some((_, cancel)) = c.suggestion.take() {
             cancel.store(true, Ordering::Release)
         }
@@ -141,6 +161,7 @@ pub(crate) fn configured(clear: bool, inline: bool) {
         // Do not carry a transcript, attachments or tool authorizations to
         // another provider. A model or instructions edit stays in this chat.
         if clear {
+            abort_pending(c);
             let mut history = std::mem::take(&mut c.history);
             history.active = None;
             *c = Chat {
@@ -184,8 +205,7 @@ pub(crate) fn busy() -> bool {
 }
 pub(crate) fn stop() {
     chat().update(|c| {
-        c.pending = None;
-        c.consent = None;
+        abort_pending(c);
         if let Some(last) = c.turns.last_mut().and_then(|t| t.calls.last_mut())
             && last.status == "agent.running"
         {
@@ -200,6 +220,14 @@ pub(crate) fn page(next: Page) {
     }
     chat().update(|c| c.page = next)
 }
+pub(crate) fn view_consent() {
+    chat().update(|c| {
+        c.page = Page::Chat;
+        if c.consent.is_some() {
+            c.focus_consent = c.focus_consent.wrapping_add(1);
+        }
+    });
+}
 /// Open the assistant tool window on a specific page from a menu or shortcut.
 pub(crate) fn open(next: Page) {
     state().update(|s| s.open_tool(RightPanelTab::Assistant));
@@ -212,6 +240,7 @@ pub(crate) fn new_chat(id: Option<i64>) {
     }
     history::save();
     chat().update(|c| {
+        abort_pending(c);
         let mut history = std::mem::take(&mut c.history);
         let turns = history.restore(id);
         *c = Chat {
@@ -538,7 +567,9 @@ pub(crate) fn send() {
             local: local.clone(),
             cancel: cancel.clone(),
         }));
-        s.consent = None;
+        if let Some(old) = s.consent.take() {
+            old.invalidate();
+        }
         s.attachments.clear();
         s.error.clear();
         s.prompt.clear();

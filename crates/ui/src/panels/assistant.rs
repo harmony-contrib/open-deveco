@@ -72,6 +72,38 @@ fn header() -> View {
             .text_color(|| theme().foreground),
     )
     .child(view().flex_1())
+    .child(when(
+        || chat().with(|s| s.page != Page::Chat && s.consent.is_some()),
+        || {
+            button()
+                .test_id("assistant-header-consent")
+                .accessibility_label(tr("ai.approval_pending_badge"))
+                .on_press(ai::view_consent)
+                .tooltip(crate::controls::hint_tooltip(tr(
+                    "ai.approval_pending_hint",
+                )))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(|| crate::theme::warning().opacity(0.45))
+                .bg(|| crate::theme::warning().opacity(0.14))
+                .cursor_pointer()
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(lucide_icon(Lucide::TriangleExclamationPoint, 12., || {
+                    color(crate::theme::warning())
+                }))
+                .child(
+                    text(tr("ai.approval_pending_badge"))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(crate::theme::warning),
+                )
+        },
+    ))
     .child(
         icon_button(Lucide::Plus, tr("ai.new"), || false, || ai::new_chat(None))
             .test_id("assistant-new-chat"),
@@ -94,6 +126,8 @@ fn header() -> View {
             button
                 .test_id("assistant-skills")
                 .tooltip(crate::controls::hint_tooltip_with_shortcut("ai.skills"))
+        } else if let Some(suffix) = key.strip_prefix("ai.") {
+            button.test_id(&format!("assistant-nav-{suffix}"))
         } else {
             button
         };
@@ -824,6 +858,7 @@ fn secondary(page: Page) -> View {
                     .test_id("assistant-close"),
             ),
         )
+        .child(agent::secondary_consent())
         .child(scroll().w_full().flex_1().min_h(px(0.)).child(body))
 }
 
@@ -2916,5 +2951,800 @@ mod tests {
             nsh_testing::windowed_root::<UnsavedFileMentionsLightHarness>,
         )?;
         verify_unsaved_file_mentions(nsh_testing::windowed_root::<UnsavedFileMentionsDarkHarness>)
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DelayedToolMode {
+        External,
+        LocalWorkspace,
+    }
+
+    struct LocalApprovalSlot {
+        approval: open_deveco_core::mcp::Approval,
+        started: std::time::Instant,
+        sender: Option<std::sync::mpsc::Sender<bool>>,
+    }
+
+    struct DelayedApprovalFixture {
+        mode: std::sync::Mutex<DelayedToolMode>,
+        delay_ms: std::sync::atomic::AtomicU64,
+        local_timeout_ms: std::sync::atomic::AtomicU64,
+        external_calls: std::sync::Mutex<Vec<String>>,
+        local_calls: std::sync::Mutex<Vec<String>>,
+        local_decisions: std::sync::Mutex<Vec<(u64, bool)>>,
+        active_local_approval: std::sync::Mutex<Option<LocalApprovalSlot>>,
+        last_consent_id: std::sync::atomic::AtomicU64,
+        last_stale_allowed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Default for DelayedApprovalFixture {
+        fn default() -> Self {
+            Self {
+                mode: std::sync::Mutex::new(DelayedToolMode::External),
+                delay_ms: std::sync::atomic::AtomicU64::new(80),
+                local_timeout_ms: std::sync::atomic::AtomicU64::new(5_000),
+                external_calls: Default::default(),
+                local_calls: Default::default(),
+                local_decisions: Default::default(),
+                active_local_approval: Default::default(),
+                last_consent_id: Default::default(),
+                last_stale_allowed: Default::default(),
+            }
+        }
+    }
+
+    impl DelayedApprovalFixture {
+        fn clear_local_approval(&self, allow: bool) {
+            if let Some(slot) = self.active_local_approval.lock().unwrap().take()
+                && let Some(tx) = slot.sender
+            {
+                let _ = tx.send(allow);
+            }
+        }
+    }
+
+    impl open_deveco_core::mcp::AgentSession for DelayedApprovalFixture {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            vec![open_deveco_core::ai::McpTool {
+                name: "create_new_file".into(),
+                description: "Create file".into(),
+                input_schema: "{}".into(),
+            }]
+        }
+
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            static NEXT_LOCAL_ID: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(100);
+            let id = NEXT_LOCAL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let mut slot = self.active_local_approval.lock().unwrap();
+                *slot = Some(LocalApprovalSlot {
+                    approval: open_deveco_core::mcp::Approval {
+                        id,
+                        tool: "create_new_file",
+                        details: arguments.to_owned(),
+                    },
+                    started: std::time::Instant::now(),
+                    sender: Some(tx),
+                });
+            }
+            let timeout = std::time::Duration::from_millis(
+                self.local_timeout_ms
+                    .load(std::sync::atomic::Ordering::Acquire),
+            );
+            let started = std::time::Instant::now();
+            while !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                let Some(rem) = timeout.checked_sub(started.elapsed()) else {
+                    self.clear_local_approval(false);
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Permission denied".into(),
+                    ));
+                };
+                match rx.recv_timeout(rem.min(std::time::Duration::from_millis(20))) {
+                    Ok(true) if !cancel.load(std::sync::atomic::Ordering::Acquire) => {
+                        self.local_calls
+                            .lock()
+                            .unwrap()
+                            .push(format!("{name}:{arguments}"));
+                        return Ok("created".into());
+                    }
+                    Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(open_deveco_core::CoreError::ProcessFailed(
+                            "Permission denied".into(),
+                        ));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            self.clear_local_approval(false);
+            Err(open_deveco_core::CoreError::ProcessFailed(
+                "Cancelled".into(),
+            ))
+        }
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            let mut slot = self.active_local_approval.lock().unwrap();
+            let entry = slot.as_ref()?;
+            let timeout = std::time::Duration::from_millis(
+                self.local_timeout_ms
+                    .load(std::sync::atomic::Ordering::Acquire),
+            );
+            if entry.started.elapsed() >= timeout {
+                if let Some(taken) = slot.take()
+                    && let Some(tx) = taken.sender
+                {
+                    let _ = tx.send(false);
+                }
+                return None;
+            }
+            Some(entry.approval.clone())
+        }
+
+        fn decide(&self, id: u64, permit: bool) {
+            self.local_decisions.lock().unwrap().push((id, permit));
+            let mut slot = self.active_local_approval.lock().unwrap();
+            if slot.as_ref().is_some_and(|entry| entry.approval.id == id)
+                && let Some(taken) = slot.take()
+                && let Some(tx) = taken.sender
+            {
+                let _ = tx.send(permit);
+            }
+        }
+
+        fn stop(&self) {
+            self.clear_local_approval(false);
+        }
+    }
+
+    impl open_deveco_core::mcp::Service for DelayedApprovalFixture {
+        fn agent(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: std::collections::BTreeSet<String>,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::AgentSession>>
+        {
+            Ok(std::sync::Arc::new(Self {
+                mode: std::sync::Mutex::new(*self.mode.lock().unwrap()),
+                delay_ms: std::sync::atomic::AtomicU64::new(
+                    self.delay_ms.load(std::sync::atomic::Ordering::Acquire),
+                ),
+                local_timeout_ms: std::sync::atomic::AtomicU64::new(
+                    self.local_timeout_ms
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ),
+                external_calls: std::sync::Mutex::new(Vec::new()),
+                local_calls: std::sync::Mutex::new(Vec::new()),
+                local_decisions: std::sync::Mutex::new(Vec::new()),
+                active_local_approval: std::sync::Mutex::new(None),
+                last_consent_id: Default::default(),
+                last_stale_allowed: Default::default(),
+            }))
+        }
+
+        fn clients(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            Vec::new()
+        }
+
+        fn start(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: open_deveco_core::mcp::Settings,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::Session>>
+        {
+            Err(open_deveco_core::CoreError::NotImplemented("server"))
+        }
+    }
+
+    struct DelayedApprovalProvider {
+        fixture: std::sync::Arc<DelayedApprovalFixture>,
+    }
+
+    impl open_deveco_core::ai::AiProvider for DelayedApprovalProvider {
+        fn stream(
+            &self,
+            _: &open_deveco_core::ai::AiRequest,
+            _: &std::sync::atomic::AtomicBool,
+            _: &mut dyn FnMut(&str),
+        ) -> open_deveco_core::CoreResult<()> {
+            unreachable!()
+        }
+
+        fn tools(
+            &self,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ai::McpTool>> {
+            Ok(vec![open_deveco_core::ai::McpTool {
+                name: "update".into(),
+                description: "Update workspace target".into(),
+                input_schema: "{}".into(),
+            }])
+        }
+
+        fn agent(
+            &self,
+            _: &open_deveco_core::ai::AiRequest,
+            cancel: &std::sync::atomic::AtomicBool,
+            _: &[open_deveco_core::ai::McpTool],
+            emit: &mut dyn FnMut(&str),
+            call: &mut dyn FnMut(&str, &str) -> open_deveco_core::CoreResult<String>,
+        ) -> open_deveco_core::CoreResult<()> {
+            let delay = std::time::Duration::from_millis(
+                self.fixture
+                    .delay_ms
+                    .load(std::sync::atomic::Ordering::Acquire),
+            );
+            let started = std::time::Instant::now();
+            while started.elapsed() < delay {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Cancelled".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let mode = *self.fixture.mode.lock().unwrap();
+            let result = match mode {
+                DelayedToolMode::External => call("mcp_update", r#"{"target":"entry"}"#),
+                DelayedToolMode::LocalWorkspace => call(
+                    "create_new_file",
+                    r#"{"path":"entry/src/New.ets","text":"hi"}"#,
+                ),
+            };
+            match result {
+                Ok(out) => {
+                    emit(&format!("Done:{out}"));
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
+        }
+
+        fn call_tool(
+            &self,
+            name: &str,
+            _: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.fixture
+                .external_calls
+                .lock()
+                .unwrap()
+                .push(name.to_owned());
+            Ok("external-ok".into())
+        }
+    }
+
+    struct DelayedApprovalAiService {
+        fixture: std::sync::Arc<DelayedApprovalFixture>,
+    }
+
+    impl open_deveco_core::ai::AiService for DelayedApprovalAiService {
+        fn provider(
+            &self,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::ai::AiProvider>>
+        {
+            Ok(std::sync::Arc::new(DelayedApprovalProvider {
+                fixture: self.fixture.clone(),
+            }))
+        }
+
+        fn settings(&self) -> open_deveco_core::ai::AiSettings {
+            open_deveco_core::ai::AiSettings {
+                enabled: true,
+                model: "mock".into(),
+                mcp_endpoint: "https://example.invalid".into(),
+                ..Default::default()
+            }
+        }
+
+        fn configure(
+            &self,
+            _: open_deveco_core::ai::AiSettings,
+            _: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    static DELAYED_APPROVAL_FIXTURE: std::sync::Mutex<
+        Option<(std::sync::Arc<DelayedApprovalFixture>, Appearance)>,
+    > = std::sync::Mutex::new(None);
+
+    #[component]
+    fn DelayedApprovalHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let (fixture, appearance) = DELAYED_APPROVAL_FIXTURE.lock().unwrap().clone().unwrap();
+        ai::new_chat(None);
+        crate::workbench::bind(false);
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        let capture = fixture.clone();
+        effect(move || {
+            if let Some(id) = chat().with(|s| s.consent.as_ref().map(|c| c.id)) {
+                capture
+                    .last_consent_id
+                    .store(id, std::sync::atomic::Ordering::Release);
+            }
+        });
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        secondary_button("Stale Allow", move || {
+                            let stale_id = fixture
+                                .last_consent_id
+                                .load(std::sync::atomic::Ordering::Acquire);
+                            let accepted = ai::agent::decide_request(stale_id, true);
+                            fixture
+                                .last_stale_allowed
+                                .store(accepted, std::sync::atomic::Ordering::Release);
+                        })
+                        .test_id("assistant-test-stale-allow"),
+                    )
+                    .child(
+                        secondary_button("History Switch", || {
+                            ai::new_chat(Some(999));
+                        })
+                        .test_id("assistant-test-switch-history"),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(panel()))
+    }
+
+    struct LocalAgentSessionForwarder {
+        fixture: std::sync::Arc<DelayedApprovalFixture>,
+    }
+
+    impl open_deveco_core::mcp::AgentSession for LocalAgentSessionForwarder {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            self.fixture.tools()
+        }
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.fixture.call(name, arguments, cancel)
+        }
+        fn poll(
+            &self,
+            view: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            self.fixture.poll(view)
+        }
+        fn decide(&self, id: u64, permit: bool) {
+            self.fixture.decide(id, permit);
+        }
+        fn stop(&self) {
+            self.fixture.stop();
+        }
+    }
+
+    struct LocalMcpForwarderService {
+        fixture: std::sync::Arc<DelayedApprovalFixture>,
+    }
+
+    impl open_deveco_core::mcp::Service for LocalMcpForwarderService {
+        fn agent(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: std::collections::BTreeSet<String>,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::AgentSession>>
+        {
+            Ok(std::sync::Arc::new(LocalAgentSessionForwarder {
+                fixture: self.fixture.clone(),
+            }))
+        }
+        fn clients(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            Vec::new()
+        }
+        fn start(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: open_deveco_core::mcp::Settings,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::Session>>
+        {
+            Err(open_deveco_core::CoreError::NotImplemented("server"))
+        }
+    }
+
+    fn verify_secondary_page_approval_flows(appearance: Appearance) -> Result<(), String> {
+        let fixture = std::sync::Arc::new(DelayedApprovalFixture::default());
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            LocalMcpForwarderService {
+                fixture: fixture.clone(),
+            },
+        ));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(std::sync::Arc::new(DelayedApprovalAiService {
+                fixture: fixture.clone(),
+            })),
+            ..old
+        });
+        *DELAYED_APPROVAL_FIXTURE.lock().unwrap() = Some((fixture.clone(), appearance));
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DelayedApprovalHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+
+        // Enable Agent mode and trigger delayed external tool call while switching straight to Rules (unsaved).
+        ui.press("id:assistant-agent")?;
+        ui.type_text(field, "run delayed external")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-rules")?;
+        ui.wait_for("id:ai.rules")?;
+        ui.type_text("id:ai.rules", "Unsaved rules draft")?;
+
+        ui.wait_for("id:assistant-header-consent >> text:Approval needed")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.wait_for("id:agent-secondary-consent-tool >> text:update")?;
+        ui.wait_for("id:agent-secondary-consent-source >> text:External MCP")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-header-consent")?
+                .unwrap()
+                .clipped
+        );
+        assert!(
+            !ui.screen()
+                .layout("id:agent-secondary-consent")?
+                .unwrap()
+                .clipped
+        );
+
+        // Switching across EVERY secondary page keeps header badge and actionable banner visible.
+        for nav_id in [
+            "id:assistant-nav-history",
+            "id:assistant-nav-agent",
+            "id:assistant-nav-mcp",
+            "id:assistant-skills",
+            "id:assistant-nav-model",
+            "id:assistant-nav-prompts",
+            "id:assistant-nav-knowledge",
+            "id:assistant-nav-rules",
+        ] {
+            ui.press(nav_id)?;
+            ui.wait_for("id:assistant-header-consent >> text:Approval needed")?;
+            ui.wait_for("id:agent-secondary-consent-tool >> text:update")?;
+            assert!(
+                !ui.screen()
+                    .layout("id:agent-secondary-consent")?
+                    .unwrap()
+                    .clipped
+            );
+        }
+
+        // Deny directly from Rules -> keeps unsaved Rules draft intact and clears consent.
+        ui.type_text("id:ai.rules", "Draft kept after deny")?;
+        ui.press("id:agent-secondary-deny")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        assert_eq!(
+            ui.screen().input_text("id:ai.rules")?,
+            Some("Draft kept after deny")
+        );
+        assert!(fixture.external_calls.lock().unwrap().is_empty());
+
+        // Start second request, switch to History, click View request -> jumps to Chat & Allow works.
+        ui.press("id:assistant-close")?;
+        ui.wait_for("id:assistant-send")?;
+        ui.type_text(field, "view from history")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.press("id:agent-secondary-view")?;
+        ui.wait_for("id:agent-consent-tool >> text:update")?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:agent-allow")?;
+        ui.wait_for("text:Done:external-ok")?;
+        ui.wait_for("id:assistant-send")?;
+        assert_eq!(*fixture.external_calls.lock().unwrap(), ["update"]);
+
+        // Start third request, switch to History, click Stop -> clears consent & rejects stale Allow.
+        ui.type_text(field, "stop from secondary")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.press("id:agent-secondary-stop")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:assistant-test-stale-allow")?;
+        assert!(
+            !fixture
+                .last_stale_allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert_eq!(fixture.external_calls.lock().unwrap().len(), 1);
+
+        *DELAYED_APPROVAL_FIXTURE.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn verify_approval_timeout_and_session_switch(appearance: Appearance) -> Result<(), String> {
+        let _timeout_guard = ai::agent::set_test_approval_timeout(250);
+        let fixture = std::sync::Arc::new(DelayedApprovalFixture::default());
+        fixture
+            .delay_ms
+            .store(40, std::sync::atomic::Ordering::Release);
+        fixture
+            .local_timeout_ms
+            .store(250, std::sync::atomic::Ordering::Release);
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            LocalMcpForwarderService {
+                fixture: fixture.clone(),
+            },
+        ));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(std::sync::Arc::new(DelayedApprovalAiService {
+                fixture: fixture.clone(),
+            })),
+            ..old
+        });
+        *DELAYED_APPROVAL_FIXTURE.lock().unwrap() = Some((fixture.clone(), appearance));
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DelayedApprovalHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        ui.press("id:assistant-agent")?;
+
+        // 1. External approval timeout clears secondary banner and header indicator and rejects stale allow.
+        ui.type_text(field, "external timeout")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-rules")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.wait_for("id:assistant-header-consent")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:assistant-test-stale-allow")?;
+        assert!(
+            !fixture
+                .last_stale_allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(fixture.external_calls.lock().unwrap().is_empty());
+
+        // 2. Local workspace approval timeout clears secondary banner and header indicator and rejects stale allow.
+        *fixture.mode.lock().unwrap() = DelayedToolMode::LocalWorkspace;
+        ui.press("id:assistant-close")?;
+        ui.wait_for("id:assistant-send")?;
+        ui.type_text(field, "local timeout")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:agent-secondary-consent-source >> text:Workspace")?;
+        ui.wait_for("id:agent-secondary-consent-tool >> text:create_new_file")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:assistant-test-stale-allow")?;
+        assert!(
+            !fixture
+                .last_stale_allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(fixture.local_calls.lock().unwrap().is_empty());
+        assert!(
+            !fixture
+                .local_decisions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, allow)| *allow)
+        );
+
+        // 3. New Chat and History switch abort pending local approval and reject stale allow.
+        fixture
+            .local_timeout_ms
+            .store(5_000, std::sync::atomic::Ordering::Release);
+        ui.press("id:assistant-close")?;
+        ui.wait_for("id:assistant-send")?;
+        ui.type_text(field, "abort on new chat")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-rules")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:assistant-test-stale-allow")?;
+        assert!(
+            !fixture
+                .last_stale_allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(fixture.local_calls.lock().unwrap().is_empty());
+
+        ui.wait_for("id:assistant-send")?;
+        ui.press("id:assistant-agent")?;
+        ui.type_text(field, "abort on history switch")?;
+        ui.press("id:assistant-send")?;
+        ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:agent-secondary-consent")?;
+        ui.press("id:assistant-test-switch-history")?;
+        ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:assistant-header-consent", timeout)?;
+        ui.press("id:assistant-test-stale-allow")?;
+        assert!(
+            !fixture
+                .last_stale_allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(fixture.local_calls.lock().unwrap().is_empty());
+
+        *DELAYED_APPROVAL_FIXTURE.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct MultiWinApprovalState {
+        fixture: std::sync::Arc<DelayedApprovalFixture>,
+        services: open_deveco_core::AppServices,
+        root_a: std::path::PathBuf,
+        root_b: std::path::PathBuf,
+        appearance: Appearance,
+    }
+
+    static MULTI_WIN_APPROVAL_FIXTURE: std::sync::Mutex<Option<MultiWinApprovalState>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn TwoAssistantSecondaryConsentWindows() -> impl IntoElement {
+        let state = MULTI_WIN_APPROVAL_FIXTURE.lock().unwrap().clone().unwrap();
+        let svc_a = state.services.clone();
+        let svc_b = state.services;
+        let root_a = state.root_a;
+        let root_b = state.root_b;
+        let appearance = state.appearance;
+        let _keep = state.fixture;
+        view()
+            .child(
+                crate::desktop_window()
+                    .id("win-a".to_owned())
+                    .title(|| "Window A".to_owned())
+                    .default_size(size(px(520.), px(860.)))
+                    .content(move || {
+                        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+                        crate::projects::mount_test_panel(
+                            20,
+                            "win-a",
+                            root_a.clone(),
+                            svc_a.clone(),
+                            appearance,
+                            panel,
+                        )
+                    }),
+            )
+            .child(
+                crate::desktop_window()
+                    .id("win-b".to_owned())
+                    .title(|| "Window B".to_owned())
+                    .default_size(size(px(520.), px(860.)))
+                    .content(move || {
+                        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+                        crate::projects::mount_test_panel(
+                            21,
+                            "win-b",
+                            root_b.clone(),
+                            svc_b.clone(),
+                            appearance,
+                            panel,
+                        )
+                    }),
+            )
+    }
+
+    fn verify_multi_window_secondary_consent_isolation(
+        appearance: Appearance,
+    ) -> Result<(), String> {
+        let holder = tempfile::tempdir().unwrap();
+        let root_a = holder.path().join("win-a");
+        let root_b = holder.path().join("win-b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+
+        let fixture = std::sync::Arc::new(DelayedApprovalFixture::default());
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            LocalMcpForwarderService {
+                fixture: fixture.clone(),
+            },
+        ));
+        let services = open_deveco_core::AppServices {
+            ai: Some(std::sync::Arc::new(DelayedApprovalAiService {
+                fixture: fixture.clone(),
+            })),
+            ..old
+        };
+        *MULTI_WIN_APPROVAL_FIXTURE.lock().unwrap() = Some(MultiWinApprovalState {
+            fixture: fixture.clone(),
+            services,
+            root_a,
+            root_b,
+            appearance,
+        });
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+            TwoAssistantSecondaryConsentWindows,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+
+        ui.wait_for("id:win-a >> id:assistant-prompt")?;
+        ui.wait_for("id:win-b >> id:assistant-prompt")?;
+
+        ui.press("id:win-b >> id:assistant-nav-rules")?;
+        ui.wait_for("id:win-b >> id:ai.rules")?;
+
+        ui.press("id:win-a >> id:assistant-agent")?;
+        ui.type_text("id:win-a >> id:assistant-prompt", "window a only")?;
+        ui.press("id:win-a >> id:assistant-send")?;
+        ui.press("id:win-a >> id:assistant-nav-rules")?;
+
+        ui.wait_for("id:win-a >> id:assistant-header-consent")?;
+        ui.wait_for("id:win-a >> id:agent-secondary-consent")?;
+        assert_eq!(
+            ui.screen()
+                .count("id:win-b >> id:assistant-header-consent")?,
+            0
+        );
+        assert_eq!(
+            ui.screen()
+                .count("id:win-b >> id:agent-secondary-consent")?,
+            0
+        );
+        assert_eq!(ui.screen().count("id:win-b >> id:agent-consent")?, 0);
+
+        ui.press("id:win-a >> id:agent-secondary-deny")?;
+        ui.wait_for_gone("id:win-a >> id:agent-secondary-consent", timeout)?;
+        ui.wait_for_gone("id:win-a >> id:assistant-header-consent", timeout)?;
+
+        *MULTI_WIN_APPROVAL_FIXTURE.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[test]
+    fn secondary_pages_surface_pending_approval_timeout_and_session_safety_across_themes()
+    -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            verify_secondary_page_approval_flows(appearance)?;
+            verify_approval_timeout_and_session_switch(appearance)?;
+            verify_multi_window_secondary_consent_isolation(appearance)?;
+        }
+        Ok(())
     }
 }

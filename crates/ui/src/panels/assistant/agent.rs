@@ -67,6 +67,8 @@ pub(super) fn calls(index: usize) -> impl IntoElement {
 
 pub(super) fn consent() -> impl IntoElement {
     let pending = computed(|| chat().with(|s| s.consent.as_ref().map(|item| item.id)));
+    let focus_gen = computed(|| chat().with(|s| s.focus_consent));
+    let last_focus = signal(0u64);
     dynamic(move || {
         let Some(id) = pending.get() else {
             return vec![];
@@ -74,6 +76,12 @@ pub(super) fn consent() -> impl IntoElement {
         let Some(item) = chat().with_untracked(|s| s.consent.clone()) else {
             return vec![];
         };
+        let allow_btn = element_ref();
+        let focus_seq = focus_gen.get();
+        if focus_seq != 0 && focus_seq != last_focus.get_untracked() {
+            last_focus.set(focus_seq);
+            nsh_core::element::after_render(move || allow_btn.focus());
+        }
         let mut head = row().w_full().gap_2().child(
             text(tr("agent.confirm"))
                 .text_size(px(12.))
@@ -125,7 +133,98 @@ pub(super) fn consent() -> impl IntoElement {
                         )
                         .child(
                             primary_button(tr("mcp.allow"), move || decide(id, true))
+                                .element_ref(&allow_btn)
                                 .test_id("agent-allow"),
+                        ),
+                )
+                .into_element(),
+        ]
+    })
+}
+
+pub(super) fn secondary_consent() -> impl IntoElement {
+    let pending = computed(|| chat().with(|s| s.consent.as_ref().map(|item| item.id)));
+    dynamic(move || {
+        let Some(id) = pending.get() else {
+            return vec![];
+        };
+        let Some(item) = chat().with_untracked(|s| s.consent.clone()) else {
+            return vec![];
+        };
+        let mut head = row()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(lucide_icon(Lucide::TriangleExclamationPoint, 13., || {
+                color(crate::theme::warning())
+            }))
+            .child(
+                text(tr("ai.approval_pending_title"))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground)
+                    .flex_1()
+                    .min_w(px(0.)),
+            );
+        if let Some(source) = item.source {
+            head =
+                head.child(source_badge(source, false).test_id("agent-secondary-consent-source"));
+        }
+        let tool_name = if item.name.is_empty() {
+            text(tr("agent.unnamed_tool"))
+        } else {
+            text(item.name)
+        };
+        vec![
+            col()
+                .test_id("agent-secondary-consent")
+                .mx_2()
+                .mt_1()
+                .p_2()
+                .gap_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(|| crate::theme::warning().opacity(0.45))
+                .bg(|| crate::theme::warning().opacity(0.10))
+                .child(head)
+                .child(
+                    view()
+                        .w_full()
+                        .test_id("agent-secondary-consent-tool")
+                        .child(
+                            tool_name
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground)
+                                .w_full()
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(tr("ai.approval_pending_hint"))
+                        .text_size(px(11.5))
+                        .whitespace_normal()
+                        .text_color(|| theme().muted_foreground)
+                        .w_full(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_1()
+                        .child(
+                            secondary_button(tr("ai.stop"), ai::stop)
+                                .test_id("agent-secondary-stop"),
+                        )
+                        .child(
+                            secondary_button(tr("mcp.deny"), move || decide(id, false))
+                                .test_id("agent-secondary-deny"),
+                        )
+                        .child(
+                            primary_button(tr("ai.approval_view"), ai::view_consent)
+                                .test_id("agent-secondary-view"),
                         ),
                 )
                 .into_element(),
