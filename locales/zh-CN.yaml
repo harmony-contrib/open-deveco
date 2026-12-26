@@ -762,6 +762,21 @@ editor:
     dismiss: "关闭通知"
     dont_show_again: "不再显示"
     more_hidden: "另有 %{arg} 条通知未显示。"
+    disk_conflict: "磁盘上的此文件已发生更改，且当前缓冲区有未保存的编辑。"
+    reload_disk: "加载磁盘更改"
+    compare_disk: "对比"
+    keep_memory: "保留内存更改"
+
+  conflict:
+    title: "文件缓存冲突"
+    message: "%{file} 在内存和磁盘上均有更改。请选择从文件系统加载更改，或保留内存中的更改。"
+    updated: "磁盘上的文件再次发生更改，请在覆盖前重新确认最新差异。"
+    memory_side: "内存版本"
+    disk_side: "磁盘版本"
+    load_disk: "加载文件系统更改"
+    keep_memory: "保留内存更改"
+    compare: "对比差异"
+    reloaded: "已从磁盘重新加载："
 
 tab_menu:
   close_left: "关闭左侧标签页"

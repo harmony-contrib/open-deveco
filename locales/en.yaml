@@ -762,6 +762,21 @@ editor:
     dismiss: "Dismiss notification"
     dont_show_again: "Don't Show Again"
     more_hidden: "%{arg} more notifications are hidden."
+    disk_conflict: "This file was changed on disk while you have unsaved edits."
+    reload_disk: "Load Disk Changes"
+    compare_disk: "Compare"
+    keep_memory: "Keep Memory Changes"
+
+  conflict:
+    title: "File Cache Conflict"
+    message: "Changes have been made to %{file} in memory and on disk. Choose whether to load file system changes or keep your memory changes."
+    updated: "The file on disk changed again. Review the updated diff before overwriting."
+    memory_side: "In Memory"
+    disk_side: "On Disk"
+    load_disk: "Load File System Changes"
+    keep_memory: "Keep Memory Changes"
+    compare: "Compare"
+    reloaded: "Reloaded from disk: "
 
 tab_menu:
   close_left: "Close Tabs to the Left"

@@ -762,6 +762,21 @@ editor:
     dismiss: "關閉通知"
     dont_show_again: "不再顯示"
     more_hidden: "另有 %{arg} 條通知未顯示。"
+    disk_conflict: "磁碟上的此檔案已變更，且目前緩衝區有未儲存的編輯。"
+    reload_disk: "載入磁碟變更"
+    compare_disk: "對比"
+    keep_memory: "保留記憶體變更"
+
+  conflict:
+    title: "檔案快取衝突"
+    message: "%{file} 在記憶體與磁碟上皆有變更。請選擇從檔案系統載入變更，或保留記憶體中的變更。"
+    updated: "磁碟上的檔案再次變更，請在覆寫前重新確認最新差異。"
+    memory_side: "記憶體版本"
+    disk_side: "磁碟版本"
+    load_disk: "載入檔案系統變更"
+    keep_memory: "保留記憶體變更"
+    compare: "對比差異"
+    reloaded: "已從磁碟重新載入："
 
 tab_menu:
   close_left: "關閉左側分頁"

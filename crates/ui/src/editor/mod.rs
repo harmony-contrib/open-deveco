@@ -5,6 +5,7 @@ pub(crate) mod banner;
 mod breadcrumbs;
 pub(crate) mod close;
 pub(crate) mod compare;
+pub(crate) mod conflict;
 pub(crate) mod editing;
 pub(crate) mod find;
 pub(crate) mod group_tabs;
