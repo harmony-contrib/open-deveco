@@ -1,7 +1,10 @@
 use super::DEVECO_THEME_JSON;
 use nsh_base::{editor::EditorClasses, theme_overrides};
 use nsh_core::{element::Tokens, prelude::*};
-use open_deveco_core::{ColorScheme, ThemeDocument, ThemeMode, ThemeSettings, plugin::Theme};
+use open_deveco_core::{
+    ColorScheme, ThemeDocument, ThemeMode, ThemeSettings,
+    plugin::{Theme, ThemeAppearance},
+};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 static BASE: LazyLock<Tokens> =
@@ -41,13 +44,27 @@ fn overlay(out: &mut Tokens, colors: &BTreeMap<String, String>, dark: bool) {
         if let Some(mut pair) = out.color(key)
             && let Ok(tint) = Hsla::parse_hex(value)
         {
-            if dark {
-                pair.dark = tint
+            let resolved = if tint.a < 1.0 && !matches!(key.as_str(), "overlay" | "modal-overlay") {
+                let base = if dark { pair.dark } else { pair.light };
+                base.blend(tint)
             } else {
-                pair.light = tint
+                tint
+            };
+            if dark {
+                pair.dark = resolved
+            } else {
+                pair.light = resolved
             }
             out.set_color(key, pair);
         }
+    }
+}
+
+fn appearance_targets(appearance: Option<ThemeAppearance>) -> (bool, bool) {
+    match appearance {
+        Some(ThemeAppearance::Light) => (true, false),
+        Some(ThemeAppearance::Dark) => (false, true),
+        None => (true, true),
     }
 }
 
@@ -64,9 +81,14 @@ pub(super) fn compose(
     let mut out = BASE.clone();
     let mut syntax = None;
     if let Some(theme) = plugin {
-        overlay(&mut out, &theme.colors, true);
-        overlay(&mut out, &theme.colors, false);
-        syntax = Some(&theme.syntax);
+        let (apply_light, apply_dark) = appearance_targets(theme.appearance);
+        if apply_dark {
+            overlay(&mut out, &theme.colors, true);
+        }
+        if apply_light {
+            overlay(&mut out, &theme.colors, false);
+        }
+        crate::highlighter::apply_plugin_syntax(&mut out, theme);
     } else if let Some(doc) = custom {
         overlay(&mut out, &doc.colors.light, false);
         overlay(&mut out, &doc.colors.dark, true);
@@ -97,27 +119,48 @@ pub(super) fn compose(
     let surface = |component: &str, key: &str, scheme_id: ColorScheme, inherited: AdaptiveColor| {
         let name = format!("{component}-{key}");
         let mut pair = scheme(scheme_id, key, inherited);
-        if scheme_id == ColorScheme::Inherit
-            && plugin.is_none()
-            && let Some(doc) = custom
-        {
-            if !protect_light
-                && let Some(ink) = doc
+        if scheme_id == ColorScheme::Inherit {
+            if let Some(theme) = plugin {
+                let (apply_light, apply_dark) = appearance_targets(theme.appearance);
+                if let Some(ink) = theme
                     .colors
-                    .light
                     .get(&name)
                     .and_then(|s| Hsla::parse_hex(s).ok())
-            {
-                pair.light = ink;
-            }
-            if !protect_dark
-                && let Some(ink) = doc
-                    .colors
-                    .dark
-                    .get(&name)
-                    .and_then(|s| Hsla::parse_hex(s).ok())
-            {
-                pair.dark = ink;
+                {
+                    if apply_light && !protect_light {
+                        pair.light = if ink.a < 1.0 {
+                            pair.light.blend(ink)
+                        } else {
+                            ink
+                        };
+                    }
+                    if apply_dark && !protect_dark {
+                        pair.dark = if ink.a < 1.0 {
+                            pair.dark.blend(ink)
+                        } else {
+                            ink
+                        };
+                    }
+                }
+            } else if let Some(doc) = custom {
+                if !protect_light
+                    && let Some(ink) = doc
+                        .colors
+                        .light
+                        .get(&name)
+                        .and_then(|s| Hsla::parse_hex(s).ok())
+                {
+                    pair.light = ink;
+                }
+                if !protect_dark
+                    && let Some(ink) = doc
+                        .colors
+                        .dark
+                        .get(&name)
+                        .and_then(|s| Hsla::parse_hex(s).ok())
+                {
+                    pair.dark = ink;
+                }
             }
         }
         (name, pair)
@@ -133,23 +176,39 @@ pub(super) fn compose(
         let editor = scheme(prefs.editor, &key, out.color(&key).unwrap());
         out.set_color(&key, scheme(prefs.terminal, &key, editor));
     }
-    if plugin.is_none()
-        && !protect_light
-        && prefs.terminal == ColorScheme::Inherit
-        && prefs.editor == ColorScheme::Inherit
-        && let Some(doc) = custom
-    {
-        for (i, value) in doc.ansi.iter().enumerate() {
-            if let Ok(ink) = Hsla::parse_hex(value) {
-                let key = format!("ansi-{i}");
-                // Retain the complete daytime palette. The active terminal
-                // uses only the contrast palette's 16 colors at night.
-                let dark = if protect_dark {
-                    HIGH.get(&key).copied().unwrap_or(ink)
-                } else {
-                    ink
-                };
-                out.set_color(&key, AdaptiveColor::new(ink, dark));
+    if prefs.terminal == ColorScheme::Inherit && prefs.editor == ColorScheme::Inherit {
+        if let Some(theme) = plugin {
+            let (apply_light, apply_dark) = appearance_targets(theme.appearance);
+            for (i, value) in theme.ansi.iter().take(16).enumerate() {
+                if !value.is_empty()
+                    && let Ok(ink) = Hsla::parse_hex(value)
+                {
+                    let key = format!("ansi-{i}");
+                    let mut pair = out
+                        .color(&key)
+                        .unwrap_or_else(|| AdaptiveColor::new(ink, ink));
+                    if apply_light && !protect_light {
+                        pair.light = ink;
+                    }
+                    if apply_dark && !protect_dark {
+                        pair.dark = ink;
+                    }
+                    out.set_color(&key, pair);
+                }
+            }
+        } else if !protect_light && let Some(doc) = custom {
+            for (i, value) in doc.ansi.iter().enumerate() {
+                if let Ok(ink) = Hsla::parse_hex(value) {
+                    let key = format!("ansi-{i}");
+                    // Retain the complete daytime palette. The active terminal
+                    // uses only the contrast palette's 16 colors at night.
+                    let dark = if protect_dark {
+                        HIGH.get(&key).copied().unwrap_or(ink)
+                    } else {
+                        ink
+                    };
+                    out.set_color(&key, AdaptiveColor::new(ink, dark));
+                }
             }
         }
     }
@@ -438,5 +497,190 @@ mod tests {
         ui.press("Cancel")?;
         ui.wait_for("Surface #1E1F22 · Editor #1E1F22")?;
         Ok(())
+    }
+
+    #[test]
+    fn zed_light_and_dark_themes_layer_onto_separate_bases_and_map_ansi_surfaces() {
+        let mut latte = Theme {
+            id: "catppuccin.latte".into(),
+            name: "Catppuccin Latte".into(),
+            appearance: Some(ThemeAppearance::Light),
+            ansi: vec![
+                "#5c5f77".into(),
+                "#d20f39".into(),
+                "#40a02b".into(),
+                String::new(),
+            ],
+            ..Default::default()
+        };
+        latte.colors.insert("background".into(), "#eff1f5".into());
+        latte
+            .colors
+            .insert("editor-background".into(), "#ffffff".into());
+        latte
+            .colors
+            .insert("terminal-background".into(), "#e6e9ef".into());
+        latte.syntax.insert("keyword".into(), "#8839ef".into());
+
+        let light_palette = compose(&ThemeSettings::default(), None, Some(&latte));
+        assert_eq!(
+            light_palette.color("background").unwrap().light.to_hex(),
+            "#EFF1F5"
+        );
+        assert_eq!(
+            light_palette.color("background").unwrap().dark,
+            BASE.color("background").unwrap().dark
+        );
+        assert_eq!(
+            light_palette
+                .color("editor-background")
+                .unwrap()
+                .light
+                .to_hex(),
+            "#FFFFFF"
+        );
+        assert_eq!(
+            light_palette
+                .color("terminal-background")
+                .unwrap()
+                .light
+                .to_hex(),
+            "#E6E9EF"
+        );
+        assert_eq!(
+            light_palette.color("ansi-1").unwrap().light.to_hex(),
+            "#D20F39"
+        );
+        assert_eq!(
+            light_palette.color("ansi-1").unwrap().dark,
+            BASE.color("ansi-1").unwrap().dark
+        );
+        assert_eq!(
+            light_palette
+                .color("syntax-keyword")
+                .unwrap()
+                .light
+                .to_hex(),
+            "#8839EF"
+        );
+        assert_eq!(
+            light_palette.color("syntax-keyword").unwrap().dark,
+            BASE.color("syntax-keyword").unwrap().dark
+        );
+
+        let mut mocha = Theme {
+            id: "catppuccin.mocha".into(),
+            name: "Catppuccin Mocha".into(),
+            appearance: Some(ThemeAppearance::Dark),
+            ansi: vec!["#45475a".into(), "#f38ba8".into()],
+            ..Default::default()
+        };
+        mocha.colors.insert("background".into(), "#1e1e2e".into());
+        mocha
+            .colors
+            .insert("editor-background".into(), "#181825".into());
+        mocha.syntax.insert("keyword".into(), "#cba6f7".into());
+
+        let dark_palette = compose(&ThemeSettings::default(), None, Some(&mocha));
+        assert_eq!(
+            dark_palette.color("background").unwrap().dark.to_hex(),
+            "#1E1E2E"
+        );
+        assert_eq!(
+            dark_palette.color("background").unwrap().light,
+            BASE.color("background").unwrap().light
+        );
+        assert_eq!(
+            dark_palette
+                .color("editor-background")
+                .unwrap()
+                .dark
+                .to_hex(),
+            "#181825"
+        );
+        assert_eq!(
+            dark_palette.color("ansi-1").unwrap().dark.to_hex(),
+            "#F38BA8"
+        );
+        assert_eq!(
+            dark_palette.color("syntax-keyword").unwrap().dark.to_hex(),
+            "#CBA6F7"
+        );
+    }
+
+    #[test]
+    fn zed_theme_family_switching_updates_light_and_dark_color_schemes_in_headless_ui()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{
+            AppServices,
+            plugin::{Catalog, PluginService},
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct ZedPlugins(Mutex<Catalog>);
+        impl PluginService for ZedPlugins {
+            fn catalog(&self) -> Arc<Catalog> {
+                Arc::new(self.0.lock().unwrap().clone())
+            }
+            fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+                let mut catalog = self.0.lock().unwrap();
+                catalog.active_theme = theme.map(str::to_owned);
+                catalog.generation += 1;
+                Ok(())
+            }
+        }
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        let mut latte = Theme {
+            id: "zed.latte".into(),
+            name: "Latte".into(),
+            appearance: Some(ThemeAppearance::Light),
+            ..Default::default()
+        };
+        latte.colors.insert("background".into(), "#eff1f5".into());
+        latte
+            .colors
+            .insert("editor-background".into(), "#f8f9fc".into());
+
+        let mut mocha = Theme {
+            id: "zed.mocha".into(),
+            name: "Mocha".into(),
+            appearance: Some(ThemeAppearance::Dark),
+            ..Default::default()
+        };
+        mocha.colors.insert("background".into(), "#1e1e2e".into());
+        mocha
+            .colors
+            .insert("editor-background".into(), "#11111b".into());
+
+        let old = app_services();
+        let _restore = Restore(old.clone());
+        let plugins = Arc::new(ZedPlugins(Mutex::new(Catalog {
+            generation: 1,
+            themes: vec![latte, mocha],
+            ..Default::default()
+        })));
+        set_app_services(AppServices { plugins, ..old });
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.viewport = nsh_engine::Size::new(px(820.), px(480.));
+        // Start in Dark OS mode, then pick Light Zed theme ("Latte") -> must render Light palette!
+        cfg.environment.color_scheme = nsh_core::platform::ColorScheme::Dark;
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("Surface #1E1F22 · Editor #1E1F22")?;
+        ui.press("id:appearance.theme")?;
+        ui.press("Latte")?;
+        ui.wait_for("Surface #EFF1F5 · Editor #F8F9FC")?;
+        ui.press("id:appearance.theme")?;
+        ui.press("Mocha")?;
+        ui.wait_for("Surface #1E1E2E · Editor #11111B")?;
+        ui.press("Cancel")?;
+        ui.wait_for("Surface #1E1F22 · Editor #1E1F22")
     }
 }

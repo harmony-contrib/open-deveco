@@ -132,7 +132,8 @@ impl EditorTarget {
             let snapshot = catalog();
             if !highlighter::has_tints(&language.get())
                 && (!theme::use_plugin_syntax(snapshot.active_theme.as_deref())
-                    || theme::active_plugin_theme(&snapshot).is_none_or(|t| t.syntax.is_empty()))
+                    || theme::active_plugin_theme(&snapshot)
+                        .is_none_or(|t| t.syntax.is_empty() && t.syntax_styles.is_empty()))
             {
                 return Vec::new();
             }

@@ -1188,13 +1188,23 @@ pub(super) fn installed(drafts: Drafts) -> AnyElement {
 /// A tiny editor swatch uses the actual theme tokens. Missing colors inherit
 /// the IDE defaults, never the currently selected plugin's palette.
 fn theme_swatch(candidate: Option<&Theme>, base: &Tokens) -> impl IntoElement {
+    let appearance = candidate.and_then(|t| t.appearance);
     let swatch = |key: &str| {
         candidate
             .and_then(|t| t.colors.get(key))
-            .and_then(|color| color.strip_prefix('#'))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .map(|rgb| AdaptiveColor::rgb(rgb, rgb))
-            .or_else(|| base.color(key))
+            .and_then(|color| Hsla::parse_hex(color).ok())
+            .map(|ink| AdaptiveColor::new(ink, ink))
+            .or_else(|| {
+                base.color(key).map(|pair| match appearance {
+                    Some(open_deveco_core::plugin::ThemeAppearance::Light) => {
+                        AdaptiveColor::new(pair.light, pair.light)
+                    }
+                    Some(open_deveco_core::plugin::ThemeAppearance::Dark) => {
+                        AdaptiveColor::new(pair.dark, pair.dark)
+                    }
+                    None => pair,
+                })
+            })
             .expect("built-in theme requires colors for the swatch")
     };
     let line = |width, tint: AdaptiveColor| view().w(px(width)).h(px(3.0)).rounded_full().bg(tint);

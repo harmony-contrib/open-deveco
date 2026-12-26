@@ -520,15 +520,57 @@ fn infer_type(value: &Value) -> Option<SettingType> {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Appearance classification declared by a plugin theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeAppearance {
+    Light,
+    Dark,
+}
+
+/// Font slant style declared by a plugin syntax highlight rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeFontStyle {
+    #[default]
+    Normal,
+    Italic,
+    Oblique,
+}
+
+/// Rich syntax highlight styling for an individual capture or scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeSyntaxStyle {
+    pub color: Option<String>,
+    pub background_color: Option<String>,
+    pub font_style: Option<ThemeFontStyle>,
+    pub font_weight: Option<u16>,
+}
+
+/// Collaborative user cursor and selection highlight colors.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemePlayerColor {
+    pub cursor: Option<String>,
+    pub background: Option<String>,
+    pub selection: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     #[serde(skip)]
     pub plugin_id: String,
     pub id: String,
     pub name: String,
+    pub appearance: Option<ThemeAppearance>,
     pub colors: BTreeMap<String, String>,
     pub syntax: BTreeMap<String, String>,
+    pub syntax_styles: BTreeMap<String, ThemeSyntaxStyle>,
+    pub ansi: Vec<String>,
+    pub players: Vec<ThemePlayerColor>,
+    pub accents: Vec<String>,
 }
 
 /// Manifest paths and resolved Tree-sitter query programs are kept separate.

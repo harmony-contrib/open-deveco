@@ -404,17 +404,65 @@ struct Styles {
 impl Styles {
     fn current(catalog: &Catalog, applied: &Applied) -> Option<Self> {
         let colors = crate::theme::active_plugin_theme(catalog)
-            .filter(|theme| applied.plugin && !theme.syntax.is_empty())
+            .filter(|theme| {
+                applied.plugin && (!theme.syntax.is_empty() || !theme.syntax_styles.is_empty())
+            })
             .map(|theme| {
-                Arc::new(
-                    theme
-                        .syntax
-                        .iter()
-                        .filter_map(|(name, value)| {
-                            Some((name.clone(), Hsla::parse_hex(value).ok()?.into()))
-                        })
-                        .collect::<Colors>(),
-                )
+                let fallback_fg = theme
+                    .colors
+                    .get("editor-foreground")
+                    .or_else(|| theme.colors.get("foreground"))
+                    .and_then(|hex| Hsla::parse_hex(hex).ok())
+                    .unwrap_or_else(|| match theme.appearance {
+                        Some(open_deveco_core::plugin::ThemeAppearance::Light) => {
+                            crate::theme::role("foreground").light
+                        }
+                        Some(open_deveco_core::plugin::ThemeAppearance::Dark) => {
+                            crate::theme::role("foreground").dark
+                        }
+                        None => nsh_core::prelude::color(crate::theme::role("editor-foreground")),
+                    });
+                let mut map = Colors::new();
+                for (name, spec) in &theme.syntax_styles {
+                    let color = spec
+                        .color
+                        .as_deref()
+                        .or_else(|| theme.syntax.get(name).map(String::as_str))
+                        .and_then(|hex| Hsla::parse_hex(hex).ok())
+                        .unwrap_or(fallback_fg);
+                    let background = spec
+                        .background_color
+                        .as_deref()
+                        .and_then(|hex| Hsla::parse_hex(hex).ok());
+                    let italic = matches!(
+                        spec.font_style,
+                        Some(
+                            open_deveco_core::plugin::ThemeFontStyle::Italic
+                                | open_deveco_core::plugin::ThemeFontStyle::Oblique
+                        )
+                    );
+                    let bold = spec.font_weight.is_some_and(|w| w >= 600);
+                    map.insert(
+                        name.clone(),
+                        SyntaxStyle {
+                            color,
+                            background,
+                            stripe: None,
+                            bold,
+                            italic,
+                            underline: false,
+                            effect: None,
+                        },
+                    );
+                }
+                for (name, value) in &theme.syntax {
+                    if !map.contains_key(name)
+                        && let Ok(color) = Hsla::parse_hex(value)
+                    {
+                        map.insert(name.clone(), color.into());
+                    }
+                }
+                Arc::new(map)
             });
         colors
             .or_else(|| {
@@ -543,15 +591,16 @@ impl SyntaxHighlighter {
         if !self.current() {
             return Captures::default();
         }
-        let styles = self.styles.as_ref().filter(|_| source.len() <= 64 * 1024);
-        let captures = Captures::new(&source, spans, styles.map(|s| s.colors.as_ref()));
+        let captures = Captures::new(
+            &source,
+            spans,
+            self.styles.as_ref().map(|s| s.colors.as_ref()),
+        );
         // Publish token spans for sticky lines and colors for custom schemes.
-        if source.len() <= 256 * 1024 {
-            let colors: EditorColors = positioned(&source, &captures.colors).into();
-            let tokens: TokenSpans = positioned(&source, &captures.tokens).into();
-            self.overlay
-                .publish(self.epoch, self.name, source, colors, tokens);
-        }
+        let colors: EditorColors = positioned(&source, &captures.colors).into();
+        let tokens: TokenSpans = positioned(&source, &captures.tokens).into();
+        self.overlay
+            .publish(self.epoch, self.name, source, colors, tokens);
         captures
     }
 }
@@ -642,6 +691,24 @@ impl EditorHighlighter for KeywordHighlighter {
     }
 }
 
+pub(crate) fn apply_plugin_syntax(
+    palette: &mut nsh_core::element::Tokens,
+    theme: &open_deveco_core::plugin::Theme,
+) {
+    apply_scheme_for(palette, &theme.syntax, theme.appearance);
+    let mut extras = BTreeMap::new();
+    for (scope, style) in &theme.syntax_styles {
+        if !theme.syntax.contains_key(scope)
+            && let Some(hex) = &style.color
+        {
+            extras.insert(scope.clone(), hex.clone());
+        }
+    }
+    if !extras.is_empty() {
+        apply_scheme_for(palette, &extras, theme.appearance);
+    }
+}
+
 /// Resolve scheme names using the same capture classification as the parser.
 /// NSH looks up these adaptive colors when drawing cached EditorTokens, so a
 /// theme switch does not have to parse or replace an open document.
@@ -649,8 +716,17 @@ pub(crate) fn apply_scheme(
     palette: &mut nsh_core::element::Tokens,
     syntax: &BTreeMap<String, String>,
 ) {
+    apply_scheme_for(palette, syntax, None);
+}
+
+fn apply_scheme_for(
+    palette: &mut nsh_core::element::Tokens,
+    syntax: &BTreeMap<String, String>,
+    appearance: Option<open_deveco_core::plugin::ThemeAppearance>,
+) {
     use EditorToken::*;
     use nsh_core::prelude::AdaptiveColor;
+    use open_deveco_core::plugin::ThemeAppearance;
     for (scope, value) in syntax {
         // Exact plugin scopes use the parser worker's overlay. A rule for
         // e.g. function.method must not recolor every function name.
@@ -674,7 +750,25 @@ pub(crate) fn apply_scheme(
             },
         };
         if let Ok(tint) = Hsla::parse_hex(value) {
-            palette.set_color(&format!("syntax-{role}"), AdaptiveColor::new(tint, tint));
+            let token_key = format!("syntax-{role}");
+            let pair = match appearance {
+                Some(ThemeAppearance::Light) => {
+                    let mut p = palette
+                        .color(&token_key)
+                        .unwrap_or_else(|| AdaptiveColor::new(tint, tint));
+                    p.light = tint;
+                    p
+                }
+                Some(ThemeAppearance::Dark) => {
+                    let mut p = palette
+                        .color(&token_key)
+                        .unwrap_or_else(|| AdaptiveColor::new(tint, tint));
+                    p.dark = tint;
+                    p
+                }
+                None => AdaptiveColor::new(tint, tint),
+            };
+            palette.set_color(&token_key, pair);
         }
     }
 }

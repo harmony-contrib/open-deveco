@@ -153,10 +153,27 @@ pub(crate) fn apply_plugin_theme(catalog: &Catalog) {
             .as_ref()
             .filter(|(file, _)| prefs.custom.as_ref() == Some(file))
             .map(|(_, d)| &d.document);
-        let appearance = match prefs.mode {
-            ThemeMode::Dark | ThemeMode::HighContrast => Appearance::Dark,
-            ThemeMode::Light => Appearance::Light,
-            ThemeMode::System => Appearance::System,
+        let prefs_high_contrast = match plugin.and_then(|t| t.appearance) {
+            Some(open_deveco_core::plugin::ThemeAppearance::Light) => {
+                palette::high_contrast(prefs, false)
+            }
+            Some(open_deveco_core::plugin::ThemeAppearance::Dark) => {
+                palette::high_contrast(prefs, true)
+            }
+            None => false,
+        };
+        let appearance = if prefs_high_contrast {
+            Appearance::Dark
+        } else {
+            match plugin.and_then(|t| t.appearance) {
+                Some(open_deveco_core::plugin::ThemeAppearance::Light) => Appearance::Light,
+                Some(open_deveco_core::plugin::ThemeAppearance::Dark) => Appearance::Dark,
+                None => match prefs.mode {
+                    ThemeMode::Dark | ThemeMode::HighContrast => Appearance::Dark,
+                    ThemeMode::Light => Appearance::Light,
+                    ThemeMode::System => Appearance::System,
+                },
+            }
         };
         (appearance, palette::compose(prefs, custom, plugin))
     });
