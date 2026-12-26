@@ -263,6 +263,57 @@ fn row(label: &'static str, settings: bool, indent: bool) -> View {
 pub(crate) fn preference(label: &'static str, control: impl IntoElement) -> View {
     row(label, false, false).child(view().flex_none().min_h(px(27.)).child(control))
 }
+pub(crate) fn choose_icon_theme(settings: bool, id: Option<String>) {
+    adjust(settings, |prefs| prefs.icon_theme = id);
+}
+
+fn icon_theme_label(settings: bool) -> SharedString {
+    if let Some(id) = current(settings).icon_theme
+        && let Some(found) = plugins::catalog().icon_themes.iter().find(|t| t.id == id)
+    {
+        return found.name.clone().into();
+    }
+    tr("appearance.icon_theme_default")()
+}
+
+fn icon_themes_menu(settings: bool) -> impl IntoElement {
+    let mut menu = combo("appearance.icon_theme", move || icon_theme_label(settings));
+    menu = menu.child(icon_menu_radio_action(
+        move || {
+            let active = current(settings).icon_theme;
+            active
+                .as_deref()
+                .is_none_or(|id| !plugins::catalog().icon_themes.iter().any(|t| t.id == id))
+        },
+        tr("appearance.icon_theme_default"),
+        move || choose_icon_theme(settings, None),
+    ));
+    menu.child(each(
+        || {
+            plugins::catalog()
+                .icon_themes
+                .iter()
+                .map(|theme| (theme.id.clone(), theme.name.clone()))
+                .collect::<Vec<_>>()
+        },
+        |(id, _)| id.clone(),
+        move |item, _| {
+            let active = move || {
+                item.with(|(id, _)| current(settings).icon_theme.as_deref() == Some(id.as_str()))
+            };
+            let label = move || item.with(|(_, name)| SharedString::from(name.clone()));
+            icon_menu_radio_action(active, label, move || {
+                let id = item.with_untracked(|(id, _)| id.clone());
+                choose_icon_theme(settings, Some(id));
+            })
+        },
+    ))
+}
+
+pub(crate) fn icon_theme_row(settings: bool) -> impl IntoElement {
+    row("appearance.icon_theme", settings, false).child(icon_themes_menu(settings))
+}
+
 pub(crate) fn selector(settings: bool) -> impl IntoElement {
     let sync = move || current(settings).mode == ThemeMode::System;
     view()
@@ -336,6 +387,10 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
         .child(when(
             move || settings,
             move || row("appearance.terminal", settings, true).child(scheme(settings, true)),
+        ))
+        .child(when(
+            move || !settings && !plugins::catalog().icon_themes.is_empty(),
+            move || icon_theme_row(false),
         ))
         .child(when(
             || !prefs::issue().is_empty(),

@@ -431,6 +431,11 @@ fn appearance(query: Signal<String>) -> impl IntoElement {
         ))
         .child(options::highlight(
             query,
+            "appearance.icon_theme",
+            crate::theme::icon_theme_row(true),
+        ))
+        .child(options::highlight(
+            query,
             "customize.zoom",
             preference("customize.zoom", interface.zoom()),
         ))
@@ -2778,6 +2783,178 @@ mod tests {
             Some("settings-draft")
         );
         app.wait_for("id:settings-host >> id:assistant-config-conflict")?;
+        Ok(())
+    }
+
+    struct IconThemePluginSpy(std::sync::Arc<open_deveco_core::plugin::Catalog>);
+
+    impl open_deveco_core::plugin::PluginService for IconThemePluginSpy {
+        fn catalog(&self) -> std::sync::Arc<open_deveco_core::plugin::Catalog> {
+            self.0.clone()
+        }
+    }
+
+    struct RestoreWindowIconServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreWindowIconServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn render_icon_settings_fixture(dark: bool) -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(if dark {
+            nsh_core::element::Appearance::Dark
+        } else {
+            nsh_core::element::Appearance::Light
+        });
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::theme::choose_icon_theme(false, None);
+        store::select_settings_page(SettingsPage::Appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "IconState|{:?}|{:?}",
+                    crate::theme::active_icon_theme(),
+                    crate::theme::saved().icon_theme
+                )
+            }))
+            .child(
+                secondary_button("Reopen Appearance", || {
+                    store::select_settings_page(SettingsPage::Appearance);
+                })
+                .test_id("icon-settings-reopen"),
+            )
+            .child(when(store::show_settings_modal, || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(settings_window_content())
+            }))
+    }
+
+    #[component]
+    fn IconSettingsLightFixture() -> impl IntoElement {
+        render_icon_settings_fixture(false)
+    }
+
+    #[component]
+    fn IconSettingsDarkFixture() -> impl IntoElement {
+        render_icon_settings_fixture(true)
+    }
+
+    #[test]
+    fn appearance_icon_theme_supports_search_live_preview_apply_cancel_and_light_dark()
+    -> Result<(), String> {
+        use open_deveco_core::plugin::{Catalog, FileIconEntry, IconTheme, ThemeAppearance};
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let timeout = std::time::Duration::from_secs(2);
+        let old = crate::services::app_services();
+        let _restore = RestoreWindowIconServices(old.clone());
+        let svg_bytes: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 2H14V14H2Z" fill="#3399ff"/></svg>"##
+                .as_slice(),
+        );
+        let catalog = Arc::new(Catalog {
+            generation: 1,
+            icon_themes: vec![
+                IconTheme {
+                    id: "ocean.light".into(),
+                    plugin_id: "ocean-icons".into(),
+                    family: "Ocean Icons".into(),
+                    name: "Ocean Icons Light".into(),
+                    appearance: Some(ThemeAppearance::Light),
+                    file_icons: BTreeMap::from([(
+                        "default".into(),
+                        FileIconEntry {
+                            path: "icons/light.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([("icons/light.svg".into(), svg_bytes.clone())]),
+                    ..Default::default()
+                },
+                IconTheme {
+                    id: "ocean.dark".into(),
+                    plugin_id: "ocean-icons".into(),
+                    family: "Ocean Icons".into(),
+                    name: "Ocean Icons Dark".into(),
+                    appearance: Some(ThemeAppearance::Dark),
+                    file_icons: BTreeMap::from([(
+                        "default".into(),
+                        FileIconEntry {
+                            path: "icons/dark.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([("icons/dark.svg".into(), svg_bytes)]),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: Arc::new(IconThemePluginSpy(catalog)),
+            ..old
+        });
+
+        for dark in [false, true] {
+            let root = if dark {
+                nsh_testing::windowed_root::<IconSettingsDarkFixture>()
+            } else {
+                nsh_testing::windowed_root::<IconSettingsLightFixture>()
+            };
+            let mut cfg = EngineConfig::new(root);
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = if dark {
+                nsh_core::platform::ColorScheme::Dark
+            } else {
+                nsh_core::platform::ColorScheme::Light
+            };
+            cfg.viewport = Size::new(px(1120.0), px(900.0));
+            let mut app = Headless::start(cfg).expect("icon settings fixture");
+
+            app.wait_for("id:settings-footer")?;
+            app.wait_for("IconState|None|None")?;
+            app.type_text("id:settings-search", "Icon theme")?;
+            app.wait_for("id:appearance.icon_theme")?;
+            app.clear("id:settings-search")?;
+
+            // Live preview via the Appearance dropdown, then Cancel rolls back cleanly.
+            app.press("id:appearance.icon_theme")?;
+            app.wait_for("role:menuitemradio[Ocean Icons Light]")?;
+            app.press("role:menuitemradio[Ocean Icons Light]")?;
+            app.wait_for_gone("role:menuitemradio[Ocean Icons Light]", timeout)?;
+            app.wait_for(r#"IconState|Some("ocean.light")|None"#)?;
+            assert!(app.screen().enabled("id:settings-apply")?);
+
+            app.press("id:settings-cancel")?;
+            app.wait_for_gone("id:settings-footer", timeout)?;
+            app.wait_for("IconState|None|None")?;
+
+            // Re-open, select card in Appearance themes list, and persist via OK.
+            app.press("id:icon-settings-reopen")?;
+            app.wait_for("id:settings-footer")?;
+            let target_card = if dark {
+                "id:appearance.icon_theme.ocean.dark"
+            } else {
+                "id:appearance.icon_theme.ocean.light"
+            };
+            let expected_id = if dark { "ocean.dark" } else { "ocean.light" };
+            app.wait_for(target_card)?;
+            app.press(target_card)?;
+            assert!(app.screen().enabled("id:settings-apply")?);
+            app.press("id:settings-ok")?;
+            app.wait_for_gone("id:settings-footer", timeout)?;
+            app.wait_for(&format!(
+                r#"IconState|Some("{expected_id}")|Some("{expected_id}")"#
+            ))?;
+        }
         Ok(())
     }
 }

@@ -5119,6 +5119,8 @@ appearance:
   actions: "配色方案操作"
   import: "导入 JSON 主题…"
   export: "导出 JSON 主题…"
+  icon_theme: "图标主题"
+  icon_theme_default: "内置默认"
 
 context:
   undo: "撤销"

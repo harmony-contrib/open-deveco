@@ -47,6 +47,8 @@ pub struct ThemeSettings {
     pub contrast_at_night: bool,
     /// A user-selected file, never inferred from workspace contents.
     pub custom: Option<PathBuf>,
+    /// Selected plugin icon theme ID (`None` uses built-in icons).
+    pub icon_theme: Option<String>,
 }
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

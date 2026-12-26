@@ -1175,27 +1175,6 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     String::new()
                 };
                 for (index, row) in rows.into_iter().enumerate() {
-                    let icon = match &row.target {
-                        Target::File(_) => Some(Lucide::FileText),
-                        Target::Location(..) => Some(Lucide::Search),
-                        Target::Settings(_) => Some(Lucide::Settings),
-                        Target::Command(i)
-                            if workbench::ACTIONS[*i].group == "menu.settings"
-                                || workbench::ACTIONS[*i].id == "menu.settings" =>
-                        {
-                            Some(Lucide::Settings)
-                        }
-                        Target::Command(_) if active_tab.get() == Scope::Actions => None,
-                        Target::Command(_) => Some(Lucide::Play),
-                        Target::Plugin(_) | Target::PluginSearch { .. } => Some(Lucide::Puzzle),
-                    };
-                    let action = matches!(
-                        &row.target,
-                        Target::Command(_)
-                            | Target::Plugin(_)
-                            | Target::PluginSearch { .. }
-                            | Target::Settings(_)
-                    );
                     let active = move || selected.get() == index;
                     let tint = move || {
                         if active() {
@@ -1211,6 +1190,53 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                             theme().muted_foreground
                         }
                     };
+                    let icon_elem: Option<AnyElement> = match &row.target {
+                        Target::File(path) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .map(ToOwned::to_owned)
+                                .unwrap_or_else(|| row.label.clone());
+                            Some(
+                                super::file_icon(
+                                    move || SharedString::from(name.clone()),
+                                    None,
+                                    None,
+                                )
+                                .into_element(),
+                            )
+                        }
+                        Target::Location(..) => Some(
+                            lucide_icon(Lucide::Search, 15., move || color(tint())).into_element(),
+                        ),
+                        Target::Settings(_) => Some(
+                            lucide_icon(Lucide::Settings, 15., move || color(tint()))
+                                .into_element(),
+                        ),
+                        Target::Command(i)
+                            if workbench::ACTIONS[*i].group == "menu.settings"
+                                || workbench::ACTIONS[*i].id == "menu.settings" =>
+                        {
+                            Some(
+                                lucide_icon(Lucide::Settings, 15., move || color(tint()))
+                                    .into_element(),
+                            )
+                        }
+                        Target::Command(_) if active_tab.get() == Scope::Actions => None,
+                        Target::Command(_) => Some(
+                            lucide_icon(Lucide::Play, 15., move || color(tint())).into_element(),
+                        ),
+                        Target::Plugin(_) | Target::PluginSearch { .. } => Some(
+                            lucide_icon(Lucide::Puzzle, 15., move || color(tint())).into_element(),
+                        ),
+                    };
+                    let action = matches!(
+                        &row.target,
+                        Target::Command(_)
+                            | Target::Plugin(_)
+                            | Target::PluginSearch { .. }
+                            | Target::Settings(_)
+                    );
                     items.push(
                         view()
                             .key(format!("workbench.result-item-{index}"))
@@ -1239,11 +1265,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                     .bg(move || item_background(active(), false))
                                     .hover(move |s| s.bg(move || item_background(active(), true)))
                                     .rounded(px(4.))
-                                    .child(view().size(px(15.)).child(
-                                        icon.map(|icon| {
-                                            lucide_icon(icon, 15., move || color(tint()))
-                                        }),
-                                    ))
+                                    .child(view().size(px(15.)).child(icon_elem))
                                     .child(
                                         result_label(&row.label, &term, active)
                                             .min_w(px(0.))
@@ -1983,5 +2005,110 @@ mod headless {
             ui.wait_for_gone("id:settings-footer", Duration::from_secs(1))?;
         }
         Ok(())
+    }
+
+    struct SearchIconPlugins(std::sync::Arc<Catalog>);
+
+    impl open_deveco_core::plugin::PluginService for SearchIconPlugins {
+        fn catalog(&self) -> std::sync::Arc<Catalog> {
+            self.0.clone()
+        }
+    }
+
+    struct RestoreSearchIcons(open_deveco_core::AppServices);
+
+    impl Drop for RestoreSearchIcons {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn SearchZedIconsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::theme::choose_icon_theme(false, Some("search.light".into()));
+        store::seed_plugin_editor();
+        crate::plugins::bind_shortcuts();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("selected {:?}", store::active_file_index())
+            }))
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn search_everywhere_renders_zed_icon_theme_for_file_results() -> Result<(), String> {
+        use open_deveco_core::plugin::{FileIconEntry, IconTheme, ThemeAppearance};
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let old = crate::services::app_services();
+        let _restore = RestoreSearchIcons(old.clone());
+        let svg_bytes: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#e06c75"/></svg>"##
+                .as_slice(),
+        );
+        let catalog = Arc::new(Catalog {
+            generation: 1,
+            icon_themes: vec![
+                IconTheme {
+                    id: "search.light".into(),
+                    plugin_id: "search-icons".into(),
+                    family: "Search Icons".into(),
+                    name: "Search Light".into(),
+                    appearance: Some(ThemeAppearance::Light),
+                    file_suffixes: BTreeMap::from([("rs".into(), "rust".into())]),
+                    file_icons: BTreeMap::from([(
+                        "rust".into(),
+                        FileIconEntry {
+                            path: "icons/rust.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([("icons/rust.svg".into(), svg_bytes.clone())]),
+                    ..Default::default()
+                },
+                IconTheme {
+                    id: "search.dark".into(),
+                    plugin_id: "search-icons".into(),
+                    family: "Search Icons".into(),
+                    name: "Search Dark".into(),
+                    appearance: Some(ThemeAppearance::Dark),
+                    file_suffixes: BTreeMap::from([("rs".into(), "rust".into())]),
+                    file_icons: BTreeMap::from([(
+                        "rust".into(),
+                        FileIconEntry {
+                            path: "icons/dark-rust.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([("icons/dark-rust.svg".into(), svg_bytes)]),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: Arc::new(SearchIconPlugins(catalog)),
+            ..old
+        });
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SearchZedIconsHarness>());
+        config.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.files")?;
+        ui.type_text("id:workbench.query", "inctrs")?;
+        ui.wait_for("id:workbench.result-0 >> id:zed-icon:icons/rust.svg")?;
+
+        ui.set_environment("dark", |env| {
+            env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+        })?;
+        ui.wait_for("id:workbench.result-0 >> id:zed-icon:icons/dark-rust.svg")
     }
 }

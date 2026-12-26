@@ -1,9 +1,9 @@
 //! Per-editor path and code navigation. Only text changes request a new
 //! syntax snapshot. Moving the caret filters the current snapshot locally.
 use crate::{
-    controls::{hint_tooltip, lucide_icon, popup_key, semantic_icon, text_field},
+    controls::{hint_tooltip, lucide_icon, popup_key, text_field},
     i18n::{tr, tr_string},
-    icons::{self, Lucide},
+    icons::Lucide,
     store::{
         self,
         breadcrumbs::{self as crumbs, Entry, Position, Target},
@@ -365,11 +365,22 @@ impl Picker {
 fn icon(entry: &Entry, root: bool) -> AnyElement {
     let symbol = match entry.target {
         Target::File(_) => {
-            return semantic_icon(icons::file_icon_for_path(&entry.label, None), 14.)
+            let label = entry.label.clone();
+            return crate::plugins::file_icon_sized(move || label.clone(), None, None, 14.)
                 .into_element();
         }
         Target::Directory(_) if root => Lucide::FolderRoot,
-        Target::Directory(_) => Lucide::Folder,
+        Target::Directory(_) => {
+            let label = entry.label.clone();
+            let expanded = computed(|| false);
+            return crate::plugins::file_icon_sized(
+                move || label.clone(),
+                None,
+                Some(expanded),
+                14.,
+            )
+            .into_element();
+        }
         Target::Collapsed(_) => Lucide::Ellipsis,
         Target::Member(_) | Target::Symbol { .. } => Lucide::Braces,
     };
@@ -1071,5 +1082,131 @@ mod tests {
         assert_eq!(names(9), ["Index", "build()"]);
         assert_eq!(names(4), ["Index", "load()"]);
         assert!(names(12).is_empty());
+    }
+
+    struct CrumbIconPlugins(std::sync::Arc<open_deveco_core::plugin::Catalog>);
+
+    impl open_deveco_core::plugin::PluginService for CrumbIconPlugins {
+        fn catalog(&self) -> std::sync::Arc<open_deveco_core::plugin::Catalog> {
+            self.0.clone()
+        }
+    }
+
+    struct RestoreCrumbIcons(open_deveco_core::AppServices);
+
+    impl Drop for RestoreCrumbIcons {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn CrumbZedIconsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::theme::choose_icon_theme(false, Some("crumb.light".into()));
+        store::seed_sample_workspace_tree();
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn tabs_and_breadcrumbs_render_zed_icon_theme_across_light_and_dark() -> Result<(), String> {
+        use open_deveco_core::plugin::{
+            Catalog, DirectoryIconSet, FileIconEntry, IconTheme, ThemeAppearance,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let old = crate::services::app_services();
+        let _restore = RestoreCrumbIcons(old.clone());
+        let svg_bytes: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#2288ff"/></svg>"##
+                .as_slice(),
+        );
+        let catalog = Arc::new(Catalog {
+            generation: 1,
+            icon_themes: vec![
+                IconTheme {
+                    id: "crumb.light".into(),
+                    plugin_id: "crumb-icons".into(),
+                    family: "Crumb Icons".into(),
+                    name: "Crumb Light".into(),
+                    appearance: Some(ThemeAppearance::Light),
+                    named_directory_icons: BTreeMap::from([(
+                        "src".into(),
+                        DirectoryIconSet {
+                            collapsed: Some("icons/src.svg".into()),
+                            expanded: Some("icons/src-open.svg".into()),
+                        },
+                    )]),
+                    file_suffixes: BTreeMap::from([("ets".into(), "ets".into())]),
+                    file_icons: BTreeMap::from([(
+                        "ets".into(),
+                        FileIconEntry {
+                            path: "icons/ets.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([
+                        ("icons/src.svg".into(), svg_bytes.clone()),
+                        ("icons/src-open.svg".into(), svg_bytes.clone()),
+                        ("icons/ets.svg".into(), svg_bytes.clone()),
+                    ]),
+                    ..Default::default()
+                },
+                IconTheme {
+                    id: "crumb.dark".into(),
+                    plugin_id: "crumb-icons".into(),
+                    family: "Crumb Icons".into(),
+                    name: "Crumb Dark".into(),
+                    appearance: Some(ThemeAppearance::Dark),
+                    named_directory_icons: BTreeMap::from([(
+                        "src".into(),
+                        DirectoryIconSet {
+                            collapsed: Some("icons/dark-src.svg".into()),
+                            expanded: Some("icons/dark-src-open.svg".into()),
+                        },
+                    )]),
+                    file_suffixes: BTreeMap::from([("ets".into(), "ets".into())]),
+                    file_icons: BTreeMap::from([(
+                        "ets".into(),
+                        FileIconEntry {
+                            path: "icons/dark-ets.svg".into(),
+                        },
+                    )]),
+                    assets: BTreeMap::from([
+                        ("icons/dark-src.svg".into(), svg_bytes.clone()),
+                        ("icons/dark-src-open.svg".into(), svg_bytes.clone()),
+                        ("icons/dark-ets.svg".into(), svg_bytes),
+                    ]),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: Arc::new(CrumbIconPlugins(catalog)),
+            ..old
+        });
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CrumbZedIconsHarness>());
+        config.viewport = nsh_engine::Size::new(px(920.), px(640.));
+        config.environment.os = Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:crumb-Index.ets")?;
+        app.wait_for("id:editor-tab-0 >> id:zed-icon:icons/ets.svg")?;
+        app.wait_for("id:crumb-Index.ets >> id:zed-icon:icons/ets.svg")?;
+        app.wait_for("id:crumb-src >> id:zed-icon:icons/src.svg")?;
+
+        app.set_environment("dark", |env| {
+            env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+        })?;
+        app.wait_for("id:editor-tab-0 >> id:zed-icon:icons/dark-ets.svg")?;
+        app.wait_for("id:crumb-Index.ets >> id:zed-icon:icons/dark-ets.svg")?;
+        app.wait_for("id:crumb-src >> id:zed-icon:icons/dark-src.svg")
     }
 }

@@ -4,7 +4,9 @@ pub(crate) mod display;
 pub(crate) mod interface;
 mod palette;
 mod preferences;
-pub(crate) use controls::{combo, editor_scheme, preference, selector};
+pub(crate) use controls::{
+    choose_icon_theme, combo, editor_scheme, icon_theme_row, preference, selector,
+};
 #[cfg(test)]
 use nsh_base::theme_overrides;
 use nsh_core::prelude::*;
@@ -12,7 +14,8 @@ use nsh_core::prelude::*;
 pub(crate) use palette::terminal;
 pub(crate) use palette::{editor_classes, role};
 pub(crate) use preferences::{
-    apply_plugin_theme, initialize, persist, preview, restore, saved, use_plugin_syntax,
+    active_icon_theme, apply_plugin_theme, initialize, persist, preview, restore, saved,
+    use_plugin_syntax,
 };
 pub(crate) const DEVECO_THEME_JSON: &str = open_deveco_core::THEME_BASE_JSON;
 

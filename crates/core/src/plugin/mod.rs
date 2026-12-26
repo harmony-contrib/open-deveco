@@ -51,10 +51,11 @@ pub use protocol::{
 pub use service::{NoPlugins, PluginDiagnostic, PluginService};
 pub use source::{PluginSourceIssue, PluginSourceStatus};
 pub use zed::{
-    PackageFormat, ZedAgentServerManifest, ZedAgentServerTarget, ZedCapability,
-    ZedContextServerManifest, ZedDebugAdapterManifest, ZedDebugLocatorManifest,
-    ZedExtensionManifest, ZedGrammarManifest, ZedIndexedDocsProviderManifest, ZedLanguageConfig,
-    ZedLanguageServerManifest, ZedLibManifest, ZedSlashCommandManifest, ZedSnippetsPaths,
-    composite_over, detect_package_format, format_hex_rgba, normalize_hex_color, parse_hex_rgba,
-    parse_zed_theme_family,
+    DirectoryIconSet, FileIconEntry, IconTheme, PackageFormat, ZedAgentServerManifest,
+    ZedAgentServerTarget, ZedCapability, ZedContextServerManifest, ZedDebugAdapterManifest,
+    ZedDebugLocatorManifest, ZedExtensionManifest, ZedGrammarManifest,
+    ZedIndexedDocsProviderManifest, ZedLanguageConfig, ZedLanguageServerManifest, ZedLibManifest,
+    ZedSlashCommandManifest, ZedSnippetsPaths, composite_over, detect_package_format,
+    format_hex_rgba, normalize_hex_color, normalize_icon_rel_path, parse_hex_rgba,
+    parse_zed_icon_theme_family, parse_zed_theme_family,
 };

@@ -33,7 +33,9 @@ pub(super) use commands::{
     bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,
 };
 pub(crate) use commands::{effective_shortcuts_for, effective_single_strokes};
-pub(crate) use contributions::{file_icon, tool_windows};
+pub(crate) use contributions::{
+    file_icon, file_icon_sized, project_tree_icon, tool_windows, tree_chevron,
+};
 pub(super) use controller::{
     app_owner, background_task, catalog, initialize, open_manager, refresh_catalog,
     workspace_changed,

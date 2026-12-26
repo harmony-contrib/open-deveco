@@ -2,7 +2,7 @@
 use nsh_base::{theme, theme_overrides};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 use open_deveco_core::plugin::{
-    Catalog, DependencyState, PluginInfo, Setting, SettingScope, Theme,
+    Catalog, DependencyState, IconTheme, PluginInfo, Setting, SettingScope, Theme,
 };
 
 use crate::{
@@ -1287,6 +1287,80 @@ fn theme_choice(candidate: Option<&Theme>, active: bool, base: &Tokens) -> impl 
         ))
 }
 
+fn icon_theme_choice(candidate: Option<&IconTheme>, active: bool) -> impl IntoElement {
+    let id = candidate.map(|t| t.id.clone());
+    let (title, hint) = match candidate {
+        Some(t) => (t.name.clone(), t.plugin_id.clone()),
+        None => (
+            nsh_core::t!("appearance.icon_theme_default"),
+            nsh_core::t!("plugins.builtin_hint"),
+        ),
+    };
+    let preview_src = candidate.and_then(|t| {
+        let path = t
+            .resolve_file("Cargo.toml")
+            .or_else(|| t.resolve_file("main.rs"))
+            .or_else(|| t.resolve_directory("src", false))
+            .or_else(|| t.file_icons.values().next().map(|v| v.path.as_str()))?;
+        let raw = t.asset(path)?;
+        crate::icons::svg::cached_icon(&t.id, path, raw, 32, "#888888")
+    });
+    button()
+        .test_id(&id.clone().map_or_else(
+            || "appearance.icon_theme.builtin".to_owned(),
+            |id| format!("appearance.icon_theme.{id}"),
+        ))
+        .accessibility_label(title.clone())
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .w_full()
+        .min_w(px(0.))
+        .p_3()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .rounded(|| theme().radius)
+        .border_1()
+        .border_color(move || if active { theme().ring } else { theme().border })
+        .bg(move || {
+            if active {
+                theme().sidebar_primary
+            } else {
+                theme().card
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .selected(active)
+        .disabled(busy)
+        .on_press(move || {
+            if !active {
+                crate::theme::choose_icon_theme(true, id.clone());
+            }
+        })
+        .child(match preview_src {
+            Some(src) => image(src)
+                .w(px(18.0))
+                .h(px(18.0))
+                .object_fit(nsh_core::ResizeMode::Contain)
+                .into_element(),
+            None => {
+                lucide_icon(Lucide::Folder, 18.0, || color(theme().muted_foreground)).into_element()
+            }
+        })
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .gap_1()
+                .child(heading(SharedString::from(title)))
+                .child(note(SharedString::from(hint))),
+        )
+        .child(when(
+            move || active,
+            || lucide_icon(Lucide::Check, 17.0, || color(theme().ring)),
+        ))
+}
+
 pub(crate) fn settings_themes() -> impl IntoElement {
     let base = theme_overrides(crate::theme::DEVECO_THEME_JSON).expect("invalid IDE theme");
     view()
@@ -1313,6 +1387,35 @@ pub(crate) fn settings_themes() -> impl IntoElement {
                 })
                 .collect::<Vec<_>>()
         }))
+        .child(when(
+            || !catalog().icon_themes.is_empty(),
+            move || {
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .pt_3()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading(tr("appearance.icon_theme")))
+                    .child(dynamic(move || {
+                        let snapshot = catalog();
+                        let active = crate::store::draft_appearance().icon_theme;
+                        let active_known = active
+                            .as_deref()
+                            .is_some_and(|id| snapshot.icon_themes.iter().any(|t| t.id == id));
+                        std::iter::once(None)
+                            .chain(snapshot.icon_themes.iter().map(Some))
+                            .map(|theme| {
+                                let selected = match theme {
+                                    Some(t) => active.as_deref() == Some(t.id.as_str()),
+                                    None => !active_known,
+                                };
+                                icon_theme_choice(theme, selected).into_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }))
+            },
+        ))
 }
 
 /// Only read user-configured sources on explicit request. This task outlives

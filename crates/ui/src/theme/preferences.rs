@@ -64,6 +64,10 @@ impl AppearanceState {
 pub(crate) fn saved() -> ThemeSettings {
     global::<AppearanceState>().with(|s| s.saved.clone())
 }
+
+pub(crate) fn active_icon_theme() -> Option<String> {
+    global::<AppearanceState>().with(|s| s.current().icon_theme.clone())
+}
 // Theme tokens are shared, but an import or export belongs to the window
 // which opened the picker. Closing Settings also expires pending results.
 #[derive(Clone, Default)]

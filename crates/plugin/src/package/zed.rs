@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use open_deveco_core::plugin::{
-    Extension, GrammarQueries, Language, PackageFormat, SCHEMA_VERSION, Theme,
-    ZedExtensionManifest, ZedLanguageConfig, detect_package_format, normalize_hex_color,
-    parse_zed_theme_family,
+    Extension, GrammarQueries, IconTheme, Language, PackageFormat, SCHEMA_VERSION, Theme,
+    ThemeAppearance, ZedExtensionManifest, ZedLanguageConfig, detect_package_format,
+    normalize_hex_color, parse_zed_icon_theme_family, parse_zed_theme_family,
 };
 use serde_json::{Map, Value};
 
@@ -451,86 +451,63 @@ pub(super) fn validate_theme_colors(theme: &Theme, source: &str) -> Result<(), S
     Ok(())
 }
 
-fn collect_icon_refs(value: &Value, out: &mut BTreeSet<String>) -> Result<(), String> {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::String(path)) = map.get("path") {
-                out.insert(normalize_zed_rel_path(path)?);
-            }
-            for key in ["collapsed", "expanded"] {
-                if let Some(Value::String(path)) = map.get(key) {
-                    out.insert(normalize_zed_rel_path(path)?);
-                }
-            }
-            for (k, v) in map {
-                if !matches!(k.as_str(), "path" | "collapsed" | "expanded") {
-                    collect_icon_refs(v, out)?;
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_icon_refs(item, out)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+struct ParsedZedIconTheme {
+    name: String,
+    appearances: Vec<String>,
+    referenced_icons: Vec<String>,
+    entries: Vec<IconTheme>,
 }
 
 fn parse_zed_icon_theme(
+    plugin_id: &str,
     path: &str,
     bytes: &[u8],
-) -> Result<(String, Vec<String>, Vec<String>), String> {
+    used_ids: &mut BTreeSet<String>,
+) -> Result<ParsedZedIconTheme, String> {
     let value = parse_json_lenient(bytes, path)?;
     let obj = value
         .as_object()
         .ok_or_else(|| format!("{path}: expected a JSON object"))?;
+    let parsed = parse_zed_icon_theme_family(plugin_id, path, obj, |theme_name| {
+        unique_scoped_id(plugin_id, theme_name, used_ids)
+    })?;
     let stem = Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("icon-theme");
-    let name = obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
+    let name = parsed
+        .first()
+        .map(|entry| entry.family.clone())
         .filter(|s| !s.is_empty())
-        .unwrap_or(stem)
-        .to_owned();
+        .or_else(|| {
+            obj.get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| stem.to_owned());
 
     let mut appearances = Vec::new();
     let mut refs = BTreeSet::new();
-    if let Some(themes) = obj.get("themes").and_then(Value::as_array) {
-        for item in themes {
-            if let Some(appearance) = item.get("appearance").and_then(Value::as_str)
-                && !appearances.iter().any(|a| a == appearance)
-            {
-                appearances.push(appearance.to_owned());
-            }
-            for key in [
-                "directory_icons",
-                "file_icons",
-                "named_directory_icons",
-                "chevron_icons",
-            ] {
-                if let Some(section) = item.get(key) {
-                    collect_icon_refs(section, &mut refs)?;
-                }
+    for entry in &parsed {
+        if let Some(app) = entry.appearance {
+            let label = match app {
+                ThemeAppearance::Light => "light",
+                ThemeAppearance::Dark => "dark",
+            };
+            if !appearances.iter().any(|existing| existing == label) {
+                appearances.push(label.to_owned());
             }
         }
-    } else {
-        for key in [
-            "directory_icons",
-            "file_icons",
-            "named_directory_icons",
-            "chevron_icons",
-        ] {
-            if let Some(section) = obj.get(key) {
-                collect_icon_refs(section, &mut refs)?;
-            }
-        }
+        refs.extend(entry.referenced_paths());
     }
-    Ok((name, appearances, refs.into_iter().collect()))
+    Ok(ParsedZedIconTheme {
+        name,
+        appearances,
+        referenced_icons: refs.into_iter().collect(),
+        entries: parsed,
+    })
 }
 
 fn load_zed_languages(
@@ -717,15 +694,23 @@ pub(super) fn read_zed_package(
     let icon_theme_paths = merge_paths(&zed.icon_themes, discovered_icon_themes)?;
     let discovered_icons = walk_dir_files(base, "icons", &["svg", "png", "webp", "ico"])?;
     let mut icon_assets: BTreeSet<String> = discovered_icons.into_iter().collect();
+    let mut icon_themes = Vec::new();
+    let mut used_icon_theme_ids = BTreeSet::new();
 
     for path in &icon_theme_paths {
         let bytes = load(path, QuotaTier::Theme)?;
-        let (icon_name, appearances, referenced_icons) = parse_zed_icon_theme(path, &bytes)?;
+        let ParsedZedIconTheme {
+            name: icon_name,
+            appearances,
+            referenced_icons,
+            entries: parsed_entries,
+        } = parse_zed_icon_theme(&manifest.id, path, &bytes, &mut used_icon_theme_ids)?;
         for ref_icon in &referenced_icons {
             if check_optional_file(base, ref_icon)?.is_some() {
                 icon_assets.insert(ref_icon.clone());
             }
         }
+        icon_themes.extend(parsed_entries);
         let stem = Path::new(path)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -765,6 +750,13 @@ pub(super) fn read_zed_package(
         {
             let bytes = load(&icon_path, QuotaTier::Icon)?;
             files.insert(PathBuf::from(icon_path), bytes);
+        }
+    }
+    for icon_theme in &mut icon_themes {
+        for rel in icon_theme.referenced_paths() {
+            if let Some(bytes) = files.get(Path::new(&rel)) {
+                icon_theme.assets.insert(rel, Arc::clone(bytes));
+            }
         }
     }
 
@@ -889,6 +881,7 @@ pub(super) fn read_zed_package(
     Ok(Package {
         manifest,
         themes,
+        icon_themes,
         digest,
         grammars,
         files: files.clone(),

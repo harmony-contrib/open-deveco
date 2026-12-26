@@ -296,6 +296,7 @@ mod tests {
             terminal: ColorScheme::Light,
             contrast_at_night: true,
             custom: Some(folder.path().join("Sea.json")),
+            icon_theme: Some("demo.icons.dark".into()),
         };
         open().save_theme(&prefs).unwrap();
         assert_eq!(open().load_theme().unwrap(), prefs);
