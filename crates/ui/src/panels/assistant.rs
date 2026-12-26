@@ -2646,7 +2646,7 @@ mod tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
         let root = FILE_MENTIONS_TEST_ROOT.lock().unwrap().clone().unwrap();
-        let mut entries = vec![
+        let base_entries = vec![
             (
                 root.join("entry/src/Index.ets"),
                 "entry/src/Index.ets".to_owned(),
@@ -2667,12 +2667,18 @@ mod tests {
             ),
         ];
         #[cfg(unix)]
-        entries.push((
-            root.join("entry/escape.ets"),
-            "entry/escape.ets".to_owned(),
-            "SYMLINK_DIRTY_SECRET_374".to_owned(),
-            true,
-        ));
+        let entries = {
+            let mut list = base_entries;
+            list.push((
+                root.join("entry/escape.ets"),
+                "entry/escape.ets".to_owned(),
+                "SYMLINK_DIRTY_SECRET_374".to_owned(),
+                true,
+            ));
+            list
+        };
+        #[cfg(not(unix))]
+        let entries = base_entries;
         ai::mentions::seed_file_workspace(root, entries);
         ai::new_chat(None);
         crate::workbench::bind(false);

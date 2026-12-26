@@ -1405,7 +1405,7 @@ mod tests {
         std::fs::write(&module_profile_path, r#"{"apiType":"stageMode"}"#).unwrap();
         std::fs::write(&outside_secret, "OUTSIDE_SECRET").unwrap();
 
-        let mut entries = vec![
+        let base_entries = vec![
             (
                 disk_source.clone(),
                 "entry/src/Index.ets".into(),
@@ -1464,17 +1464,20 @@ mod tests {
         ];
 
         #[cfg(unix)]
-        let symlink_path = root.join("entry/leak.ets");
-        #[cfg(unix)]
-        {
+        let entries = {
+            let mut list = base_entries;
+            let symlink_path = root.join("entry/leak.ets");
             std::os::unix::fs::symlink(&outside_secret, &symlink_path).unwrap();
-            entries.push((
+            list.push((
                 symlink_path,
                 "entry/leak.ets".into(),
                 "DIRTY_SECRET_SYMLINK".into(),
                 true,
             ));
-        }
+            list
+        };
+        #[cfg(not(unix))]
+        let entries = base_entries;
 
         let files = entries
             .into_iter()
