@@ -3534,6 +3534,8 @@ analysis:
   select_entry: "選擇檔案以預覽"
   build: "建置分析器"
   package: "分析 HAP/APP…"
+  unsupported_format: "「分析 HAP/APP」僅支援 .hap、.hsp、.har、.app 與 .hqf 產物（不支援 %{format}）。"
+  unsupported_artifact: "「分析 HAP/APP」僅支援 .hap、.hsp、.har、.app 與 .hqf 產物。"
   output: "建置輸出"
   history: "建置記錄"
   import: "匯入建置報告…"

@@ -3534,6 +3534,8 @@ analysis:
   select_entry: "Select a file to preview"
   build: "Build Analyzer"
   package: "Analyze HAP/APP…"
+  unsupported_format: "Analyze HAP/APP supports .hap, .hsp, .har, .app, and .hqf packages (%{format} is unsupported)."
+  unsupported_artifact: "Analyze HAP/APP supports .hap, .hsp, .har, .app, and .hqf packages only."
   output: "Build Output"
   history: "Build History"
   import: "Import build report…"
