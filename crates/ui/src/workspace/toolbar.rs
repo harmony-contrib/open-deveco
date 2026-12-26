@@ -2568,6 +2568,7 @@ mod tests {
             account_name: Mutex<Option<String>>,
             fail_account: AtomicBool,
             fail_sign_in: AtomicBool,
+            sign_in_calls: AtomicUsize,
             sign_out_calls: AtomicUsize,
         }
 
@@ -2578,6 +2579,7 @@ mod tests {
                     account_name: Mutex::new(None),
                     fail_account: AtomicBool::new(false),
                     fail_sign_in: AtomicBool::new(false),
+                    sign_in_calls: AtomicUsize::new(0),
                     sign_out_calls: AtomicUsize::new(0),
                 }
             }
@@ -2632,6 +2634,7 @@ mod tests {
                 if self.fail_sign_in.load(Ordering::Acquire) {
                     return Err(CoreError::ProcessFailed("invalid credentials".into()));
                 }
+                self.sign_in_calls.fetch_add(1, Ordering::AcqRel);
                 let acct = "dev@harmony.example".to_owned();
                 *self.account_name.lock().unwrap() = Some(acct.clone());
                 Ok(acct)
@@ -2937,12 +2940,19 @@ mod tests {
             app.wait_for("process failed: token expired")?;
             app.wait_for("Reconnect to AGC")?;
 
-            // Recover back to Connected, then clean Sign Out -> Disconnected, then invalid saved adapter -> ExpiredOrFailed.
+            // Simulate provider session having actually expired (`provider.account() == None`) while UI holds
+            // `ExpiredOrFailed { account: Some(..), .. }`, verifying one-click Reconnect invokes `sign_in`.
             backend.fail_account.store(false, Ordering::Release);
+            *backend.account_name.lock().unwrap() = None;
+            let sign_ins_before = backend.sign_in_calls.load(Ordering::Acquire);
             app.press("id:toolbar.account.connect")?;
             app.wait_for_gone("id:toolbar.account.popover", gone)?;
             app.wait_for_gone("id:cloud.account-error", gone)?;
             app.wait_for("text:/acct=Connected .*dev@harmony\\.example/")?;
+            assert_eq!(
+                backend.sign_in_calls.load(Ordering::Acquire),
+                sign_ins_before + 1
+            );
             app.press("id:toolbar.account")?;
             app.wait_for("id:toolbar.account.sign_out")?;
             app.press("id:toolbar.account.sign_out")?;

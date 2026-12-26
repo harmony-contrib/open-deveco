@@ -1209,12 +1209,24 @@ fn remote_with_report(
     })
 }
 pub(crate) fn connect() {
-    remote(Job::Account, |provider, cancel| {
-        let account = match provider.account(cancel)? {
+    if !configured() {
+        edit(|s| s.status = nsh_core::t!("cloud.setup"));
+        return;
+    }
+    // `connect()` must not abort via `remote`'s stale-account check when the
+    // cached UI account is stale/expired and `provider.account()` now returns `None`,
+    // so Reconnect calls `provider.sign_in()` in one click.
+    start_with_report(Job::Account, None, move |svc, cancel, _| {
+        let provider = svc
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .ok_or(CoreError::NotImplemented("AGC"))?;
+        let account = match provider.account(&cancel)? {
             Some(name) => name,
-            None => provider.sign_in(cancel)?,
+            None => provider.sign_in(&cancel)?,
         };
-        Ok(Event::Connected(account, provider.projects(cancel)?))
+        Ok(Event::Connected(account, provider.projects(&cancel)?))
     })
 }
 pub(crate) fn disconnect() {
