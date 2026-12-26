@@ -228,6 +228,7 @@ stripe:
   reset: "恢复默认"
   search: "搜索工具窗口"
   empty: "无匹配的工具窗口"
+  all_resident: "所有工具窗口均已位于侧边栏"
   remove: "从侧栏移除"
   move_to: "移动至"
   view_mode: "视图模式"

@@ -271,7 +271,7 @@ fn search(query: &str) -> Vec<Entry> {
         .map(Entry::Panel)
         .chain(Entry::WINDOWS)
         .chain([Entry::Survey, Entry::Feedback])
-        .filter(|entry| entry.matches(&needle))
+        .filter(|entry| !entry.in_stripe() && entry.matches(&needle))
         .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| entry.group());
     entries
@@ -386,6 +386,17 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
     let query = signal(String::new());
     let results = computed(move || search(&query.get()));
     let selected = popup_selection(move || results.with(Vec::len));
+    effect(move || {
+        let len = results.with(Vec::len);
+        let current = selected.get_untracked();
+        if len == 0 {
+            if current != 0 {
+                selected.set(0);
+            }
+        } else if current >= len {
+            selected.set(len - 1);
+        }
+    });
     view()
         .w(px(324.))
         .p_1()
@@ -458,8 +469,13 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
                     children.push(result_row(entry, index, selected, popup).into_element());
                 }
                 if children.is_empty() {
+                    let message = if query.get().trim().is_empty() {
+                        tr("stripe.all_resident")
+                    } else {
+                        tr("stripe.empty")
+                    };
                     children.push(
-                        text(tr("stripe.empty"))
+                        text(message)
                             .p_3()
                             .text_size(px(13.))
                             .text_color(|| theme().muted_foreground)
@@ -537,7 +553,7 @@ fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl Int
 fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
     let row_ref = element_ref();
     row_ref.on_focus_in(move || row_ref.reveal(Default::default()));
-    let was_visible = signal(untracked(|| entry.visible()));
+    let was_visible = signal(false);
     effect(move || {
         let visible = entry.visible();
         if visible && !was_visible.get_untracked() {
@@ -1056,21 +1072,28 @@ mod tests {
     }
 
     #[test]
-    fn more_tools_lists_feedback_without_pinning_and_opens_it_from_the_keyboard()
+    fn right_stripe_feedback_stays_omitted_from_more_tools_and_opens_with_escape_return()
     -> Result<(), String> {
         let mut app = feedback_workspace();
+        app.wait_for("id:stripe.tool.maintenance.feedback")?;
         app.wait_for("id:stripe.more")?;
         app.press("id:stripe.more")?;
         app.wait_for("id:stripe.search")?;
         app.type_text("id:stripe.search", "feedback")?;
-        app.wait_for("id:stripe.open.maintenance.feedback")?;
+        app.wait_for("No matching tool windows")?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.open.maintenance.feedback")?
+                .is_none()
+        );
         assert!(
             app.screen()
                 .layout("id:stripe.pin.maintenance.feedback")?
                 .is_none()
         );
-        app.press_key("enter")?;
+        app.press_key("escape")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.press("Feedback")?;
         app.wait_for("Open Draft on GitHub")?;
         app.press("Cancel")?;
         app.wait_for_gone("Open Draft on GitHub", Duration::from_secs(1))?;
@@ -1081,7 +1104,7 @@ mod tests {
     fn independent_windows_are_available_from_more_and_can_be_pinned() -> Result<(), String> {
         let mut app = workspace(Os::MacOs);
         app.wait_for("id:stripe.more")?;
-        for key in ["tabs.device", "tabs.ohpm"] {
+        for (key, label) in [("tabs.device", "设备"), ("tabs.ohpm", "OHPM 索引")] {
             let open = format!("id:stripe.open.{key}");
             let icon = format!("id:stripe.tool.{key}");
             let pin = format!("id:stripe.pin.{key}");
@@ -1090,15 +1113,19 @@ mod tests {
             app.type_text("id:stripe.search", key)?;
             app.wait_for(&open)?;
             app.press(&pin)?;
+            app.wait_for_gone(&open, Duration::from_secs(1))?;
             app.press_key("escape")?;
             app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
             app.wait_for(&icon)?;
+            app.right_click(&format!("{icon} >> {label}"))?;
+            app.wait_for("从工具栏取消固定")?;
+            app.press("从工具栏取消固定")?;
+            app.wait_for_gone(&icon, Duration::from_secs(1))?;
             app.press("id:stripe.more")?;
             app.type_text("id:stripe.search", key)?;
-            app.press(&pin)?;
+            app.wait_for(&open)?;
             app.press_key("escape")?;
             app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
-            app.wait_for_gone(&icon, Duration::from_secs(1))?;
         }
         Ok(())
     }
@@ -1154,6 +1181,11 @@ mod tests {
         app.wait_for("id:todo.filter")?;
         app.press("id:stripe.tool.tabs.debug >> 调试")?;
         app.wait_for_gone("id:todo.filter", Duration::from_secs(1))?;
+        app.wait_for("id:stripe.tool.todo.title")?;
+        app.right_click("id:stripe.tool.todo.title >> TODO")?;
+        app.wait_for("从侧栏移除")?;
+        app.press("从侧栏移除")?;
+        app.wait_for_gone("id:stripe.tool.todo.title", Duration::from_secs(1))?;
         app.press("id:stripe.more")?;
         app.type_text("id:stripe.search", "todo")?;
         app.press("id:stripe.open.todo.title")?;
@@ -1319,11 +1351,13 @@ mod tests {
         app.wait_for_gone("id:survey.confirm", Duration::from_secs(1))?;
         app.press("id:stripe.more")?;
         app.type_text("id:stripe.search", "satisfaction")?;
-        app.wait_for("id:stripe.open.maintenance.survey")?;
+        app.wait_for("无匹配的工具窗口")?;
+        assert_eq!(app.screen().count("id:stripe.open.maintenance.survey")?, 0);
         assert_eq!(app.screen().count("id:stripe.pin.maintenance.survey")?, 0);
-        app.press_key("enter")?;
-        app.wait_for("id:survey.confirm")?;
+        app.press_key("escape")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.press_key("ctrl+alt+6")?;
+        app.wait_for("id:survey.confirm")?;
         assert!(app.screen().opened_urls().is_empty());
         app.press("id:survey.confirm")?;
         app.wait_for_gone("id:survey.confirm", Duration::from_secs(1))?;
@@ -1365,6 +1399,13 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:application-agent-panel", Duration::from_secs(1))?;
 
+        app.right_click("id:stripe.tool.application_agent.title >> Application Agent")?;
+        app.wait_for("Remove from Sidebar")?;
+        app.press("Remove from Sidebar")?;
+        app.wait_for_gone(
+            "id:stripe.tool.application_agent.title",
+            Duration::from_secs(1),
+        )?;
         app.press("id:stripe.more")?;
         app.type_text("id:stripe.search", "Application Agent")?;
         app.wait_for("id:stripe.open.application_agent.title")?;
@@ -1461,13 +1502,14 @@ mod tests {
         app.type_text("id:stripe.search", "Programming Agent")?;
         app.wait_for("id:stripe.open.programming_agent.title")?;
         app.press("id:stripe.pin.programming_agent.title")?;
+        app.wait_for_gone(
+            "id:stripe.open.programming_agent.title",
+            Duration::from_secs(1),
+        )?;
         app.press_key("escape")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
         app.wait_for("id:stripe.tool.programming_agent.title")?;
-        app.press("id:stripe.more")?;
-        app.type_text("id:stripe.search", "Programming Agent")?;
-        app.press_key("enter")?;
-        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.press("id:stripe.tool.programming_agent.title >> Programming Agent")?;
         app.wait_for("id:programming-agent-panel")?;
         app.wait_for("id:programming-agent-agreement")?;
         app.press("id:programming-agent-accept")?;
@@ -1595,6 +1637,9 @@ mod tests {
                     tool.toggle();
                 }
             }
+            let ui_gen = Tool::Bottom(BottomTab::UiGeneration);
+            ui_gen.move_to(Slot::LeftTop);
+            ui_gen.remove();
         });
         workspace_shell()
     }
@@ -1736,14 +1781,18 @@ mod tests {
 
         // Selecting an off-screen tool from More Tools opens it and reveals its stripe icon.
         app.press("id:stripe.more")?;
-        app.type_text("id:stripe.search", "todo")?;
-        app.wait_for("id:stripe.open.todo.title")?;
+        app.type_text("id:stripe.search", "ui generation")?;
+        app.wait_for("id:stripe.open.ui_generation.title")?;
         app.press_key("enter")?;
         app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
-        app.wait_for("id:todo.filter")?;
-        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+        app.wait_for("id:ui-generation-panel")?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.ui_generation.title",
+            "id:stripe.left.top",
+        )?;
 
-        // Move keyboard focus onto More Tools, keep Todo scrolled off-screen, then Shift+Tab into LeftTop's last item.
+        // Move keyboard focus onto More Tools, keep UI Generation scrolled off-screen, then Shift+Tab into LeftTop's last item.
         MORE_FOCUSED.store(false, Ordering::Release);
         for _ in 0..80 {
             app.press_key("tab")?;
@@ -1763,11 +1812,15 @@ mod tests {
         )?;
         assert!(
             app.screen()
-                .layout("id:stripe.tool.todo.title")?
+                .layout("id:stripe.tool.ui_generation.title")?
                 .is_some_and(|l| l.clipped)
         );
         app.press_key("shift+tab")?;
-        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.ui_generation.title",
+            "id:stripe.left.top",
+        )?;
 
         // Zoom interface scale up: top, More Tools, and bottom stay cleanly separated without overlap.
         app.set_environment("zoom in", |env| env.ui_scale = 1.35)?;
@@ -1800,7 +1853,11 @@ mod tests {
             "id:stripe.tool.tabs.project",
             "id:stripe.left.top",
         )?;
-        wait_visible_in_container(&mut app, "id:stripe.tool.todo.title", "id:stripe.left.top")?;
+        wait_visible_in_container(
+            &mut app,
+            "id:stripe.tool.ui_generation.title",
+            "id:stripe.left.top",
+        )?;
         wait_visible_in_container(
             &mut app,
             "id:stripe.tool.inspection.linter",
@@ -1819,5 +1876,272 @@ mod tests {
         let more = app.screen().layout("id:stripe.more")?.unwrap().bounds;
         assert!(left_bottom.top() - more.bottom() > px(40.));
         Ok(())
+    }
+
+    #[component]
+    fn AllResidentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        untracked(|| {
+            for entry in search("") {
+                let key = entry.key();
+                if entry.pinnable() && !store::stripe_tool_pinned(key) {
+                    store::toggle_stripe_pin(key);
+                }
+            }
+        });
+        workspace_shell()
+    }
+
+    fn tab_to_more_tools(app: &mut Headless) -> Result<(), String> {
+        MORE_FOCUSED.store(false, Ordering::Release);
+        for _ in 0..80 {
+            app.press_key("tab")?;
+            if MORE_FOCUSED.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+        Err("expected Tab traversal to focus id:stripe.more".to_owned())
+    }
+
+    fn escape_more_tools_returns_focus(app: &mut Headless) -> Result<(), String> {
+        MORE_FOCUSED.store(false, Ordering::Release);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", Duration::from_secs(1))?;
+        app.wait_until(
+            "focus returns to id:stripe.more after Escape",
+            Duration::from_secs(1),
+            |_| MORE_FOCUSED.load(Ordering::Acquire),
+        )
+    }
+
+    #[test]
+    fn more_tools_excludes_resident_tools_and_updates_across_open_hide_remove_and_reset()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(1);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ProjectHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("more tools residency lifecycle");
+
+            app.wait_for("id:stripe.more")?;
+            app.wait_for("id:stripe.tool.tabs.project")?;
+            app.wait_for("id:stripe.tool.tabs.previewer")?;
+            assert!(
+                app.screen()
+                    .layout("id:stripe.tool.tabs.bookmarks")?
+                    .is_none()
+            );
+
+            // Keyboard entry to More Tool Windows: only non-resident items appear and Bookmarks leads.
+            tab_to_more_tools(&mut app)?;
+            app.press_key("enter")?;
+            app.wait_for("id:stripe.search")?;
+            for resident in [
+                "id:stripe.open.tabs.project",
+                "id:stripe.open.tabs.structure",
+                "id:stripe.open.tabs.previewer",
+                "id:stripe.open.maintenance.feedback",
+                "id:stripe.open.maintenance.survey",
+            ] {
+                assert!(
+                    app.screen().layout(resident)?.is_none(),
+                    "unexpected resident candidate {resident} on {scheme:?}"
+                );
+            }
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            let bookmarks_y = app
+                .screen()
+                .layout("id:stripe.open.tabs.bookmarks")?
+                .unwrap()
+                .bounds
+                .origin
+                .y;
+            let resource_y = app
+                .screen()
+                .layout("id:stripe.open.tabs.resource")?
+                .unwrap()
+                .bounds
+                .origin
+                .y;
+            assert!(bookmarks_y < resource_y);
+            escape_more_tools_returns_focus(&mut app)?;
+
+            // Transition 1: first open Bookmarks from More Tools -> becomes resident and leaves More.
+            app.press_key("enter")?;
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:bookmarks.panel")?;
+            app.wait_for("id:stripe.tool.tabs.bookmarks")?;
+
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            assert!(
+                app.screen()
+                    .layout("id:stripe.open.tabs.bookmarks")?
+                    .is_none()
+            );
+            app.type_text("id:stripe.search", "bookmarks")?;
+            app.wait_for("无匹配的工具窗口")?;
+            escape_more_tools_returns_focus(&mut app)?;
+
+            // Transition 2: hide Bookmarks -> icon stays on sidebar and remains omitted from More.
+            app.press("id:stripe.tool.tabs.bookmarks >> 书签")?;
+            app.wait_for_gone("id:bookmarks.panel", timeout)?;
+            app.wait_for("id:stripe.tool.tabs.bookmarks")?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            assert!(
+                app.screen()
+                    .layout("id:stripe.open.tabs.bookmarks")?
+                    .is_none()
+            );
+            app.type_text("id:stripe.search", "bookmarks")?;
+            app.wait_for("无匹配的工具窗口")?;
+            escape_more_tools_returns_focus(&mut app)?;
+
+            // Transition 3: remove from sidebar -> Bookmarks and Previewer reappear in More.
+            app.right_click("id:stripe.tool.tabs.bookmarks >> 书签")?;
+            app.wait_for("从侧栏移除")?;
+            app.press("从侧栏移除")?;
+            app.wait_for_gone("id:stripe.tool.tabs.bookmarks", timeout)?;
+            app.right_click("id:stripe.tool.tabs.previewer >> 预览器")?;
+            app.wait_for("从侧栏移除")?;
+            app.press("从侧栏移除")?;
+            app.wait_for_gone("id:stripe.tool.tabs.previewer", timeout)?;
+
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            app.wait_for("id:stripe.open.tabs.previewer")?;
+            app.type_text("id:stripe.search", "bookmarks")?;
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            escape_more_tools_returns_focus(&mut app)?;
+
+            // Transition 4: open + hide Resource (recent resident) and reset defaults inside More.
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "resource")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:stripe.tool.tabs.resource")?;
+            app.press("id:stripe.tool.tabs.resource >> 资源 ($r)")?;
+            app.wait_for("id:stripe.tool.tabs.resource")?;
+
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.previewer")?;
+            assert!(
+                app.screen()
+                    .layout("id:stripe.open.tabs.resource")?
+                    .is_none()
+            );
+            app.press("id:stripe.reset")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            app.wait_for_gone("id:stripe.open.tabs.previewer", timeout)?;
+            app.wait_for_gone("id:stripe.tool.tabs.resource", timeout)?;
+            app.wait_for("id:stripe.tool.tabs.previewer")?;
+            escape_more_tools_returns_focus(&mut app)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn more_tools_filtered_keyboard_selection_stays_aligned_with_visible_candidates()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(1);
+        let mut app = workspace(Os::MacOs);
+        app.wait_for("id:stripe.more")?;
+
+        // Pinning the preceding row shrinks results from 2 to 1 without clearing the filter:
+        // selection must clamp from index 1 to 0 so Enter activates Include Hierarchy.
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "hierarchy")?;
+        app.wait_for("id:stripe.open.source.hierarchy")?;
+        app.wait_for("id:stripe.open.source.include_hierarchy")?;
+        app.press_key("down")?;
+        app.press("id:stripe.pin.source.hierarchy")?;
+        app.wait_for_gone("id:stripe.open.source.hierarchy", timeout)?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("id:stripe.tool.source.include_hierarchy")?;
+
+        // Hiding Include Hierarchy leaves it temporarily resident; Reset clears both the
+        // pin on Hierarchy and the temporary residency on Include Hierarchy.
+        app.press("id:stripe.tool.source.include_hierarchy >> C++ 头文件层次结构")?;
+        app.wait_for_gone("text:/导航 → 包含层次结构/", timeout)?;
+        app.press("id:stripe.more")?;
+        app.press("id:stripe.reset")?;
+        app.wait_for("id:stripe.open.source.hierarchy")?;
+        app.wait_for("id:stripe.open.source.include_hierarchy")?;
+        app.type_text("id:stripe.search", "hierarchy")?;
+        app.wait_for("id:stripe.open.source.hierarchy")?;
+        app.wait_for("id:stripe.open.source.include_hierarchy")?;
+        app.press_key("down")?;
+        app.press_key("up")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("id:stripe.tool.source.include_hierarchy")?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.tool.source.hierarchy")?
+                .is_none()
+        );
+
+        // Once Include Hierarchy is resident, filtering "hierarchy" exposes only Hierarchy.
+        app.press("id:stripe.more")?;
+        app.type_text("id:stripe.search", "hierarchy")?;
+        app.wait_for("id:stripe.open.source.hierarchy")?;
+        assert!(
+            app.screen()
+                .layout("id:stripe.open.source.include_hierarchy")?
+                .is_none()
+        );
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("id:stripe.tool.source.hierarchy")?;
+
+        // Moving selection down multiple rows and then narrowing to one result clamps to index 0.
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.open.tabs.bookmarks")?;
+        for _ in 0..3 {
+            app.press_key("down")?;
+        }
+        app.type_text("id:stripe.search", "find_window.title")?;
+        app.wait_for("id:stripe.open.find_window.title")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("id:stripe.tool.find_window.title")
+    }
+
+    #[test]
+    fn more_tools_shows_all_resident_empty_state_when_no_unmounted_tools_remain()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<AllResidentHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("all resident workspace");
+        app.wait_for("id:stripe.more")?;
+
+        app.press("id:stripe.more")?;
+        app.wait_for("所有工具窗口均已位于侧边栏")?;
+        assert_eq!(app.screen().count("无匹配的工具窗口")?, 0);
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("id:stripe.search")?;
+
+        app.press("id:stripe.reset")?;
+        app.wait_for("id:stripe.open.tabs.bookmarks")?;
+        assert_eq!(app.screen().count("所有工具窗口均已位于侧边栏")?, 0);
+        escape_more_tools_returns_focus(&mut app)
     }
 }

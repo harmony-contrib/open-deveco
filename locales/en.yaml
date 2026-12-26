@@ -228,6 +228,7 @@ stripe:
   reset: "Reset Default"
   search: "Search tool windows"
   empty: "No matching tool windows"
+  all_resident: "All tool windows are already on the sidebar"
   remove: "Remove from Sidebar"
   move_to: "Move to"
   view_mode: "View Mode"
