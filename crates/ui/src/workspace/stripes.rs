@@ -133,6 +133,10 @@ impl Entry {
             Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports", "coverage.title"],
             Self::Panel(Tool::Bottom(BottomTab::Git)) => &["vcs.open", "vcs.git"],
             Self::Panel(Tool::Right(RightPanelTab::Hierarchy)) => &["source.calls", "source.types"],
+            Self::Panel(Tool::Left(LeftToolTab::OhpmIndex)) => {
+                &["kit.ohpm", "menu.open_ohpm", "tabs.ohpm"]
+            }
+            Self::Panel(Tool::Ohpm) => &["kit.ohpm", "menu.open_ohpm", "tabs.ohpm_index"],
             Self::Device => &["panels.device_title"],
             _ => &[],
         };
@@ -2518,6 +2522,163 @@ mod tests {
             app.wait_for_gone("id:stripe.search", timeout)?;
             app.press_key("mod+3")?;
             app.wait_for("id:search.query")?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn OhpmMoreToolsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru);
+                    }))
+                    .child(text(|| format!("ohpm_vis:{}", Tool::Ohpm.visible())))
+                    .child(text(|| {
+                        format!(
+                            "ohpm_idx_vis:{}",
+                            Tool::Left(LeftToolTab::OhpmIndex).visible()
+                        )
+                    })),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn more_tools_locates_ohpm_index_across_languages_and_themes_without_duplicates()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<OhpmMoreToolsHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("ohpm more tools harness");
+            app.wait_for("id:stripe.more")?;
+
+            // 1. Default workspace has Tool::Ohpm in More Tool Windows across all 4 UI locales,
+            // matching both the active localized full name and English "OHPM Index".
+            for (button, expected_label, queries) in [
+                (
+                    "Lang En",
+                    "OHPM Index",
+                    ["OHPM Index", "ohpm index", "OHPM"],
+                ),
+                (
+                    "Lang ZhCn",
+                    "OHPM 索引",
+                    ["OHPM 索引", "OHPM Index", "ohpm index"],
+                ),
+                (
+                    "Lang ZhTw",
+                    "OHPM 索引",
+                    ["OHPM 索引", "OHPM Index", "ohpm index"],
+                ),
+                (
+                    "Lang Ru",
+                    "Индекс OHPM",
+                    ["Индекс OHPM", "OHPM Index", "ohpm index"],
+                ),
+            ] {
+                app.press(button)?;
+                app.wait_for(&format!(
+                    "id:stripe.tool.tabs.ohpm_index >> {expected_label}"
+                ))?;
+                for query in queries {
+                    app.press("id:stripe.more")?;
+                    app.wait_for("id:stripe.search")?;
+                    app.type_text("id:stripe.search", query)?;
+                    app.wait_for(&format!("id:stripe.open.tabs.ohpm >> {expected_label}"))?;
+                    escape_more_tools_returns_focus(&mut app)?;
+                    app.wait_for("ohpm_vis:false")?;
+                    assert_eq!(app.screen().count("id:ohpm.tool-header")?, 0);
+                }
+            }
+
+            // 2. Keyboard Enter opens OHPM Index once without creating duplicate tools or windows,
+            // and pinning/language switching preserves a single rail icon.
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.tabs.ohpm_index >> OHPM Index")?;
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "OHPM Index")?;
+            app.wait_for("id:stripe.open.tabs.ohpm >> OHPM Index")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:ohpm.tool-header")?;
+            app.wait_for("ohpm_vis:true")?;
+            assert_eq!(app.screen().count("id:ohpm.tool-header")?, 1);
+            assert_eq!(app.screen().count("id:stripe.tool.tabs.ohpm")?, 1);
+            assert_eq!(app.window_ids()?, ["main"]);
+
+            app.press("Lang ZhCn")?;
+            app.wait_for("id:stripe.tool.tabs.ohpm >> OHPM 索引")?;
+            assert_eq!(app.screen().count("id:ohpm.tool-header")?, 1);
+            assert_eq!(app.screen().count("id:stripe.tool.tabs.ohpm")?, 1);
+
+            // 3. Removing LeftToolTab::OhpmIndex places tabs.ohpm_index into More Tool Windows,
+            // where it matches both localized and English full names across languages without "Ohpm Index".
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.tabs.ohpm_index >> OHPM Index")?;
+            app.right_click("id:stripe.tool.tabs.ohpm_index >> OHPM Index")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.tabs.ohpm_index", timeout)?;
+
+            for (button, expected_label, queries) in [
+                ("Lang Ru", "Индекс OHPM", ["Индекс OHPM", "OHPM Index"]),
+                ("Lang ZhCn", "OHPM 索引", ["OHPM 索引", "OHPM Index"]),
+                ("Lang ZhTw", "OHPM 索引", ["OHPM 索引", "OHPM Index"]),
+                ("Lang En", "OHPM Index", ["ohpm index", "OHPM Index"]),
+            ] {
+                app.press(button)?;
+                for query in queries {
+                    app.press("id:stripe.more")?;
+                    app.wait_for("id:stripe.search")?;
+                    app.type_text("id:stripe.search", query)?;
+                    app.wait_for(&format!(
+                        "id:stripe.open.tabs.ohpm_index >> {expected_label}"
+                    ))?;
+                    assert!(!app.screen().shows("Ohpm Index"));
+                    escape_more_tools_returns_focus(&mut app)?;
+                }
+            }
+
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "OHPM Index")?;
+            app.wait_for("id:stripe.open.tabs.ohpm_index >> OHPM Index")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:stripe.tool.tabs.ohpm_index")?;
+            app.wait_for("ohpm_idx_vis:true")?;
+            assert_eq!(app.screen().count("id:stripe.tool.tabs.ohpm_index")?, 1);
+
+            // Cleanly close opened Tool::Ohpm between Light and Dark passes.
+            app.right_click("id:stripe.tool.tabs.ohpm >> OHPM Index")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.tabs.ohpm", timeout)?;
         }
         Ok(())
     }

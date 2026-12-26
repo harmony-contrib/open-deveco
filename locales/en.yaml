@@ -264,7 +264,7 @@ tabs:
   profiler: "Profiler"
   device: "Device"
   ohpm: "OHPM Index"
-  ohpm_index: "Ohpm Index"
+  ohpm_index: "OHPM Index"
   search: "Search"
   graphics_profiler: "Graphics Profiler"
   simulator: "Simulator"
