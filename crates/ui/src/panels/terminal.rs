@@ -133,7 +133,6 @@ fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {
             untracked(terminal::new_session);
         }
     });
-    cleanup(|| untracked(terminal::reset));
 
     view()
         .test_id("terminal-dock")
