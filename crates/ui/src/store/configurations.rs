@@ -526,6 +526,127 @@ pub(crate) fn debug_config(index: usize) {
     }
 }
 
+pub(crate) fn has_active() -> bool {
+    state().with(|s| !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len())
+}
+
+pub(crate) fn active_name() -> String {
+    state().with(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn can_edit_active() -> bool {
+    has_active()
+}
+
+pub(crate) fn edit_active() {
+    let (valid, active) = state().with_untracked(|s| {
+        (
+            !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len(),
+            s.profiles.active,
+        )
+    });
+    if valid {
+        edit_config(active);
+    }
+}
+
+fn active_execution_busy() -> bool {
+    super::run_output::conflicting_busy()
+        || super::arkui_x::running()
+        || super::debug_active()
+        || super::testing::running()
+}
+
+pub(crate) fn delete_disabled_reason() -> Option<&'static str> {
+    let (active_valid, count) = state().with(|s| {
+        (
+            !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len(),
+            s.profiles.items.len(),
+        )
+    });
+    if !active_valid {
+        None
+    } else if active_execution_busy() {
+        Some("run_config.delete_busy")
+    } else if count < 2 {
+        Some("run_config.delete_last")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn can_delete_active() -> bool {
+    has_active() && delete_disabled_reason().is_none()
+}
+
+pub(crate) fn request_delete_active() {
+    if !can_delete_active() {
+        return;
+    }
+    state().update(|s| {
+        if let Some(cfg) = s.profiles.items.get(s.profiles.active) {
+            s.profile_delete_confirm = Some((s.profiles.active, cfg.name.clone()));
+        }
+    });
+}
+
+pub(crate) fn delete_confirm_open() -> bool {
+    state().with(|s| s.profile_delete_confirm.is_some())
+}
+
+pub(crate) fn delete_confirm_name() -> String {
+    state().with(|s| {
+        s.profile_delete_confirm
+            .as_ref()
+            .map(|(_, name)| name.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn cancel_delete() {
+    state().update(|s| s.profile_delete_confirm = None);
+}
+
+pub(crate) fn confirm_delete() {
+    let Some((index, expected_name)) = state().with_untracked(|s| s.profile_delete_confirm.clone())
+    else {
+        return;
+    };
+    state().update(|s| s.profile_delete_confirm = None);
+    if active_execution_busy() {
+        return;
+    }
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    if profiles.items.len() < 2 {
+        return;
+    }
+    let target = profiles
+        .items
+        .get(index)
+        .is_some_and(|c| c.name == expected_name)
+        .then_some(index)
+        .or_else(|| profiles.items.iter().position(|c| c.name == expected_name));
+    let Some(idx) = target else {
+        return;
+    };
+    let was_active = profiles.active;
+    profiles.items.remove(idx);
+    profiles.active = if was_active == idx {
+        idx.min(profiles.items.len() - 1)
+    } else if was_active > idx {
+        was_active - 1
+    } else {
+        was_active.min(profiles.items.len() - 1)
+    };
+    persist(profiles);
+}
+
 pub(crate) fn edit_config(index: usize) {
     state().update(|s| {
         let selected = if index < s.profiles.items.len() {
@@ -1821,5 +1942,148 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Run Guard")?;
         app.press("Verify Run Guard")
+    }
+
+    #[test]
+    fn active_config_edit_and_delete_fallback_respect_empty_last_busy_and_cancel()
+    -> Result<(), String> {
+        #[component]
+        fn ActiveConfigActionsGuard() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            view().flex_col().child(crate::controls::primary_button(
+                "Verify Active Actions",
+                || {
+                    let root = std::env::temp_dir().join("open-deveco-test-active-actions");
+                    let project = ProjectInfo {
+                        arkui_x: None,
+                        name: "active-actions".into(),
+                        root: root.clone(),
+                        bundle_name: Some("com.example.active".into()),
+                        modules: vec![ModuleInfo {
+                            name: "entry".into(),
+                            kind: ModuleKind::Entry,
+                            root: root.join("entry"),
+                            targets: Vec::new(),
+                            abilities: vec!["EntryAbility".into()],
+                            device_types: Vec::new(),
+                        }],
+                        products: Vec::new(),
+                        build_modes: Vec::new(),
+                    };
+
+                    // Empty configurations disable both Edit and Delete cleanly.
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: Vec::new(),
+                            active: 0,
+                        },
+                    );
+                    assert!(!has_active());
+                    assert!(!can_edit_active());
+                    assert!(!can_delete_active());
+                    assert_eq!(active_name(), "");
+                    edit_active();
+                    assert!(!is_open());
+                    request_delete_active();
+                    assert!(!delete_confirm_open());
+
+                    // Three configurations: active=1 ("Middle") opens on 1 and cancels cleanly.
+                    seed_profiles_for_test(
+                        project,
+                        RunConfigurations {
+                            items: vec![
+                                RunConfiguration {
+                                    name: "First".into(),
+                                    module_name: "entry".into(),
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "Middle".into(),
+                                    module_name: "entry".into(),
+                                    ..Default::default()
+                                },
+                                RunConfiguration {
+                                    name: "Last".into(),
+                                    module_name: "entry".into(),
+                                    ..Default::default()
+                                },
+                            ],
+                            active: 1,
+                        },
+                    );
+                    assert!(has_active());
+                    assert_eq!(active_name(), "Middle");
+                    assert!(can_edit_active());
+                    assert!(can_delete_active());
+
+                    edit_active();
+                    assert!(is_open());
+                    assert_eq!(
+                        rows(),
+                        (1, vec!["First".into(), "Middle".into(), "Last".into()])
+                    );
+                    close();
+                    assert_eq!(active_name(), "Middle");
+
+                    // Busy state disables delete with explicit reason while allowing Edit.
+                    super::super::simulate(Some(super::super::Activity::Run), None);
+                    assert!(can_edit_active());
+                    assert!(!can_delete_active());
+                    assert_eq!(delete_disabled_reason(), Some("run_config.delete_busy"));
+                    request_delete_active();
+                    assert!(!delete_confirm_open());
+                    super::super::simulate(None, None);
+                    assert!(can_delete_active());
+                    assert_eq!(delete_disabled_reason(), None);
+
+                    // Cancel delete preserves items and active selection.
+                    request_delete_active();
+                    assert!(delete_confirm_open());
+                    assert_eq!(delete_confirm_name(), "Middle");
+                    cancel_delete();
+                    assert!(!delete_confirm_open());
+                    assert_eq!(active_name(), "Middle");
+                    assert_eq!(summaries().len(), 3);
+
+                    // Confirm deleting Middle (index 1) falls back cleanly to Last (index 1).
+                    request_delete_active();
+                    confirm_delete();
+                    assert!(!delete_confirm_open());
+                    assert_eq!(
+                        summaries().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                        vec!["First", "Last"]
+                    );
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 1);
+                    assert_eq!(active_name(), "Last");
+
+                    // Confirm deleting trailing Last (index 1) falls back cleanly to First (index 0).
+                    request_delete_active();
+                    confirm_delete();
+                    assert_eq!(
+                        summaries().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                        vec!["First"]
+                    );
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert_eq!(active_name(), "First");
+
+                    // Single remaining configuration keeps Edit enabled and disables Delete.
+                    assert!(can_edit_active());
+                    assert!(!can_delete_active());
+                    assert_eq!(delete_disabled_reason(), Some("run_config.delete_last"));
+                    request_delete_active();
+                    assert!(!delete_confirm_open());
+                },
+            ))
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<ActiveConfigActionsGuard>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Active Actions")?;
+        app.press("Verify Active Actions")
     }
 }

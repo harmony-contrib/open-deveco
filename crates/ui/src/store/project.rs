@@ -599,6 +599,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             .unwrap_or_default();
         s.profiles = profiles;
         s.profile_editor = None;
+        s.profile_delete_confirm = None;
         if let Some(err) = profile_error {
             push_log(s, format!("[configurations] {err}"));
         }
@@ -1203,6 +1204,7 @@ fn release_workspace_documents(services: &AppServices) {
         // A result sent by the previous session must never finish a new job.
         s.inboxes = Inboxes::default();
         s.profile_editor = None;
+        s.profile_delete_confirm = None;
         s.job = None;
         s.reload = None;
         s.ohpm_modules.clear();

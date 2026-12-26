@@ -17,6 +17,43 @@ use crate::store::{
     configurations::{self as profiles, Field, ValidationField},
 };
 
+pub(crate) fn delete_dialog() -> impl IntoElement {
+    when(profiles::delete_confirm_open, || {
+        crate::modals::dismiss_on_escape(profiles::cancel_delete);
+        let name = profiles::delete_confirm_name();
+        let prompt = nsh_core::t!("run_config.confirm_delete", name = name);
+        crate::controls::modal_backdrop(
+            tr("run_config.remove"),
+            crate::controls::modal_shell(420.)
+                .test_id("run-config-delete-dialog")
+                .text_color(|| theme().foreground)
+                .child(crate::controls::tool_title(
+                    Lucide::Trash,
+                    tr("run_config.remove"),
+                ))
+                .child(text(prompt).w_full().text_size(px(13.)))
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            secondary_button(tr("modals.cancel"), profiles::cancel_delete)
+                                .test_id("run-config.cancel-delete"),
+                        )
+                        .child(
+                            crate::controls::destructive_button(
+                                tr("modals.delete"),
+                                profiles::confirm_delete,
+                            )
+                            .test_id("run-config.confirm-delete"),
+                        ),
+                ),
+        )
+    })
+}
+
 pub(crate) fn window() -> impl IntoElement {
     super::tool_window(
         "run-configurations",

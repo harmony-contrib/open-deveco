@@ -526,6 +526,7 @@ pub(super) struct IdeState {
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
     profile_editor: Option<configurations::Editor>,
+    profile_delete_confirm: Option<(usize, String)>,
     devices: Vec<DeviceInfo>,
     device_history: Vec<DeviceInfo>,
     device_platforms: std::collections::BTreeMap<String, open_deveco_core::DevicePlatform>,
@@ -896,6 +897,7 @@ impl Default for IdeState {
             signing_products: Vec::new(),
             profiles,
             profile_editor: None,
+            profile_delete_confirm: None,
             devices: Vec::new(),
             device_history: Vec::new(),
             device_platforms: std::collections::BTreeMap::new(),
@@ -1037,6 +1039,7 @@ pub(crate) fn dialog_open() -> bool {
     state().with(|s| {
         s.show_settings_modal
             || s.profile_editor.is_some()
+            || s.profile_delete_confirm.is_some()
             || s.show_new_project_modal
             || s.show_clone_repo_modal
             || s.creating_entry

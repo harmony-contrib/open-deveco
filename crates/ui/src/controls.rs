@@ -194,6 +194,13 @@ pub fn secondary_icon_button(
     )
 }
 
+pub fn destructive_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    action_button(None, label, ActionTone::Destructive, on_press)
+}
+
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
 pub(crate) fn inline_input() -> Input {
     inline_input_with_ref(element_ref())
