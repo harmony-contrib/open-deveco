@@ -973,7 +973,11 @@ fn inline_mini_button(
         .cursor_pointer()
         .style_when(disabled, |s| s.opacity(0.35))
         .hover(|s| s.bg(|| theme().sidebar_primary))
-        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .focus_visible(|s| {
+            s.bg(|| theme().sidebar_primary)
+                .outline(px(2.))
+                .outline_color(|| theme().ring)
+        })
         .tooltip(hint_tooltip(tip))
         .child(lucide_icon(icon, 13., move || color(tint())))
 }
@@ -2042,42 +2046,361 @@ pub(crate) fn test_run_controls() -> impl IntoElement {
         .child(toolbar::run_actions())
 }
 
-fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String, pinned: bool) -> impl IntoElement {
-    let open = signal(false);
-    let focused = signal(false);
-    effect(move || {
-        if !focused.get() || open.get() {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ConfigRowSlot {
+    Select,
+    Run,
+    Debug,
+    More,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyboardEntry {
+    ActiveOrFirst,
+    Last,
+}
+
+#[derive(Clone, Copy)]
+struct ConfigRowEntry {
+    config_index: usize,
+    active: bool,
+    target: BuildTarget,
+    row_ref: ElementRef,
+    select_ref: ElementRef,
+    run_ref: ElementRef,
+    debug_ref: ElementRef,
+    more_ref: ElementRef,
+}
+
+impl ConfigRowEntry {
+    fn from_summary(cfg: &profiles::ConfigSummary) -> Self {
+        Self {
+            config_index: cfg.index,
+            active: cfg.active,
+            target: cfg.target,
+            row_ref: element_ref(),
+            select_ref: element_ref(),
+            run_ref: element_ref(),
+            debug_ref: element_ref(),
+            more_ref: element_ref(),
+        }
+    }
+
+    fn slot_ref(self, slot: ConfigRowSlot) -> ElementRef {
+        match slot {
+            ConfigRowSlot::Select => self.select_ref,
+            ConfigRowSlot::Run => self.run_ref,
+            ConfigRowSlot::Debug => self.debug_ref,
+            ConfigRowSlot::More => self.more_ref,
+        }
+    }
+}
+
+fn row_slot_enabled(target: BuildTarget, slot: ConfigRowSlot) -> bool {
+    match slot {
+        ConfigRowSlot::Select | ConfigRowSlot::More => true,
+        ConfigRowSlot::Run => {
+            !store::run_output::conflicting_busy() && store::arkui_x::target_allows_run(target)
+        }
+        ConfigRowSlot::Debug => {
+            store::debug_sessions::can_launch() && store::arkui_x::target_allows_debug(target)
+        }
+    }
+}
+
+fn next_row_slot(
+    target: BuildTarget,
+    current: ConfigRowSlot,
+    forward: bool,
+) -> Option<ConfigRowSlot> {
+    const SLOTS: [ConfigRowSlot; 4] = [
+        ConfigRowSlot::Select,
+        ConfigRowSlot::Run,
+        ConfigRowSlot::Debug,
+        ConfigRowSlot::More,
+    ];
+    let pos = SLOTS.iter().position(|&slot| slot == current)?;
+    if forward {
+        SLOTS[pos + 1..]
+            .iter()
+            .copied()
+            .find(|&slot| row_slot_enabled(target, slot))
+    } else {
+        SLOTS[..pos]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&slot| row_slot_enabled(target, slot))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ConfigMenuNav {
+    menu: ToolbarPopup,
+    rows: Stored<Vec<ConfigRowEntry>>,
+    focused: Signal<Option<(usize, ConfigRowSlot)>>,
+    open_more: Signal<Option<usize>>,
+    submenu_keyboard_open: Signal<Option<usize>>,
+    pending_entry: Signal<Option<KeyboardEntry>>,
+    footer_focused: Signal<bool>,
+}
+
+impl ConfigMenuNav {
+    fn new(menu: ToolbarPopup) -> Self {
+        Self {
+            menu,
+            rows: stored(Vec::new()),
+            focused: signal(None),
+            open_more: signal(None),
+            submenu_keyboard_open: signal(None),
+            pending_entry: signal(None),
+            footer_focused: signal(false),
+        }
+    }
+
+    fn reset(self) {
+        self.focused.set(None);
+        self.open_more.set(None);
+        self.submenu_keyboard_open.set(None);
+        self.pending_entry.set(None);
+        self.footer_focused.set(false);
+    }
+
+    fn open_from_keyboard(self, entry: KeyboardEntry) {
+        self.pending_entry.set(Some(entry));
+        self.menu.shown.set(true);
+    }
+
+    fn apply_pending_entry(self) {
+        let Some(entry) = self.pending_entry.get_untracked() else {
+            return;
+        };
+        let target = self.rows.with(|rows| {
+            if rows.is_empty() {
+                None
+            } else {
+                Some(match entry {
+                    KeyboardEntry::ActiveOrFirst => {
+                        rows.iter().position(|row| row.active).unwrap_or(0)
+                    }
+                    KeyboardEntry::Last => rows.len() - 1,
+                })
+            }
+        });
+        let Some(pos) = target else {
+            return;
+        };
+        self.pending_entry.set(None);
+        self.focus_row_slot(pos, ConfigRowSlot::Select);
+    }
+
+    fn focus_row_slot(self, pos: usize, slot: ConfigRowSlot) {
+        let row = self.rows.with(|rows| rows.get(pos).copied());
+        let Some(row) = row else {
+            return;
+        };
+        if !row_slot_enabled(row.target, slot) {
             return;
         }
-        nsh_core::element::on_key_with(
-            "right",
-            nsh_core::element::KeyOptions {
-                when: nsh_core::keymap::When::NotEditing,
-                repeat: false,
-                for_focus: true,
-                ..Default::default()
-            },
-            move |_| open.set(true),
-        );
-    });
+        self.focused.set(Some((row.config_index, slot)));
+        row.row_ref.reveal(Default::default());
+        row.slot_ref(slot).focus();
+    }
+
+    fn move_vertical(self, forward: Option<bool>, edge_first: bool) {
+        let (len, current_pos) = self.rows.with(|rows| {
+            let pos = self
+                .focused
+                .get_untracked()
+                .and_then(|(idx, _)| rows.iter().position(|row| row.config_index == idx));
+            (rows.len(), pos)
+        });
+        if len == 0 {
+            return;
+        }
+        let next_pos = match forward {
+            Some(true) => current_pos.map_or(0, |p| (p + 1) % len),
+            Some(false) => current_pos.map_or(len - 1, |p| (p + len - 1) % len),
+            None => {
+                if edge_first {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+        self.focus_row_slot(next_pos, ConfigRowSlot::Select);
+    }
+
+    fn move_horizontal(self, forward: bool) {
+        let Some((idx, slot)) = self.focused.get_untracked() else {
+            return;
+        };
+        let row = self.rows.with(|rows| {
+            rows.iter()
+                .enumerate()
+                .find(|(_, entry)| entry.config_index == idx)
+                .map(|(pos, entry)| (pos, *entry))
+        });
+        let Some((pos, entry)) = row else {
+            return;
+        };
+        if forward && slot == ConfigRowSlot::More {
+            self.open_submenu_from_keyboard(idx);
+            return;
+        }
+        if let Some(next_slot) = next_row_slot(entry.target, slot, forward) {
+            self.focus_row_slot(pos, next_slot);
+        }
+    }
+
+    fn open_submenu_from_keyboard(self, idx: usize) {
+        self.submenu_keyboard_open.set(Some(idx));
+        self.open_more.set(Some(idx));
+    }
+
+    fn toggle_submenu_from_press(self, idx: usize, from_keyboard: bool) {
+        if self.open_more.get_untracked() == Some(idx) {
+            self.close_submenu_to_trigger(idx);
+            return;
+        }
+        self.submenu_keyboard_open.set(from_keyboard.then_some(idx));
+        self.open_more.set(Some(idx));
+    }
+
+    fn close_submenu_to_trigger(self, idx: usize) {
+        let return_ref = self.rows.with(|rows| {
+            rows.iter()
+                .find(|entry| entry.config_index == idx)
+                .map(|entry| entry.more_ref)
+        });
+        self.submenu_keyboard_open.set(None);
+        if self.open_more.get_untracked() == Some(idx) {
+            self.open_more.set(None);
+        }
+        self.focused.set(Some((idx, ConfigRowSlot::More)));
+        if let Some(more_ref) = return_ref {
+            more_ref.focus();
+        }
+    }
+
+    fn is_row_focused(self, idx: usize) -> bool {
+        self.focused.get().is_some_and(|(row, _)| row == idx) || self.open_more.get() == Some(idx)
+    }
+
+    fn bind_config_slot_ref(
+        self,
+        slot_ref: ElementRef,
+        idx: usize,
+        slot: ConfigRowSlot,
+        row_ref: ElementRef,
+    ) {
+        slot_ref.on_focus_in(move || {
+            self.focused.set(Some((idx, slot)));
+            row_ref.reveal(Default::default());
+        });
+        slot_ref.on_focus_out(move || {
+            if self.focused.get_untracked() == Some((idx, slot)) {
+                self.focused.set(None);
+            }
+        });
+    }
+}
+
+fn submenu_action_button(
+    id: String,
+    icon: Lucide,
+    tint: impl Fn() -> AdaptiveColor + Copy + 'static,
+    label: impl IntoReactive<SharedString>,
+    detail: Option<Memo<Option<&'static str>>>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = label.into_reactive();
+    let label_for_a11y = label.clone();
+    let has_detail = move || detail.and_then(|d| d.get()).is_some();
+    crate::controls::button()
+        .test_id(&id)
+        .accessibility_label(move || Some(label_for_a11y.get()))
+        .disabled(disabled)
+        .on_press(on_press)
+        .min_h(px(26.))
+        .w_full()
+        .py_1()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .style_when(disabled, |s| s.opacity(0.45))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| {
+            s.bg(|| theme().accent)
+                .outline(px(2.))
+                .outline_color(|| theme().ring)
+        })
+        .child(
+            view()
+                .w(px(15.))
+                .h(px(15.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(icon, 13., move || color(tint()))),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().popover_foreground),
+                )
+                .child(when(has_detail, move || {
+                    text(move || {
+                        detail
+                            .and_then(|d| d.get())
+                            .map(|key| SharedString::from(nsh_core::t!(key)))
+                            .unwrap_or_default()
+                    })
+                    .text_size(px(11.))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().muted_foreground)
+                })),
+        )
+}
+
+fn row_more_menu(
+    nav: ConfigMenuNav,
+    idx: usize,
+    name: String,
+    pinned: bool,
+    row_ref: ElementRef,
+    more_ref: ElementRef,
+) -> impl IntoElement {
     let header_name = SharedString::from(name.clone());
     let edit_name = name.clone();
     let pin_name = name.clone();
     let reason_name = name.clone();
     let can_name = name.clone();
     let delete_name = name;
-    crate::controls::popup_menu()
-        .open(move || Some(open.get()))
-        .on_open_change(move |event: &nsh_base::MenuEvent| {
-            if let nsh_base::MenuEvent::OpenChange(value, _) = event {
-                open.set(*value);
-            }
-        })
-        .trigger(
+    let menu = nav.menu;
+    let open = move || nav.open_more.get() == Some(idx);
+
+    nav.bind_config_slot_ref(more_ref, idx, ConfigRowSlot::More, row_ref);
+
+    view()
+        .child(
             view()
                 .test_id(&format!("toolbar.more-config.{idx}"))
+                .element_ref(&more_ref)
                 .accessible(true)
                 .focusable(true)
+                .role(nsh_core::AccessibilityRole::Button)
                 .label(tr("toolbar.more_actions"))
                 .size(px(22.))
                 .flex_shrink_0()
@@ -2085,44 +2408,204 @@ fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String, pinned: bool) -> 
                 .justify_center()
                 .rounded(px(4.))
                 .cursor_pointer()
-                .on_focus(move || focused.set(true))
-                .on_blur(move || focused.set(false))
+                .on_press(move |event: &nsh_core::PressEvent| {
+                    nav.toggle_submenu_from_press(idx, event.clicks == 0);
+                })
                 .hover(|s| s.bg(|| theme().sidebar_primary))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .focus_visible(|s| {
+                    s.bg(|| theme().sidebar_primary)
+                        .outline(px(2.))
+                        .outline_color(|| theme().ring)
+                })
                 .tooltip(hint_tooltip(tr("toolbar.more_actions")))
                 .child(lucide_icon(Lucide::EllipsisVertical, 13., || {
                     color(theme().muted_foreground)
                 })),
         )
-        .child(toolbar::config_menu_section_header(header_name))
-        .child(toolbar::config_menu_edit_action(
-            format!("toolbar.edit-config.{idx}"),
-            || false,
-            move || {
-                open.set(false);
-                menu.dispatch(|| profiles::edit_config_named(idx, &edit_name));
-            },
-        ))
-        .child(toolbar::config_menu_pin_action(
-            format!("toolbar.pin-config.{idx}"),
-            pinned,
-            move || {
-                open.set(false);
-                menu.dispatch(|| profiles::toggle_pin_config(idx, &pin_name));
-            },
-        ))
-        .child(toolbar::config_menu_delete_action(
-            format!("toolbar.delete-config.{idx}"),
-            move || profiles::config_delete_disabled_reason(idx, &reason_name),
-            move || profiles::can_delete_config(idx, &can_name),
-            move || {
-                open.set(false);
-                menu.dispatch(|| profiles::request_delete_config(idx, &delete_name));
-            },
-        ))
+        .child(when(open, move || {
+            let edit_ref = element_ref();
+            let pin_ref = element_ref();
+            let delete_ref = element_ref();
+            let sub_focused = signal(None::<usize>);
+            let reason_lookup = reason_name.clone();
+            let can_lookup = can_name.clone();
+            let delete_reason =
+                computed(move || profiles::config_delete_disabled_reason(idx, &reason_lookup));
+            let delete_disabled_memo = computed(move || {
+                delete_reason.get().is_some() || !profiles::can_delete_config(idx, &can_lookup)
+            });
+            let delete_disabled = move || delete_disabled_memo.get();
+
+            if nav.submenu_keyboard_open.get_untracked() == Some(idx) {
+                nav.submenu_keyboard_open.set(None);
+                crate::projects::after_render(move || edit_ref.focus());
+            }
+
+            let step_submenu = move |forward: Option<bool>, edge_first: bool| {
+                let candidates = [
+                    (0usize, edit_ref, true),
+                    (1usize, pin_ref, true),
+                    (2usize, delete_ref, !delete_disabled()),
+                ];
+                let enabled: Vec<(usize, ElementRef)> = candidates
+                    .into_iter()
+                    .filter(|(_, _, ok)| *ok)
+                    .map(|(slot, elem, _)| (slot, elem))
+                    .collect();
+                if enabled.is_empty() {
+                    return;
+                }
+                let current = sub_focused
+                    .get_untracked()
+                    .and_then(|slot| enabled.iter().position(|(s, _)| *s == slot));
+                let next_idx = match forward {
+                    Some(true) => current.map_or(0, |p| (p + 1) % enabled.len()),
+                    Some(false) => current.map_or(enabled.len() - 1, |p| {
+                        (p + enabled.len() - 1) % enabled.len()
+                    }),
+                    None => {
+                        if edge_first {
+                            0
+                        } else {
+                            enabled.len() - 1
+                        }
+                    }
+                };
+                enabled[next_idx].1.focus();
+            };
+
+            effect(move || {
+                if nav.open_more.get() != Some(idx) {
+                    return;
+                }
+                for (key, forward, edge_first) in [
+                    ("down", Some(true), true),
+                    ("up", Some(false), false),
+                    ("home", None, true),
+                    ("end", None, false),
+                ] {
+                    nsh_core::element::on_key_with(
+                        key,
+                        nsh_core::element::KeyOptions {
+                            when: nsh_core::keymap::When::NotEditing,
+                            repeat: matches!(key, "up" | "down"),
+                            ..Default::default()
+                        },
+                        move |_| step_submenu(forward, edge_first),
+                    );
+                }
+                nsh_core::element::on_key_with(
+                    "left",
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::NotEditing,
+                        repeat: false,
+                        ..Default::default()
+                    },
+                    move |_| nav.close_submenu_to_trigger(idx),
+                );
+            });
+
+            let edit_target = edit_name.clone();
+            let pin_target = pin_name.clone();
+            let delete_target = delete_name.clone();
+
+            for (slot, slot_ref) in [(0usize, edit_ref), (1usize, pin_ref), (2usize, delete_ref)] {
+                slot_ref.on_focus_in(move || sub_focused.set(Some(slot)));
+                slot_ref.on_focus_out(move || {
+                    if sub_focused.get_untracked() == Some(slot) {
+                        sub_focused.set(None);
+                    }
+                });
+            }
+
+            nsh_core::element::overlay()
+                .anchor_content(&more_ref)
+                .placement(Placement::Bottom)
+                .align(Align::Start)
+                .offset(px(3.))
+                .margin(px(6.))
+                .role(nsh_core::AccessibilityRole::Menu)
+                .p_1()
+                .min_w(px(196.))
+                .rounded(|| theme().radius)
+                .bg(|| theme().popover)
+                .border_1()
+                .border_color(|| theme().border)
+                .shadow_md()
+                .flex_col()
+                .gap_0p5()
+                .on_cancel(move || nav.close_submenu_to_trigger(idx))
+                .on_press_outside(move |_: &Point<Points>| {
+                    if nav.open_more.get_untracked() == Some(idx) {
+                        nav.open_more.set(None);
+                        nav.submenu_keyboard_open.set(None);
+                    }
+                })
+                .child(toolbar::config_menu_section_header(header_name.clone()))
+                .child(
+                    submenu_action_button(
+                        format!("toolbar.edit-config.{idx}"),
+                        Lucide::Pencil,
+                        || theme().muted_foreground,
+                        tr("run_config.edit_active"),
+                        None,
+                        || false,
+                        move || {
+                            nav.open_more.set(None);
+                            menu.dispatch(|| profiles::edit_config_named(idx, &edit_target));
+                        },
+                    )
+                    .element_ref(&edit_ref),
+                )
+                .child(
+                    submenu_action_button(
+                        format!("toolbar.pin-config.{idx}"),
+                        if pinned { Lucide::PinOff } else { Lucide::Pin },
+                        || theme().muted_foreground,
+                        tr(if pinned {
+                            "run_config.unpin"
+                        } else {
+                            "run_config.pin"
+                        }),
+                        None,
+                        || false,
+                        move || {
+                            nav.open_more.set(None);
+                            menu.dispatch(|| profiles::toggle_pin_config(idx, &pin_target));
+                        },
+                    )
+                    .element_ref(&pin_ref),
+                )
+                .child(
+                    submenu_action_button(
+                        format!("toolbar.delete-config.{idx}"),
+                        Lucide::Trash,
+                        move || {
+                            if delete_disabled() {
+                                theme().muted_foreground
+                            } else {
+                                theme().destructive
+                            }
+                        },
+                        tr("run_config.delete"),
+                        Some(delete_reason),
+                        delete_disabled,
+                        move || {
+                            nav.open_more.set(None);
+                            menu.dispatch(|| profiles::request_delete_config(idx, &delete_target));
+                        },
+                    )
+                    .element_ref(&delete_ref),
+                )
+        }))
 }
 
-fn config_menu_row(menu: ToolbarPopup, cfg: profiles::ConfigSummary) -> View {
+fn config_menu_row(
+    nav: ConfigMenuNav,
+    cfg: profiles::ConfigSummary,
+    entry: ConfigRowEntry,
+) -> View {
+    let menu = nav.menu;
     let idx = cfg.index;
     let active = cfg.active;
     let pinned = cfg.pinned;
@@ -2164,7 +2647,88 @@ fn config_menu_row(menu: ToolbarPopup, cfg: profiles::ConfigSummary) -> View {
     } else {
         name_row
     };
+    nav.bind_config_slot_ref(entry.select_ref, idx, ConfigRowSlot::Select, entry.row_ref);
+    nav.bind_config_slot_ref(entry.run_ref, idx, ConfigRowSlot::Run, entry.row_ref);
+    nav.bind_config_slot_ref(entry.debug_ref, idx, ConfigRowSlot::Debug, entry.row_ref);
+
+    let select_button = crate::controls::button()
+        .test_id(&format!("toolbar.select-config.{idx}"))
+        .element_ref(&entry.select_ref)
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .rounded(px(4.))
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .gap_2()
+        .cursor_pointer()
+        .on_press(move || {
+            menu.dispatch(|| profiles::choose(idx));
+        })
+        .child(view().w(px(14.)).items_center().child(when(
+            move || active,
+            move || {
+                view()
+                    .test_id(&format!("toolbar.active-config.{idx}"))
+                    .child(lucide_icon(Lucide::Check, 13.5, || color(theme().ring)))
+            },
+        )))
+        .child(lucide_icon(kind_icon.0, 14.5, move || {
+            color(kind_icon.1.color())
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .child(name_row)
+                .child(
+                    text(subtitle)
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+    let run_button = {
+        let row_target = cfg.target;
+        let run_disabled = move || {
+            store::run_output::conflicting_busy() || !store::arkui_x::target_allows_run(row_target)
+        };
+        inline_deploy_button(
+            Lucide::Play,
+            "toolbar.run",
+            row_target,
+            run_disabled,
+            move || {
+                menu.dispatch(|| store::run_config(idx));
+            },
+        )
+        .test_id(&format!("toolbar.run-config.{idx}"))
+        .element_ref(&entry.run_ref)
+    };
+    let debug_button = {
+        let row_target = cfg.target;
+        let debug_disabled = move || {
+            !store::debug_sessions::can_launch() || !store::arkui_x::target_allows_debug(row_target)
+        };
+        inline_deploy_button(
+            Lucide::Bug,
+            "toolbar.debug",
+            row_target,
+            debug_disabled,
+            move || {
+                menu.dispatch(|| store::debug_config(idx));
+            },
+        )
+        .test_id(&format!("toolbar.debug-config.{idx}"))
+        .element_ref(&entry.debug_ref)
+    };
+
     view()
+        .test_id(&format!("toolbar.row-config.{idx}"))
+        .element_ref(&entry.row_ref)
         .h(px(36.))
         .w_full()
         .px_1p5()
@@ -2172,93 +2736,41 @@ fn config_menu_row(menu: ToolbarPopup, cfg: profiles::ConfigSummary) -> View {
         .items_center()
         .gap_1()
         .rounded(px(4.))
-        .bg(move || item_background(active, false))
+        .border_1()
+        .border_color(move || {
+            if nav.is_row_focused(idx) {
+                theme().ring.opacity(0.65)
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .bg(move || item_background(active, nav.is_row_focused(idx)))
         .hover(move |s| s.bg(move || item_background(active, true)))
-        .child(
-            crate::controls::button()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .flex_row()
-                .items_center()
-                .justify_start()
-                .gap_2()
-                .cursor_pointer()
-                .on_press(move || {
-                    menu.dispatch(|| profiles::choose(idx));
-                })
-                .child(view().w(px(14.)).items_center().child(when(
-                    move || active,
-                    move || {
-                        view()
-                            .test_id(&format!("toolbar.active-config.{idx}"))
-                            .child(lucide_icon(Lucide::Check, 13.5, || color(theme().ring)))
-                    },
-                )))
-                .child(lucide_icon(kind_icon.0, 14.5, move || {
-                    color(kind_icon.1.color())
-                }))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex_col()
-                        .child(name_row)
-                        .child(
-                            text(subtitle)
-                                .w_full()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                ),
-        )
+        .child(select_button)
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_0p5()
-                .child({
-                    let row_target = cfg.target;
-                    let run_disabled = move || {
-                        store::run_output::conflicting_busy()
-                            || !store::arkui_x::target_allows_run(row_target)
-                    };
-                    inline_deploy_button(
-                        Lucide::Play,
-                        "toolbar.run",
-                        row_target,
-                        run_disabled,
-                        move || {
-                            menu.dispatch(|| store::run_config(idx));
-                        },
-                    )
-                    .test_id(&format!("toolbar.run-config.{idx}"))
-                })
-                .child({
-                    let row_target = cfg.target;
-                    let debug_disabled = move || {
-                        !store::debug_sessions::can_launch()
-                            || !store::arkui_x::target_allows_debug(row_target)
-                    };
-                    inline_deploy_button(
-                        Lucide::Bug,
-                        "toolbar.debug",
-                        row_target,
-                        debug_disabled,
-                        move || {
-                            menu.dispatch(|| store::debug_config(idx));
-                        },
-                    )
-                    .test_id(&format!("toolbar.debug-config.{idx}"))
-                })
-                .child(row_more_menu(menu, idx, cfg.name, pinned)),
+                .child(run_button)
+                .child(debug_button)
+                .child(row_more_menu(
+                    nav,
+                    idx,
+                    cfg.name,
+                    pinned,
+                    entry.row_ref,
+                    entry.more_ref,
+                )),
         )
 }
 
 fn module_config_menu() -> impl IntoElement {
     let menu = ToolbarPopup::new();
+    let nav = ConfigMenuNav::new(menu);
     let configs = computed(profiles::summaries);
+    let trigger_focused = signal(false);
+    let pointer_opening = stored(false);
     let trigger_icon = move || {
         if matches!(store::active_target(), BuildTarget::Har | BuildTarget::Hsp) {
             Lucide::Package
@@ -2266,62 +2778,122 @@ fn module_config_menu() -> impl IntoElement {
             Lucide::AppWindow
         }
     };
+
+    effect(move || {
+        if !trigger_focused.get() || menu.shown.get() {
+            return;
+        }
+        for (key, entry) in [
+            ("down", KeyboardEntry::ActiveOrFirst),
+            ("up", KeyboardEntry::Last),
+        ] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::NotEditing,
+                    repeat: false,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| nav.open_from_keyboard(entry),
+            );
+        }
+    });
+
+    effect(move || {
+        if !menu.shown.get() {
+            nav.reset();
+        }
+    });
+
+    effect(move || {
+        if !menu.shown.get() || nav.open_more.get().is_some() {
+            return;
+        }
+        for (key, forward, edge_first) in [
+            ("down", Some(true), true),
+            ("up", Some(false), false),
+            ("home", None, true),
+            ("end", None, false),
+        ] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::NotEditing,
+                    repeat: matches!(key, "up" | "down"),
+                    ..Default::default()
+                },
+                move |_| {
+                    if !nav.footer_focused.get_untracked() {
+                        nav.move_vertical(forward, edge_first);
+                    }
+                },
+            );
+        }
+        for (key, forward) in [("right", true), ("left", false)] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::NotEditing,
+                    repeat: false,
+                    ..Default::default()
+                },
+                move |_| nav.move_horizontal(forward),
+            );
+        }
+    });
+
     menu.surface()
-        .trigger(toolbar_pill_trigger(
-            "toolbar.run_config",
-            || px(140.),
-            move || {
-                SharedString::from(format!(
-                    "{}  ({})",
-                    store::selected_module_label(),
-                    profiles::summary()
-                ))
-            },
-            lucide_icon(trigger_icon, 14.5, || {
-                color(crate::icons::Tone::Code.color())
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(value, _) = event {
+                let was_pointer = pointer_opening.replace(false);
+                menu.shown.set(*value);
+                if *value
+                    && !was_pointer
+                    && trigger_focused.get_untracked()
+                    && nav.pending_entry.get_untracked().is_none()
+                {
+                    nav.pending_entry.set(Some(KeyboardEntry::ActiveOrFirst));
+                } else if !*value {
+                    nav.reset();
+                }
+            }
+        })
+        .on_open(move || nav.apply_pending_entry())
+        .trigger(
+            toolbar_pill_trigger(
+                "toolbar.run_config",
+                || px(140.),
+                move || {
+                    SharedString::from(format!(
+                        "{}  ({})",
+                        store::selected_module_label(),
+                        profiles::summary()
+                    ))
+                },
+                lucide_icon(trigger_icon, 14.5, || {
+                    color(crate::icons::Tone::Code.color())
+                }),
+                store::selected_module_label,
+            )
+            .on_focus(move || trigger_focused.set(true))
+            .on_blur(move || trigger_focused.set(false))
+            .on_press_down(move |event: &nsh_core::PressEvent| {
+                pointer_opening.replace(event.clicks > 0);
             }),
-            store::selected_module_label,
-        ))
+        )
         .child(when(
             move || menu.shown.get(),
             move || {
-                let content = view()
+                let footer_ref = element_ref();
+                footer_ref.on_focus_in(move || nav.footer_focused.set(true));
+                footer_ref.on_focus_out(move || nav.footer_focused.set(false));
+
+                let footer = view()
+                    .element_ref(&footer_ref)
                     .w_full()
-                    .flex_shrink_0()
-                    .p_1()
                     .flex_col()
                     .gap_0p5()
-                    .child(dynamic(move || {
-                        let (pinned, others): (Vec<_>, Vec<_>) =
-                            configs.get().into_iter().partition(|cfg| cfg.pinned);
-                        let has_pinned = !pinned.is_empty();
-                        let mut sections = Vec::new();
-                        if has_pinned {
-                            sections.push(
-                                view()
-                                    .test_id("toolbar.run_config.pinned")
-                                    .child(project_menu_heading("run_config.pinned_group"))
-                                    .into_element(),
-                            );
-                            sections.extend(
-                                pinned
-                                    .into_iter()
-                                    .map(|cfg| config_menu_row(menu, cfg).into_element()),
-                            );
-                            if !others.is_empty() {
-                                sections.push(menu_divider().into_element());
-                            }
-                        }
-                        if !others.is_empty() || !has_pinned {
-                            sections.push(project_menu_heading("run_config.group").into_element());
-                            sections.extend(
-                                others
-                                    .into_iter()
-                                    .map(|cfg| config_menu_row(menu, cfg).into_element()),
-                            );
-                        }
-                        sections
-                    }))
                     .child(menu_divider())
                     .child(project_menu_heading("run_config.quick_actions"))
                     .child(popup_command_action(
@@ -2419,6 +2991,50 @@ fn module_config_menu() -> impl IntoElement {
                         }
                         extra
                     }));
+
+                let content = view()
+                    .w_full()
+                    .flex_shrink_0()
+                    .p_1()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(dynamic(move || {
+                        let (pinned, others): (Vec<_>, Vec<_>) =
+                            configs.get().into_iter().partition(|cfg| cfg.pinned);
+                        let has_pinned = !pinned.is_empty();
+                        let mut row_entries = Vec::with_capacity(pinned.len() + others.len());
+                        let mut sections = Vec::new();
+                        if has_pinned {
+                            sections.push(
+                                view()
+                                    .test_id("toolbar.run_config.pinned")
+                                    .child(project_menu_heading("run_config.pinned_group"))
+                                    .into_element(),
+                            );
+                            for cfg in pinned {
+                                let entry = ConfigRowEntry::from_summary(&cfg);
+                                row_entries.push(entry);
+                                sections.push(config_menu_row(nav, cfg, entry).into_element());
+                            }
+                            if !others.is_empty() {
+                                sections.push(menu_divider().into_element());
+                            }
+                        }
+                        if !others.is_empty() || !has_pinned {
+                            sections.push(project_menu_heading("run_config.group").into_element());
+                            for cfg in others {
+                                let entry = ConfigRowEntry::from_summary(&cfg);
+                                row_entries.push(entry);
+                                sections.push(config_menu_row(nav, cfg, entry).into_element());
+                            }
+                        }
+                        nav.rows.replace(row_entries);
+                        if nav.pending_entry.get_untracked().is_some() {
+                            crate::projects::after_render(move || nav.apply_pending_entry());
+                        }
+                        sections
+                    }))
+                    .child(footer);
                 menu.actions("toolbar.run_config.actions", 304., content)
             },
         ))
@@ -4728,6 +5344,432 @@ mod tests {
                     .is_none()
             );
             assert!(app.screen().layout("id:toolbar.pinned-config.0")?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn run_config_dropdown_arrow_navigation_skips_disabled_and_returns_layered()
+    -> Result<(), String> {
+        use open_deveco_core::{RunConfiguration, RunConfigurations, arkui_x::ArkUiXTarget};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let mut services = crate::services::app_services();
+            let _restore = RestoreConfigServices(services.clone());
+            services.project = Arc::new(MockCrossConfigProject::new(Arc::clone(&saves)));
+            crate::services::set_app_services(services);
+
+            #[component]
+            fn ArrowNavHarness() -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::store::seed_plugin_editor();
+                store::simulate(None, None);
+                let root = std::env::temp_dir().join("open-deveco-test-arrow-nav");
+                profiles::seed_profiles_for_test(
+                    arkui_x_test_project(&root),
+                    RunConfigurations {
+                        items: vec![
+                            RunConfiguration {
+                                name: "HarmonyApp".into(),
+                                module_name: "entry".into(),
+                                target: BuildTarget::Hap,
+                                ..Default::default()
+                            },
+                            RunConfiguration {
+                                name: "CrossAndroid".into(),
+                                module_name: "entry".into(),
+                                target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                                ..Default::default()
+                            },
+                            RunConfiguration {
+                                name: "CrossFramework".into(),
+                                module_name: "entry".into(),
+                                target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidAab),
+                                ..Default::default()
+                            },
+                        ],
+                        active: 0,
+                    },
+                );
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(test_run_controls())
+                    .child(text(|| {
+                        format!(
+                            "active={} run_tabs={} debug_tabs={}",
+                            store::selected_module_label(),
+                            store::run_output::tabs().len(),
+                            store::debug_sessions::tabs().len()
+                        )
+                    }))
+            }
+
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ArrowNavHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(760.));
+            let mut app = Headless::start(config).expect("arrow nav harness");
+            let gone = std::time::Duration::from_secs(1);
+
+            app.wait_for("id:toolbar.run_config")?;
+            app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+
+            // Open Run Configuration dropdown purely via keyboard (Tab -> Down).
+            app.press_key("tab")?;
+            app.press_key("down")?;
+            app.wait_for("id:toolbar.run_config.actions")?;
+            app.wait_for("id:toolbar.row-config.2")?;
+
+            let run0_idle = app
+                .screen()
+                .view_style("id:toolbar.run-config.0")?
+                .unwrap()
+                .background_color;
+            let debug0_idle = app
+                .screen()
+                .view_style("id:toolbar.debug-config.0")?
+                .unwrap()
+                .background_color;
+            let more0_idle = app
+                .screen()
+                .view_style("id:toolbar.more-config.0")?
+                .unwrap()
+                .background_color;
+            let row1_idle = app
+                .screen()
+                .view_style("id:toolbar.row-config.1")?
+                .unwrap()
+                .background_color;
+            let row2_idle = app
+                .screen()
+                .view_style("id:toolbar.row-config.2")?
+                .unwrap()
+                .background_color;
+
+            // Left at row start keeps focus in place without launching or switching active.
+            app.press_key("left")?;
+            app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+
+            // Step Right along enabled Row 0 inline buttons: Select -> Run -> Debug -> More.
+            app.press_key("right")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.0")?
+                    .unwrap()
+                    .background_color,
+                run0_idle
+            );
+            app.press_key("right")?;
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.0")?
+                    .unwrap()
+                    .background_color,
+                run0_idle
+            );
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.debug-config.0")?
+                    .unwrap()
+                    .background_color,
+                debug0_idle
+            );
+            app.press_key("right")?;
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.debug-config.0")?
+                    .unwrap()
+                    .background_color,
+                debug0_idle
+            );
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.more-config.0")?
+                    .unwrap()
+                    .background_color,
+                more0_idle
+            );
+
+            // Stepping back with Left walks More -> Debug -> Run -> Select.
+            app.press_key("left")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.debug-config.0")?
+                    .unwrap()
+                    .background_color,
+                debug0_idle
+            );
+            app.press_key("left")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.0")?
+                    .unwrap()
+                    .background_color,
+                run0_idle
+            );
+            app.press_key("left")?;
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.0")?
+                    .unwrap()
+                    .background_color,
+                run0_idle
+            );
+
+            // Down highlights Row 1 (CrossAndroid) without switching active HarmonyApp.
+            app.press_key("down")?;
+            let row1_focused = app
+                .screen()
+                .view_style("id:toolbar.row-config.1")?
+                .unwrap()
+                .background_color;
+            assert_ne!(row1_focused, row1_idle);
+
+            // On Row 1 (Run enabled, Debug disabled): Right reaches Run, then skips Debug to More.
+            let run1_idle = app
+                .screen()
+                .view_style("id:toolbar.run-config.1")?
+                .unwrap()
+                .background_color;
+            let more1_idle = app
+                .screen()
+                .view_style("id:toolbar.more-config.1")?
+                .unwrap()
+                .background_color;
+            app.press_key("right")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.1")?
+                    .unwrap()
+                    .background_color,
+                run1_idle
+            );
+            app.press_key("right")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.more-config.1")?
+                    .unwrap()
+                    .background_color,
+                more1_idle
+            );
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.row-config.1")?
+                    .unwrap()
+                    .background_color,
+                row1_focused
+            );
+            // Left skips disabled Debug back to Run.
+            app.press_key("left")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.1")?
+                    .unwrap()
+                    .background_color,
+                run1_idle
+            );
+
+            // Down highlights Row 2 (CrossFramework, Run+Debug disabled); Right jumps straight to More.
+            app.press_key("down")?;
+            let row2_focused = app
+                .screen()
+                .view_style("id:toolbar.row-config.2")?
+                .unwrap()
+                .background_color;
+            assert_ne!(row2_focused, row2_idle);
+            let more2_idle = app
+                .screen()
+                .view_style("id:toolbar.more-config.2")?
+                .unwrap()
+                .background_color;
+            app.press_key("right")?;
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.more-config.2")?
+                    .unwrap()
+                    .background_color,
+                more2_idle
+            );
+
+            // Right on More opens submenu; Esc closes only submenu returning to originating row More.
+            app.press_key("right")?;
+            app.wait_for("id:toolbar.edit-config.2")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.edit-config.2", gone)?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.actions")?
+                    .is_some()
+            );
+            assert_ne!(
+                app.screen()
+                    .view_style("id:toolbar.more-config.2")?
+                    .unwrap()
+                    .background_color,
+                more2_idle
+            );
+
+            // Re-open submenu via Return, step Down to Pin, close with Left -> stays on More.
+            app.press_key("return")?;
+            app.wait_for("id:toolbar.pin-config.2")?;
+            app.press_key("down")?;
+            app.press_key("left")?;
+            app.wait_for_gone("id:toolbar.pin-config.2", gone)?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.actions")?
+                    .is_some()
+            );
+
+            // Moving focus across rows & inline buttons never mutated active or started tasks.
+            app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
+            assert_eq!(saves.load(Ordering::Relaxed), 0);
+
+            // Second Escape closes the parent dropdown and restores keyboard focus to toolbar.run_config.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.run_config.actions", gone)?;
+            app.press_key("down")?;
+            app.wait_for("id:toolbar.run_config.actions")?;
+
+            // Explicit Return on focused inline Run launches and activates Row 1 (CrossAndroid).
+            app.press_key("down")?;
+            app.press_key("right")?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:toolbar.run_config.actions", gone)?;
+            app.wait_for("active=CrossAndroid run_tabs=1 debug_tabs=0")?;
+
+            // Re-open with Down (lands on active Row 1), step Down to Row 2 Select, Space switches active config.
+            app.press_key("down")?;
+            app.wait_for("id:toolbar.run_config.actions")?;
+            app.press_key("down")?;
+            app.press_key("space")?;
+            app.wait_for_gone("id:toolbar.run_config.actions", gone)?;
+            app.wait_for("active=CrossFramework run_tabs=1 debug_tabs=0")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn run_config_dropdown_arrow_navigation_reveals_long_list_rows() -> Result<(), String> {
+        use open_deveco_core::{RunConfiguration, RunConfigurations};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let mut services = crate::services::app_services();
+            let _restore = RestoreConfigServices(services.clone());
+            services.project = Arc::new(MockCrossConfigProject::new(Arc::clone(&saves)));
+            crate::services::set_app_services(services);
+
+            #[component]
+            fn LongListHarness() -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::store::seed_plugin_editor();
+                store::simulate(None, None);
+                let root = std::env::temp_dir().join("open-deveco-test-arrow-scroll");
+                let items: Vec<RunConfiguration> = (0..14)
+                    .map(|idx| RunConfiguration {
+                        name: format!("Config{idx:02}"),
+                        module_name: "entry".into(),
+                        target: BuildTarget::Hap,
+                        pinned: idx == 13,
+                        ..Default::default()
+                    })
+                    .collect();
+                profiles::seed_profiles_for_test(
+                    arkui_x_test_project(&root),
+                    RunConfigurations { items, active: 0 },
+                );
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(test_run_controls())
+                    .child(text(|| {
+                        format!(
+                            "active={} run_tabs={} debug_tabs={}",
+                            store::selected_module_label(),
+                            store::run_output::tabs().len(),
+                            store::debug_sessions::tabs().len()
+                        )
+                    }))
+            }
+
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<LongListHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(420.));
+            let mut app = Headless::start(config).expect("long list harness");
+
+            app.wait_for("id:toolbar.run_config")?;
+            app.wait_for("active=Config00 run_tabs=0 debug_tabs=0")?;
+
+            app.press_key("tab")?;
+            app.press_key("down")?;
+            app.wait_for("id:toolbar.run_config.actions")?;
+            app.wait_for("id:toolbar.row-config.12")?;
+
+            let container = app
+                .screen()
+                .layout("id:toolbar.run_config.actions")?
+                .unwrap();
+            let bottom_before = app.screen().layout("id:toolbar.row-config.12")?.unwrap();
+            assert!(
+                bottom_before.clipped
+                    || bottom_before.bounds.origin.y + bottom_before.bounds.size.height
+                        > container.bounds.origin.y + container.bounds.size.height
+            );
+
+            // Navigate to the bottom-most row using Down arrow steps without mutating active.
+            for _ in 0..12 {
+                app.press_key("down")?;
+            }
+            app.wait_for("active=Config00 run_tabs=0 debug_tabs=0")?;
+
+            let container = app
+                .screen()
+                .layout("id:toolbar.run_config.actions")?
+                .unwrap();
+            let bottom_after = app.screen().layout("id:toolbar.row-config.12")?.unwrap();
+            assert!(!bottom_after.clipped);
+            assert!(bottom_after.bounds.origin.y >= container.bounds.origin.y);
+            assert!(
+                bottom_after.bounds.origin.y + bottom_after.bounds.size.height
+                    <= container.bounds.origin.y + container.bounds.size.height + px(1.)
+            );
+
+            // Moving back to top via Home reveals the pinned top row again.
+            app.press_key("home")?;
+            let container = app
+                .screen()
+                .layout("id:toolbar.run_config.actions")?
+                .unwrap();
+            let top_after = app.screen().layout("id:toolbar.row-config.13")?.unwrap();
+            assert!(!top_after.clipped);
+            assert!(top_after.bounds.origin.y >= container.bounds.origin.y);
+            assert!(
+                top_after.bounds.origin.y + top_after.bounds.size.height
+                    <= container.bounds.origin.y + container.bounds.size.height + px(1.)
+            );
+            assert_eq!(saves.load(Ordering::Relaxed), 0);
         }
         Ok(())
     }
