@@ -109,13 +109,20 @@ fn content() -> View {
         },
         move |_| close(),
     );
+    let window = nsh_core::element::desktop::current_window();
     let root = element_ref();
     effect(move || {
-        let _ = current();
-        let root = root;
-        nsh_core::element::after_render(move || root.focus());
+        if current().is_some() {
+            let root = root;
+            let window = window.clone();
+            nsh_core::element::after_render(move || {
+                window.focus();
+                root.focus();
+            });
+        }
     });
     view()
+        .test_id("maintenance.notice")
         .size_full()
         .flex_col()
         .focusable(true)
