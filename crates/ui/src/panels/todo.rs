@@ -200,6 +200,12 @@ fn patterns() -> View {
     list
 }
 
+fn focus_editor() {
+    crate::projects::after_render(|| {
+        crate::plugins::EditorTarget::active().focus_source();
+    });
+}
+
 pub(crate) fn todo_panel() -> impl IntoElement {
     let root = computed(store::current_project_root);
     let rules = computed(|| store::editor_pref(|p| p.customization.todo.clone()));
@@ -209,16 +215,35 @@ pub(crate) fn todo_panel() -> impl IntoElement {
         if model::options().with_untracked(|o| o.root.as_ref() != Some(&current)) {
             model::reset(current.clone());
         }
-        if index().with_untracked(|s| s.root.as_ref() != Some(&current) || s.rules != rules) {
+        let expected = (!current.as_os_str().is_empty()).then_some(current);
+        if index()
+            .with_untracked(|s| s.root != expected || (expected.is_some() && s.rules != rules))
+        {
             untracked(todo::refresh_all);
         }
     });
     todo::watch_buffers();
+    let panel = element_ref();
+    let focused = signal(false);
+    panel.on_focus_in(move || focused.set(true));
+    panel.on_focus_out(move || focused.set(false));
+    effect(move || {
+        if focused.get() && !crate::modals::is_open() {
+            crate::modals::dismiss_on_escape(|| {
+                if draft().with_untracked(|s| s.expanded) {
+                    todo::close_editor();
+                } else {
+                    focus_editor();
+                }
+            });
+        }
+    });
     let narrow = signal(false);
     let stacked = signal(false);
     let results = model::results();
     view()
         .test_id("todo-panel")
+        .element_ref(&panel)
         .size_full()
         .min_h(px(0.))
         .min_w(px(0.))

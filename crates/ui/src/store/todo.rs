@@ -29,6 +29,8 @@ pub(crate) struct Index {
     pub items: Rc<Vec<TodoMatch>>,
     pub error: Option<String>,
     scan: Option<Rc<()>>,
+    scan_incremental: bool,
+    rescan: bool,
     pending: BTreeSet<PathBuf>,
     buffers: BTreeMap<PathBuf, SharedString>,
 }
@@ -68,6 +70,13 @@ impl Index {
             return false;
         }
         self.scan = None;
+        self.scan_incremental = false;
+        if self.rescan {
+            self.rescan = false;
+            self.error = None;
+            self.pending.clear();
+            return true;
+        }
         match result {
             Ok(items) => {
                 if paths.is_empty() {
@@ -180,11 +189,14 @@ pub(crate) fn pattern(rule: &TodoRule) -> TodoPattern {
 
 pub(crate) fn refresh_all() {
     let root = current_root();
+    if root.as_os_str().is_empty() {
+        if index().with_untracked(|s| s.root.is_some()) {
+            reset();
+        }
+        return;
+    }
     if !index().with_untracked(|s| s.owns(&root)) {
         reset();
-    }
-    if root.as_os_str().is_empty() {
-        return;
     }
     if let Some(rules) = super::editor_pref(|p| p.customization.todo.clone()) {
         close_editor();
@@ -263,13 +275,43 @@ fn replace_patterns(root: PathBuf, patterns: Vec<TodoPattern>) {
     let selected_filter = index()
         .with_untracked(|s| s.selected_filter.clone())
         .filter(|f| rules.as_ref().is_some_and(|r| r.filters.contains(f)));
+    let snapshot = untracked(buffers);
+    let (same_full_in_flight, busy) = index().with_untracked(|s| {
+        let busy = s.owns(&root) && s.busy();
+        let same = busy
+            && !s.scan_incremental
+            && !s.rescan
+            && s.patterns.as_deref() == Some(patterns.as_slice())
+            && s.selected == selected
+            && s.selected_filter == selected_filter
+            && s.rules == rules
+            && s.buffers == snapshot
+            && s.pending.is_empty();
+        (same, busy)
+    });
+    if same_full_in_flight {
+        return;
+    }
+    if busy {
+        index().update(|s| {
+            s.patterns = Some(patterns);
+            s.selected = selected;
+            s.rules = rules;
+            s.selected_filter = selected_filter;
+            s.buffers = snapshot;
+            s.pending.clear();
+            s.error = None;
+            s.rescan = true;
+        });
+        return;
+    }
     index().set(Index {
         root: Some(root.clone()),
         patterns: Some(patterns),
         selected,
         rules,
         selected_filter,
-        buffers: untracked(buffers),
+        buffers: snapshot,
         ..Default::default()
     });
     scan(root);
@@ -306,15 +348,22 @@ fn choose_rules(pattern: Option<TodoPattern>, filter: Option<TodoFilter>) {
     }
     // Scan only the requested rule. Two expressions may share a display name
     // or match the same line, so filtering a flattened result loses matches.
+    let busy = index().with_untracked(Index::busy);
     index().update(|s| {
         s.selected = pattern;
         s.selected_filter = filter;
         s.pending.clear();
-        s.scan = None;
         s.items = Rc::default();
         s.error = None;
+        if busy {
+            s.rescan = true;
+        } else {
+            s.scan = None;
+        }
     });
-    scan(root);
+    if !busy {
+        scan(root);
+    }
 }
 
 pub(crate) fn close_editor() {
@@ -328,6 +377,10 @@ pub(crate) fn close_editor() {
 }
 
 fn scan(root: PathBuf) {
+    if index().with_untracked(Index::busy) {
+        index().update(|s| s.rescan = true);
+        return;
+    }
     let Some(patterns) = index().with_untracked(Index::scan_patterns) else {
         return;
     };
@@ -337,8 +390,9 @@ fn scan(root: PathBuf) {
     let ticket = Rc::new(());
     let mut files = BTreeSet::new();
     index().update(|s| {
-        s.scan = Some(ticket.clone());
         files = std::mem::take(&mut s.pending);
+        s.scan = Some(ticket.clone());
+        s.scan_incremental = !files.is_empty();
     });
     let project = app_services().project;
     let target = root.clone();
@@ -872,6 +926,333 @@ mod tests {
         assert_eq!(app.screen().count("id:todo.remove")?, 2);
         app.press("id:todo.remove >> nth=0")?;
         assert_eq!(app.screen().count("id:todo.remove")?, 1);
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct GateState {
+        blocked: bool,
+        calls: usize,
+        active: usize,
+        max_active: usize,
+        items: Vec<TodoMatch>,
+    }
+
+    type SharedGate = std::sync::Arc<(std::sync::Mutex<GateState>, std::sync::Condvar)>;
+
+    struct ScanGate {
+        state: SharedGate,
+    }
+
+    impl Drop for ScanGate {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.blocked = false;
+            cv.notify_all();
+        }
+    }
+
+    struct BlockingScanProject {
+        base: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+        gate: SharedGate,
+    }
+
+    impl open_deveco_core::ProjectService for BlockingScanProject {
+        fn name(&self) -> &'static str {
+            self.base.name()
+        }
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.base.detect_project(root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.base.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            info: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_recent_project(info)
+        }
+        fn load_watches(&self, root: &Path) -> open_deveco_core::CoreResult<Vec<String>> {
+            self.base.load_watches(root)
+        }
+        fn save_watches(
+            &self,
+            root: &Path,
+            watches: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_watches(root, watches)
+        }
+        fn load_breakpoints(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugBreakpoints> {
+            self.base.load_breakpoints(root)
+        }
+        fn save_breakpoints(
+            &self,
+            root: &Path,
+            state: &open_deveco_core::DebugBreakpoints,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_breakpoints(root, state)
+        }
+        fn list_project_files(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.base.list_project_files(root)
+        }
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            self.base.read_project_file(path)
+        }
+        fn write_project_file(
+            &self,
+            path: &Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.write_project_file(path, content)
+        }
+        fn rename_project_file(&self, from: &Path, to: &Path) -> open_deveco_core::CoreResult<()> {
+            self.base.rename_project_file(from, to)
+        }
+        fn create_project_entry(
+            &self,
+            root: &Path,
+            path: &Path,
+            dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.create_project_entry(root, path, dir)
+        }
+        fn delete_project_entry(
+            &self,
+            root: &Path,
+            path: &Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.delete_project_entry(root, path)
+        }
+        fn index_resources(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.base.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            path: &Path,
+            source: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.base.extract_outline(path, source)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.base.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_log_level(level)
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &Path) -> open_deveco_core::CoreResult<()> {
+            self.base.watch_workspace(root)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.base.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            root: &Path,
+            expr: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.resolve_resource(root, expr)
+        }
+        fn scan_todo_patterns(
+            &self,
+            _path: &Path,
+            _is_file: bool,
+            patterns: &[TodoPattern],
+            _multiline: bool,
+        ) -> open_deveco_core::CoreResult<Vec<TodoMatch>> {
+            let (lock, cv) = &*self.gate;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.calls += 1;
+            guard.active += 1;
+            guard.max_active = guard.max_active.max(guard.active);
+            cv.notify_all();
+            while guard.blocked {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            guard.active -= 1;
+            let matches = guard
+                .items
+                .iter()
+                .filter(|item| patterns.iter().any(|p| p.name == item.name))
+                .cloned()
+                .collect();
+            cv.notify_all();
+            Ok(matches)
+        }
+    }
+
+    static CONCURRENT_GATE: std::sync::Mutex<Option<SharedGate>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn ReopenSerializationHarness() -> impl IntoElement {
+        let gate = CONCURRENT_GATE.lock().unwrap().clone().unwrap();
+        let mut services = crate::services::test_services();
+        services.project = std::sync::Arc::new(BlockingScanProject {
+            base: services.project.clone(),
+            gate: gate.clone(),
+        });
+        let visible = signal(true);
+        crate::projects::mount_test_panel(
+            4020,
+            "todo-serialize",
+            PathBuf::from("serialize-proj"),
+            services,
+            crate::Appearance::Light,
+            move || {
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(crate::controls::secondary_button(
+                                "Toggle Panel",
+                                move || {
+                                    visible.set(!visible.get_untracked());
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Release Scan",
+                                move || {
+                                    let (lock, cv) = &*gate;
+                                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.blocked = false;
+                                    cv.notify_all();
+                                },
+                            ))
+                            .child(crate::controls::secondary_button("Filter Fixme", || {
+                                let pattern = index().with_untracked(|s| {
+                                    s.patterns.as_ref().and_then(|rows| rows.get(1).cloned())
+                                });
+                                choose(pattern);
+                            })),
+                    )
+                    .child(text(|| {
+                        let busy = index().with(|s| s.busy());
+                        let count = index().with(|s| s.items.len());
+                        format!("Busy:{busy} Items:{count}")
+                    }))
+                    .child(when(move || visible.get(), todo_panel))
+            },
+        )
+    }
+
+    #[test]
+    fn reopening_and_switching_filters_never_stack_concurrent_todo_scans() -> Result<(), String> {
+        let gate = std::sync::Arc::new((
+            std::sync::Mutex::new(GateState {
+                blocked: true,
+                calls: 0,
+                active: 0,
+                max_active: 0,
+                items: vec![
+                    TodoMatch {
+                        path: "serialize-proj/src/Main.ets".into(),
+                        line: 1,
+                        column: 4,
+                        name: "TODO".into(),
+                        text: "TODO keep".into(),
+                    },
+                    TodoMatch {
+                        path: "serialize-proj/src/Main.ets".into(),
+                        line: 2,
+                        column: 4,
+                        name: "FIXME".into(),
+                        text: "FIXME target".into(),
+                    },
+                ],
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let _guard = ScanGate {
+            state: gate.clone(),
+        };
+        *CONCURRENT_GATE.lock().unwrap() = Some(gate.clone());
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                *CONCURRENT_GATE.lock().unwrap() = None;
+            }
+        }
+        let _clear = Clear;
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ReopenSerializationHarness,
+        >());
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Busy:true Items:0")?;
+        {
+            let (lock, cv) = &*gate;
+            let mut guard = lock.lock().unwrap();
+            while guard.calls == 0 {
+                guard = cv.wait(guard).unwrap();
+            }
+            assert_eq!(guard.calls, 1);
+            assert_eq!(guard.max_active, 1);
+        }
+
+        // Reopen while scan #1 is still in flight -> no duplicate scan spawned.
+        app.press("Toggle Panel")?;
+        app.wait_for_gone("id:todo-panel", Duration::from_secs(1))?;
+        app.press("Toggle Panel")?;
+        app.wait_for("id:todo-panel")?;
+        app.press("id:todo.refresh")?;
+        assert_eq!(gate.0.lock().unwrap().calls, 1);
+        assert_eq!(gate.0.lock().unwrap().max_active, 1);
+
+        // Request a different filter while scan #1 is in flight -> queued sequentially, not concurrent.
+        app.press("Filter Fixme")?;
+        assert_eq!(gate.0.lock().unwrap().calls, 1);
+        assert_eq!(gate.0.lock().unwrap().max_active, 1);
+
+        // Unblock scans so queued sequential scan completes without ever running two scans concurrently.
+        app.press("Release Scan")?;
+        app.wait_for("Busy:false Items:1")?;
+        app.wait_for("Found 1 TODO item in 1 file")?;
+        let state = gate.0.lock().unwrap();
+        assert_eq!(state.calls, 2);
+        assert_eq!(state.max_active, 1);
         Ok(())
     }
 }
