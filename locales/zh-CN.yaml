@@ -2464,6 +2464,7 @@ vcs:
   worktree_name_error: "工作树名称只能包含一级目录名。"
   jump_source: "跳转到源码"
   branch_actions: "分支操作"
+  current_branch: "当前"
   rollback_lines: "回滚这些行"
   diff_lines: "显示行差异"
   copy_original: "复制原始文本"
