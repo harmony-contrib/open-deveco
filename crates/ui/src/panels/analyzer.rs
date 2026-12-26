@@ -150,6 +150,16 @@ impl AnalyzerStore {
     }
 
     #[cfg(test)]
+    fn test_model(self) -> Option<Model> {
+        if self.persistent { None } else { self.model }
+    }
+
+    #[cfg(test)]
+    fn test_view(self) -> Option<LocalViewSignals> {
+        if self.persistent { None } else { self.view }
+    }
+
+    #[cfg(test)]
     fn from_local(model: Model) -> Self {
         Self {
             persistent: false,
@@ -192,23 +202,23 @@ impl AnalyzerStore {
         0
     }
 
-    fn select_report(self, index: usize, report: &Arc<BuildAnalysis>) {
+    fn select_report(
+        self,
+        #[cfg_attr(not(test), allow(unused_variables))] index: usize,
+        report: &Arc<BuildAnalysis>,
+    ) {
         if self.persistent {
             analysis::select_report(report);
-            return;
         }
         #[cfg(test)]
-        {
-            if let Some(model) = self.model {
-                model.index.set(index);
-            }
-            if let Some(view) = self.view {
-                view.chosen_task.set(None);
-                view.compare_baseline.set(None);
-            }
+        if let Some(model) = self.test_model() {
+            model.index.set(index);
         }
-        #[cfg(not(test))]
-        let _ = index;
+        #[cfg(test)]
+        if let Some(view) = self.test_view() {
+            view.chosen_task.set(None);
+            view.compare_baseline.set(None);
+        }
     }
 
     fn error(self) -> String {
@@ -247,10 +257,9 @@ impl AnalyzerStore {
     fn set_history_open(self, open: bool) {
         if self.persistent {
             analysis::set_history_open(open);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.history_open.set(open);
         }
     }
@@ -258,10 +267,9 @@ impl AnalyzerStore {
     fn toggle_history(self) {
         if self.persistent {
             analysis::toggle_history_open();
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.history_open.update(|v| *v = !*v);
         }
     }
@@ -280,10 +288,9 @@ impl AnalyzerStore {
     fn set_mode(self, mode: usize) {
         if self.persistent {
             analysis::set_mode(mode);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.mode.set(mode);
         }
     }
@@ -302,10 +309,9 @@ impl AnalyzerStore {
     fn set_group(self, group: usize) {
         if self.persistent {
             analysis::set_group(group);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.group.set(group);
         }
     }
@@ -322,12 +328,12 @@ impl AnalyzerStore {
     }
 
     fn set_query(self, query: String) {
+        #[cfg(not(test))]
+        analysis::set_query(query);
+        #[cfg(test)]
         if self.persistent {
             analysis::set_query(query);
-            return;
-        }
-        #[cfg(test)]
-        if let Some(view) = self.view {
+        } else if let Some(view) = self.view {
             view.query.set(query);
         }
     }
@@ -346,10 +352,9 @@ impl AnalyzerStore {
     fn set_chosen_task(self, chosen: Option<usize>) {
         if self.persistent {
             analysis::set_chosen_task(chosen);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.chosen_task.set(chosen);
         }
     }
@@ -357,15 +362,12 @@ impl AnalyzerStore {
     fn toggle_chosen_task(self, index: usize) {
         if self.persistent {
             analysis::toggle_chosen_task(index);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.chosen_task
                 .update(|current| *current = (*current != Some(index)).then_some(index));
         }
-        #[cfg(not(test))]
-        let _ = index;
     }
 
     fn log_level(self) -> usize {
@@ -382,10 +384,9 @@ impl AnalyzerStore {
     fn set_log_level(self, level: usize) {
         if self.persistent {
             analysis::set_log_level(level);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.log_level.set(level);
         }
     }
@@ -402,12 +403,12 @@ impl AnalyzerStore {
     }
 
     fn set_log_filter(self, filter: String) {
+        #[cfg(not(test))]
+        analysis::set_log_filter(filter);
+        #[cfg(test)]
         if self.persistent {
             analysis::set_log_filter(filter);
-            return;
-        }
-        #[cfg(test)]
-        if let Some(view) = self.view {
+        } else if let Some(view) = self.view {
             view.log_filter.set(filter);
         }
     }
@@ -426,11 +427,27 @@ impl AnalyzerStore {
     fn set_compare_baseline(self, baseline: Option<usize>) {
         if self.persistent {
             analysis::set_compare_baseline(baseline);
-            return;
         }
         #[cfg(test)]
-        if let Some(view) = self.view {
+        if let Some(view) = self.test_view() {
             view.compare_baseline.set(baseline);
+        }
+    }
+
+    fn finish_persistent_load(
+        ticket: &analysis::LoadTicket,
+        import: bool,
+        result: Result<Vec<BuildAnalysis>, String>,
+    ) {
+        match result {
+            Ok(data) => {
+                if import {
+                    let _ = analysis::commit_imported(ticket, data);
+                } else {
+                    let _ = analysis::commit_disk(ticket, data);
+                }
+            }
+            Err(e) => analysis::fail_load(ticket, e),
         }
     }
 
@@ -459,23 +476,21 @@ impl AnalyzerStore {
                     Ok(None) => {
                         if let Some(t) = ticket.as_ref() {
                             analysis::finish_load_cancelled(t);
-                        } else {
-                            #[cfg(test)]
-                            if let Some(model) = self.model {
-                                model.busy.set(false);
-                            }
+                        }
+                        #[cfg(test)]
+                        if let Some(model) = self.test_model() {
+                            model.busy.set(false);
                         }
                         return;
                     }
                     Err(e) => {
                         if let Some(t) = ticket.as_ref() {
                             analysis::fail_load(t, e.to_string());
-                        } else {
-                            #[cfg(test)]
-                            if let Some(model) = self.model {
-                                model.error.set(e.to_string());
-                                model.busy.set(false);
-                            }
+                        }
+                        #[cfg(test)]
+                        if let Some(model) = self.test_model() {
+                            model.error.set(e.to_string());
+                            model.busy.set(false);
                         }
                         return;
                     }
@@ -491,21 +506,14 @@ impl AnalyzerStore {
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()));
+            #[cfg(not(test))]
             if let Some(t) = ticket.as_ref() {
-                match result {
-                    Ok(data) => {
-                        if import {
-                            let _ = analysis::commit_imported(t, data);
-                        } else {
-                            let _ = analysis::commit_disk(t, data);
-                        }
-                    }
-                    Err(e) => analysis::fail_load(t, e),
-                }
-                return;
+                Self::finish_persistent_load(t, import, result);
             }
             #[cfg(test)]
-            if let Some(model) = self.model {
+            if let Some(t) = ticket.as_ref() {
+                Self::finish_persistent_load(t, import, result);
+            } else if let Some(model) = self.model {
                 model.busy.set(false);
                 if root != store::current_project_root() {
                     return;
