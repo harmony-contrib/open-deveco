@@ -5784,6 +5784,8 @@ mod tests {
     struct StatusBarPrefState {
         initial: open_deveco_core::IdePreferences,
         saved: Vec<(bool, open_deveco_core::BreadcrumbPosition)>,
+        saved_toolbar: Vec<bool>,
+        run_configs: Option<open_deveco_core::RunConfigurations>,
     }
 
     struct StatusBarPrefProject {
@@ -5904,6 +5906,7 @@ mod tests {
             let mut guard = self.prefs.inner.lock().unwrap();
             guard.initial = prefs.clone();
             guard.saved.push((prefs.status_bar, prefs.breadcrumbs));
+            guard.saved_toolbar.push(prefs.toolbar);
             Ok(())
         }
         fn detect_toolchain_settings(
@@ -5923,6 +5926,20 @@ mod tests {
             expr: &str,
         ) -> open_deveco_core::CoreResult<Option<String>> {
             self.base.resolve_resource(root, expr)
+        }
+        fn load_run_configurations(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::RunConfigurations>> {
+            Ok(self.prefs.inner.lock().unwrap().run_configs.clone())
+        }
+        fn save_run_configurations(
+            &self,
+            _: &std::path::Path,
+            profiles: &open_deveco_core::RunConfigurations,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.prefs.inner.lock().unwrap().run_configs = Some(profiles.clone());
+            Ok(())
         }
     }
 
@@ -6208,6 +6225,412 @@ mod tests {
             persisted.inner.lock().unwrap().saved,
             vec![(true, open_deveco_core::BreadcrumbPosition::Top)]
         );
+        Ok(())
+    }
+
+    struct ToolbarDeviceService {
+        devices: Vec<open_deveco_core::DeviceInfo>,
+    }
+
+    impl open_deveco_core::DeviceService for ToolbarDeviceService {
+        fn name(&self) -> &'static str {
+            "toolbar-appearance-device"
+        }
+
+        fn list_devices(&self) -> open_deveco_core::CoreResult<Vec<open_deveco_core::DeviceInfo>> {
+            Ok(self.devices.clone())
+        }
+
+        fn install_package(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    static TOOLBAR_CTX: std::sync::Mutex<Option<(u64, crate::Appearance, SharedStatusBarPrefs)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn ToolbarWorkspaceHarness() -> impl IntoElement {
+        let (window_id, appearance, prefs) = TOOLBAR_CTX.lock().unwrap().clone().unwrap();
+        let mut services = crate::services::test_services();
+        services.project = std::sync::Arc::new(StatusBarPrefProject {
+            base: services.project.clone(),
+            prefs,
+        });
+        services.device = std::sync::Arc::new(ToolbarDeviceService {
+            devices: vec![
+                open_deveco_core::DeviceInfo {
+                    id: "dev-1".into(),
+                    name: "MatePhone".into(),
+                    is_emulator: false,
+                    state: open_deveco_core::DeviceState::Online,
+                },
+                open_deveco_core::DeviceInfo {
+                    id: "dev-2".into(),
+                    name: "NovaPhone".into(),
+                    is_emulator: false,
+                    state: open_deveco_core::DeviceState::Online,
+                },
+            ],
+        });
+        crate::projects::mount_test_panel(
+            window_id,
+            "toolbar-workspace",
+            std::path::PathBuf::from("toolbar-demo"),
+            services,
+            appearance,
+            || {
+                use open_deveco_core::{RunConfiguration, RunConfigurations};
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+                crate::workbench::apply_keymap(Default::default());
+                crate::workbench::bind(false);
+                store::seed_plugin_editor_arkts("const alpha = 1;\n");
+                let root = std::path::PathBuf::from("toolbar-demo");
+                profiles::seed_profiles_for_test(
+                    arkui_x_test_project(&root),
+                    RunConfigurations {
+                        items: vec![
+                            RunConfiguration {
+                                name: "HarmonyApp".into(),
+                                module_name: "entry".into(),
+                                target: BuildTarget::Hap,
+                                ..Default::default()
+                            },
+                            RunConfiguration {
+                                name: "SecondaryApp".into(),
+                                module_name: "entry".into(),
+                                target: BuildTarget::Hap,
+                                ..Default::default()
+                            },
+                        ],
+                        active: 0,
+                    },
+                );
+                store::set_ui_language(LanguageOption::En);
+                store::toggle_bottom_panel();
+                store::refresh_devices();
+                let probe = |key: &'static str, value: fn() -> String| {
+                    text(move || format!("{key}={}", value()))
+                };
+                view()
+                    .relative()
+                    .size_full()
+                    .flex_col()
+                    .child(crate::theme::display::attach())
+                    .child(
+                        view()
+                            .flex_1()
+                            .w_full()
+                            .min_h(px(0.))
+                            .child(workspace_shell()),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_0p5()
+                            .child(probe("tb-visible", || store::toolbar_visible().to_string()))
+                            .child(probe("tb-pref", || store::toolbar_preference().to_string()))
+                            .child(probe("tb-enabled", || {
+                                (crate::workbench::action("menu.toolbar").enabled)().to_string()
+                            }))
+                            .child(probe("df-mode", || store::distraction_free().to_string()))
+                            .child(probe("sb-visible", || {
+                                store::status_bar_visible().to_string()
+                            }))
+                            .child(probe("pm-mode", || {
+                                store::presentation_mode_active().to_string()
+                            }))
+                            .child(probe("cfg-active", || {
+                                store::selected_module_label().to_string()
+                            }))
+                            .child(probe("dev-active", || {
+                                store::selected_device_id().unwrap_or_default()
+                            })),
+                    )
+                    .child(crate::plugins::plugin_window())
+            },
+        )
+    }
+
+    #[test]
+    fn toolbar_appearance_toggle_preserves_state_and_restores_across_non_mac_and_mac_platforms()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+        // 1. Non-macOS (Linux) across Light & Dark themes: system menu remains accessible
+        //    both in expanded desktop bar and narrow hamburger fallback when Toolbar is hidden.
+        for (idx, appearance) in [crate::Appearance::Light, crate::Appearance::Dark]
+            .into_iter()
+            .enumerate()
+        {
+            let shared = SharedStatusBarPrefs::default();
+            *TOOLBAR_CTX.lock().unwrap() = Some((4040 + idx as u64, appearance, shared.clone()));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ToolbarWorkspaceHarness>());
+            config.environment.os = Os::Linux;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.viewport = Size::new(px(1400.), px(900.));
+            let mut app = Headless::start(config).expect("toolbar linux workspace");
+
+            app.wait_for("id:workspace-toolbar")?;
+            app.wait_for("id:workspace-left")?;
+            app.wait_for("id:workspace-dock")?;
+            app.wait_for("id:workspace-footer")?;
+            app.wait_for("tb-visible=true")?;
+            app.wait_for("dev-active=dev-1")?;
+            app.wait_for("id:toolbar.run_config >> HarmonyApp")?;
+
+            // Select non-default run configuration and device before hiding Toolbar.
+            app.press("id:toolbar.run_config")?;
+            app.press("SecondaryApp")?;
+            app.wait_for("cfg-active=SecondaryApp")?;
+            app.wait_for("id:toolbar.run_config >> SecondaryApp")?;
+            app.press("id:toolbar.device")?;
+            app.wait_for("text:/NovaPhone/")?;
+            app.press("text:/NovaPhone/")?;
+            app.wait_for("dev-active=dev-2")?;
+
+            let left_before = app.screen().layout("id:workspace-left")?.unwrap().bounds;
+            let dock_before = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+            let footer_before = app.screen().layout("id:workspace-footer")?.unwrap().bounds;
+
+            // Hide Toolbar via Main Menu -> View -> Appearance -> Toolbar.
+            presentation_menu(&mut app, "Toolbar")?;
+            app.wait_for_gone("id:workspace-toolbar", timeout)?;
+            app.wait_for_gone("id:toolbar.run_config", timeout)?;
+            app.wait_for_gone("id:toolbar.device", timeout)?;
+            app.wait_for_gone("id:toolbar.run", timeout)?;
+            app.wait_for("id:workspace-titlebar")?;
+            app.wait_for("tb-visible=false")?;
+            app.wait_for("tb-pref=false")?;
+            app.wait_for("df-mode=false")?;
+            app.wait_for("sb-visible=true")?;
+            app.wait_for("cfg-active=SecondaryApp")?;
+            app.wait_for("dev-active=dev-2")?;
+            assert_eq!(shared.inner.lock().unwrap().saved_toolbar, vec![false]);
+
+            // Sidebars, bottom dock, and status bar remain mounted and undisturbed.
+            assert_eq!(
+                app.screen()
+                    .layout("id:workspace-left")?
+                    .unwrap()
+                    .bounds
+                    .size
+                    .width,
+                left_before.size.width
+            );
+            let dock_after = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+            assert!(
+                dock_after.size.height >= dock_before.size.height
+                    && dock_after.size.height <= dock_before.size.height + px(6.),
+                "expected dock height {} within [{}..={}]",
+                dock_after.size.height.0,
+                dock_before.size.height.0,
+                (dock_before.size.height + px(6.)).0,
+            );
+            assert_eq!(
+                app.screen()
+                    .layout("id:workspace-footer")?
+                    .unwrap()
+                    .bounds
+                    .size
+                    .height,
+                footer_before.size.height
+            );
+
+            // Wide non-macOS header exposes the expanded View menu directly while Toolbar is hidden;
+            // Escape inside Action Palette cancels cleanly without changing Toolbar visibility.
+            app.wait_for("View")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Toolbar")?;
+            app.wait_for("id:workbench.result-0 >> Toolbar")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for("tb-visible=false")?;
+            assert!(app.screen().layout("id:workspace-toolbar")?.is_none());
+
+            // Narrow non-macOS viewport collapses cleanly to Main Menu button while Toolbar stays
+            // hidden, allowing mouse recovery via Main Menu -> View -> Appearance -> Toolbar.
+            app.set_viewport(Size::new(px(490.), px(900.)))?;
+            app.wait_for("Main Menu")?;
+            presentation_menu(&mut app, "Toolbar")?;
+            app.wait_for("id:workspace-toolbar")?;
+            app.wait_for("tb-visible=true")?;
+            app.wait_for("tb-pref=true")?;
+            app.set_viewport(Size::new(px(1400.), px(900.)))?;
+            app.wait_for("id:toolbar.run_config >> SecondaryApp")?;
+            app.wait_for("id:toolbar.device >> text:/NovaPhone/")?;
+            assert_eq!(
+                shared.inner.lock().unwrap().saved_toolbar,
+                vec![false, true]
+            );
+
+            // Keyboard palette toggle OFF, enter & exit Presentation Mode: user's hidden Toolbar
+            // preference survives Presentation Mode exit.
+            app.press("Main Menu")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Toolbar")?;
+            app.wait_for("id:workbench.result-0 >> Toolbar")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for_gone("id:workspace-toolbar", timeout)?;
+            app.wait_for("tb-visible=false")?;
+            app.wait_for("tb-pref=false")?;
+
+            app.press_key("ctrl+alt+shift+p")?;
+            app.wait_for("pm-mode=true")?;
+            app.wait_for("tb-enabled=false")?;
+            app.press_key("escape")?;
+            app.wait_for("pm-mode=false")?;
+            app.wait_for("tb-enabled=true")?;
+            app.wait_for("tb-pref=false")?;
+            app.wait_for("tb-visible=false")?;
+            assert!(app.screen().layout("id:workspace-toolbar")?.is_none());
+
+            // Recover via wide View -> Appearance -> Toolbar directly.
+            app.press("View")?;
+            app.press("Appearance")?;
+            app.press("Toolbar")?;
+            app.wait_for("id:workspace-toolbar")?;
+            app.wait_for("id:toolbar.run_config >> SecondaryApp")?;
+            app.wait_for("id:toolbar.device >> text:/NovaPhone/")?;
+        }
+
+        // 2. macOS compact title bar preserves traffic-light safe insets without overlapping editor.
+        let mac_prefs = SharedStatusBarPrefs::default();
+        *TOOLBAR_CTX.lock().unwrap() = Some((4048, crate::Appearance::Dark, mac_prefs.clone()));
+        let mut mac_cfg =
+            EngineConfig::new(nsh_testing::windowed_root::<ToolbarWorkspaceHarness>());
+        mac_cfg.environment.os = Os::MacOs;
+        mac_cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        mac_cfg.viewport = Size::new(px(1200.), px(800.));
+        let mut mac_app = Headless::start(mac_cfg).expect("toolbar mac workspace");
+        mac_app.wait_for("id:workspace-toolbar")?;
+        mac_app.wait_for("id:toolbar.run_config >> HarmonyApp")?;
+        {
+            use nsh_core::{
+                Command, EventKind, EventPayload,
+                desktop::{DesktopCommand, WindowEvent},
+            };
+            let window = mac_app
+                .screen()
+                .commands()
+                .iter()
+                .find_map(|(id, cmd)| match cmd {
+                    Command::Desktop(cmd) if matches!(**cmd, DesktopCommand::OpenWindow(_)) => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("desktop window");
+            let controls = EdgeInsets {
+                top: px(38.),
+                left: px(82.),
+                right: px(0.),
+                bottom: px(0.),
+            };
+            mac_app.engine().control().dispatch_event(
+                window,
+                EventKind::Window,
+                EventPayload::Window(Box::new(WindowEvent::TitleBar(controls))),
+            );
+            mac_app.set_environment("mac traffic lights", |e| {
+                e.safe_area = EdgeInsets::default();
+                e.title_bar = controls;
+            })?;
+        }
+
+        mac_app.press_key("cmd+shift+p")?;
+        mac_app.wait_for("id:workbench.query")?;
+        mac_app.type_text("id:workbench.query", "Toolbar")?;
+        mac_app.wait_for("id:workbench.result-0 >> Toolbar")?;
+        mac_app.press_key("enter")?;
+        mac_app.wait_for_gone("id:workbench.query", timeout)?;
+        mac_app.wait_for_gone("id:workspace-toolbar", timeout)?;
+        mac_app.wait_for("id:workspace-titlebar")?;
+        mac_app.wait_for("tb-visible=false")?;
+
+        let titlebar = mac_app
+            .screen()
+            .layout("id:workspace-titlebar")?
+            .unwrap()
+            .bounds;
+        let editor = mac_app
+            .screen()
+            .layout("id:workspace-editor")?
+            .unwrap()
+            .bounds;
+        assert_eq!(titlebar.origin.y, px(0.));
+        assert_eq!(titlebar.origin.x, px(82.));
+        assert!(
+            titlebar.size.height >= px(37.),
+            "expected macOS titlebar content height {} >= 37",
+            titlebar.size.height.0
+        );
+        assert!(editor.origin.y >= px(38.));
+        assert!(
+            editor.origin.y >= titlebar.origin.y + titlebar.size.height,
+            "editor {} overlapped macOS titlebar {}",
+            editor.origin.y.0,
+            (titlebar.origin.y + titlebar.size.height).0
+        );
+        mac_app.wait_for("id:workspace-left")?;
+        mac_app.wait_for("id:workspace-footer")?;
+
+        mac_app.press_key("cmd+shift+p")?;
+        mac_app.wait_for("id:workbench.query")?;
+        mac_app.type_text("id:workbench.query", "Toolbar")?;
+        mac_app.wait_for("id:workbench.result-0 >> Toolbar")?;
+        mac_app.press_key("enter")?;
+        mac_app.wait_for_gone("id:workbench.query", timeout)?;
+        mac_app.wait_for("id:workspace-toolbar")?;
+        assert_eq!(
+            mac_prefs.inner.lock().unwrap().saved_toolbar,
+            vec![false, true]
+        );
+
+        // 3. Reopening with persisted `toolbar: false` starts with main toolbar hidden.
+        let persisted = SharedStatusBarPrefs::default();
+        persisted.inner.lock().unwrap().initial.toolbar = false;
+        *TOOLBAR_CTX.lock().unwrap() = Some((4049, crate::Appearance::Light, persisted.clone()));
+        let mut persist_cfg =
+            EngineConfig::new(nsh_testing::windowed_root::<ToolbarWorkspaceHarness>());
+        persist_cfg.environment.os = Os::Linux;
+        persist_cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        persist_cfg.viewport = Size::new(px(1400.), px(900.));
+        let mut persist_app = Headless::start(persist_cfg).expect("persisted hidden toolbar");
+        persist_app.wait_for("id:workspace-titlebar")?;
+        persist_app.wait_for("id:workspace-left")?;
+        persist_app.wait_for("id:workspace-footer")?;
+        persist_app.wait_for("tb-pref=false")?;
+        persist_app.wait_for("tb-visible=false")?;
+        assert!(
+            persist_app
+                .screen()
+                .layout("id:workspace-toolbar")?
+                .is_none()
+        );
+
+        persist_app.press("View")?;
+        persist_app.press("Appearance")?;
+        persist_app.press("Toolbar")?;
+        persist_app.wait_for("id:workspace-toolbar")?;
+        persist_app.wait_for("tb-visible=true")?;
+        assert_eq!(persisted.inner.lock().unwrap().saved_toolbar, vec![true]);
         Ok(())
     }
 }

@@ -146,6 +146,22 @@ pub(crate) fn toggle_status_bar() {
     quick_preference(|prefs| prefs.status_bar = next);
 }
 
+pub(crate) fn toolbar_preference() -> bool {
+    state().with(|s| s.preferences.toolbar)
+}
+
+pub(crate) fn toolbar_visible() -> bool {
+    state().with(|s| !s.distraction_free && !s.is_presentation_mode() && s.preferences.toolbar)
+}
+
+pub(crate) fn toggle_toolbar() {
+    if distraction_free_layout() {
+        return;
+    }
+    let next = !toolbar_preference();
+    quick_preference(|prefs| prefs.toolbar = next);
+}
+
 pub(crate) fn effective_interface() -> InterfacePreferences {
     state().with(|s| s.effective_interface())
 }
@@ -385,5 +401,45 @@ mod tests {
         s.end_presentation_mode();
         assert!(visible(&s));
         assert!(s.preferences.status_bar);
+    }
+
+    #[test]
+    fn toolbar_preference_survives_distraction_free_and_presentation_mode() {
+        let mut s = state_with_file();
+        assert!(s.preferences.toolbar);
+        assert!(!s.distraction_free);
+
+        let visible = |st: &IdeState| {
+            !st.distraction_free && !st.is_presentation_mode() && st.preferences.toolbar
+        };
+
+        assert!(visible(&s));
+
+        // Hiding the main toolbar does not enable distraction-free mode.
+        s.preferences.toolbar = false;
+        assert!(!s.distraction_free);
+        assert!(!visible(&s));
+
+        // Entering and exiting presentation mode keeps user's hidden toolbar choice.
+        s.begin_presentation_mode();
+        assert!(!visible(&s));
+        s.end_presentation_mode();
+        assert!(!visible(&s));
+        assert!(!s.preferences.toolbar);
+
+        // Turning toolbar back on hides temporarily during distraction-free and
+        // presentation mode, then restores visible on exit.
+        s.preferences.toolbar = true;
+        assert!(visible(&s));
+        s.distraction_free = true;
+        assert!(!visible(&s));
+        s.distraction_free = false;
+        assert!(visible(&s));
+
+        s.begin_presentation_mode();
+        assert!(!visible(&s));
+        s.end_presentation_mode();
+        assert!(visible(&s));
+        assert!(s.preferences.toolbar);
     }
 }

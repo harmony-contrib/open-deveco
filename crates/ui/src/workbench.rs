@@ -277,6 +277,7 @@ actions! {
         "appearance.ui_font", "", "", always, store::open_preferences;
         "appearance.presentation_mode", "mod+alt+shift+p", "mod+alt+shift+p", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_mode;
         "menu.status_bar", "", "", || !store::distraction_free_layout(), store::toggle_status_bar;
+        "menu.toolbar", "", "", || !store::distraction_free_layout(), store::toggle_toolbar;
         "editor.soft_wrap", "", "alt+z", editing::available, store::toggle_soft_wrap;
         "editor.toggle_whitespaces", "", "", editing::available, store::toggle_whitespaces;
         "editor.toggle_indent_guides", "", "", editing::available, store::toggle_indent_guides;

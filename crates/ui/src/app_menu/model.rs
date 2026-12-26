@@ -3406,4 +3406,140 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn ToolbarAppearanceMenuHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::set_ui_language(LanguageOption::En);
+        crate::workbench::apply_keymap(Default::default());
+
+        let bar = std::rc::Rc::new(menus(false));
+        let toolbar_item = {
+            let bar = bar.clone();
+            move || {
+                let items = bar();
+                let view_menu = items
+                    .into_iter()
+                    .find(|item| item.key == Some("menu.view"))
+                    .expect("View menu");
+                let appearance = view_menu
+                    .children
+                    .into_iter()
+                    .find(|item| item.key == Some("menu.appearance"))
+                    .expect("Appearance submenu");
+                let expected = nsh_core::t!("menu.toolbar");
+                appearance
+                    .children
+                    .into_iter()
+                    .find(|item| item.label == expected)
+                    .expect("Toolbar menu item")
+            }
+        };
+
+        store::breadcrumbs::set_position(crate::store::breadcrumbs::Position::Bottom);
+        let initial = toolbar_item();
+        assert_eq!(initial.checked, Some(true));
+        assert!(!initial.disabled);
+        assert!(store::toolbar_visible());
+        assert!(store::status_bar_visible());
+        assert!(!store::distraction_free());
+        assert!((crate::workbench::action("menu.toolbar").enabled)());
+
+        (initial.run.as_ref().expect("toggle toolbar"))();
+        assert!(!store::toolbar_preference());
+        assert!(!store::toolbar_visible());
+        assert!(store::status_bar_visible());
+        assert!(!store::distraction_free());
+        assert_eq!(
+            store::breadcrumbs::position(),
+            crate::store::breadcrumbs::Position::Bottom
+        );
+        let hidden = toolbar_item();
+        assert_eq!(hidden.checked, Some(false));
+        assert!(!hidden.disabled);
+
+        // Presentation mode disables toolbar toggle while keeping user's hidden preference intact.
+        store::toggle_presentation_mode();
+        assert!(store::presentation_mode_active());
+        assert!(!(crate::workbench::action("menu.toolbar").enabled)());
+        let presenting = toolbar_item();
+        assert!(presenting.disabled);
+        assert_eq!(presenting.checked, Some(false));
+        store::toggle_toolbar();
+        assert!(!store::toolbar_preference());
+        store::exit_presentation_mode();
+        assert!(!store::toolbar_preference());
+        assert!(!store::toolbar_visible());
+
+        // Turn Toolbar back on and verify distraction-free mode preserves true preference.
+        (toolbar_item().run.as_ref().expect("show toolbar"))();
+        assert!(store::toolbar_preference());
+        assert!(store::toolbar_visible());
+        assert_eq!(toolbar_item().checked, Some(true));
+
+        toggle_distraction_free();
+        assert!(store::distraction_free());
+        assert!(!(crate::workbench::action("menu.toolbar").enabled)());
+        let df_item = toolbar_item();
+        assert!(df_item.disabled);
+        assert_eq!(df_item.checked, Some(false));
+        assert!(store::toolbar_preference());
+        toggle_distraction_free();
+        assert!(!store::distraction_free());
+        assert!(store::toolbar_visible());
+        assert_eq!(toolbar_item().checked, Some(true));
+        assert_eq!(
+            store::breadcrumbs::position(),
+            crate::store::breadcrumbs::Position::Bottom
+        );
+
+        view()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "MenuToolbar:{}:{}",
+                    toolbar_item().label,
+                    toolbar_item().checked == Some(true)
+                )
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(LanguageOption::En);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(LanguageOption::Ru);
+            }))
+    }
+
+    #[test]
+    fn toolbar_appearance_menu_toggles_cleanly_across_locales_and_presentation_modes()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ToolbarAppearanceMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("toolbar appearance menu");
+        app.wait_for("MenuToolbar:Toolbar:true")?;
+        for (button, expected) in [
+            ("Lang ZhCn", "MenuToolbar:工具栏:true"),
+            ("Lang ZhTw", "MenuToolbar:工具列:true"),
+            ("Lang Ru", "MenuToolbar:Панель инструментов:true"),
+            ("Lang En", "MenuToolbar:Toolbar:true"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 }
