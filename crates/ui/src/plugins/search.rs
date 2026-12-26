@@ -11,7 +11,9 @@ use crate::{
     },
     i18n::tr,
     icons::Lucide,
-    store, workbench,
+    store,
+    windows::settings::{SettingsSearchEntry, SettingsSearchTarget},
+    workbench,
 };
 use nsh_base::{
     editor::{EditorPosition, EditorSelection},
@@ -26,9 +28,15 @@ use open_deveco_core::plugin::ui::{
 };
 use open_deveco_core::plugin::{Catalog, Extension, Request};
 use open_deveco_core::{CompletionKind, WorkspaceSearchMatch};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scope {
     All,
     Classes,
@@ -73,6 +81,7 @@ enum Target {
     File(PathBuf),
     Location(PathBuf, u32, u32),
     Command(usize),
+    Settings(SettingsSearchTarget),
     Plugin(String),
     PluginSearch {
         provider: String,
@@ -200,6 +209,12 @@ impl Row {
                 if (action.enabled)() {
                     (action.run)()
                 }
+            }
+            Target::Settings(SettingsSearchTarget::Page(page)) => {
+                store::select_settings_page(*page);
+            }
+            Target::Settings(SettingsSearchTarget::Plugin { plugin_id, section }) => {
+                store::select_plugin_settings(plugin_id.clone(), section.clone());
             }
             Target::PluginSearch {
                 provider,
@@ -329,18 +344,94 @@ fn plugin_search_rows(
         .collect()
 }
 
+fn command_for_settings_page(page: store::SettingsPage) -> Option<&'static str> {
+    use store::SettingsPage::*;
+    match page {
+        Appearance => Some("settings.appearance"),
+        Keymap => Some("workbench.keymap"),
+        Plugins => Some("plugins.title"),
+        Toolchains => Some("welcome.toolchain_title"),
+        Sdk => Some("settings.sdk_manager"),
+        Logging => Some("settings.logging"),
+        Updates => Some("maintenance.updates"),
+        _ => None,
+    }
+}
+
+fn score_settings_entry(query: &str, entry: &SettingsSearchEntry) -> Option<usize> {
+    score(query, &entry.title)
+        .or_else(|| score(query, &format!("{} {}", entry.breadcrumb, entry.title)).map(|v| v + 15))
+        .or_else(|| {
+            if query.is_empty() {
+                return Some(0);
+            }
+            entry
+                .keywords
+                .iter()
+                .filter_map(|kw| kw.to_lowercase().find(query).map(|pos| 25 + pos.min(50)))
+                .min()
+        })
+}
+
+fn action_rank(query: &str, action: &workbench::Action) -> Option<(usize, String, String)> {
+    let label = nsh_core::t!(action.id);
+    let group = nsh_core::t!(action.group);
+    let rank = score(query, &label)
+        .or_else(|| score(query, &format!("{group} {label}")).map(|v| v + 15))
+        .or_else(|| score(query, action.id).map(|v| v + 20))?;
+    Some((rank, label, group))
+}
+
+fn action_shortcut(action_id: &str) -> String {
+    workbench::shortcut(action_id)
+        .and_then(|key| Keystroke::parse_with(&key, apple_keys()).ok())
+        .map(|key| key.label(os(), apple_keys()))
+        .unwrap_or_default()
+}
+
+struct SearchInput<'a> {
+    scope: Scope,
+    raw: &'a str,
+    files: &'a [(String, PathBuf)],
+    limit: usize,
+    include_disabled: bool,
+    shortcuts: &'a HashMap<String, String>,
+    actions: &'a [workbench::Action],
+    action_enabled: fn(&workbench::Action) -> bool,
+    settings: &'a [SettingsSearchEntry],
+}
+
 fn results(
     scope: Scope,
     raw: &str,
     files: &[(String, PathBuf)],
     limit: usize,
     include_disabled: bool,
-    shortcuts: &std::collections::HashMap<String, String>,
+    shortcuts: &HashMap<String, String>,
 ) -> (Vec<Row>, bool) {
-    let query = raw.trim().to_lowercase();
+    let settings = if scope.includes(Scope::Settings) {
+        crate::windows::settings::search_entries()
+    } else {
+        Vec::new()
+    };
+    results_with(SearchInput {
+        scope,
+        raw,
+        files,
+        limit,
+        include_disabled,
+        shortcuts,
+        actions: workbench::ACTIONS,
+        action_enabled: |action| (action.enabled)(),
+        settings: &settings,
+    })
+}
+
+fn results_with(input: SearchInput<'_>) -> (Vec<Row>, bool) {
+    let query = input.raw.trim().to_lowercase();
     let mut hits = Vec::new();
-    if scope.includes(Scope::Files) {
-        for (path, file) in files {
+    if input.scope.includes(Scope::Files) {
+        for (path, file) in input.files {
             let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
             let Some(rank) = score(&query, name).or_else(|| score(&query, path).map(|v| v + 40))
             else {
@@ -356,15 +447,15 @@ fn results(
                     enabled: true,
                 },
             ));
-            if query.is_empty() && hits.len() > limit {
+            if query.is_empty() && hits.len() > input.limit {
                 break;
             }
         }
     }
-    if scope.includes(Scope::Symbols) || scope == Scope::Classes {
+    if input.scope.includes(Scope::Symbols) || input.scope == Scope::Classes {
         let root = store::current_project_root();
         for symbol in store::workspace_symbol_results() {
-            if scope == Scope::Classes
+            if input.scope == Scope::Classes
                 && !matches!(
                     symbol.kind,
                     CompletionKind::Class | CompletionKind::Struct | CompletionKind::Interface
@@ -399,9 +490,9 @@ fn results(
             ));
         }
     }
-    if scope.includes(Scope::Actions) {
+    if input.scope.includes(Scope::Actions) {
         for plugin in palette_actions() {
-            if !include_disabled && !plugin.enabled {
+            if !input.include_disabled && !plugin.enabled {
                 continue;
             }
             let label = plugin
@@ -424,7 +515,8 @@ fn results(
                     } else {
                         description.to_owned()
                     },
-                    shortcut: shortcuts
+                    shortcut: input
+                        .shortcuts
                         .get(&plugin.command.id)
                         .cloned()
                         .unwrap_or_default(),
@@ -434,45 +526,95 @@ fn results(
             ));
         }
     }
-    for (index, action) in workbench::ACTIONS.iter().enumerate() {
-        if scope == Scope::Settings {
+    let mut handled_actions = HashSet::new();
+    let mut settings_hits = Vec::new();
+    if input.scope.includes(Scope::Settings) {
+        for entry in input.settings {
+            let page_rank = score_settings_entry(&query, entry);
+            let mapped = match &entry.target {
+                SettingsSearchTarget::Page(page) => command_for_settings_page(*page)
+                    .and_then(|id| input.actions.iter().position(|action| action.id == id)),
+                SettingsSearchTarget::Plugin { .. } => None,
+            };
+            if let Some(action_index) = mapped {
+                handled_actions.insert(action_index);
+                let action = &input.actions[action_index];
+                let cmd_match = action_rank(&query, action);
+                let cmd_rank = cmd_match.as_ref().map(|(r, _, _)| *r);
+                let Some(rank) = [page_rank, cmd_rank].into_iter().flatten().min() else {
+                    continue;
+                };
+                let enabled = (input.action_enabled)(action);
+                if !enabled && !input.include_disabled {
+                    continue;
+                }
+                let label = cmd_match
+                    .map(|(_, label, _)| label)
+                    .unwrap_or_else(|| entry.title.clone());
+                settings_hits.push((
+                    rank,
+                    Row {
+                        label,
+                        detail: entry.breadcrumb.clone(),
+                        shortcut: action_shortcut(action.id),
+                        target: Target::Command(action_index),
+                        enabled,
+                    },
+                ));
+                continue;
+            }
+            let Some(rank) = page_rank else {
+                continue;
+            };
+            settings_hits.push((
+                rank,
+                Row {
+                    label: entry.title.clone(),
+                    detail: entry.breadcrumb.clone(),
+                    shortcut: String::new(),
+                    target: Target::Settings(entry.target.clone()),
+                    enabled: true,
+                },
+            ));
+        }
+    }
+    for (index, action) in input.actions.iter().enumerate() {
+        if handled_actions.contains(&index) {
+            continue;
+        }
+        if input.scope == Scope::Settings {
             if action.group != "menu.settings" {
                 continue;
             }
-        } else if !scope.includes(Scope::Actions) {
+        } else if !input.scope.includes(Scope::Actions) {
             continue;
         }
-        let label = nsh_core::t!(action.id);
-        let group = nsh_core::t!(action.group);
-        let Some(rank) = score(&query, &label)
-            .or_else(|| score(&query, &format!("{group} {label}")).map(|v| v + 15))
-            .or_else(|| score(&query, action.id).map(|v| v + 20))
-        else {
+        let Some((rank, label, group)) = action_rank(&query, action) else {
             continue;
         };
-        let enabled = (action.enabled)();
-        if !enabled && !include_disabled {
+        let enabled = (input.action_enabled)(action);
+        if !enabled && !input.include_disabled {
             continue;
         }
-        let shortcut = workbench::shortcut(action.id)
-            .and_then(|key| Keystroke::parse_with(&key, apple_keys()).ok())
-            .map(|key| key.label(os(), apple_keys()))
-            .unwrap_or_default();
         hits.push((
             rank,
             Row {
                 label,
                 detail: group,
-                shortcut,
+                shortcut: action_shortcut(action.id),
                 target: Target::Command(index),
                 enabled,
             },
         ));
     }
+    hits.extend(settings_hits);
     hits.sort_by_key(|(rank, row)| (!row.enabled, *rank));
-    let more = hits.len() > limit;
+    let more = hits.len() > input.limit;
     (
-        hits.into_iter().take(limit).map(|(_, row)| row).collect(),
+        hits.into_iter()
+            .take(input.limit)
+            .map(|(_, row)| row)
+            .collect(),
         more,
     )
 }
@@ -1025,7 +1167,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     ];
                 }
                 let mut items = Vec::new();
-                let term = if active_tab.get() == Scope::Actions {
+                let term = if matches!(active_tab.get(), Scope::Actions | Scope::Settings) {
                     query.with(|q| scope.get().resolve(q).1.trim().to_lowercase())
                 } else {
                     String::new()
@@ -1034,6 +1176,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     let icon = match &row.target {
                         Target::File(_) => Some(Lucide::FileText),
                         Target::Location(..) => Some(Lucide::Search),
+                        Target::Settings(_) => Some(Lucide::Settings),
                         Target::Command(i)
                             if workbench::ACTIONS[*i].group == "menu.settings"
                                 || workbench::ACTIONS[*i].id == "menu.settings" =>
@@ -1046,7 +1189,10 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                     };
                     let action = matches!(
                         &row.target,
-                        Target::Command(_) | Target::Plugin(_) | Target::PluginSearch { .. }
+                        Target::Command(_)
+                            | Target::Plugin(_)
+                            | Target::PluginSearch { .. }
+                            | Target::Settings(_)
                     );
                     let active = move || selected.get() == index;
                     let tint = move || {
@@ -1334,6 +1480,255 @@ mod tests {
         assert!(score("设置", "快捷键设置").is_some());
         assert!(score("omd", "DemoApp").is_none());
     }
+
+    #[component]
+    fn VerifySettingsLocales() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                crate::controls::button()
+                    .test_id("locale.zh-cn")
+                    .on_press(|| crate::i18n::apply_locale(crate::LanguageOption::ZhCn))
+                    .child(text("zh-cn")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("locale.zh-tw")
+                    .on_press(|| crate::i18n::apply_locale(crate::LanguageOption::ZhTw))
+                    .child(text("zh-tw")),
+            )
+            .child(
+                crate::controls::button()
+                    .test_id("locale.ru")
+                    .on_press(|| crate::i18n::apply_locale(crate::LanguageOption::Ru))
+                    .child(text("ru")),
+            )
+            .child(text(|| {
+                let root = nsh_core::t!("settings.title");
+                let (tag, queries): (&str, &[(&str, store::SettingsPage, &str)]) =
+                    match root.as_str() {
+                        "Settings" => (
+                            "en",
+                            &[
+                                ("Code Style", store::SettingsPage::CodeStyle, "Code Style"),
+                                (
+                                    "Inspections",
+                                    store::SettingsPage::Inspections,
+                                    "Inspections",
+                                ),
+                                (
+                                    "Actions on Save",
+                                    store::SettingsPage::ActionsOnSave,
+                                    "Actions on Save",
+                                ),
+                            ],
+                        ),
+                        "设置" => (
+                            "zh-CN",
+                            &[
+                                ("代码样式", store::SettingsPage::CodeStyle, "代码样式"),
+                                ("代码检查", store::SettingsPage::Inspections, "代码检查"),
+                                ("保存时动作", store::SettingsPage::ActionsOnSave, "保存时动作"),
+                                ("保存时操作", store::SettingsPage::ActionsOnSave, "保存时动作"),
+                            ],
+                        ),
+                        "設定" => (
+                            "zh-TW",
+                            &[
+                                ("程式碼樣式", store::SettingsPage::CodeStyle, "程式碼樣式"),
+                                ("程式碼檢查", store::SettingsPage::Inspections, "程式碼檢查"),
+                                ("儲存時動作", store::SettingsPage::ActionsOnSave, "儲存時動作"),
+                            ],
+                        ),
+                        "Настройки" => (
+                            "ru",
+                            &[
+                                ("Стиль кода", store::SettingsPage::CodeStyle, "Стиль кода"),
+                                ("Инспекции", store::SettingsPage::Inspections, "Инспекции"),
+                                (
+                                    "Действия при сохранении",
+                                    store::SettingsPage::ActionsOnSave,
+                                    "Действия при сохранении",
+                                ),
+                            ],
+                        ),
+                        other => panic!("unexpected settings.title for locale check: {other:?}"),
+                    };
+
+                let shortcuts = HashMap::new();
+                let (all_settings, _) = results(Scope::Settings, "", &[], 200, true, &shortcuts);
+                assert!(
+                    all_settings.len() >= 44,
+                    "expected all 44 settings pages for {tag}, got {}",
+                    all_settings.len()
+                );
+
+                // Overlapping commands must never create duplicate labels in Settings or All scopes.
+                let keymap_title = nsh_core::t!("workbench.keymap");
+                for scope in [Scope::Settings, Scope::All] {
+                    let (matched, _) = results(scope, &keymap_title, &[], 60, true, &shortcuts);
+                    let exact_keymap_count = matched
+                        .iter()
+                        .filter(|row| row.label == keymap_title)
+                        .count();
+                    assert_eq!(
+                        exact_keymap_count, 1,
+                        "expected deduplicated Keymap entry in {scope:?} for {tag}"
+                    );
+                }
+
+                for (query, expected_page, expected_label) in queries {
+                    let (rows, _) = results(Scope::Settings, query, &[], 20, true, &shortcuts);
+                    assert!(
+                        matches!(
+                            rows.first().map(|r| &r.target),
+                            Some(Target::Settings(SettingsSearchTarget::Page(p))) if p == expected_page
+                        ),
+                        "expected top Settings hit for {query:?} ({tag}) to be {expected_page:?}, got {:?}",
+                        rows.first().map(|r| (&r.label, &r.detail))
+                    );
+                    assert_eq!(rows[0].label, *expected_label);
+                    assert!(
+                        rows[0].detail.starts_with(&format!("{root} › ")),
+                        "expected localized breadcrumb prefix {root:?} on {expected_page:?}: {}",
+                        rows[0].detail
+                    );
+                }
+
+                format!("locale-verified {tag}")
+            }))
+    }
+
+    #[test]
+    fn settings_scope_indexes_all_subpages_across_all_four_locales() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<VerifySettingsLocales>());
+        config.viewport = nsh_engine::Size::new(px(800.), px(600.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("locale-verified en")?;
+        ui.press("id:locale.zh-cn")?;
+        ui.wait_for("locale-verified zh-CN")?;
+        ui.press("id:locale.zh-tw")?;
+        ui.wait_for("locale-verified zh-TW")?;
+        ui.press("id:locale.ru")?;
+        ui.wait_for("locale-verified ru")
+    }
+
+    #[component]
+    fn VerifySettingsAvailabilityAndDedupe() -> impl IntoElement {
+        fn availability(action: &workbench::Action) -> bool {
+            !matches!(action.id, "workbench.keymap" | "settings.logging")
+        }
+
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let mut settings = crate::windows::settings::search_entries();
+        settings.push(SettingsSearchEntry {
+            target: SettingsSearchTarget::Plugin {
+                plugin_id: "sample.plugin".to_owned(),
+                section: Some("general".to_owned()),
+            },
+            title: "Sample Plugin Section".to_owned(),
+            breadcrumb: "Settings › Plugins › Sample Plugin".to_owned(),
+            keywords: vec!["sample.plugin".to_owned(), "general".to_owned()],
+        });
+        let shortcuts = HashMap::new();
+        let keymap_index = workbench::ACTIONS
+            .iter()
+            .position(|a| a.id == "workbench.keymap")
+            .expect("keymap action index");
+
+        // Disabled command (Keymap) must stay omitted when include_disabled is false
+        // instead of falling through to an enabled SettingsPage entry.
+        let (filtered, _) = results_with(SearchInput {
+            scope: Scope::Settings,
+            raw: "Keymap",
+            files: &[],
+            limit: 20,
+            include_disabled: false,
+            shortcuts: &shortcuts,
+            actions: workbench::ACTIONS,
+            action_enabled: availability,
+            settings: &settings,
+        });
+        assert!(
+            filtered.iter().all(|row| row.label != "Keymap"),
+            "disabled menu.settings command must stay hidden when include_disabled=false"
+        );
+
+        // When include_disabled=true, Keymap appears once with enabled=false and Target::Command.
+        let (with_disabled, _) = results_with(SearchInput {
+            scope: Scope::Settings,
+            raw: "Keymap",
+            files: &[],
+            limit: 20,
+            include_disabled: true,
+            shortcuts: &shortcuts,
+            actions: workbench::ACTIONS,
+            action_enabled: availability,
+            settings: &settings,
+        });
+        assert_eq!(with_disabled.len(), 1);
+        assert!(!with_disabled[0].enabled);
+        assert!(matches!(
+            with_disabled[0].target,
+            Target::Command(idx) if idx == keymap_index
+        ));
+
+        // Disabled logging command stays visible-disabled without emitting a duplicate SettingsPage::Logging row.
+        let (logs, _) = results_with(SearchInput {
+            scope: Scope::Settings,
+            raw: "Logs",
+            files: &[],
+            limit: 20,
+            include_disabled: true,
+            shortcuts: &shortcuts,
+            actions: workbench::ACTIONS,
+            action_enabled: availability,
+            settings: &settings,
+        });
+        assert_eq!(logs.iter().filter(|row| row.label == "Logs").count(), 1);
+        assert!(
+            logs.iter()
+                .find(|row| row.label == "Logs")
+                .is_some_and(|r| !r.enabled)
+        );
+
+        // Plugin configurable section is searchable directly in Settings scope.
+        let (plugin_rows, _) = results_with(SearchInput {
+            scope: Scope::Settings,
+            raw: "Sample Plugin",
+            files: &[],
+            limit: 20,
+            include_disabled: false,
+            shortcuts: &shortcuts,
+            actions: workbench::ACTIONS,
+            action_enabled: availability,
+            settings: &settings,
+        });
+        assert!(matches!(
+            plugin_rows.first().map(|r| &r.target),
+            Some(Target::Settings(SettingsSearchTarget::Plugin { plugin_id, section }))
+                if plugin_id == "sample.plugin" && section.as_deref() == Some("general")
+        ));
+
+        view().size_full().child(text("settings-availability-ok"))
+    }
+
+    #[test]
+    fn settings_scope_preserves_command_availability_and_deduplicates_overlaps()
+    -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            VerifySettingsAvailabilityAndDedupe,
+        >());
+        config.viewport = nsh_engine::Size::new(px(800.), px(600.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("settings-availability-ok")
+    }
 }
 
 #[cfg(test)]
@@ -1450,5 +1845,140 @@ mod headless {
         ui.wait_for("Keymap")?;
         ui.press("Keymap")?;
         ui.wait_for("panel Keymap")
+    }
+
+    #[component]
+    fn SettingsSearchHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::plugins::bind_shortcuts();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("selected {:?}", store::active_file_index())
+            }))
+            .child(text(|| format!("panel {:?}", store::settings_page())))
+            .child(crate::plugins::plugin_window())
+            .child(crate::windows::settings_window())
+    }
+
+    #[test]
+    fn settings_scope_opens_subpages_without_duplicate_commands() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SettingsSearchHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+
+        for (query, expected_detail, expected_nav_id, expected_panel) in [
+            (
+                "Code Style",
+                "Settings › Editor",
+                "id:settings.code_style",
+                "panel CodeStyle",
+            ),
+            (
+                "Inspections",
+                "Settings › Editor",
+                "id:settings.inspections",
+                "panel Inspections",
+            ),
+            (
+                "Actions on Save",
+                "Settings › Tools",
+                "id:vision.save",
+                "panel ActionsOnSave",
+            ),
+        ] {
+            ui.press_key("mod+p")?;
+            ui.wait_for("id:workbench.query")?;
+            ui.press("id:workbench.settings")?;
+            ui.type_text("id:workbench.query", query)?;
+            ui.wait_for("id:workbench.result-0")?;
+            ui.wait_for(expected_detail)?;
+            ui.press_key("enter")?;
+            ui.wait_for(expected_panel)?;
+            ui.wait_for(expected_nav_id)?;
+            assert!(ui.screen().selected(expected_nav_id)?);
+            ui.press("id:settings-cancel")?;
+            ui.wait_for_gone("id:settings-footer", Duration::from_secs(1))?;
+        }
+
+        // Overlapping Keymap entry appears only once in Settings scope and still opens Keymap.
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press("id:workbench.settings")?;
+        ui.type_text("id:workbench.query", "Keymap")?;
+        ui.wait_for("id:workbench.result-0")?;
+        assert!(
+            ui.screen()
+                .layout("id:workbench.result-1")
+                .ok()
+                .flatten()
+                .is_none(),
+            "Keymap must not emit a duplicate second result row in Settings scope"
+        );
+        ui.press_key("enter")?;
+        ui.wait_for("panel Keymap")?;
+        ui.wait_for("id:workbench.keymap")?;
+        assert!(ui.screen().selected("id:workbench.keymap")?);
+        Ok(())
+    }
+
+    #[component]
+    fn NavigationDarkZhCn() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(Appearance::Dark);
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::plugins::bind_shortcuts();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!("selected {:?}", store::active_file_index())
+            }))
+            .child(text(|| format!("panel {:?}", store::settings_page())))
+            .child(crate::plugins::plugin_window())
+            .child(crate::windows::settings_window())
+    }
+
+    #[test]
+    fn settings_scope_opens_zh_cn_subpages_via_keyboard_in_dark_theme() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NavigationDarkZhCn>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+
+        for (query, expected_nav_id, expected_panel) in [
+            ("代码样式", "id:settings.code_style", "panel CodeStyle"),
+            ("检查", "id:settings.inspections", "panel Inspections"),
+            ("保存时操作", "id:vision.save", "panel ActionsOnSave"),
+        ] {
+            ui.press_key("mod+p")?;
+            ui.wait_for("id:workbench.query")?;
+            ui.press("id:workbench.settings")?;
+            ui.type_text("id:workbench.query", query)?;
+            ui.wait_for("id:workbench.result-0")?;
+            ui.press_key("down")?;
+            ui.press_key("up")?;
+            assert!(ui.screen().selected("id:workbench.result-0")?);
+            ui.press_key("enter")?;
+            ui.wait_for(expected_panel)?;
+            ui.wait_for(expected_nav_id)?;
+            assert!(ui.screen().selected(expected_nav_id)?);
+            ui.press("id:settings-cancel")?;
+            ui.wait_for_gone("id:settings-footer", Duration::from_secs(1))?;
+        }
+        Ok(())
     }
 }

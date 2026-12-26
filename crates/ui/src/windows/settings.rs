@@ -13,6 +13,7 @@ pub(crate) fn validate(prefs: &open_deveco_core::IdePreferences) -> Result<(), S
 }
 pub(crate) mod mcp;
 mod navigation;
+pub(crate) use navigation::{SettingsSearchEntry, SettingsSearchTarget, search_entries};
 mod options;
 mod sdk;
 use crate::services::app_services;

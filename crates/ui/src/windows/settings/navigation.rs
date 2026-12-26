@@ -7,6 +7,23 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum SettingsSearchTarget {
+    Page(SettingsPage),
+    Plugin {
+        plugin_id: String,
+        section: Option<String>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct SettingsSearchEntry {
+    pub(crate) target: SettingsSearchTarget,
+    pub(crate) title: String,
+    pub(crate) breadcrumb: String,
+    pub(crate) keywords: Vec<String>,
+}
+
 const PAGES: [SettingsPage; 44] = [
     Appearance,
     System,
@@ -127,31 +144,27 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
 fn parents(page: SettingsPage) -> impl Iterator<Item = SettingsPage> {
     std::iter::successors(parent(page), |p| parent(*p))
 }
-fn matches_page(page: SettingsPage, q: &str) -> bool {
-    if q.is_empty() || nsh_core::t!(label(page)).to_lowercase().contains(q) {
-        return true;
-    }
-    let tags = match page {
+fn tags(page: SettingsPage) -> &'static str {
+    match page {
         EditorGeneral => {
             "general ruler print margin sticky lines whitespace indent guides line numbers active line scroll beyond ligatures 标尺 打印边距 粘性行 空白字符 缩进参考线 行号 当前行 末行 连字 列印邊界 黏性行 空白字元 縮排參考線 行號 字型連字 линейка отступы пробелы закреплённые строки номера строк"
         }
-        AutoImport => "auto import",
-        Folding => "folding",
-        SmartKeys => "smart keys",
-        EditorTabs => "editor tabs",
-        ColorScheme => "colors",
-        LiveTemplates => "live templates",
-        FileTemplates => "file templates",
-        Todo => "todo",
-        Debugger => "debugger",
-        Ohpm => "ohpm",
-        ExternalTools => "external tools",
+        AutoImport => "auto import 自动导入 自動匯入 автоимпорт",
+        Folding => "folding code folding 代码折叠 程式碼摺疊 сворачивание кода",
+        SmartKeys => "smart keys 智能键 智慧按鍵 умные клавиши",
+        EditorTabs => "editor tabs 编辑器标签页 編輯器分頁 вкладки редактора",
+        ColorScheme => "colors color scheme 配色方案 配色方案 цветовая схема",
+        LiveTemplates => "live templates 实时模板 即時範本 живые шаблоны",
+        FileTemplates => "file templates 文件和代码模板 檔案與程式碼範本 шаблоны файлов",
+        Todo => "todo 待办事项 待辦事項",
+        Debugger => "debugger 调试器 偵錯工具 отладчик",
+        Ohpm => "ohpm package manager registry proxy",
+        ExternalTools => "external tools 外部工具 внешние инструменты",
         GraphicsProfiler => {
             "graphics profiler gpu render capture frame texture shader framebuffer 图形 渲染 抓帧 纹理 着色器 缓冲"
         }
-        Hvigor => "hvigor",
-        AutoSync => "auto sync",
-
+        Hvigor => "hvigor daemon build wrapper",
+        AutoSync => "auto sync 自动同步 自動同步 автосинхронизация",
         Mcp => "mcp server clients approval audit 服务 客户端",
         Exposed => "mcp server exposed tools filter 暴露 工具",
         Appearance => {
@@ -161,7 +174,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Network => "network http proxy https 网络 代理 網路 прокси",
         System => "memory usage warning threshold 内存 警告 記憶體 память",
         Updates => "updates channel stable preview beta release 更新 稳定 预览 通道 обновления",
-        Logging => "log error warning info diagnostics 日志 错误 警告 诊断 日誌 журнал",
+        Logging => "log error warning info diagnostics 日志 错误 警告 诊断 日誌 記錄 журнал",
         Sdk => {
             "sdk manager api download mirror install proxy 镜像 代理 下载 安装 鏡像 下載 зеркало"
         }
@@ -171,7 +184,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         }
         Font => "editor font size line height ligatures 字体 字号 行高 连字 字體 字號 шрифт",
         CodeStyle => {
-            "code style indent tab spaces wrap preview format editorconfig braces import sort 代码样式 缩进 空格 预览 格式化 程式碼樣式"
+            "code style indent tab spaces wrap preview format editorconfig braces import sort 代码样式 缩进 空格 预览 格式化 程式碼樣式 стиль кода"
         }
         FileTypes => {
             "file types extension associations language syntax 文件类型 扩展名 关联 檔案類型 副檔名 расширения файлов"
@@ -188,33 +201,96 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Clangd => "clangd index mode background open files disabled c/c++ 索引 模式 索引模式",
         MemorySettings => "memory settings heap xmx xms hvigor daemon ide 内存 堆 記憶體 память",
         Inspections => {
-            "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 规则 檢查 規則 проверки"
+            "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 检查 规则 程式碼檢查 檢查 規則 инспекции проверки"
         }
-        Plugins => "plugins wasm install permissions 插件 权限 權限 плагины",
-        PluginConfig => {
-            "plugin settings configure configurable section workspace global 插件设置 插件設定 配置 工作区 全局 настройки плагинов"
+        Plugins | PluginConfig => {
+            "plugins plugin settings configure configurable section workspace global install permissions 插件 插件设置 插件設定 配置 权限 權限 外掛程式 плагины"
         }
         Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio 助手 智能 ассистент",
-        Git => "git version control pull merge rebase 版本控制 拉取 合并 变基",
+        Git => "git version control pull merge rebase 版本控制 拉取 合并 变基 гит",
         Build => {
             "build execution deployment jobs cache agc clouddev appgallery connect 构建 并发 缓存 構建 併發 快取 сборка"
         }
         Toolchains => {
-            "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild ohpm 自动探测 工具链 自動探測 工具鏈"
+            "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild ohpm 自动探测 工具链 自動探測 工具鏈 инструменты"
         }
         Languages => {
             "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++ 仓颉 語言 言語 языки"
         }
         Tools => "tools 工具 инструменты",
         ActionsOnSave => {
-            "actions on save reformat changed lines optimize imports cleanup linter 保存时操作 格式化 优化导入"
+            "actions on save reformat changed lines optimize imports cleanup linter 保存时操作 保存时动作 格式化 优化导入 儲存時操作 儲存時動作 最佳化匯入 действия при сохранении"
         }
         Terminal => "terminal shell environment variables 终端 环境变量 終端 環境變數 терминал",
-    };
-    tags.contains(q)
+    }
+}
+
+fn matches_page(page: SettingsPage, q: &str) -> bool {
+    if q.is_empty() || nsh_core::t!(label(page)).to_lowercase().contains(q) {
+        return true;
+    }
+    tags(page).contains(q)
         || super::options::labels(page)
             .iter()
             .any(|k| nsh_core::t!(*k).to_lowercase().contains(q))
+}
+
+fn page_breadcrumb(page: SettingsPage) -> String {
+    let mut chain: Vec<String> = parents(page).map(|p| nsh_core::t!(label(p))).collect();
+    chain.reverse();
+    let mut segments = vec![nsh_core::t!("settings.title")];
+    segments.extend(chain);
+    segments.join(" › ")
+}
+
+/// Build Search Everywhere settings entries from the live Settings tree and
+/// any plugin-contributed configurable sections using the active locale.
+pub(crate) fn search_entries() -> Vec<SettingsSearchEntry> {
+    let mut entries = Vec::with_capacity(PAGES.len());
+    let settings_root = nsh_core::t!("settings.title");
+    let plugins_label = nsh_core::t!("plugins.title");
+    for page in PAGES {
+        let mut keywords = vec![label(page).to_owned()];
+        let page_tags = tags(page);
+        if !page_tags.is_empty() {
+            keywords.push(page_tags.to_owned());
+        }
+        for key in super::options::labels(page) {
+            keywords.push(nsh_core::t!(*key));
+        }
+        entries.push(SettingsSearchEntry {
+            target: SettingsSearchTarget::Page(page),
+            title: nsh_core::t!(label(page)),
+            breadcrumb: page_breadcrumb(page),
+            keywords,
+        });
+    }
+    let mut plugin_nodes = crate::plugins::settings_tree();
+    plugin_nodes.sort_by_key(|a| a.title.to_lowercase());
+    for node in plugin_nodes {
+        let plugin_title = node.title.clone();
+        entries.push(SettingsSearchEntry {
+            target: SettingsSearchTarget::Plugin {
+                plugin_id: node.plugin_id.clone(),
+                section: None,
+            },
+            title: plugin_title.clone(),
+            breadcrumb: format!("{settings_root} › {plugins_label}"),
+            keywords: vec![node.plugin_id.clone(), tags(PluginConfig).to_owned()],
+        });
+        for (section_id, section_label) in node.sections {
+            entries.push(SettingsSearchEntry {
+                target: SettingsSearchTarget::Plugin {
+                    plugin_id: node.plugin_id.clone(),
+                    section: Some(section_id.clone()),
+                },
+                title: section_label,
+                breadcrumb: format!("{settings_root} › {plugins_label} › {plugin_title}"),
+                keywords: vec![node.plugin_id.clone(), section_id],
+            });
+        }
+    }
+    entries
 }
 
 // An exact alias (e.g. "font size") wins over a substring in another
