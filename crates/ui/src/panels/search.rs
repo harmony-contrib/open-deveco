@@ -49,6 +49,14 @@ struct Search {
     changed: Option<usize>,
     focus: u64,
 }
+// Focus tracking stays isolated from Search so focusing controls does not rebuild results.
+#[derive(Default, PartialEq, Eq)]
+struct PanelFocused(bool);
+
+fn panel_focused() -> Signal<PanelFocused> {
+    crate::projects::local::<PanelFocused>()
+}
+
 // The result tree does not depend on replacement text until a preview is requested.
 #[derive(Default)]
 struct Replacement(String);
@@ -67,6 +75,7 @@ pub(crate) fn reset_workspace() {
         ..Default::default()
     });
     replacement().set(Replacement::default());
+    panel_focused().set(PanelFocused(false));
     dialog::reset_workspace();
     scopes::reset_workspace();
 }
@@ -74,6 +83,7 @@ fn reset(root: PathBuf) {
     state().update(|s| {
         if s.root.as_ref() != Some(&root) {
             replacement().set(Replacement::default());
+            panel_focused().set(PanelFocused(false));
             *s = Search {
                 root: Some(root),
                 job: s.job + 1,
@@ -84,6 +94,27 @@ fn reset(root: PathBuf) {
 }
 pub(crate) fn open_directory(directory: PathBuf) {
     crate::workspace::open_search(false, Some(directory));
+}
+
+pub(crate) fn focus_panel() {
+    state().update(|s| s.focus += 1);
+}
+
+pub(crate) fn toggle_or_focus_panel() {
+    let visible = store::LeftToolTab::Search.visible();
+    let focused = visible && panel_focused().with_untracked(|f| f.0);
+    if !visible {
+        store::select_left_stripe_tab(store::LeftToolTab::Search);
+        focus_panel();
+    } else if !focused {
+        store::dock::ensure_tool(store::LeftToolTab::Search);
+        focus_panel();
+    } else {
+        store::select_left_stripe_tab(store::LeftToolTab::Search);
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::active().focus_source();
+        });
+    }
 }
 
 // A search directory restricts the file set. History and replacement
@@ -935,6 +966,35 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
 
 pub fn search_panel_body() -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
+    let panel = element_ref();
+    panel.on_focus_in(|| panel_focused().set(PanelFocused(true)));
+    panel.on_focus_out(|| panel_focused().set(PanelFocused(false)));
+    nsh_core::element::cleanup(|| panel_focused().set(PanelFocused(false)));
+    effect(move || {
+        if panel_focused().with(|f| f.0) {
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !crate::modals::is_open() && !dialog::visible() {
+                        let has_preview = state().with_untracked(|s| s.preview.is_some());
+                        if has_preview {
+                            state().update(|s| {
+                                s.preview = None;
+                                s.error.clear();
+                            });
+                        } else {
+                            crate::plugins::EditorTarget::active().focus_source();
+                        }
+                    }
+                },
+            );
+        }
+    });
     effect(|| {
         let root = store::current_project_root();
         if state().with_untracked(|s| s.root.as_ref() != Some(&root)) {
@@ -942,6 +1002,8 @@ pub fn search_panel_body() -> impl IntoElement {
         }
     });
     view()
+        .test_id("search.panel")
+        .element_ref(&panel)
         .w_full()
         .flex_1()
         .min_h(px(0.))

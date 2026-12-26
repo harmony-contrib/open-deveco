@@ -293,7 +293,7 @@ actions! {
         "tabs.terminal", "alt+f12", "ctrl+`", always, || store::select_bottom_stripe_tab(BottomTab::Terminal);
         "tabs.structure", "alt+7", "", always, || store::select_left_stripe_tab(LeftToolTab::Structure);
         "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
-        "tabs.search", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Search);
+        "tabs.search", "mod+3", "", always, crate::panels::search::toggle_or_focus_panel;
         "tabs.ohpm_index", "", "", always, || store::select_left_stripe_tab(LeftToolTab::OhpmIndex);
         "programming_agent.title", "alt+3", "", always, || store::select_left_stripe_tab(LeftToolTab::ProgrammingAgent);
         "tabs.build", "", "", always, || store::select_bottom_stripe_tab(BottomTab::BuildOutput);
@@ -448,6 +448,7 @@ impl Action {
             "menu.code_format" => "ctrl+shift+f",
             "toolbar.debug" => "f11",
             "workbench.commands" => "ctrl+3",
+            "tabs.search" => "",
             "navigation.mark" => "ctrl+f11",
             "source.types" => "ctrl+shift+h",
             _ => return None,
@@ -840,34 +841,52 @@ pub(crate) fn editor_only(id: &str) -> bool {
 pub(crate) fn bind(welcome: bool) {
     // Each effect owns its bindings. A preset change disposes the old ones first.
     effect(move || {
-        for (action, key, _) in bindings() {
-            if editor_only(action.id) {
-                continue;
-            }
-            if !welcome
-                || matches!(
-                    action.id,
-                    "menu.settings"
-                        | "menu.open_project"
-                        | "learn.start"
-                        | "learn.user_guide"
-                        | "appearance.zoom_in"
-                        | "appearance.zoom_out"
-                        | "appearance.zoom_reset"
-                        | "appearance.ui_font"
-                )
-            {
-                crate::bind_main_shortcut(&key, move || {
-                    if (action.enabled)() {
-                        (action.run)()
-                    }
-                });
-            }
+        let apple = runtime_apple_keys();
+        let active: Vec<_> = bindings()
+            .into_iter()
+            .filter(|(action, _, _)| {
+                !editor_only(action.id)
+                    && (!welcome
+                        || matches!(
+                            action.id,
+                            "menu.settings"
+                                | "menu.open_project"
+                                | "learn.start"
+                                | "learn.user_guide"
+                                | "appearance.zoom_in"
+                                | "appearance.zoom_out"
+                                | "appearance.zoom_reset"
+                                | "appearance.ui_font"
+                        ))
+            })
+            .collect();
+        for (action, key, _) in &active {
+            let action = *action;
+            crate::bind_main_shortcut(key, move || {
+                if (action.enabled)() {
+                    (action.run)()
+                }
+            });
         }
         if !welcome {
-            for key in BOOKMARK_MNEMONICS.chars().filter(char::is_ascii_digit) {
-                crate::bind_main_shortcut(&format!("ctrl+{key}"), move || {
-                    store::navigation::jump_to_mnemonic(key);
+            for digit in BOOKMARK_MNEMONICS.chars().filter(char::is_ascii_digit) {
+                let key = format!("ctrl+{digit}");
+                // On non-Apple platforms `mod+digit` resolves to `ctrl+digit`; dispatch
+                // the shadowed workbench command unless a mnemonic bookmark actually uses it.
+                let fallback = Keystroke::parse_with(&key, apple).ok().and_then(|target| {
+                    active
+                        .iter()
+                        .rev()
+                        .find(|(_, _, stroke)| *stroke == target)
+                        .map(|(action, _, _)| *action)
+                });
+                crate::bind_main_shortcut(&key, move || {
+                    if !store::navigation::jump_to_mnemonic(digit)
+                        && let Some(action) = fallback
+                        && (action.enabled)()
+                    {
+                        (action.run)();
+                    }
                 });
             }
         }
@@ -1221,5 +1240,55 @@ mod tests {
         assert!(!event(530, true, false));
         assert!(!event(540, false, false));
         assert!(event(550, true, false));
+    }
+
+    #[test]
+    fn find_tool_window_shortcut_matches_platform_and_respects_overrides() {
+        let find = ACTIONS.iter().find(|a| a.id == "tabs.search").unwrap();
+        let programming_agent = ACTIONS
+            .iter()
+            .find(|a| a.id == "programming_agent.title")
+            .unwrap();
+        let mut prefs = KeymapSettings::default();
+        for apple in [false, true] {
+            assert_eq!(find.keys(&prefs, apple), ["mod+3"]);
+            assert_eq!(programming_agent.keys(&prefs, apple), ["alt+3"]);
+        }
+
+        prefs.preset = KeymapPreset::Eclipse;
+        assert!(find.keys(&prefs, false).is_empty());
+        assert_eq!(
+            ACTIONS
+                .iter()
+                .find(|a| a.id == "workbench.commands")
+                .unwrap()
+                .keys(&prefs, false),
+            ["ctrl+3"]
+        );
+
+        for preset in [KeymapPreset::VsCode, KeymapPreset::VisualStudio] {
+            prefs.preset = preset;
+            for apple in [false, true] {
+                assert!(find.keys(&prefs, apple).is_empty());
+            }
+        }
+
+        prefs.preset = KeymapPreset::DevEco;
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("tabs.search".into(), "ctrl+alt+3".into());
+        for apple in [false, true] {
+            assert_eq!(find.keys(&prefs, apple), ["ctrl+alt+3"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("tabs.search".into(), String::new());
+        for apple in [false, true] {
+            assert!(find.keys(&prefs, apple).is_empty());
+        }
     }
 }
