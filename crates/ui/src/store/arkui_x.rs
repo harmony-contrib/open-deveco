@@ -359,8 +359,21 @@ pub(crate) fn active() -> Option<ArkUiXTarget> {
         _ => None,
     }
 }
+pub(crate) fn target_allows_run(target: BuildTarget) -> bool {
+    !running()
+        && match target {
+            BuildTarget::ArkUiX(cross) => cross.can_run(),
+            _ => true,
+        }
+}
+pub(crate) fn run_disabled_reason(target: BuildTarget) -> Option<&'static str> {
+    match target {
+        BuildTarget::ArkUiX(cross) if !cross.can_run() => Some("cross.build_only"),
+        _ => None,
+    }
+}
 pub(crate) fn allows_run() -> bool {
-    !running() && active().is_none_or(|t| t.can_run())
+    target_allows_run(active_target())
 }
 pub(crate) fn target_allows_debug(target: BuildTarget) -> bool {
     !running() && !matches!(target, BuildTarget::ArkUiX(_))

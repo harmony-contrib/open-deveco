@@ -833,6 +833,28 @@ fn deploy_action_label(key: &'static str) -> SharedString {
     }
 }
 
+fn deploy_disabled_reason(key: &'static str, target: BuildTarget) -> Option<&'static str> {
+    match key {
+        "toolbar.run" => store::arkui_x::run_disabled_reason(target),
+        "toolbar.debug" => store::arkui_x::debug_disabled_reason(target),
+        _ => None,
+    }
+}
+
+fn deploy_action_tooltip(
+    key: &'static str,
+    base: impl Fn() -> SharedString,
+    target: BuildTarget,
+) -> SharedString {
+    if store::run_output::stopping() {
+        deploy_action_label(key)
+    } else if let Some(reason) = deploy_disabled_reason(key, target) {
+        format!("{} — {}", base(), nsh_core::t!(reason)).into()
+    } else {
+        base()
+    }
+}
+
 fn task_action(
     icon: Lucide,
     key: &'static str,
@@ -871,21 +893,11 @@ fn task_action(
         };
         if deploy_action {
             let tip = hint_tooltip(move || {
-                if store::run_output::stopping() {
-                    deploy_action_label(key)
-                } else if key == "toolbar.debug"
-                    && let Some(reason) =
-                        store::arkui_x::debug_disabled_reason(store::active_target())
-                {
-                    format!(
-                        "{} — {}",
-                        crate::controls::action_hint(key)(),
-                        nsh_core::t!(reason)
-                    )
-                    .into()
-                } else {
-                    crate::controls::action_hint(key)()
-                }
+                deploy_action_tooltip(
+                    key,
+                    crate::controls::action_hint(key),
+                    store::active_target(),
+                )
             });
             toolbar_action_with_hint(icon, key, move || deploy_action_label(key), tip, run)
                 .disabled(disabled)
@@ -1997,6 +2009,28 @@ fn native_actions() -> AnyElement {
     })
 }
 
+fn inline_deploy_button(
+    icon: Lucide,
+    key: &'static str,
+    row_target: BuildTarget,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    inline_mini_button(
+        icon,
+        move || {
+            if disabled() {
+                theme().muted_foreground
+            } else {
+                crate::icons::Tone::Success.color()
+            }
+        },
+        move || deploy_action_tooltip(key, || deploy_action_label(key), row_target),
+        disabled,
+        on_press,
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn test_run_controls() -> impl IntoElement {
     view()
@@ -2131,18 +2165,25 @@ fn module_config_menu() -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap_0p5()
-                                            .child(
-                                                inline_mini_button(
+                                            .child({
+                                                let row_target = cfg.target;
+                                                let run_disabled = move || {
+                                                    store::run_output::conflicting_busy()
+                                                        || !store::arkui_x::target_allows_run(
+                                                            row_target,
+                                                        )
+                                                };
+                                                inline_deploy_button(
                                                     Lucide::Play,
-                                                    || crate::icons::Tone::Success.color(),
-                                                    move || deploy_action_label("toolbar.run"),
-                                                    store::run_output::conflicting_busy,
+                                                    "toolbar.run",
+                                                    row_target,
+                                                    run_disabled,
                                                     move || {
                                                         menu.dispatch(|| store::run_config(idx));
                                                     },
                                                 )
-                                                .test_id(&format!("toolbar.run-config.{idx}")),
-                                            )
+                                                .test_id(&format!("toolbar.run-config.{idx}"))
+                                            })
                                             .child({
                                                 let row_target = cfg.target;
                                                 let debug_disabled = move || {
@@ -2151,34 +2192,10 @@ fn module_config_menu() -> impl IntoElement {
                                                             row_target,
                                                         )
                                                 };
-                                                let debug_tip = move || -> SharedString {
-                                                    if store::run_output::stopping() {
-                                                        deploy_action_label("toolbar.debug")
-                                                    } else if let Some(reason) =
-                                                        store::arkui_x::debug_disabled_reason(
-                                                            row_target,
-                                                        )
-                                                    {
-                                                        format!(
-                                                            "{} — {}",
-                                                            nsh_core::t!("toolbar.debug"),
-                                                            nsh_core::t!(reason)
-                                                        )
-                                                        .into()
-                                                    } else {
-                                                        deploy_action_label("toolbar.debug")
-                                                    }
-                                                };
-                                                inline_mini_button(
+                                                inline_deploy_button(
                                                     Lucide::Bug,
-                                                    move || {
-                                                        if debug_disabled() {
-                                                            theme().muted_foreground
-                                                        } else {
-                                                            crate::icons::Tone::Success.color()
-                                                        }
-                                                    },
-                                                    debug_tip,
+                                                    "toolbar.debug",
+                                                    row_target,
                                                     debug_disabled,
                                                     move || {
                                                         menu.dispatch(|| store::debug_config(idx));
@@ -3572,123 +3589,179 @@ mod tests {
         assert!(!simulator_tool_available(SimulatorTarget::SmartVision, &tc));
     }
 
+    struct RestoreConfigServices(open_deveco_core::AppServices);
+    impl Drop for RestoreConfigServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct MockCrossConfigProject(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl open_deveco_core::ProjectService for MockCrossConfigProject {
+        fn name(&self) -> &'static str {
+            "mock-config-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(arkui_x_test_project(root))
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_run_configurations(
+            &self,
+            _: &std::path::Path,
+            _: &open_deveco_core::RunConfigurations,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    fn arkui_x_test_project(root: &std::path::Path) -> open_deveco_core::ProjectInfo {
+        open_deveco_core::ProjectInfo {
+            arkui_x: Some(open_deveco_core::ArkUiXInfo {
+                bridge: Some(root.join(".arkui-x")),
+                config: None,
+                android: Some(root.join(".arkui-x/android")),
+                ios: Some(root.join(".arkui-x/ios")),
+            }),
+            name: "cross-demo".into(),
+            root: root.to_path_buf(),
+            bundle_name: Some("com.example.cross".into()),
+            modules: vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: root.join("entry"),
+                targets: vec![open_deveco_core::ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: Vec::new(),
+                }],
+                abilities: vec!["EntryAbility".into()],
+                device_types: Vec::new(),
+            }],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                ..Default::default()
+            }],
+            build_modes: Vec::new(),
+        }
+    }
+
     #[test]
     fn inline_debug_disabled_on_arkui_x_row_without_switching_active_configuration_or_failing_session()
     -> Result<(), String> {
         use open_deveco_core::arkui_x::ArkUiXTarget;
-        use open_deveco_core::{
-            AppServices, ArkUiXInfo, CoreResult, ModuleInfo, ModuleKind, OutlineSymbol,
-            ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-            RunConfiguration, RunConfigurations, ToolchainSettings,
+        use open_deveco_core::{RunConfiguration, RunConfigurations};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
         };
-        use std::{
-            path::Path,
-            sync::{
-                Arc,
-                atomic::{AtomicUsize, Ordering},
-            },
-        };
-
-        struct RestoreServices(AppServices);
-        impl Drop for RestoreServices {
-            fn drop(&mut self) {
-                crate::services::set_app_services(self.0.clone());
-            }
-        }
-
-        struct MockConfigProject(Arc<AtomicUsize>);
-        impl ProjectService for MockConfigProject {
-            fn name(&self) -> &'static str {
-                "mock-config-project"
-            }
-            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
-                Ok(ProjectInfo {
-                    arkui_x: Some(ArkUiXInfo {
-                        bridge: Some(root.join(".arkui-x")),
-                        config: None,
-                        android: Some(root.join(".arkui-x/android")),
-                        ios: Some(root.join(".arkui-x/ios")),
-                    }),
-                    name: "cross-demo".into(),
-                    root: root.to_path_buf(),
-                    bundle_name: Some("com.example.cross".into()),
-                    modules: vec![ModuleInfo {
-                        name: "entry".into(),
-                        kind: ModuleKind::Entry,
-                        root: root.join("entry"),
-                        targets: Vec::new(),
-                        abilities: vec!["EntryAbility".into()],
-                        device_types: Vec::new(),
-                    }],
-                    products: Vec::new(),
-                    build_modes: Vec::new(),
-                })
-            }
-            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
-                Ok(Vec::new())
-            }
-            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
-                Ok(())
-            }
-            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-                Ok(Vec::new())
-            }
-            fn read_project_file(&self, _: &Path) -> CoreResult<String> {
-                Ok(String::new())
-            }
-            fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
-                Ok(())
-            }
-            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
-                Ok(())
-            }
-            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
-                Ok(Vec::new())
-            }
-            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
-                Ok(Vec::new())
-            }
-            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-                Ok(ToolchainSettings::default())
-            }
-            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
-                Ok(())
-            }
-            fn load_log_level(&self) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-            fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
-                Ok(())
-            }
-            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-                Ok(ToolchainSettings::default())
-            }
-            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
-                Ok(())
-            }
-            fn take_workspace_changed(&self) -> bool {
-                false
-            }
-            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
-                Ok(None)
-            }
-            fn save_run_configurations(&self, _: &Path, _: &RunConfigurations) -> CoreResult<()> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            }
-        }
 
         #[component]
         fn InlineDebugHarness() -> impl IntoElement {
@@ -3696,29 +3769,9 @@ mod tests {
             crate::theme::apply_ide_theme();
             crate::i18n::init_i18n(LanguageOption::En);
             crate::store::seed_plugin_editor();
-            let project = ProjectInfo {
-                arkui_x: Some(ArkUiXInfo {
-                    bridge: Some("/cross-demo/.arkui-x".into()),
-                    config: None,
-                    android: Some("/cross-demo/.arkui-x/android".into()),
-                    ios: Some("/cross-demo/.arkui-x/ios".into()),
-                }),
-                name: "cross-demo".into(),
-                root: "/cross-demo".into(),
-                bundle_name: Some("com.example.cross".into()),
-                modules: vec![ModuleInfo {
-                    name: "entry".into(),
-                    kind: ModuleKind::Entry,
-                    root: "/cross-demo/entry".into(),
-                    targets: Vec::new(),
-                    abilities: vec!["EntryAbility".into()],
-                    device_types: Vec::new(),
-                }],
-                products: Vec::new(),
-                build_modes: Vec::new(),
-            };
+            let root = std::env::temp_dir().join("open-deveco-test-inline-debug");
             profiles::seed_profiles_for_test(
-                project,
+                arkui_x_test_project(&root),
                 RunConfigurations {
                     items: vec![
                         RunConfiguration {
@@ -3753,9 +3806,9 @@ mod tests {
         }
 
         let saves = Arc::new(AtomicUsize::new(0));
-        let _restore = RestoreServices(crate::services::default_services());
+        let _restore = RestoreConfigServices(crate::services::default_services());
         let mut services = crate::services::test_services();
-        services.project = Arc::new(MockConfigProject(Arc::clone(&saves)));
+        services.project = Arc::new(MockCrossConfigProject(Arc::clone(&saves)));
         crate::services::set_app_services(services);
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<InlineDebugHarness>());
@@ -3857,6 +3910,220 @@ mod tests {
         app.press("HarmonyApp")?;
         app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
         assert!(app.screen().enabled("id:toolbar.debug")?);
+        Ok(())
+    }
+
+    #[test]
+    fn inline_run_disabled_on_build_only_arkui_x_row_and_updates_reactively() -> Result<(), String>
+    {
+        use open_deveco_core::ThemeMode;
+        use open_deveco_core::arkui_x::ArkUiXTarget;
+        use open_deveco_core::{RunConfiguration, RunConfigurations};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[component]
+        fn InlineRunHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::store::seed_plugin_editor();
+            let root = std::env::temp_dir().join("open-deveco-test-inline-run");
+            profiles::seed_profiles_for_test(
+                arkui_x_test_project(&root),
+                RunConfigurations {
+                    items: vec![
+                        RunConfiguration {
+                            name: "CrossApk".into(),
+                            module_name: "entry".into(),
+                            target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                            ..Default::default()
+                        },
+                        RunConfiguration {
+                            name: "CrossAab".into(),
+                            module_name: "entry".into(),
+                            target: BuildTarget::ArkUiX(ArkUiXTarget::AndroidAab),
+                            ..Default::default()
+                        },
+                        RunConfiguration {
+                            name: "CrossFramework".into(),
+                            module_name: "entry".into(),
+                            target: BuildTarget::ArkUiX(ArkUiXTarget::IosFramework),
+                            ..Default::default()
+                        },
+                    ],
+                    active: 0,
+                },
+            );
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(toolbar::build_menu())
+                        .child(test_run_controls()),
+                )
+                .child(crate::controls::secondary_button("Dark Theme", || {
+                    crate::theme::preview(
+                        open_deveco_core::ThemeSettings {
+                            mode: ThemeMode::Dark,
+                            ..Default::default()
+                        },
+                        None,
+                    );
+                }))
+                .child(crate::controls::secondary_button("Light Theme", || {
+                    crate::theme::preview(
+                        open_deveco_core::ThemeSettings {
+                            mode: ThemeMode::Light,
+                            ..Default::default()
+                        },
+                        None,
+                    );
+                }))
+                .child(crate::windows::configurations::window())
+                .child(text(|| {
+                    format!(
+                        "active={} run_tabs={} debug_tabs={}",
+                        store::selected_module_label(),
+                        store::run_output::tabs().len(),
+                        store::debug_sessions::tabs().len()
+                    )
+                }))
+        }
+
+        let saves = Arc::new(AtomicUsize::new(0));
+        let _restore = RestoreConfigServices(crate::services::default_services());
+        let mut services = crate::services::test_services();
+        services.project = Arc::new(MockCrossConfigProject(Arc::clone(&saves)));
+        crate::services::set_app_services(services);
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<InlineRunHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:toolbar.run_config")?;
+        app.wait_for("active=CrossApk run_tabs=0 debug_tabs=0")?;
+        assert!(app.screen().enabled("id:toolbar.run")?);
+        assert!(app.screen().enabled("label:Build")?);
+
+        for theme_btn in ["Light Theme", "Dark Theme"] {
+            app.press(theme_btn)?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.run-config.0")?;
+            app.wait_for("id:toolbar.run-config.1")?;
+            app.wait_for("id:toolbar.run-config.2")?;
+
+            assert!(app.screen().enabled("id:toolbar.run-config.0")?);
+            assert!(
+                app.screen()
+                    .press_target("id:toolbar.run-config.0")?
+                    .is_some()
+            );
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.0")?
+                    .unwrap()
+                    .opacity,
+                1.0
+            );
+            assert_eq!(
+                app.screen()
+                    .accessibility(Some("id:toolbar.run-config.0"))?
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Run")
+            );
+
+            assert!(!app.screen().enabled("id:toolbar.run-config.1")?);
+            assert!(
+                app.screen()
+                    .press_target("id:toolbar.run-config.1")?
+                    .is_none()
+            );
+            assert!(app.screen().enabled("id:toolbar.edit-config.1")?);
+            assert_eq!(
+                app.screen()
+                    .view_style("id:toolbar.run-config.1")?
+                    .unwrap()
+                    .opacity,
+                0.35
+            );
+            assert_eq!(
+                app.screen()
+                    .accessibility(Some("id:toolbar.run-config.1"))?
+                    .unwrap()
+                    .label
+                    .as_deref(),
+                Some("Run — Build only. Choose an Android APK or iOS app to run.")
+            );
+
+            assert!(!app.screen().enabled("id:toolbar.run-config.2")?);
+            assert!(app.screen().enabled("id:toolbar.edit-config.2")?);
+            app.hover("id:toolbar.run-config.1")?;
+            app.wait_for("Run — Build only. Choose an Android APK or iOS app to run.")?;
+            app.wait_for("active=CrossApk run_tabs=0 debug_tabs=0")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.run-config.1", std::time::Duration::from_secs(1))?;
+        }
+
+        // Open dropdown and navigate by keyboard: Tab past Build trigger, run_config trigger,
+        // Row 0 (select + run + edit; debug skipped), and Row 1 select -> disabled Run+Debug
+        // are skipped so Tab 7 lands straight on Row 1's Edit button without mutating active.
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("id:toolbar.run-config.1")?;
+        for _ in 0..7 {
+            app.press_key("tab")?;
+        }
+        app.press_key("return")?;
+        app.wait_for("id:configuration-name")?;
+        assert_eq!(
+            app.screen().input_text("id:configuration-name")?,
+            Some("CrossAab")
+        );
+        assert_eq!(saves.load(Ordering::Relaxed), 0);
+        app.wait_for("active=CrossApk run_tabs=0 debug_tabs=0")?;
+
+        // Edit CrossAab's target to runnable Android APK and save: inline Run enables reactively.
+        app.press("Android APK")?;
+        app.press("OK")?;
+        app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
+        assert_eq!(saves.load(Ordering::Relaxed), 1);
+
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("id:toolbar.run-config.1")?;
+        assert!(app.screen().enabled("id:toolbar.run-config.1")?);
+        assert!(!app.screen().enabled("id:toolbar.run-config.2")?);
+
+        // Switching active config to CrossFramework disables top toolbar.run while Build stays enabled.
+        app.press("CrossFramework")?;
+        app.wait_for("active=CrossFramework run_tabs=0 debug_tabs=0")?;
+        assert!(!app.screen().enabled("id:toolbar.run")?);
+        assert!(app.screen().enabled("label:Build")?);
+        assert_eq!(
+            app.screen().view_style("id:toolbar.run")?.unwrap().opacity,
+            0.4
+        );
+        app.hover("id:toolbar.run")?;
+        app.wait_for("text:/Build only\\. Choose an Android APK or iOS app to run/")?;
+
+        // Switching active config back to CrossApk re-enables top toolbar.run reactively.
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("CrossApk")?;
+        app.press("CrossApk")?;
+        app.wait_for("active=CrossApk run_tabs=0 debug_tabs=0")?;
+        assert!(app.screen().enabled("id:toolbar.run")?);
+        assert_eq!(
+            app.screen().view_style("id:toolbar.run")?.unwrap().opacity,
+            1.0
+        );
         Ok(())
     }
 }

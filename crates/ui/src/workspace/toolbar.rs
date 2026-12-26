@@ -607,7 +607,7 @@ pub(super) fn run_actions() -> impl IntoElement {
         ))
 }
 
-fn build_menu() -> impl IntoElement {
+pub(super) fn build_menu() -> impl IntoElement {
     let building = || {
         matches!(
             store::activity(),
