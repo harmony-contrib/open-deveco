@@ -459,6 +459,7 @@ companion:
   code_hint: "Enter the 43-character one-time pairing code displayed by the node"
   retry: "Retry"
   retry_hint: "Retry pairing with the current address and pairing code"
+  cancel_hint: "Cancel the active pairing attempt and close"
   sandbox: "The HarmonyOS sandbox supports local editing and preview. Connect a development node to use a terminal, build or debug."
   desktop: "Use the desktop for SDK management and network inspection. A paired node can run Hypium and collect performance data."
 

@@ -210,13 +210,18 @@ impl Terminals {
     // Pairing runs off the UI thread. Reading the presets menu stays local
     // even when the node is slow, busy or currently opening another PTY.
     pub(crate) fn discover(&self, connection: &crate::Connection) -> CoreResult<()> {
+        let generation = self.registry().generation;
         let Reply::Shells(names) = connection.call("terminal", &Request::Shells)? else {
             return Err(disconnected());
         };
         if names.len() > MAX_PRESETS || names.iter().any(|s| !valid_preset(s)) {
             return Err(invalid("Invalid terminal presets"));
         }
-        self.registry().presets = names.into_iter().map(PathBuf::from).collect();
+        let mut registry = self.registry();
+        if registry.generation != generation {
+            return Err(disconnected());
+        }
+        registry.presets = names.into_iter().map(PathBuf::from).collect();
         Ok(())
     }
 
