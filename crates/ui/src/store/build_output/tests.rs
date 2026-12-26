@@ -99,18 +99,33 @@ fn tree_filters_and_problem_navigation_follow_visible_rows() -> Result<(), Strin
     app.press("id:build-collapse")?;
     app.wait_for_gone("id:build-issue-1", Duration::from_secs(1))?;
     app.press("id:build-expand")?;
+    app.wait_for("id:build-issue-1")?;
     app.press("id:build-previous")?;
-    app.wait_for("active.ets:2:3")?;
+    app.wait_for("id:build-output-list >> active.ets:2:3")?;
+    assert!(app.screen().selected("id:build-issue-1")?);
     app.press("id:build-next")?;
-    app.wait_for("active.ets:1:3")?;
+    app.wait_for("id:build-output-list >> active.ets:1:3")?;
+    assert!(app.screen().selected("id:build-issue-0")?);
     app.press("id:build-warnings")?;
     app.wait_for_gone("id:build-issue-1", Duration::from_secs(1))?;
     app.press("id:build-previous")?;
-    app.wait_for("active.ets:1:3")?;
+    app.wait_for("id:build-output-list >> active.ets:1:3")?;
+    assert!(app.screen().selected("id:build-issue-0")?);
     app.press("id:build-task-0")?;
-    app.wait_for("84 ms")?;
+    app.wait_until("id:build-task-0 selected", Duration::from_secs(5), |s| {
+        s.selected("id:build-task-0") == Ok(true)
+    })?;
+    app.wait_for_gone(
+        "id:build-output-list >> active.ets:1:3",
+        Duration::from_secs(5),
+    )?;
+    app.wait_for("id:build-output-list >> CompileArkTS   84 ms")?;
     app.press("id:build-copy")?;
-    assert!(app.screen().clipboard().unwrap().contains("84 ms"));
+    let copied = app.screen().clipboard().unwrap_or_default().to_owned();
+    assert!(
+        copied.contains("CompileArkTS   84 ms"),
+        "unexpected copied task output: {copied:?}"
+    );
     Ok(())
 }
 

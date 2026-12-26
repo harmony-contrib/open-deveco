@@ -56,9 +56,12 @@ pub(super) fn navigate(m: Model, forward: bool) {
     };
     m.tree.set(true);
     m.expanded.set(true);
-    m.folded.update(|paths| {
-        paths.remove(&summary.diagnostics[index].file);
-    });
+    let file = &summary.diagnostics[index].file;
+    if m.folded.with_untracked(|paths| paths.contains(file)) {
+        m.folded.update(|paths| {
+            paths.remove(file);
+        });
+    }
     m.selection.set(Selection::Issue(index));
     open(&summary.diagnostics[index]);
 }
