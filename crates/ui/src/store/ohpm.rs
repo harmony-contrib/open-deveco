@@ -1519,6 +1519,9 @@ pub(crate) fn run_anything_ohpm(input: &str) -> Result<(), String> {
         let manifest = dir.join("oh-package.json5");
         (dir, manifest)
     } else if let Some(module) = ohpm_active_module() {
+        if module.module_name.is_empty() {
+            return Err(nsh_core::t!("panels.ohpm_no_modules"));
+        }
         (module.package_dir, module.oh_package_path)
     } else {
         return Err(nsh_core::t!("panels.ohpm_no_modules"));

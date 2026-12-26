@@ -3192,6 +3192,10 @@ mod tests {
                     active: 0,
                 },
             );
+            let _poll = nsh_core::element::set_interval(
+                std::time::Duration::from_millis(250),
+                store::poll_runtime_streams,
+            );
             view()
                 .size_full()
                 .flex_col()
@@ -3223,6 +3227,18 @@ mod tests {
             app.wait_for(sel)
                 .map_err(|e| format!("{label} ({sel}): {e}"))
         };
+        let wait_bg =
+            |app: &mut Headless, what: &str, check: &dyn Fn() -> bool| -> Result<(), String> {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !check() {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!("{what} never happened in 5000 ms"));
+                    }
+                    let _ = app.next_change(std::time::Duration::from_millis(20));
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Ok(())
+            };
         let gone = std::time::Duration::from_secs(2);
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
             let build = Arc::new(RunAnythingBuildMock::default());
@@ -3333,6 +3349,7 @@ mod tests {
                     .selected
             );
             app.type_text("id:run-anything-query", "clean")?;
+            app.wait_for_gone("id:run-anything-row-0 >> text:HarmonyApp", gone)?;
             step_wait(&mut app, "step4", "id:run-anything-row-0")?;
             assert!(build.hvigor_tasks.lock().unwrap().is_empty());
             assert!(build.builds.lock().unwrap().is_empty());
@@ -3369,11 +3386,15 @@ mod tests {
             // 7. Typed hvigorw command runs only after confirmation against the current project.
             app.clear("id:run-anything-query")?;
             app.type_text("id:run-anything-query", "hvigorw :entry:assembleHap")?;
-            step_wait(&mut app, "step7", "id:run-anything-row-0")?;
+            step_wait(
+                &mut app,
+                "step7",
+                "id:run-anything-row-0 >> text:hvigorw :entry:assembleHap",
+            )?;
             assert!(build.hvigor_tasks.lock().unwrap().is_empty());
             app.press_key("return")?;
             app.wait_for_gone("id:run-anything-modal", gone)?;
-            app.wait_until("hvigor task recorded", gone, |_| {
+            wait_bg(&mut app, "hvigor task recorded", &|| {
                 !build.hvigor_tasks.lock().unwrap().is_empty()
             })?;
             assert!(
@@ -3393,10 +3414,14 @@ mod tests {
             app.press("id:toolbar.settings.run_anything")?;
             step_wait(&mut app, "step8", "id:run-anything-query")?;
             app.type_text("id:run-anything-query", "ohpm install")?;
-            step_wait(&mut app, "step8", "id:run-anything-row-0")?;
+            step_wait(
+                &mut app,
+                "step8",
+                "id:run-anything-row-0 >> text:Install OHPM Dependencies (ohpm install)",
+            )?;
             app.press_key("return")?;
             app.wait_for_gone("id:run-anything-modal", gone)?;
-            app.wait_until("ohpm install recorded", gone, |_| {
+            wait_bg(&mut app, "ohpm install recorded", &|| {
                 !build.ohpm_ops.lock().unwrap().is_empty()
             })?;
             app.press("Idle Reset")?;
@@ -3407,12 +3432,16 @@ mod tests {
             app.press("id:toolbar.settings.run_anything")?;
             step_wait(&mut app, "step9", "id:run-anything-query")?;
             app.type_text("id:run-anything-query", "BuildAppTask")?;
-            step_wait(&mut app, "step9", "id:run-anything-row-0")?;
+            step_wait(
+                &mut app,
+                "step9",
+                "id:run-anything-row-0 >> text:BuildAppTask",
+            )?;
             let hv_count = build.hvigor_tasks.lock().unwrap().len();
             app.press_key("return")?;
             app.wait_for_gone("id:run-anything-modal", gone)?;
             step_wait(&mut app, "step9", "active=BuildAppTask")?;
-            app.wait_until("run config hvigor task ran", gone, |_| {
+            wait_bg(&mut app, "run config hvigor task ran", &|| {
                 build.hvigor_tasks.lock().unwrap().len() > hv_count
             })?;
             app.press("Idle Reset")?;
