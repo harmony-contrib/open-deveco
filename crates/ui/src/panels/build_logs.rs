@@ -577,7 +577,9 @@ fn actions(m: Model) -> impl IntoElement {
                         || false,
                         move || {
                             m.expanded.set(true);
-                            m.folded.update(|f| f.clear());
+                            if m.folded.with_untracked(|f| !f.is_empty()) {
+                                m.folded.update(|f| f.clear());
+                            }
                         },
                     )
                     .test_id("build-expand")
