@@ -2699,6 +2699,8 @@ vcs:
   create_patch_file: "Create Patch…"
   inspect_staged_hint: "Show staged changes (HEAD vs. index)"
   inspect_unstaged_hint: "Show unstaged changes (index vs. working tree)"
+  diff_stale: "Diff may be out of date. Refresh to load current changes."
+  refresh_diff: "Refresh"
 source:
   expand_all: "Expand All"
   pin: "Pin Tab"

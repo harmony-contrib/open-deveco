@@ -2061,6 +2061,12 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             log::warn!("LSP didSave: {e}");
         }
         super::todo::refresh_file(&path);
+        if nsh_core::prelude::try_global::<()>().is_some()
+            && let Some((root, relative)) = super::git::locate(&path)
+        {
+            crate::plugins::vcs::diff_tabs::refresh_path(&root, &relative);
+            super::git::refresh();
+        }
     }
     super::testing::saved();
     super::inspection::changed();

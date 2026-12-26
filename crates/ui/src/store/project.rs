@@ -1463,7 +1463,20 @@ pub fn poll_workspace_fs_changes() {
             log::warn!("LSP workspace file changes: {e}");
         }
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
-    } else if git_changed {
+        if nsh_core::prelude::try_global::<()>().is_some() {
+            let mut refreshed_git = false;
+            for path in &paths {
+                if let Some((root, relative)) = super::git::locate(path) {
+                    crate::plugins::vcs::diff_tabs::refresh_path(&root, &relative);
+                    refreshed_git = true;
+                }
+            }
+            if refreshed_git && !git_changed {
+                super::git::refresh();
+            }
+        }
+    }
+    if git_changed {
         super::git::rescan();
     }
 }

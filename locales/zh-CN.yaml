@@ -2699,6 +2699,8 @@ vcs:
   create_patch_file: "创建补丁…"
   inspect_staged_hint: "显示已暂存更改（HEAD 与索引）"
   inspect_unstaged_hint: "显示未暂存更改（索引与工作区）"
+  diff_stale: "差异内容可能已过期，请刷新以加载当前更改。"
+  refresh_diff: "刷新"
 source:
   expand_all: "全部展开"
   pin: "固定标签页"
