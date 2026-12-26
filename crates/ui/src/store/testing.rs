@@ -64,6 +64,50 @@ impl Tree {
     pub(crate) fn is_retained_result(&self, id: &TestId) -> bool {
         self.results.contains_key(id) && !self.run_results.contains_key(id)
     }
+
+    pub(crate) fn resolved_target<'a>(
+        &'a self,
+        id: &TestId,
+    ) -> Option<(&'a TestSuite, Option<&'a TestCase>)> {
+        resolved_target_in(&self.suites, id)
+    }
+}
+
+fn resolved_target_in<'a>(
+    suites: &'a [TestSuite],
+    id: &TestId,
+) -> Option<(&'a TestSuite, Option<&'a TestCase>)> {
+    let resolved = TestSuite::resolve_id(suites, id)?;
+    (id.case.is_none() || resolved.1.is_some()).then_some(resolved)
+}
+
+fn reconciled_id(suites: &[TestSuite], id: &TestId) -> Option<(TestId, Option<u32>, u32)> {
+    let (suite, case) = resolved_target_in(suites, id)?;
+    let new_line = case.map_or(suite.line, |c| c.line);
+    let old_line = id.line;
+    let mut next = id.clone();
+    next.file.clone_from(&suite.file);
+    next.line = Some(new_line);
+    Some((next, old_line, new_line))
+}
+
+fn reconcile_results(suites: &[TestSuite], results: &mut BTreeMap<TestId, TestResult>) {
+    for (old_id, mut row) in std::mem::take(results) {
+        let Some((next_id, old_line, new_line)) = reconciled_id(suites, &old_id) else {
+            continue;
+        };
+        if let Some(old_line) = old_line
+            && old_line != new_line
+            && let Some((path, loc_line, _)) = row.location.as_mut()
+            && *path == next_id.file
+            && *loc_line >= old_line
+        {
+            let shifted = i64::from(*loc_line) + (i64::from(new_line) - i64::from(old_line));
+            *loc_line = shifted.max(1) as u32;
+        }
+        row.id = next_id.clone();
+        results.insert(next_id, row);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -726,15 +770,30 @@ pub(super) fn poll() {
                 s.generation += 1;
                 match result {
                     Ok(suites) => {
-                        let valid = |id: &TestId| TestSuite::resolve_id(&suites, id).is_some();
-                        s.results.retain(|id, _| valid(id));
-                        s.run_results.retain(|id, _| valid(id));
-                        if let Some(selected) = s.selected.as_mut() {
-                            if let Some((suite, case)) = TestSuite::resolve_id(&suites, selected) {
-                                selected.file.clone_from(&suite.file);
-                                selected.line = Some(case.map_or(suite.line, |c| c.line));
+                        reconcile_results(&suites, &mut s.results);
+                        reconcile_results(&suites, &mut s.run_results);
+                        s.selected = s
+                            .selected
+                            .as_ref()
+                            .and_then(|id| reconciled_id(&suites, id).map(|(next, _, _)| next));
+                        s.expanded_assertion = s.expanded_assertion.take().and_then(|(msg, id)| {
+                            reconciled_id(&suites, &id).map(|(next, _, _)| (msg, next))
+                        });
+                        if let Some((group, targets, mode)) = s.auto_target.take() {
+                            if targets.is_empty() {
+                                s.auto_target = Some((group, targets, mode));
                             } else {
-                                s.selected = None;
+                                let valid_targets: Vec<_> = targets
+                                    .into_iter()
+                                    .filter_map(|id| {
+                                        reconciled_id(&suites, &id).map(|(next, _, _)| next)
+                                    })
+                                    .collect();
+                                if valid_targets.is_empty() {
+                                    s.rerun_pending = false;
+                                } else {
+                                    s.auto_target = Some((group, valid_targets, mode));
+                                }
                             }
                         }
                         s.suites = suites;
@@ -742,6 +801,7 @@ pub(super) fn poll() {
                     Err(e) => {
                         s.suites.clear();
                         s.selected = None;
+                        s.expanded_assertion = None;
                         s.error = e.to_string();
                     }
                 }
@@ -2004,6 +2064,229 @@ mod tests {
                 Some("sharedCase".into()),
                 TestStatus::Failed
             )));
+        }
+        Ok(())
+    }
+
+    struct RefreshSelectionRunner {
+        snapshot: Arc<std::sync::Mutex<Vec<(String, u32)>>>,
+    }
+
+    impl TestService for RefreshSelectionRunner {
+        fn name(&self) -> &'static str {
+            "refresh-selection-fixture"
+        }
+
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            let cases = self
+                .snapshot
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, line)| TestCase {
+                    name: name.clone(),
+                    line: *line,
+                    ..Default::default()
+                })
+                .collect();
+            Ok(vec![TestSuite {
+                kind: TestKind::LocalTest,
+                module: "entry".into(),
+                name: "Math".into(),
+                file: "entry/src/test/Math.test.ets".into(),
+                line: 1,
+                parents: vec![],
+                skipped: false,
+                cases,
+            }])
+        }
+
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            let suites = self.discover(&req.project)?;
+            let mut report = TestRunReport::default();
+            for suite in suites {
+                for case in &suite.cases {
+                    let row = TestResult {
+                        id: suite.id(Some(case)),
+                        status: if case.name == "B" {
+                            TestStatus::Failed
+                        } else {
+                            TestStatus::Passed
+                        },
+                        duration_ms: Some(4),
+                        message: format!("status for {}", case.name),
+                        location: Some((suite.file.clone(), case.line, 1)),
+                    };
+                    emit(TestEvent::Case(row.clone()));
+                    report.results.push(row);
+                }
+            }
+            Ok(report)
+        }
+    }
+
+    #[component]
+    fn RefreshSelectionHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        state().update(|s| {
+            s.project.name = "RefreshSelection".into();
+            s.project.root = std::env::temp_dir().join("open-deveco-refresh-selection");
+            s.project.modules = vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: s.project.root.join("entry"),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            }];
+            s.files[0].path = "entry/src/test/Math.test.ets".into();
+            s.files[0].dirty = false;
+            s.files[0].full_path = s.project.root.join("entry/src/test/Math.test.ets");
+            s.files[0].content = Some("line1\nline2\nline3\nline4\nline5\nline6\nline7\n".into());
+        });
+        open();
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| format!("Jump: {:?}", s.pending_jump))
+            }))
+            .child(text(|| {
+                format!(
+                    "Scanning: {} Running: {}",
+                    tree().with(|t| t.scanning),
+                    running()
+                )
+            }))
+            .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn refresh_reconciles_deleted_renamed_and_shifted_selected_cases() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let snapshot = Arc::new(std::sync::Mutex::new(vec![
+            ("A".to_owned(), 2),
+            ("B".to_owned(), 4),
+        ]));
+        set_app_services(AppServices {
+            tests: Arc::new(RefreshSelectionRunner {
+                snapshot: snapshot.clone(),
+            }),
+            ..original
+        });
+
+        // Verify defensive Tree::resolved_target rejects a stale deleted case ID even if suites mutated directly.
+        let mut stale_tree = Tree {
+            suites: vec![TestSuite {
+                kind: TestKind::LocalTest,
+                module: "entry".into(),
+                name: "Math".into(),
+                file: "entry/src/test/Math.test.ets".into(),
+                line: 1,
+                parents: vec![],
+                skipped: false,
+                cases: vec![TestCase {
+                    name: "B".into(),
+                    line: 4,
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        let stale_a = TestId {
+            module: "entry".into(),
+            kind: TestKind::LocalTest,
+            file: "entry/src/test/Math.test.ets".into(),
+            suite: "Math".into(),
+            case: Some("A".into()),
+            line: Some(2),
+        };
+        assert!(stale_tree.resolved_target(&stale_a).is_none());
+        stale_tree.selected = Some(stale_a);
+        assert!(
+            stale_tree
+                .selected
+                .as_ref()
+                .and_then(|id| stale_tree.resolved_target(id))
+                .is_none()
+        );
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            *snapshot.lock().unwrap() = vec![("A".to_owned(), 2), ("B".to_owned(), 4)];
+            let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                RefreshSelectionHarness,
+            >());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1150.), px(640.));
+            let mut ui = Headless::start(cfg).unwrap();
+
+            ui.wait_for("text:A")?;
+            ui.wait_for("text:B")?;
+
+            // Run both cases, then select A and confirm its detail and line 2 source link.
+            ui.press("id:hypium.run")?;
+            ui.wait_for("status for B")?;
+            ui.wait_for("Scanning: false Running: false")?;
+            ui.press("id:hypium.case.entry.Math.A")?;
+            ui.wait_for("Math › A")?;
+            ui.wait_for("entry/src/test/Math.test.ets:2:1")?;
+            ui.wait_for("status for A")?;
+
+            // Delete A and move B up to line 2; refresh must drop stale A details and keep B at line 2.
+            *snapshot.lock().unwrap() = vec![("B".to_owned(), 2)];
+            ui.press("id:hypium.refresh")?;
+            ui.wait_for_gone("text:A", Duration::from_secs(1))?;
+            ui.wait_for("Scanning: false Running: false")?;
+            ui.wait_for_gone("id:hypium.source", Duration::from_secs(1))?;
+            assert!(!ui.screen().shows("Math › A"));
+            assert!(!ui.screen().shows("entry/src/test/Math.test.ets:1:1"));
+            assert!(ui.screen().selected("id:hypium.console")?);
+
+            // B remains selectable with preserved failure details and updated line 2 jump target.
+            ui.press("id:hypium.case.entry.Math.B")?;
+            ui.wait_for("Math › B")?;
+            ui.wait_for("entry/src/test/Math.test.ets:2:1")?;
+            ui.wait_for("status for B")?;
+
+            // Shifting valid case B down to line 6 preserves selection, result, and updates jump line.
+            *snapshot.lock().unwrap() = vec![("B".to_owned(), 6)];
+            ui.press("id:hypium.refresh")?;
+            ui.wait_for("entry/src/test/Math.test.ets:6:1")?;
+            ui.wait_for("Scanning: false Running: false")?;
+            assert!(ui.screen().shows("Math › B"));
+            assert!(ui.screen().shows("status for B"));
+            ui.press("id:hypium.source")?;
+            ui.wait_for("Jump: Some((5, 0))")?;
+
+            // Renaming selected case B clears stale details cleanly without jumping to suite line 1.
+            *snapshot.lock().unwrap() = vec![("B_renamed".to_owned(), 6)];
+            ui.press("id:hypium.refresh")?;
+            ui.wait_for("text:B_renamed")?;
+            ui.wait_for("Scanning: false Running: false")?;
+            ui.wait_for_gone("id:hypium.source", Duration::from_secs(1))?;
+            assert!(!ui.screen().shows("Math › B"));
+            assert!(!ui.screen().shows("entry/src/test/Math.test.ets:1:1"));
+            assert!(ui.screen().selected("id:hypium.console")?);
+
+            ui.press("id:hypium.case.entry.Math.B_renamed")?;
+            ui.wait_for("Math › B_renamed")?;
+            ui.wait_for("entry/src/test/Math.test.ets:6:1")?;
         }
         Ok(())
     }

@@ -707,7 +707,7 @@ fn details_for(t: &testing::Tree) -> View {
         return view;
     }
     if let Some(id) = &t.selected
-        && let Some((suite, matched_case)) = TestSuite::resolve_id(&t.suites, id)
+        && let Some((suite, matched_case)) = t.resolved_target(id)
     {
         let result = t.results.get(id);
         let line = matched_case.map_or(suite.line, |c| c.line);
@@ -816,7 +816,13 @@ fn details_for(t: &testing::Tree) -> View {
 }
 
 fn console_selected() -> bool {
-    tree().with(|t| !t.history.is_open() && !t.show_coverage && t.selected.is_none())
+    tree().with(|t| {
+        !t.history.is_open()
+            && !t.show_coverage
+            && t.selected
+                .as_ref()
+                .is_none_or(|id| t.resolved_target(id).is_none())
+    })
 }
 
 fn output() -> impl IntoElement {
