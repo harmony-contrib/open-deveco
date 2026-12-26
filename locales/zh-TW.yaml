@@ -3008,6 +3008,8 @@ signing:
   team: "團隊"
   managed: "描述檔 · DevEco 託管"
   agc: "請在「建置、執行、部署」中設定受信任的 AGC 轉接器以連線至 AppGallery Connect。"
+  auto_debug_source: "來源：AGC 自動產生的除錯簽章（agcDebug）"
+  remote_source: "遠端簽章（agc: 外部金鑰別名）"
   hint_team: "請先填寫團隊 ID 再發佈。"
   hint_app_only: "請選取用於發佈的正式 .app 套件。"
   hint_verify_first: "請先驗證套件簽章再發佈。"

@@ -534,6 +534,17 @@ fn agc() -> View {
                 .text_size(px(13.))
                 .text_color(|| theme().foreground),
         ))
+        .child(when(
+            || {
+                state().with(|s| {
+                    s.draft
+                        .configs
+                        .get(s.config)
+                        .is_some_and(is_auto_debug_signing)
+                })
+            },
+            || label("signing.auto_debug_source"),
+        ))
         .child(label("signing.managed"))
         .child(when(available, || {
             view()
@@ -804,6 +815,10 @@ fn editor() -> View {
                 .child(label("signing.sign"))
                 .child(view().h(px(1.)).flex_1().bg(|| theme().border)),
         )
+        .child(when(
+            || state().with(|s| s.draft.configs.get(s.config).is_some_and(is_remote_signing)),
+            || label("signing.remote_source"),
+        ))
         .child(when(|| state().with(|s| s.automatic), agc).otherwise(manual))
 }
 

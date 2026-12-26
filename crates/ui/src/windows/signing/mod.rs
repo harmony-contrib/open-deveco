@@ -76,6 +76,17 @@ struct Session {
     id: u64,
 }
 
+pub(super) fn is_auto_debug_signing(config: &SigningConfig) -> bool {
+    config.key_alias.as_deref() == Some("agcDebug")
+}
+
+pub(super) fn is_remote_signing(config: &SigningConfig) -> bool {
+    config
+        .key_alias
+        .as_deref()
+        .is_some_and(|a| a.starts_with("agc:"))
+}
+
 impl Session {
     fn field(&self, key: &str) -> String {
         self.fields.get(key).cloned().unwrap_or_default()
@@ -93,12 +104,14 @@ impl Session {
         self.config = index;
         self.message.clear();
         self.cert = None;
+        // `provision_debug` creates a local keystore with alias `agcDebug`.
+        // `agc:<alias>` identifies an external/remote signer and must never
+        // be conflated with automatic debug signing.
         self.automatic = self
             .draft
             .configs
             .get(index)
-            .and_then(|c| c.key_alias.as_deref())
-            .is_some_and(|a| a.starts_with("agc:"));
+            .is_some_and(is_auto_debug_signing);
     }
     fn select(&mut self, name: String) {
         self.structure.select_product(&name);
@@ -883,5 +896,50 @@ mod tests {
         app.press("高级设置")?;
         app.wait_for("有效期（年）")?;
         Ok(())
+    }
+
+    #[test]
+    fn separates_auto_debug_signing_from_remote_agc_alias() {
+        let mut s = Session::default();
+        s.draft.configs = vec![
+            SigningConfig {
+                name: "manual".into(),
+                key_alias: Some("myLocalKey".into()),
+                ..Default::default()
+            },
+            SigningConfig {
+                name: "auto-debug".into(),
+                key_alias: Some("agcDebug".into()),
+                ..Default::default()
+            },
+            SigningConfig {
+                name: "remote-release".into(),
+                key_alias: Some("agc:prod-signer".into()),
+                ..Default::default()
+            },
+        ];
+
+        assert!(!is_auto_debug_signing(&s.draft.configs[0]));
+        assert!(!is_remote_signing(&s.draft.configs[0]));
+        assert!(is_auto_debug_signing(&s.draft.configs[1]));
+        assert!(!is_remote_signing(&s.draft.configs[1]));
+        assert!(!is_auto_debug_signing(&s.draft.configs[2]));
+        assert!(is_remote_signing(&s.draft.configs[2]));
+
+        // Switching to auto-generated debug config (`agcDebug`) keeps `automatic = true`.
+        s.change_config(1);
+        assert!(s.automatic);
+
+        // Switching to remote signing (`agc:...`) must NOT set `automatic = true`.
+        s.change_config(2);
+        assert!(!s.automatic);
+
+        // Switching back to `agcDebug` restores `automatic = true`.
+        s.change_config(1);
+        assert!(s.automatic);
+
+        // Switching to a plain manual config sets `automatic = false`.
+        s.change_config(0);
+        assert!(!s.automatic);
     }
 }
