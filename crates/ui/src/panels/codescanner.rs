@@ -167,6 +167,35 @@ struct FindingAnchors(RefCell<BTreeMap<usize, ElementRef>>);
 #[derive(Default)]
 struct TraceAnchors(RefCell<BTreeMap<usize, ElementRef>>);
 
+#[derive(Clone, Default)]
+struct EscapeFocus {
+    filters: bool,
+    trace: bool,
+}
+
+fn escape_focus() -> Signal<EscapeFocus> {
+    crate::projects::local::<EscapeFocus>()
+}
+
+#[derive(Default)]
+struct ConfigTrigger(Option<ElementRef>);
+
+fn config_trigger() -> Signal<ConfigTrigger> {
+    crate::projects::local::<ConfigTrigger>()
+}
+
+fn focus_config_trigger() {
+    if let Some(anchor) = config_trigger().with_untracked(|t| t.0) {
+        crate::projects::after_render(move || anchor.focus());
+    }
+}
+
+fn focus_editor() {
+    crate::projects::after_render(|| {
+        crate::plugins::EditorTarget::active().focus_source();
+    });
+}
+
 fn finding_anchors() -> Signal<FindingAnchors> {
     crate::projects::local::<FindingAnchors>()
 }
@@ -757,6 +786,7 @@ pub(crate) fn open_config() {
 
 fn close_config() {
     state().update(|s| s.config_open = false);
+    focus_config_trigger();
 }
 
 fn save_config() {
@@ -777,6 +807,7 @@ fn save_config() {
         s.config_open = false;
         s.error = None;
     });
+    focus_config_trigger();
 }
 
 fn toggle_module(name: String, on: bool) {
@@ -816,17 +847,32 @@ pub(crate) fn scan() {
     }
     let root = store::current_project_root();
     if root.as_os_str().is_empty() {
-        state().update(|s| s.error = Some(nsh_core::t!("codescanner.no_project")));
+        state().update(|s| {
+            s.report = None;
+            s.selected = None;
+            s.status = None;
+            s.error = Some(nsh_core::t!("codescanner.no_project"));
+        });
         return;
     }
     let config = state().with(|s| s.config.clone());
     if config.categories.is_empty() {
-        state().update(|s| s.error = Some(nsh_core::t!("codescanner.choose_category")));
+        state().update(|s| {
+            s.report = None;
+            s.selected = None;
+            s.status = None;
+            s.error = Some(nsh_core::t!("codescanner.choose_category"));
+        });
         return;
     }
     let availability = refresh_availability();
     if !availability.builtin_available {
-        state().update(|s| s.error = Some(nsh_core::t!("codescanner.unavailable")));
+        state().update(|s| {
+            s.report = None;
+            s.selected = None;
+            s.status = None;
+            s.error = Some(nsh_core::t!("codescanner.unavailable"));
+        });
         return;
     }
     let token = Arc::new(AtomicBool::new(false));
@@ -834,6 +880,7 @@ pub(crate) fn scan() {
     let request = CodeScanRequest { root, config };
     state().update(|s| {
         s.busy = true;
+        s.report = None;
         s.error = None;
         s.status = None;
         s.selected = None;
@@ -1028,25 +1075,72 @@ fn hint(key: &'static str) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 
-fn availability_view(availability: Option<&CodeScannerAvailability>) -> View {
-    let mut view = view().w_full().flex_col().gap_1();
+fn setup_action_row(sdk_test_id: &'static str, config_test_id: Option<&'static str>) -> View {
+    let mut actions = row().w_full().flex_wrap().gap_2().child(
+        secondary_button(tr("codescanner.setup_sdk"), store::open_sdk_manager).test_id(sdk_test_id),
+    );
+    if let Some(config_id) = config_test_id {
+        actions = actions
+            .child(secondary_button(tr("codescanner.config"), open_config).test_id(config_id));
+    }
+    actions
+}
+
+fn availability_guidance(
+    availability: Option<&CodeScannerAvailability>,
+    sdk_test_id: &'static str,
+    config_test_id: Option<&'static str>,
+    show_builtin_ready: bool,
+) -> View {
+    let mut container = view().w_full().flex_col().gap_1();
     let Some(availability) = availability else {
-        return view;
+        return container;
     };
     if !availability.builtin_available {
-        view = view.child(hint("codescanner.unavailable"));
-    } else {
-        view = view.child(
+        return container.child(
+            view()
+                .test_id("codescanner.setup_guidance")
+                .w_full()
+                .p_2()
+                .rounded(px(6.))
+                .bg(|| crate::theme::warning().opacity(0.08))
+                .border_1()
+                .border_color(|| crate::theme::warning().opacity(0.45))
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap_1p5()
+                        .child(lucide_icon(Lucide::TriangleExclamationPoint, 13., || {
+                            color(crate::theme::warning())
+                        }))
+                        .child(
+                            text(tr("codescanner.unavailable"))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().foreground),
+                        ),
+                )
+                .child(hint("codescanner.setup_guidance"))
+                .child(setup_action_row(sdk_test_id, config_test_id)),
+        );
+    }
+    if show_builtin_ready {
+        container = container.child(
             text(tr("codescanner.builtin_ready"))
                 .text_size(px(12.))
                 .text_color(|| theme().muted_foreground),
         );
     }
     if !availability.sdk_available {
-        view = view.child(hint("codescanner.sdk_missing"));
+        container = container.child(hint("codescanner.sdk_missing"));
     }
     if availability.external_available {
-        view = view.child(
+        container = container.child(
             text(SharedString::from(nsh_core::t!(
                 "codescanner.external_ready",
                 path = availability
@@ -1059,9 +1153,16 @@ fn availability_view(availability: Option<&CodeScannerAvailability>) -> View {
             .text_color(|| theme().muted_foreground),
         );
     } else {
-        view = view.child(hint("codescanner.external_missing"));
+        container = container.child(hint("codescanner.external_missing"));
     }
-    view
+    if !availability.sdk_available || !availability.external_available {
+        container = container.child(setup_action_row(sdk_test_id, None));
+    }
+    container
+}
+
+fn availability_view(availability: Option<&CodeScannerAvailability>) -> View {
+    availability_guidance(availability, "codescanner.config.setup_sdk", None, true)
 }
 
 fn config_modal() -> View {
@@ -1189,7 +1290,7 @@ fn config_modal() -> View {
 
 fn export_menu() -> impl IntoElement {
     dynamic(move || {
-        if state().with(|s| s.busy || s.report.is_none()) {
+        if state().with(|s| s.busy || s.report.is_none() || s.error.is_some()) {
             return icon_button(Lucide::Download, tr("codescanner.export"), || false, || {})
                 .disabled(true)
                 .test_id("codescanner.export")
@@ -1211,6 +1312,8 @@ fn export_menu() -> impl IntoElement {
 }
 
 fn toolbar() -> View {
+    let cfg_anchor = element_ref();
+    config_trigger().set(ConfigTrigger(Some(cfg_anchor)));
     super::panel_toolbar()
         .child(super::panel_title(BottomTab::CodeScanner))
         .child(view().flex_1())
@@ -1221,6 +1324,7 @@ fn toolbar() -> View {
                 || false,
                 open_config,
             )
+            .element_ref(&cfg_anchor)
             .test_id("codescanner.config"),
         )
         .child(
@@ -1263,26 +1367,14 @@ fn banners() -> View {
                 ),
         );
     }
-    if state().with(|s| {
-        s.availability
-            .as_ref()
-            .is_some_and(|availability| !availability.builtin_available)
-    }) {
-        view = view.child(hint("codescanner.unavailable"));
-    }
-    if state().with(|s| {
-        s.availability.as_ref().is_some_and(|availability| {
-            availability.builtin_available && !availability.sdk_available
-        })
-    }) {
-        view = view.child(hint("codescanner.sdk_missing"));
-    }
-    if state().with(|s| {
-        s.availability.as_ref().is_some_and(|availability| {
-            availability.builtin_available && !availability.external_available
-        })
-    }) {
-        view = view.child(hint("codescanner.external_missing"));
+    let availability = state().with(|s| s.availability.clone());
+    if availability.is_some() {
+        view = view.child(availability_guidance(
+            availability.as_ref(),
+            "codescanner.setup_sdk",
+            Some("codescanner.setup_config"),
+            false,
+        ));
     }
     if let Some(status) = state().with(|s| s.status.clone()) {
         view = view.child(
@@ -1323,8 +1415,14 @@ fn filters() -> View {
     let filters_ref = element_ref();
     let all_severity = element_ref();
     let focused = signal(false);
-    filters_ref.on_focus_in(move || focused.set(true));
-    filters_ref.on_focus_out(move || focused.set(false));
+    filters_ref.on_focus_in(move || {
+        focused.set(true);
+        escape_focus().update(|e| e.filters = true);
+    });
+    filters_ref.on_focus_out(move || {
+        focused.set(false);
+        escape_focus().update(|e| e.filters = false);
+    });
     effect(move || {
         if focused.get() {
             nsh_core::element::on_key_with(
@@ -2060,10 +2158,49 @@ fn finding_row(report: &CodeScannerReport, index: usize, nav: FindingNav) -> imp
 
 fn results_body() -> impl IntoElement {
     dynamic(|| {
-        let Some(report) = state().with(|s| s.report.clone()) else {
+        let (report, availability, has_error, busy) = state().with(|s| {
+            (
+                s.report.clone(),
+                s.availability.clone(),
+                s.error.is_some(),
+                s.busy,
+            )
+        });
+        let Some(report) = report else {
             clear_finding_anchors();
+            if busy {
+                return view()
+                    .p_3()
+                    .child(hint("codescanner.running"))
+                    .into_element();
+            }
+            if availability.as_ref().is_some_and(|a| !a.builtin_available) {
+                return view()
+                    .p_3()
+                    .test_id("codescanner.no_engine")
+                    .child(hint("codescanner.setup_guidance"))
+                    .into_element();
+            }
+            if has_error {
+                return view()
+                    .p_3()
+                    .test_id("codescanner.scan_incomplete")
+                    .child(hint("codescanner.scan_incomplete"))
+                    .into_element();
+            }
             return view().p_3().child(hint("codescanner.idle")).into_element();
         };
+        if report.findings.is_empty() && !has_error && !busy {
+            clear_finding_anchors();
+            return view()
+                .p_3()
+                .flex_col()
+                .gap_1()
+                .test_id("codescanner.clean")
+                .child(hint("codescanner.clean_report"))
+                .child(hint("codescanner.empty"))
+                .into_element();
+        }
         let (
             filter,
             severity,
@@ -2304,10 +2441,12 @@ fn trace_step_row(
     let focused = signal(false);
     anchor.on_focus_in(move || {
         focused.set(true);
+        escape_focus().update(|e| e.trace = true);
         anchor.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
     });
     anchor.on_focus_out(move || {
         focused.set(false);
+        escape_focus().update(|e| e.trace = false);
     });
     effect(move || {
         if !focused.get() {
@@ -2540,12 +2679,37 @@ fn detail_pane() -> impl IntoElement {
 }
 
 pub(crate) fn panel() -> View {
+    let probed_key = stored(None::<(open_deveco_core::ToolchainSettings, bool)>);
     effect(move || {
-        if state().with_untracked(|s| s.availability.is_none()) {
+        let toolchain = store::current_toolchain();
+        let visible = BottomTab::CodeScanner.visible();
+        let key = (toolchain, visible);
+        let missing = state().with_untracked(|s| s.availability.is_none());
+        if missing || probed_key.with(|prev| prev.as_ref() != Some(&key)) {
+            probed_key.replace(Some(key));
             refresh_availability();
         }
     });
+    let panel_ref = element_ref();
+    let panel_focused = signal(false);
+    panel_ref.on_focus_in(move || panel_focused.set(true));
+    panel_ref.on_focus_out(move || panel_focused.set(false));
+    effect(move || {
+        if !panel_focused.get() || crate::modals::is_open() {
+            return;
+        }
+        let inner_escape_owner = state().with(|s| {
+            s.config_open
+                || s.scene_open
+                || s.sort_open
+                || (escape_focus().with(|e| e.filters) && s.severity.is_some())
+        }) || escape_focus().with(|e| e.trace);
+        if !inner_escape_owner {
+            crate::modals::dismiss_on_escape(focus_editor);
+        }
+    });
     view()
+        .element_ref(&panel_ref)
         .test_id("codescanner.panel")
         .size_full()
         .min_h(px(0.))
@@ -4816,5 +4980,454 @@ mod tests {
             "Could not open source location: missing/NotThere.ets",
             std::time::Duration::from_secs(1),
         )
+    }
+
+    struct ConfigurableScannerLsp {
+        status: std::sync::Mutex<CodeScannerAvailability>,
+        outcome: std::sync::Mutex<Option<CoreResult<CodeScannerReport>>>,
+        gate: std::sync::Mutex<Option<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
+        requests: std::sync::Mutex<Vec<CodeScanRequest>>,
+    }
+
+    impl ConfigurableScannerLsp {
+        fn with_status(status: CodeScannerAvailability) -> Self {
+            Self {
+                status: std::sync::Mutex::new(status),
+                outcome: std::sync::Mutex::new(None),
+                gate: std::sync::Mutex::new(None),
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl LspService for ConfigurableScannerLsp {
+        fn name(&self) -> &'static str {
+            "configurable-code-scanner"
+        }
+
+        fn open_document(&self, _: &std::path::Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn format_document(&self, path: &std::path::Path, _: &str) -> CoreResult<String> {
+            Err(CoreError::UnsupportedFormatting(
+                LanguageId::builtin(path).unwrap_or(LanguageId::PlainText),
+            ))
+        }
+
+        fn lint_document(&self, _: &std::path::Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+
+        fn code_scanner_status(&self) -> CodeScannerAvailability {
+            self.status.lock().unwrap().clone()
+        }
+
+        fn scan_code(
+            &self,
+            request: &CodeScanRequest,
+            cancel: &AtomicBool,
+        ) -> CoreResult<CodeScannerReport> {
+            self.requests.lock().unwrap().push(request.clone());
+            let gate = self.gate.lock().unwrap().clone();
+            if let Some((started, release)) = gate {
+                started.store(true, Ordering::Release);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while !release.load(Ordering::Acquire)
+                    && !cancel.load(Ordering::Acquire)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if let Some(res) = self.outcome.lock().unwrap().take() {
+                return res;
+            }
+            Ok(mock_report())
+        }
+    }
+
+    fn seeded_linter_diagnostics() -> Vec<Diagnostic> {
+        vec![Diagnostic {
+            file: PathBuf::from("active.ets"),
+            line: 2,
+            column: 1,
+            severity: open_deveco_core::DiagnosticSeverity::Warning,
+            message: "Existing Linter warning stays intact".into(),
+            code: Some("linter-keep".into()),
+            range: None,
+        }]
+    }
+
+    #[test]
+    fn entry_points_separate_codescanner_and_codelinter_across_locales_and_refresh_availability()
+    -> Result<(), String> {
+        #[component]
+        fn EntryProbe() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-scanner-entry"));
+            for lang in [
+                LanguageOption::En,
+                LanguageOption::ZhCn,
+                LanguageOption::ZhTw,
+                LanguageOption::Ru,
+            ] {
+                crate::i18n::init_i18n(lang);
+                assert_ne!(
+                    BottomTab::CodeScanner.i18n_key(),
+                    BottomTab::CodeLinter.i18n_key()
+                );
+                let scanner_label = tr(BottomTab::CodeScanner.i18n_key())();
+                let linter_label = tr(BottomTab::CodeLinter.i18n_key())();
+                assert_ne!(scanner_label, linter_label);
+                assert_eq!(scanner_label, "CodeScanner");
+            }
+            crate::i18n::init_i18n(LanguageOption::En);
+            store::select_bottom_stripe_tab(BottomTab::CodeScanner);
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(|| {
+                    format!(
+                        "tabs={}:{}",
+                        BottomTab::CodeScanner.visible(),
+                        BottomTab::CodeLinter.visible()
+                    )
+                }))
+                .child(secondary_button("Simulate SDK Change", || {
+                    store::set_draft_sdk_path("/tmp/harmony-sdk".into());
+                    store::apply_toolchain_draft();
+                }))
+                .child(view().flex_1().min_h(px(0.)).child(panel()))
+        }
+
+        let original = crate::services::app_services();
+        let _restore = Restore(original.clone());
+        let lsp = Arc::new(ConfigurableScannerLsp::with_status(
+            CodeScannerAvailability::default(),
+        ));
+        let mut services = crate::services::test_services();
+        services.lsp = lsp.clone();
+        set_app_services(services);
+
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<EntryProbe>());
+        cfg.viewport = Size::new(px(1020.), px(640.));
+        let mut app = Headless::start(cfg).unwrap();
+        // Direct panel mount refreshes availability immediately without calling open_config or scan.
+        app.wait_for("id:codescanner.setup_guidance")?;
+        app.wait_for("id:codescanner.setup_sdk")?;
+        app.wait_for("id:codescanner.no_engine")?;
+        app.wait_for("tabs=true:false")?;
+
+        // Switching backend availability + updating toolchain re-probes availability reactively.
+        *lsp.status.lock().unwrap() = CodeScannerAvailability {
+            builtin_available: true,
+            sdk_available: true,
+            sdk_root: Some(PathBuf::from("/tmp/harmony-sdk")),
+            external_tool: Some(PathBuf::from("/tmp/harmony-sdk/codescanner")),
+            external_available: true,
+            warnings: Vec::new(),
+        };
+        app.press("Simulate SDK Change")?;
+        app.wait_for("External CodeScanner tool detected: /tmp/harmony-sdk/codescanner")?;
+        app.wait_for_gone(
+            "id:codescanner.setup_guidance",
+            std::time::Duration::from_secs(1),
+        )?;
+        app.press("id:codescanner.config")?;
+        app.wait_for("id:codescanner.dialog")?;
+        app.wait_for("Built-in static analyzer ready.")?;
+        app.wait_for("External CodeScanner tool detected: /tmp/harmony-sdk/codescanner")
+    }
+
+    #[test]
+    fn missing_engine_cancel_and_failure_never_show_false_pass_or_touch_linter_diagnostics_light_and_dark()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = Restore(original);
+        let lsp = Arc::new(ConfigurableScannerLsp::with_status(
+            CodeScannerAvailability::default(),
+        ));
+        let mut services = crate::services::test_services();
+        services.lsp = lsp.clone();
+        set_app_services(services);
+
+        fn render_suite(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::theme::preview(
+                open_deveco_core::ThemeSettings {
+                    mode,
+                    ..Default::default()
+                },
+                None,
+            );
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-scanner-falsepass"));
+            crate::store::seed_active_diagnostics(seeded_linter_diagnostics());
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(|| {
+                    format!(
+                        "sdk_modal={}:{:?}",
+                        store::show_settings_modal(),
+                        store::settings_page()
+                    )
+                }))
+                .child(text(|| {
+                    format!("linter={}", store::active_file_diagnostics().len())
+                }))
+                .child(panel())
+        }
+
+        #[component]
+        fn LightSuite() -> impl IntoElement {
+            render_suite(open_deveco_core::ThemeMode::Light)
+        }
+
+        #[component]
+        fn DarkSuite() -> impl IntoElement {
+            render_suite(open_deveco_core::ThemeMode::Dark)
+        }
+
+        for mode in [
+            open_deveco_core::ThemeMode::Light,
+            open_deveco_core::ThemeMode::Dark,
+        ] {
+            *lsp.status.lock().unwrap() = CodeScannerAvailability::default();
+            *lsp.outcome.lock().unwrap() = None;
+            *lsp.gate.lock().unwrap() = None;
+            let root = match mode {
+                open_deveco_core::ThemeMode::Dark => nsh_testing::windowed_root::<DarkSuite>(),
+                _ => nsh_testing::windowed_root::<LightSuite>(),
+            };
+            let mut cfg = EngineConfig::new(root);
+            cfg.viewport = Size::new(px(1060.), px(720.));
+            let mut app = Headless::start(cfg).unwrap();
+
+            // 1. Missing engine renders setup guidance + SDK button and zero false-pass output.
+            app.wait_for("id:codescanner.setup_guidance")?;
+            app.wait_for("id:codescanner.no_engine")?;
+            app.wait_for("linter=1")?;
+            assert!(app.screen().layout("id:codescanner.clean")?.is_none());
+
+            app.press("id:codescanner.setup_sdk")?;
+            app.wait_for("sdk_modal=true:Sdk")?;
+
+            app.press("id:codescanner.scan")?;
+            app.wait_for("CodeScanner backend is unavailable.")?;
+            app.wait_for("id:codescanner.no_engine")?;
+            assert!(app.screen().layout("id:codescanner.clean")?.is_none());
+            app.wait_for("linter=1")?;
+
+            // 2. Mid-scan cancel stops without applying partial or clean 0-finding results.
+            *lsp.status.lock().unwrap() = CodeScannerAvailability {
+                builtin_available: true,
+                sdk_available: true,
+                sdk_root: Some(PathBuf::from("/tmp/sdk")),
+                external_tool: Some(PathBuf::from("/tmp/sdk/scanner")),
+                external_available: true,
+                warnings: Vec::new(),
+            };
+            let started = Arc::new(AtomicBool::new(false));
+            let release = Arc::new(AtomicBool::new(false));
+            *lsp.gate.lock().unwrap() = Some((started.clone(), release.clone()));
+            *lsp.outcome.lock().unwrap() = Some(Ok(CodeScannerReport {
+                root: PathBuf::from("/tmp/open-deveco-scanner-falsepass"),
+                engine: "mock".into(),
+                scanned_files: 1,
+                duration_ms: 1,
+                config: CodeScannerConfig::default(),
+                findings: Vec::new(),
+                warnings: Vec::new(),
+            }));
+            app.press("id:codescanner.scan")?;
+            let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !started.load(Ordering::Acquire) {
+                if std::time::Instant::now() >= start_deadline {
+                    return Err("gated scan started never happened".to_owned());
+                }
+                let _ = app.next_change(std::time::Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            app.press("id:codescanner.stop")?;
+            app.wait_for("Scan cancelled")?;
+            app.wait_for("id:codescanner.scan_incomplete")?;
+            release.store(true, Ordering::Release);
+            let _ = app.next_change(std::time::Duration::from_millis(50));
+            assert!(app.screen().layout("id:codescanner.clean")?.is_none());
+            app.wait_for("linter=1")?;
+
+            // 3. Scan engine error never displays a false-pass clean state or clears linter diagnostics.
+            *lsp.gate.lock().unwrap() = None;
+            *lsp.outcome.lock().unwrap() = Some(Err(CoreError::InvalidInput(
+                "scanner process exited".into(),
+            )));
+            app.press("id:codescanner.scan")?;
+            app.wait_for("id:codescanner.scan_incomplete")?;
+            app.wait_for("invalid input: scanner process exited")?;
+            assert!(app.screen().layout("id:codescanner.clean")?.is_none());
+            app.wait_for("linter=1")?;
+
+            // 4. Genuine completed scan with 0 findings shows explicit clean-report state.
+            *lsp.outcome.lock().unwrap() = Some(Ok(CodeScannerReport {
+                root: PathBuf::from("/tmp/open-deveco-scanner-falsepass"),
+                engine: "mock".into(),
+                scanned_files: 3,
+                duration_ms: 5,
+                config: CodeScannerConfig::default(),
+                findings: Vec::new(),
+                warnings: Vec::new(),
+            }));
+            app.press("id:codescanner.scan")?;
+            app.wait_for("id:codescanner.clean")?;
+            app.wait_for("linter=1")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scan_scope_jump_and_panel_escape_preserve_results_across_light_and_dark()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let original = crate::services::app_services();
+        let _restore = Restore(original);
+        let lsp = Arc::new(ConfigurableScannerLsp::with_status(
+            CodeScannerAvailability {
+                builtin_available: true,
+                sdk_available: true,
+                sdk_root: Some(PathBuf::from("/tmp/sdk")),
+                external_tool: Some(PathBuf::from("/tmp/sdk/scanner")),
+                external_available: true,
+                warnings: Vec::new(),
+            },
+        ));
+        let mut services = crate::services::test_services();
+        services.lsp = lsp.clone();
+        set_app_services(services);
+
+        fn render_suite(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::theme::preview(
+                open_deveco_core::ThemeSettings {
+                    mode,
+                    ..Default::default()
+                },
+                None,
+            );
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+            crate::store::seed_project_root(PathBuf::from("/tmp/open-deveco-scanner-nav"));
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(|| {
+                    format!(
+                        "active={:?} hasz={}",
+                        crate::store::active_file_path(),
+                        crate::store::active_content().contains('z')
+                    )
+                }))
+                .child(view().h(px(140.)).child(crate::editor::editor_pane()))
+                .child(view().flex_1().min_h(px(0.)).child(panel()))
+        }
+
+        #[component]
+        fn LightNavSuite() -> impl IntoElement {
+            render_suite(open_deveco_core::ThemeMode::Light)
+        }
+
+        #[component]
+        fn DarkNavSuite() -> impl IntoElement {
+            render_suite(open_deveco_core::ThemeMode::Dark)
+        }
+
+        for mode in [
+            open_deveco_core::ThemeMode::Light,
+            open_deveco_core::ThemeMode::Dark,
+        ] {
+            lsp.requests.lock().unwrap().clear();
+            let root = match mode {
+                open_deveco_core::ThemeMode::Dark => nsh_testing::windowed_root::<DarkNavSuite>(),
+                _ => nsh_testing::windowed_root::<LightNavSuite>(),
+            };
+            let mut cfg = EngineConfig::new(root);
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            cfg.viewport = Size::new(px(1100.), px(760.));
+            let mut app = Headless::start(cfg).unwrap();
+            app.wait_for("id:codescanner.panel")?;
+
+            // Save scan scope (exclude pattern), verify Escape cancels edits cleanly without saving.
+            app.press("id:codescanner.config")?;
+            app.wait_for("id:codescanner.dialog")?;
+            app.type_text("id:codescanner.exclude", "**/generated/**")?;
+            app.press("id:codescanner.config.save")?;
+            app.wait_for_gone("id:codescanner.dialog", timeout)?;
+
+            app.press("id:codescanner.config")?;
+            app.wait_for("id:codescanner.dialog")?;
+            app.type_text("id:codescanner.exclude", "\n**/temp/**")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:codescanner.dialog", timeout)?;
+
+            // Run scan -> verify saved exclude scope used (cancelled draft ignored).
+            *lsp.outcome.lock().unwrap() = Some(Ok(CodeScannerReport {
+                root: PathBuf::new(),
+                engine: "mock".into(),
+                scanned_files: 2,
+                duration_ms: 4,
+                config: CodeScannerConfig::default(),
+                findings: vec![CodeScannerFinding {
+                    rule: "security/plaintext-http".into(),
+                    category: CodeScannerCategory::Security,
+                    risk: CodeScanRisk::High,
+                    title: "Plaintext HTTP".into(),
+                    message: "Use HTTPS".into(),
+                    file: PathBuf::from("inactive.rs"),
+                    line: 3,
+                    column: 1,
+                    end_line: 3,
+                    end_column: 5,
+                    module: Some("entry".into()),
+                    snippet: "http://example.com".into(),
+                    fix: None,
+                    reference: None,
+                    execution_trace: None,
+                }],
+                warnings: Vec::new(),
+            }));
+            app.press("id:codescanner.scan")?;
+            app.wait_for("id:codescanner.finding.0")?;
+            assert_eq!(
+                lsp.requests.lock().unwrap().last().unwrap().config.exclude,
+                vec!["**/generated/**".to_owned()]
+            );
+
+            // Jump to source navigates active editor to finding file; panel Escape returns to editor
+            // while keeping scan results intact.
+            app.press("id:codescanner.finding.0")?;
+            app.wait_for("id:codescanner.source")?;
+            app.press("id:codescanner.source")?;
+            app.wait_for("active=Some(\"inactive.rs\") hasz=false")?;
+
+            app.press("id:codescanner.finding.0")?;
+            app.wait_for("id:codescanner.details")?;
+            app.press_key("escape")?;
+            app.wait_for("id:codescanner.finding.0")?;
+            app.wait_for("id:codescanner.details")?;
+            app.press_key("z")?;
+            app.wait_for("active=Some(\"inactive.rs\") hasz=true")?;
+        }
+        Ok(())
     }
 }

@@ -6569,6 +6569,10 @@ codescanner:
   format_markdown: "Markdown"
   scanned: "Просканировано файлов: %{files}, время: %{ms} мс"
   findings: "Находки"
+  setup_sdk: "Открыть SDK Manager"
+  setup_guidance: "Установите или настройте HarmonyOS SDK / движок CodeScanner для выполнения проверок."
+  clean_report: "Сканирование завершено без замечаний (0 проблем)."
+  scan_incomplete: "Сканирование не завершено. Устраните ошибку или настройте движок и запустите CodeScanner снова."
 whitescan:
   title: "WhiteScan"
   scan: "WhiteScan"
