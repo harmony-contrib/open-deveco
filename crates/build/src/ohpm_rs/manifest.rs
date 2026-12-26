@@ -122,4 +122,30 @@ mod tests {
         assert!(change.rollback().is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "{}");
     }
+
+    #[test]
+    fn prepares_exact_range_and_empty_dependency_versions_in_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oh-package.json5");
+        fs::write(&path, "{dependencies:{},devDependencies:{}}").unwrap();
+        let cases = [
+            ("exact-pkg", "1.2.3", "1.2.3"),
+            ("caret-pkg", "^1.2.3", "^1.2.3"),
+            ("tilde-pkg", "~1.2.3", "~1.2.3"),
+            ("range-pkg", ">=1.2.0 <2.0.0", ">=1.2.0 <2.0.0"),
+            ("empty-pkg", "", "latest"),
+        ];
+        for (name, input, expected) in cases {
+            let op = OhpmOperation::Add {
+                scope: OhpmDepScope::Dependencies,
+                name: name.into(),
+                version: input.into(),
+            };
+            let change = Change::prepare(dir.path(), &op).unwrap().unwrap();
+            change.apply().unwrap();
+            let doc: serde_json::Value =
+                json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(doc["dependencies"][name].as_str(), Some(expected));
+        }
+    }
 }

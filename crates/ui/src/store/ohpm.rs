@@ -864,12 +864,7 @@ fn install_package(
     version_input: String,
     host: Option<String>,
 ) {
-    let version = version_input.trim();
-    let version = if version.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("^{version}")
-    } else {
-        version.to_owned()
-    };
+    let version = version_input.trim().to_owned();
     install_from(
         OhpmOperation::Add {
             scope,
@@ -2810,7 +2805,7 @@ mod tests {
                     OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "@ohos/shared".into(),
-                        version: "^1.0.0".into(),
+                        version: "1.0.0".into(),
                     },
                     Some("https://repo-b.example.test/ohpm/".into()),
                 ),
@@ -2818,7 +2813,7 @@ mod tests {
                     OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "@ohos/shared".into(),
-                        version: "^1.0.0".into(),
+                        version: "1.0.0".into(),
                     },
                     Some("https://repo-a.example.test/ohpm/".into()),
                 ),
@@ -2832,6 +2827,163 @@ mod tests {
                 ("https://repo-b.example.test/ohpm/".into(), true),
                 ("https://repo-a.example.test/ohpm/".into(), false),
                 ("https://repo-a.example.test/ohpm/".into(), true),
+            ]
+        );
+        Ok(())
+    }
+
+    static MANUAL_VERSION_STORE_RUNS: std::sync::OnceLock<
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    > = std::sync::OnceLock::new();
+
+    #[component]
+    fn ManualVersionStoreState() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_ohpm_window(false);
+            state().update(|s| {
+                s.ohpm_use_custom_host = false;
+                s.ohpm_custom_host.clear();
+            });
+        });
+        let _poll = set_interval(std::time::Duration::from_millis(15), poll_runtime_streams);
+        let run_count = MANUAL_VERSION_STORE_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "ver-store-runs={} busy={}",
+                    run_count.load(std::sync::atomic::Ordering::SeqCst),
+                    ohpm_busy()
+                )
+            }))
+            .child(primary_button("Add exact", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "pkg-exact".into(),
+                    " 1.2.3 ".into(),
+                );
+            }))
+            .child(primary_button("Add caret", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "pkg-caret".into(),
+                    "^1.2.3".into(),
+                );
+            }))
+            .child(primary_button("Add tilde", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "pkg-tilde".into(),
+                    "~1.2.3".into(),
+                );
+            }))
+            .child(primary_button("Add range", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "pkg-range".into(),
+                    ">=1.2.0 <2.0.0".into(),
+                );
+            }))
+            .child(primary_button("Add empty", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "pkg-empty".into(),
+                    "   ".into(),
+                );
+            }))
+    }
+
+    #[test]
+    fn manual_install_preserves_exact_range_and_empty_versions() -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreStoreServices(original.clone());
+        let runs = MANUAL_VERSION_STORE_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        let stub = ConfirmationHarnessServices {
+            runs,
+            enrolled: std::sync::Arc::new(std::sync::Mutex::new(vec![
+                DEFAULT_OHPM_REGISTRY.to_owned(),
+            ])),
+            ..Default::default()
+        };
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(ConfirmProjectStub(stub.clone())),
+            build: std::sync::Arc::new(ConfirmBuildStub(stub.clone())),
+            ..original
+        });
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ManualVersionStoreState,
+        >()))
+        .unwrap();
+        app.wait_for("ver-store-runs=0 busy=false")?;
+
+        for (index, label) in [
+            "Add exact",
+            "Add caret",
+            "Add tilde",
+            "Add range",
+            "Add empty",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.press(label)?;
+            app.wait_for(&format!("ver-store-runs={} busy=false", index + 1))?;
+        }
+
+        let builds = stub.builds.lock().unwrap().clone();
+        assert_eq!(
+            builds,
+            vec![
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "pkg-exact".into(),
+                        version: "1.2.3".into(),
+                    },
+                    Some(DEFAULT_OHPM_REGISTRY.into()),
+                ),
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "pkg-caret".into(),
+                        version: "^1.2.3".into(),
+                    },
+                    Some(DEFAULT_OHPM_REGISTRY.into()),
+                ),
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "pkg-tilde".into(),
+                        version: "~1.2.3".into(),
+                    },
+                    Some(DEFAULT_OHPM_REGISTRY.into()),
+                ),
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "pkg-range".into(),
+                        version: ">=1.2.0 <2.0.0".into(),
+                    },
+                    Some(DEFAULT_OHPM_REGISTRY.into()),
+                ),
+                (
+                    OhpmOperation::Add {
+                        scope: OhpmDepScope::Dependencies,
+                        name: "pkg-empty".into(),
+                        version: String::new(),
+                    },
+                    Some(DEFAULT_OHPM_REGISTRY.into()),
+                ),
             ]
         );
         Ok(())
