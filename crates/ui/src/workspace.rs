@@ -221,6 +221,7 @@ pub fn workspace_shell() -> impl IntoElement {
         ))
         .child(crate::modals::scratch::dialog())
         .child(crate::modals::module_load::dialog())
+        .child(crate::windows::configurations::delete_dialog())
         .child(when(
             store::dock::close_confirm_in_workspace,
             tool_close::dialog,
@@ -3258,6 +3259,7 @@ mod tests {
             .child(crate::windows::wireless::dialog())
             .child(crate::windows::troubleshoot::dialog())
             .child(crate::windows::configurations::window())
+            .child(crate::windows::configurations::delete_dialog())
             .child(crate::windows::test_configuration::window())
     }
 

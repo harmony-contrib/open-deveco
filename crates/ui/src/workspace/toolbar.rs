@@ -296,6 +296,10 @@ fn compact_items() -> impl IntoElement {
                 })
                 .into_element(),
                 menu_divider().into_element(),
+                active_config_section_header().into_element(),
+                active_config_edit_action("toolbar.overflow.config-edit").into_element(),
+                active_config_delete_action("toolbar.overflow.config-delete").into_element(),
+                menu_divider().into_element(),
                 command_menu_action(
                     Some(Lucide::SlidersHorizontal),
                     "run_config.edit",
@@ -369,6 +373,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             px(((available.get() - 800.) * 0.50 + 144.).clamp(120., 420.))
         }))
         .child(run_actions())
+        .child(config_more_menu())
         .child(toolbar_action(
             Lucide::Gauge,
             "toolbar.profile",
@@ -457,6 +462,106 @@ fn apply_menu() -> impl IntoElement {
             .test_id("toolbar.apply-restart")
             .disabled(|| !store::can_reload()),
         )
+}
+
+fn active_config_section_header() -> impl IntoElement {
+    view()
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            text(tr("run_config.configuration"))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(when(profiles::has_active, || {
+            text(profiles::active_name)
+                .text_size(px(11.5))
+                .text_color(|| theme().popover_foreground)
+                .max_w(px(160.))
+                .truncate()
+        }))
+}
+
+fn active_config_edit_action(id: &'static str) -> nsh_base::MenuItemElement {
+    crate::controls::icon_menu_action(
+        Some(Lucide::Pencil),
+        tr("run_config.edit_active"),
+        None,
+        profiles::edit_active,
+    )
+    .test_id(id)
+    .disabled(|| !profiles::can_edit_active())
+}
+
+fn active_config_delete_detail() -> SharedString {
+    match profiles::delete_disabled_reason() {
+        Some(key) => nsh_core::t!(key).into(),
+        None => SharedString::default(),
+    }
+}
+
+fn active_config_delete_action(id: &'static str) -> impl IntoElement {
+    when(
+        || profiles::delete_disabled_reason().is_some(),
+        move || {
+            crate::controls::icon_menu_action_detail(
+                Some(Lucide::Trash),
+                tr("run_config.delete"),
+                active_config_delete_detail,
+                profiles::request_delete_active,
+            )
+            .test_id(id)
+            .disabled(|| true)
+        },
+    )
+    .otherwise(move || {
+        crate::controls::menu_action_row(
+            lucide_icon(Lucide::Trash, 13.0, || {
+                if profiles::can_delete_active() {
+                    color(theme().destructive)
+                } else {
+                    color(theme().muted_foreground)
+                }
+            }),
+            tr("run_config.delete"),
+            "",
+            profiles::request_delete_active,
+        )
+        .test_id(id)
+        .disabled(|| !profiles::can_delete_active())
+    })
+}
+
+fn config_more_menu() -> impl IntoElement {
+    popup_menu()
+        .trigger(
+            view()
+                .test_id("toolbar.config-more")
+                .accessible(true)
+                .focusable(true)
+                .label(tr("toolbar.more_actions"))
+                .cursor_pointer()
+                .w(px(28.))
+                .h(px(28.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("toolbar.more_actions")))
+                .child(lucide_icon(Lucide::EllipsisVertical, 15.5, || {
+                    color(theme().sidebar_foreground)
+                })),
+        )
+        .child(active_config_section_header())
+        .child(active_config_edit_action("toolbar.config-more.edit"))
+        .child(active_config_delete_action("toolbar.config-more.delete"))
 }
 
 fn attach_disabled() -> bool {
@@ -1304,6 +1409,426 @@ mod tests {
         assert!(app.screen().enabled("id:attach.menu")?);
         assert!(env.started.lock().unwrap().is_empty());
         app.wait_for("debug_active=false")?;
+        Ok(())
+    }
+
+    struct RestoreConfigMoreServices(open_deveco_core::AppServices);
+    impl Drop for RestoreConfigMoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct MockConfigMoreProject {
+        saves: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    fn config_more_test_project(root: &std::path::Path) -> open_deveco_core::ProjectInfo {
+        open_deveco_core::ProjectInfo {
+            name: "more-demo".into(),
+            root: root.to_path_buf(),
+            bundle_name: Some("com.example.more".into()),
+            modules: vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: root.join("entry"),
+                targets: vec![open_deveco_core::ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: Vec::new(),
+                }],
+                abilities: vec!["EntryAbility".into()],
+                device_types: Vec::new(),
+            }],
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                ..Default::default()
+            }],
+            build_modes: Vec::new(),
+            arkui_x: None,
+        }
+    }
+
+    impl open_deveco_core::ProjectService for MockConfigMoreProject {
+        fn name(&self) -> &'static str {
+            "mock-config-more-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(config_more_test_project(root))
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_run_configurations(
+            &self,
+            _: &std::path::Path,
+            _: &open_deveco_core::RunConfigurations,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.saves
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    fn seed_two_more_configs() {
+        let root = std::env::temp_dir().join("open-deveco-test-config-more");
+        profiles::seed_profiles_for_test(
+            config_more_test_project(&root),
+            open_deveco_core::RunConfigurations {
+                items: vec![
+                    open_deveco_core::RunConfiguration {
+                        name: "HarmonyApp".into(),
+                        module_name: "entry".into(),
+                        product_name: "default".into(),
+                        ability_name: "EntryAbility".into(),
+                        ..Default::default()
+                    },
+                    open_deveco_core::RunConfiguration {
+                        name: "SecondConfig".into(),
+                        module_name: "entry".into(),
+                        product_name: "default".into(),
+                        ability_name: "EntryAbility".into(),
+                        ..Default::default()
+                    },
+                ],
+                active: 0,
+            },
+        );
+    }
+
+    #[component]
+    fn ConfigMoreHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        store::simulate(None, None);
+        seed_two_more_configs();
+        view()
+            .w_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Simulate Run", || {
+                        store::simulate(Some(Activity::Run), None);
+                    }))
+                    .child(crate::controls::secondary_button("Clear Sim", || {
+                        store::simulate(None, None);
+                    }))
+                    .child(crate::controls::secondary_button("Reset Configs", || {
+                        seed_two_more_configs();
+                    }))
+                    .child(crate::controls::secondary_button("Seed Empty", || {
+                        let root = std::env::temp_dir().join("open-deveco-test-config-more");
+                        profiles::seed_profiles_for_test(
+                            config_more_test_project(&root),
+                            open_deveco_core::RunConfigurations {
+                                items: Vec::new(),
+                                active: 0,
+                            },
+                        );
+                    })),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(|| format!("active={}", profiles::active_name())))
+                    .child(text(|| format!("count={}", profiles::summaries().len()))),
+            )
+            .child(crate::windows::configurations::window())
+            .child(crate::windows::configurations::delete_dialog())
+    }
+
+    #[test]
+    fn config_more_menu_edits_and_deletes_active_configuration_across_themes_and_layouts()
+    -> Result<(), String> {
+        use nsh_core::platform::ColorScheme;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let gone = std::time::Duration::from_secs(1);
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let mut services = crate::services::app_services();
+            let _restore = RestoreConfigMoreServices(services.clone());
+            services.project = Arc::new(MockConfigMoreProject {
+                saves: saves.clone(),
+            });
+            crate::services::set_app_services(services);
+
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConfigMoreHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(760.));
+            let mut app = Headless::start(config).expect("config more harness");
+
+            app.wait_for("id:toolbar.config-more")?;
+            app.wait_for("active=HarmonyApp")?;
+            app.wait_for("count=2")?;
+
+            let debug = app.screen().layout("id:toolbar.debug")?.unwrap();
+            let more = app.screen().layout("id:toolbar.config-more")?.unwrap();
+            assert!(!more.clipped);
+            assert!(debug.bounds.right() <= more.bounds.origin.x);
+
+            let idle_bg = app
+                .screen()
+                .view_style("id:toolbar.config-more")?
+                .unwrap()
+                .background_color;
+            app.hover("id:toolbar.config-more")?;
+            let hover_bg = app
+                .screen()
+                .view_style("id:toolbar.config-more")?
+                .unwrap()
+                .background_color;
+            assert_ne!(idle_bg, hover_bg);
+            app.hover("Clear Sim")?;
+
+            // Open More Actions popup -> Escape closes cleanly without mutating state.
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("Configuration")?;
+            app.wait_for("id:toolbar.config-more.edit")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.config-more.edit", gone)?;
+
+            // Switch active config to SecondConfig -> More Actions header and keyboard Edit target follow.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("SecondConfig")?;
+            app.press("SecondConfig")?;
+            app.wait_for("active=SecondConfig")?;
+            let base_saves = saves.load(Ordering::Relaxed);
+
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.edit")?;
+            assert!(app.screen().texts().contains(&"SecondConfig"));
+            assert!(app.screen().enabled("id:toolbar.config-more.edit")?);
+            assert!(app.screen().enabled("id:toolbar.config-more.delete")?);
+            app.press_key("down")?;
+            app.press_key("return")?;
+            app.wait_for("id:configuration-name")?;
+            assert_eq!(
+                app.screen().input_text("id:configuration-name")?,
+                Some("SecondConfig")
+            );
+            app.press("Cancel")?;
+            app.wait_for_gone("id:configuration-name", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), base_saves);
+            app.wait_for("active=SecondConfig")?;
+
+            // Busy execution disables Delete with clear reason while Edit remains enabled.
+            app.press("Simulate Run")?;
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            assert!(app.screen().enabled("id:toolbar.config-more.edit")?);
+            assert!(!app.screen().enabled("id:toolbar.config-more.delete")?);
+            app.wait_for("Stop the running task or debug session before deleting.")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.config-more.delete", gone)?;
+            app.press("Clear Sim")?;
+
+            // Delete confirmation dialog supports cancel (Escape & Cancel button) and confirmed delete.
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            app.press("id:toolbar.config-more.delete")?;
+            app.wait_for("id:run-config-delete-dialog")?;
+            app.wait_for("Delete run configuration “SecondConfig”?")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), base_saves);
+            app.wait_for("count=2")?;
+
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            app.press("id:toolbar.config-more.delete")?;
+            app.wait_for("id:run-config.cancel-delete")?;
+            app.press("id:run-config.cancel-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), base_saves);
+
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            app.press("id:toolbar.config-more.delete")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), base_saves + 1);
+            app.wait_for("count=1")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            // Last remaining configuration cannot be deleted.
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.delete")?;
+            assert!(app.screen().enabled("id:toolbar.config-more.edit")?);
+            assert!(!app.screen().enabled("id:toolbar.config-more.delete")?);
+            app.wait_for("Keep at least one run configuration.")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.config-more.delete", gone)?;
+
+            // Compact / narrow toolbar mirrors Edit… and confirmed Delete cleanly.
+            app.press("Reset Configs")?;
+            app.wait_for("count=2")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("SecondConfig")?;
+            app.press("SecondConfig")?;
+            app.wait_for("active=SecondConfig")?;
+            let compact_base_saves = saves.load(Ordering::Relaxed);
+
+            app.set_viewport(Size::new(px(490.), px(760.)))?;
+            app.wait_for("id:toolbar.overflow")?;
+            app.press("id:toolbar.overflow")?;
+            app.wait_for("Run/Debug Configurations")?;
+            app.press("Run/Debug Configurations")?;
+            app.wait_for("id:toolbar.overflow.config-edit")?;
+            app.wait_for("id:toolbar.overflow.config-delete")?;
+            assert!(app.screen().texts().contains(&"SecondConfig"));
+            app.press("id:toolbar.overflow.config-edit")?;
+            app.wait_for("id:configuration-name")?;
+            assert_eq!(
+                app.screen().input_text("id:configuration-name")?,
+                Some("SecondConfig")
+            );
+            app.press("Cancel")?;
+            app.wait_for_gone("id:configuration-name", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), compact_base_saves);
+
+            app.press("id:toolbar.overflow")?;
+            app.wait_for("Run/Debug Configurations")?;
+            app.press("Run/Debug Configurations")?;
+            app.wait_for("id:toolbar.overflow.config-delete")?;
+            app.press("id:toolbar.overflow.config-delete")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), compact_base_saves + 1);
+            app.wait_for("count=1")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            // Empty configuration list keeps Edit… and Delete safely disabled.
+            app.set_viewport(Size::new(px(1240.), px(760.)))?;
+            app.wait_for("id:toolbar.config-more")?;
+            app.press("Seed Empty")?;
+            app.wait_for("count=0")?;
+            app.press("id:toolbar.config-more")?;
+            app.wait_for("id:toolbar.config-more.edit")?;
+            assert!(!app.screen().enabled("id:toolbar.config-more.edit")?);
+            assert!(!app.screen().enabled("id:toolbar.config-more.delete")?);
+            app.press_key("escape")?;
+        }
         Ok(())
     }
 }
