@@ -252,12 +252,25 @@ fn sidebar_footer(compact: bool) -> impl IntoElement {
                     None,
                     || store::set_welcome_tab(WelcomeTab::Diagnose),
                 ))
-                .child(icon_menu_action(
-                    Some(Lucide::ArrowDownToLine),
-                    tr("maintenance.export"),
-                    None,
-                    crate::maintenance::export,
-                ))
+                .child(
+                    if crate::maintenance::export_diagnostics_supported() {
+                        icon_menu_action(
+                            Some(Lucide::ArrowDownToLine),
+                            tr("maintenance.export"),
+                            None,
+                            crate::maintenance::export,
+                        )
+                    } else {
+                        icon_menu_action_detail(
+                            Some(Lucide::ArrowDownToLine),
+                            tr("maintenance.export"),
+                            tr("maintenance.export_unavailable"),
+                            || {},
+                        )
+                        .disabled(true)
+                    }
+                    .test_id("welcome.export_diagnostics"),
+                )
                 .child(
                     if crate::maintenance::update_check_supported() {
                         icon_menu_action(
@@ -1488,6 +1501,9 @@ mod tests {
 
         app.wait_for("id:welcome-options")?;
         app.press("id:welcome-options")?;
+        app.wait_for("id:welcome.export_diagnostics")?;
+        assert!(!app.screen().enabled("id:welcome.export_diagnostics")?);
+        app.wait_for("当前宿主不支持直接导出诊断包。请查看日志目录，或使用桌面版。")?;
         app.wait_for("id:welcome.check_updates")?;
         app.wait_for("检查更新…")?;
         app.wait_for("当前宿主不支持直接检查更新。请通过应用分发渠道更新，或使用桌面版。")?;
@@ -1510,6 +1526,13 @@ mod tests {
         let mut app = Headless::start(config).expect("start welcome options update present test");
         app.wait_for("id:welcome-options")?;
         app.press("id:welcome-options")?;
+        app.wait_for("id:welcome.export_diagnostics")?;
+        assert!(app.screen().enabled("id:welcome.export_diagnostics")?);
+        assert!(
+            app.screen()
+                .layout("当前宿主不支持直接导出诊断包。请查看日志目录，或使用桌面版。")?
+                .is_none()
+        );
         app.wait_for("id:welcome.check_updates")?;
         assert!(app.screen().enabled("id:welcome.check_updates")?);
         assert!(

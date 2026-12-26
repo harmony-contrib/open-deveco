@@ -127,6 +127,10 @@ pub(crate) fn update_check_supported() -> bool {
     service().is_some()
 }
 
+pub(crate) fn export_diagnostics_supported() -> bool {
+    service().is_some()
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 enum RecentErrors {
     #[default]
@@ -537,38 +541,83 @@ pub(super) fn logs() {
     drop(nsh_core::element::open_path(app_services().log.log_dir()));
 }
 
+fn move_diagnostic_bundle(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    if source == target {
+        return Ok(());
+    }
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(source, target).is_err() {
+        std::fs::copy(source, target)?;
+        let _ = std::fs::remove_file(source);
+    }
+    Ok(())
+}
+
 pub(super) fn export() {
-    let Some(service) = service() else { return };
+    let Some(service) = service() else {
+        show(Notice::Message(
+            "maintenance.export",
+            nsh_core::t!("maintenance.export_unavailable"),
+        ));
+        return;
+    };
     if state().with_untracked(|s| s.exporting) {
         return;
     }
     state().update(|s| s.exporting = true);
-    plugins::background_task(
-        move |host| {
-            let enabled = host
-                .catalog()
-                .plugins
-                .iter()
-                .filter(|p| p.enabled)
-                .map(|p| (p.id.clone(), p.version.clone()))
-                .collect::<Vec<_>>();
-            service.export_bundle(&enabled).map_err(|e| e.to_string())
-        },
-        |outcome| {
-            state().update(|s| s.exporting = false);
-            match outcome {
-                Ok(bundle) => {
-                    store::set_status_custom(format!(
-                        "{}  {}",
-                        nsh_core::t!("maintenance.export"),
-                        bundle.path.display()
-                    ));
-                    drop(nsh_core::element::reveal_path(&bundle.path));
+    let picker = nsh_core::file_dialog::SaveDialog::new()
+        .file_name("open-deveco-diagnostics.zip")
+        .filter(nsh_core::file_dialog::FileFilter::new("ZIP", ["zip"]))
+        .title(nsh_core::t!("maintenance.export"));
+    plugins::app_owner().run(|| {
+        spawn(async move {
+            let target = match pick_save_path(picker).await {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    state().update(|s| s.exporting = false);
+                    return;
                 }
-                Err(e) => show(Notice::Message("maintenance.export", e)),
-            }
-        },
-    );
+                Err(error) => {
+                    state().update(|s| s.exporting = false);
+                    show(Notice::Message("maintenance.export", error.to_string()));
+                    return;
+                }
+            };
+            plugins::background_task(
+                move |host| {
+                    let enabled = host
+                        .catalog()
+                        .plugins
+                        .iter()
+                        .filter(|p| p.enabled)
+                        .map(|p| (p.id.clone(), p.version.clone()))
+                        .collect::<Vec<_>>();
+                    let bundle = service.export_bundle(&enabled).map_err(|e| e.to_string())?;
+                    move_diagnostic_bundle(&bundle.path, &target).map_err(|e| e.to_string())?;
+                    Ok(target)
+                },
+                |outcome| {
+                    state().update(|s| s.exporting = false);
+                    match outcome {
+                        Ok(path) => {
+                            store::set_status_custom(format!(
+                                "{}  {}",
+                                nsh_core::t!("maintenance.export"),
+                                path.display()
+                            ));
+                            drop(nsh_core::element::reveal_path(&path));
+                        }
+                        Err(e) => show(Notice::Message("maintenance.export", e)),
+                    }
+                },
+            );
+        });
+    });
 }
 
 fn recent_errors_supported() -> bool {
@@ -741,6 +790,7 @@ fn recorded_errors() -> impl IntoElement {
 
 pub(super) fn logging() -> impl IntoElement {
     let supported = recent_errors_supported();
+    let export_supported = export_diagnostics_supported();
     if supported {
         projects::after_render(load_recent_errors);
     }
@@ -756,10 +806,27 @@ pub(super) fn logging() -> impl IntoElement {
                 .child(
                     secondary_button(tr("maintenance.export"), export)
                         .test_id("maintenance.export")
-                        .disabled(|| state().with(|s| s.exporting)),
+                        .focusable(true)
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .tooltip(hint_tooltip(tr(if export_supported {
+                            "maintenance.export"
+                        } else {
+                            "maintenance.export_unavailable"
+                        })))
+                        .busy(move || export_supported && state().with(|s| s.exporting))
+                        .disabled(move || !export_supported || state().with(|s| s.exporting)),
                 ),
         )
-        .child(note("maintenance.redaction"))
+        .child(note("maintenance.redaction"));
+    if !export_supported {
+        content = content.child(
+            view()
+                .test_id("maintenance.export-unavailable")
+                .w_full()
+                .child(note("maintenance.export_unavailable")),
+        );
+    }
+    content = content
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
         .child(
             row()
@@ -1474,6 +1541,217 @@ mod tests {
                 app.wait_for("Open-DevEco is up to date.")?;
                 app.press("OK")?;
                 app.wait_for_gone("Open-DevEco is up to date.", Duration::from_secs(1))?;
+            }
+        }
+        Ok(())
+    }
+
+    type ExportOutcomeFn = Arc<Mutex<Option<String>>>;
+
+    #[derive(Clone)]
+    struct MockExportService {
+        temp_dir: PathBuf,
+        error: ExportOutcomeFn,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl MockExportService {
+        fn new(temp_dir: PathBuf) -> Self {
+            Self {
+                temp_dir,
+                error: Arc::new(Mutex::new(None)),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn set_error(&self, message: Option<&str>) {
+            *self.error.lock().unwrap() = message.map(str::to_owned);
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl AppMaintenanceService for MockExportService {
+        fn check_update(&self, _: UpdateChannel, _: &str) -> CoreResult<Option<AppUpdateInfo>> {
+            Ok(None)
+        }
+
+        fn export_bundle(&self, _: &[(String, String)]) -> CoreResult<DiagnosticBundle> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(message) = self.error.lock().unwrap().clone() {
+                return Err(CoreError::Internal(message));
+            }
+            let staged = self.temp_dir.join(format!("staged-{n}.zip"));
+            std::fs::write(&staged, b"PK-mock-diagnostics")
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            Ok(DiagnosticBundle {
+                path: staged,
+                files: 2,
+                bytes: 19,
+            })
+        }
+
+        fn take_crash_report(&self) -> Option<PathBuf> {
+            None
+        }
+
+        fn memory_sampling(&self) -> MemorySamplingCapability {
+            MemorySamplingCapability::Supported
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    #[component]
+    fn ExportLoggingHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        view()
+            .size_full()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(crate::controls::text_field().test_id("maintenance.export-focus"))
+                    .child(
+                        secondary_button("Direct export", export)
+                            .test_id("maintenance.export-direct"),
+                    ),
+            )
+            .child(logging())
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(notice_window())
+    }
+
+    #[test]
+    fn logging_export_diagnostics_gates_on_service_and_skips_status_on_cancel() -> Result<(), String>
+    {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let unavailable_text = "This host cannot collect diagnostic bundles directly. Open the log directory or use the desktop build.";
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let _restore = Restore(app_services());
+            set_app_services(test_services());
+
+            {
+                let _service = set_test_service(None);
+                assert!(!export_diagnostics_supported());
+                let mut config =
+                    EngineConfig::new(nsh_testing::windowed_root::<ExportLoggingHarness>());
+                config.environment.os = nsh_core::platform::Os::MacOs;
+                config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+                config.environment.color_scheme = scheme;
+                config.viewport = Size::new(px(960.), px(720.));
+                let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+
+                app.wait_for("id:maintenance.export")?;
+                app.wait_for("id:maintenance.export-unavailable")?;
+                app.wait_for(unavailable_text)?;
+                let button = app
+                    .screen()
+                    .accessibility(Some("id:maintenance.export"))?
+                    .ok_or_else(|| "export button should expose accessibility".to_owned())?;
+                assert!(button.disabled && !button.busy);
+                app.wait_for("status=Ready")?;
+
+                // Programmatic invocation without maintenance service surfaces explicit feedback and never queues a save dialog or fakes success.
+                app.press("id:maintenance.export-direct")?;
+                app.wait_for("OK")?;
+                app.wait_for(unavailable_text)?;
+                assert!(app.screen().file_requests().is_empty());
+                app.wait_for("status=Ready")?;
+                app.press_key("escape")?;
+                app.wait_for_gone("OK", Duration::from_secs(1))?;
+                app.wait_for("id:maintenance.export-unavailable")?;
+            }
+
+            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let service = MockExportService::new(temp.path().to_path_buf());
+            {
+                let _service = set_test_service(Some(Arc::new(service.clone())));
+                assert!(export_diagnostics_supported());
+                let mut config =
+                    EngineConfig::new(nsh_testing::windowed_root::<ExportLoggingHarness>());
+                config.environment.os = nsh_core::platform::Os::MacOs;
+                config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+                config.environment.color_scheme = scheme;
+                config.viewport = Size::new(px(960.), px(720.));
+                let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+
+                app.wait_for("id:maintenance.export")?;
+                assert_eq!(app.screen().count("id:maintenance.export-unavailable")?, 0);
+                let button = app
+                    .screen()
+                    .accessibility(Some("id:maintenance.export"))?
+                    .ok_or_else(|| "export button should expose accessibility".to_owned())?;
+                assert!(!button.disabled && !button.busy);
+                app.wait_for("status=Ready")?;
+
+                // Cancelling the Save dialog emits no success status or error dialog and invokes zero exports.
+                app.on_pick_save_path(None)?;
+                app.type_text("id:maintenance.export-focus", "x")?;
+                app.press_key("tab")?;
+                app.press_key("tab")?;
+                app.press_key("tab")?;
+                app.press_key("return")?;
+                app.wait_for("status=Ready")?;
+                assert_eq!(app.screen().file_requests().len(), 1);
+                assert_eq!(service.calls(), 0);
+                assert!(app.screen().layout("OK")?.is_none());
+                let button = app
+                    .screen()
+                    .accessibility(Some("id:maintenance.export"))?
+                    .ok_or_else(|| "export button should re-enable after cancel".to_owned())?;
+                assert!(!button.disabled && !button.busy);
+
+                // Export failure opens error notice cleanly and never emits false success status.
+                let failed_target = temp.path().join("failed-diagnostics.zip");
+                service.set_error(Some("Disk full"));
+                app.on_pick_save_path(Some(failed_target.clone()))?;
+                app.press("id:maintenance.export")?;
+                app.wait_for("internal error: Disk full")?;
+                app.wait_for("status=Ready")?;
+                assert!(!failed_target.exists());
+                app.press("OK")?;
+                app.wait_for_gone("internal error: Disk full", Duration::from_secs(1))?;
+                assert_eq!(service.calls(), 1);
+
+                // Confirmed Save destination exports the bundle to target path and reports completion.
+                let target = temp.path().join("exported-diagnostics.zip");
+                service.set_error(None);
+                app.on_pick_save_path(Some(target.clone()))?;
+                app.press("id:maintenance.export")?;
+                let expected_status = format!(
+                    "status=Collect Logs and Diagnostic Data  {}",
+                    target.display()
+                );
+                app.wait_for(&expected_status)?;
+                assert_eq!(service.calls(), 2);
+                assert_eq!(
+                    std::fs::read(&target).map_err(|error| error.to_string())?,
+                    b"PK-mock-diagnostics"
+                );
+                let button = app
+                    .screen()
+                    .accessibility(Some("id:maintenance.export"))?
+                    .ok_or_else(|| "export button should re-enable after export".to_owned())?;
+                assert!(!button.disabled && !button.busy);
             }
         }
         Ok(())

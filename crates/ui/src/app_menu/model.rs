@@ -2288,4 +2288,176 @@ mod tests {
         }
         Ok(())
     }
+
+    struct MenuExportService {
+        temp_dir: std::path::PathBuf,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl open_deveco_core::AppMaintenanceService for MenuExportService {
+        fn check_update(
+            &self,
+            _: open_deveco_core::UpdateChannel,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<open_deveco_core::AppUpdateInfo>> {
+            Ok(None)
+        }
+
+        fn export_bundle(
+            &self,
+            _: &[(String, String)],
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DiagnosticBundle> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let staged = self.temp_dir.join(format!("menu-export-{n}.zip"));
+            std::fs::write(&staged, b"PK-menu-export")
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+            Ok(open_deveco_core::DiagnosticBundle {
+                path: staged,
+                files: 1,
+                bytes: 14,
+            })
+        }
+
+        fn take_crash_report(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn memory_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    fn verify_export_menus(expected_supported: bool) {
+        let label = tr_string("maintenance.export")();
+        let unavailable = tr_string("maintenance.export_unavailable")();
+        let native = menus(true)();
+        let custom = menus(false)();
+
+        let help_native = native
+            .iter()
+            .find(|item| item.key == Some("menu.help"))
+            .unwrap()
+            .children
+            .iter()
+            .find(|item| item.label == label)
+            .expect("native Help Collect Logs and Diagnostic Data item");
+        let help_custom = custom
+            .iter()
+            .find(|item| item.key == Some("menu.help"))
+            .unwrap()
+            .children
+            .iter()
+            .find(|item| item.label == label)
+            .expect("custom Help Collect Logs and Diagnostic Data item");
+
+        for item in [help_native, help_custom] {
+            assert_eq!(item.disabled, !expected_supported);
+            assert_eq!(item.run.is_some(), expected_supported);
+            let expected_detail = if expected_supported {
+                None
+            } else {
+                Some(unavailable.as_str())
+            };
+            assert_eq!(item.detail.as_deref(), expected_detail);
+        }
+        assert_eq!(
+            (crate::workbench::action("maintenance.export").enabled)(),
+            expected_supported
+        );
+    }
+
+    #[component]
+    fn ExportMenuAbsentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        verify_export_menus(false);
+        text("Export menus absent verified")
+    }
+
+    #[component]
+    fn ExportMenuPresentHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        verify_export_menus(true);
+        let run_help_export = || {
+            let items = menus(false)();
+            let help = items
+                .iter()
+                .find(|item| item.key == Some("menu.help"))
+                .expect("Help menu");
+            let export = help
+                .children
+                .iter()
+                .find(|item| item.label == tr_string("maintenance.export")())
+                .expect("Collect Logs and Diagnostic Data item");
+            (export.run.as_ref().expect("enabled export action"))();
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(
+                crate::controls::secondary_button("Run Help Export", run_help_export)
+                    .test_id("menu.export.run"),
+            )
+            .child(crate::maintenance::notice_window())
+    }
+
+    #[test]
+    fn help_export_diagnostics_menu_gates_on_maintenance_service_availability() -> Result<(), String>
+    {
+        let _lock = crate::maintenance::SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        {
+            let _service = crate::maintenance::set_test_service(None);
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ExportMenuAbsentHarness>());
+            config.environment.os = Os::MacOs;
+            Headless::start(config)
+                .expect("export menu absent")
+                .wait_for("Export menus absent verified")?;
+        }
+        let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        {
+            let service = std::sync::Arc::new(MenuExportService {
+                temp_dir: temp.path().to_path_buf(),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let _service = crate::maintenance::set_test_service(Some(service.clone()));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ExportMenuPresentHarness>());
+            config.environment.os = Os::MacOs;
+            config.viewport = nsh_engine::Size::new(px(1060.), px(720.));
+            let mut app = Headless::start(config).expect("export menu present");
+            app.wait_for("id:menu.export.run")?;
+            app.wait_for("status=Ready")?;
+
+            // Cancel Save dialog -> zero service calls and no success notification.
+            app.on_pick_save_path(None)?;
+            app.press("id:menu.export.run")?;
+            app.wait_for("status=Ready")?;
+            assert_eq!(app.screen().file_requests().len(), 1);
+            assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            // Confirm Save dialog -> exports bundle cleanly and updates status.
+            let target = temp.path().join("help-export.zip");
+            app.on_pick_save_path(Some(target.clone()))?;
+            app.press("id:menu.export.run")?;
+            let expected_status = format!(
+                "status=Collect Logs and Diagnostic Data  {}",
+                target.display()
+            );
+            app.wait_for(&expected_status)?;
+            assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert!(target.exists());
+        }
+        Ok(())
+    }
 }

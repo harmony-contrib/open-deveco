@@ -92,6 +92,15 @@ fn check_updates_item() -> Item {
     }
 }
 
+fn export_diagnostics_item() -> Item {
+    let item = registered_action("maintenance.export");
+    if crate::maintenance::export_diagnostics_supported() {
+        item
+    } else {
+        item.detail(tr_string("maintenance.export_unavailable")())
+    }
+}
+
 fn application() -> Item {
     Item::submenu(
         "Open-DevEco",
@@ -1643,7 +1652,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         Item::separator(),
                         registered_action("tips.title"),
                         Item::separator(),
-                        action("maintenance.export", crate::maintenance::export),
+                        export_diagnostics_item(),
                         registered_action("maintenance.snapshot"),
                         Item::separator(),
                         menu(
