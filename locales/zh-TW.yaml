@@ -2407,6 +2407,8 @@ vcs:
   preview_diff: "預覽差異"
   branch_settings: "設定"
   restore_popup_size: "還原彈出視窗大小"
+  recent: "最近分支"
+  show_recent_branches: "顯示最近分支"
   show_actions_in_search: "在搜尋結果中顯示操作"
   group_by_prefix: "依前綴分組"
   resize_popup_width: "調整分支彈出視窗寬度"

@@ -1499,6 +1499,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         &incoming.branch_search_actions,
     );
     sync(
+        &mut draft.branch_show_recent,
+        &saved.branch_show_recent,
+        &incoming.branch_show_recent,
+    );
+    sync(
         &mut draft.branch_group_by_prefix,
         &saved.branch_group_by_prefix,
         &incoming.branch_group_by_prefix,

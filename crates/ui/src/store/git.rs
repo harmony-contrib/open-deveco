@@ -26,6 +26,15 @@ struct Overlay {
     split: Arc<GitEditorInfo>,
 }
 
+const MAX_RECENT_BRANCHES: usize = 5;
+
+#[derive(Default, Clone)]
+struct RecentBranches(BTreeMap<PathBuf, Vec<String>>);
+
+fn valid_recent_branch_name(name: &str) -> bool {
+    !name.is_empty() && name != "HEAD" && !name.starts_with("HEAD (")
+}
+
 pub(crate) fn show() {
     state().update(|s| s.open_tool(LeftToolTab::Git));
 }
@@ -157,6 +166,7 @@ pub(crate) fn reset() {
     Query::GitStatus.cancel();
     crate::projects::local::<Roots>().set(Default::default());
     crate::projects::local::<Tree>().set(Default::default());
+    crate::projects::local::<RecentBranches>().set(Default::default());
     publish_status(BTreeMap::new());
     crate::projects::local::<Overlay>().set(Default::default());
 }
@@ -188,6 +198,14 @@ fn install(next: Roots) {
         publish_status(BTreeMap::new());
         state().update(|s| s.git_branch = None);
         crate::plugins::vcs::reset_repository(Some(&next.selected));
+    }
+    if next.ready && next.error.is_none() && !next.repos.is_empty() {
+        let should_prune = crate::projects::local::<RecentBranches>()
+            .with_untracked(|state| state.0.keys().any(|root| !next.repos.contains(root)));
+        if should_prune {
+            crate::projects::local::<RecentBranches>()
+                .update(|state| state.0.retain(|root, _| next.repos.contains(root)));
+        }
     }
     if crate::projects::local::<Roots>().with_untracked(|r| *r != next) {
         crate::projects::local::<Roots>().set(next);
@@ -346,6 +364,7 @@ pub(crate) fn watch() {
                         if git_branch().as_ref() != Some(branch) {
                             state().update(|s| s.git_branch = Some(branch.clone()));
                         }
+                        prune_recent_branches(&root, &items);
                         crate::projects::local::<Tree>().set(Tree {
                             refs: items,
                             progress,
@@ -436,12 +455,201 @@ pub(crate) fn set_show_search_actions(show: bool) {
     super::settings::quick_preference(|prefs| prefs.branch_search_actions = show);
 }
 
+pub(crate) fn show_recent_branches() -> bool {
+    super::settings::editor_pref(|prefs| prefs.branch_show_recent)
+}
+
+pub(crate) fn set_show_recent_branches(show: bool) {
+    super::settings::quick_preference(|prefs| prefs.branch_show_recent = show);
+}
+
 pub(crate) fn group_by_prefix() -> bool {
     super::settings::editor_pref(|prefs| prefs.branch_group_by_prefix)
 }
 
 pub(crate) fn set_group_by_prefix(grouped: bool) {
     super::settings::quick_preference(|prefs| prefs.branch_group_by_prefix = grouped);
+}
+
+pub(crate) fn current_branch_for(root: &std::path::Path) -> Option<String> {
+    crate::projects::local::<RepositoryStatus>()
+        .with_untracked(|status| status.0.get(root).map(|(branch, _)| branch.clone()))
+        .filter(|branch| !branch.is_empty())
+        .or_else(|| {
+            (selected().as_deref() == Some(root))
+                .then(git_branch)
+                .flatten()
+                .filter(|branch| !branch.is_empty())
+        })
+}
+
+pub(crate) fn recent_branches() -> Vec<String> {
+    selected()
+        .map(|root| recent_branches_for(&root))
+        .unwrap_or_default()
+}
+
+pub(crate) fn recent_branches_for(root: &std::path::Path) -> Vec<String> {
+    let current = current_branch_for(root);
+    crate::projects::local::<RecentBranches>().with(|recent| {
+        recent
+            .0
+            .get(root)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|name| current.as_deref() != Some(name.as_str()))
+                    .take(MAX_RECENT_BRANCHES)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn record_branch_switch(
+    root: &std::path::Path,
+    previous: Option<&str>,
+    target: Option<&str>,
+) {
+    let target = target
+        .map(str::trim)
+        .filter(|name| valid_recent_branch_name(name));
+    let previous = previous
+        .map(str::trim)
+        .filter(|name| valid_recent_branch_name(name) && target != Some(*name));
+    if target.is_none() && previous.is_none() {
+        return;
+    }
+    crate::projects::local::<RecentBranches>().update(|recent| {
+        let list = recent.0.entry(root.to_owned()).or_default();
+        if let Some(next) = target {
+            list.retain(|item| item != next);
+        }
+        if let Some(prev) = previous {
+            list.retain(|item| item != prev);
+            list.insert(0, prev.to_owned());
+        }
+        list.truncate(MAX_RECENT_BRANCHES);
+        if list.is_empty() {
+            recent.0.remove(root);
+        }
+    });
+}
+
+pub(crate) fn remove_recent_branch(root: &std::path::Path, name: &str) {
+    crate::projects::local::<RecentBranches>().update(|recent| {
+        if let Some(list) = recent.0.get_mut(root) {
+            list.retain(|item| item != name);
+            if list.is_empty() {
+                recent.0.remove(root);
+            }
+        }
+    });
+}
+
+pub(crate) fn rename_recent_branch(root: &std::path::Path, old_name: &str, new_name: &str) {
+    if !valid_recent_branch_name(new_name) {
+        remove_recent_branch(root, old_name);
+        return;
+    }
+    crate::projects::local::<RecentBranches>().update(|recent| {
+        if let Some(list) = recent.0.get_mut(root) {
+            for item in list.iter_mut() {
+                if item == old_name {
+                    *item = new_name.to_owned();
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            list.retain(|item| seen.insert(item.clone()));
+        }
+    });
+}
+
+pub(crate) fn prune_recent_branches(
+    root: &std::path::Path,
+    refs: &[open_deveco_core::plugin::vcs::GitRef],
+) {
+    let locals: std::collections::BTreeSet<&str> = refs
+        .iter()
+        .filter(|r| r.kind == open_deveco_core::plugin::vcs::RefKind::Local)
+        .map(|r| r.name.as_str())
+        .collect();
+    let changed = crate::projects::local::<RecentBranches>().with_untracked(|recent| {
+        recent
+            .0
+            .get(root)
+            .is_some_and(|items| items.iter().any(|name| !locals.contains(name.as_str())))
+    });
+    if !changed {
+        return;
+    }
+    crate::projects::local::<RecentBranches>().update(|recent| {
+        if let Some(list) = recent.0.get_mut(root) {
+            list.retain(|name| locals.contains(name.as_str()));
+            if list.is_empty() {
+                recent.0.remove(root);
+            }
+        }
+    });
+}
+
+pub(crate) fn apply_branch_operation(
+    root: &std::path::Path,
+    operation: &Operation,
+    previous: Option<&str>,
+) {
+    use open_deveco_core::plugin::vcs::{RefKind, Workflow};
+
+    match operation {
+        Operation::SwitchBranch { name } => {
+            record_branch_switch(root, previous, Some(name));
+        }
+        Operation::Track { name } => {
+            if let Some((_, local)) = name.split_once('/') {
+                record_branch_switch(root, previous, Some(local));
+            }
+        }
+        Operation::Workflow(Workflow::CreateBranchFrom {
+            name,
+            checkout: true,
+            ..
+        }) => {
+            record_branch_switch(root, previous, Some(name));
+        }
+        Operation::Workflow(Workflow::CheckoutRebase { branch, .. }) => {
+            let target = if selected().as_deref() == Some(root) {
+                let refs = references();
+                if refs
+                    .iter()
+                    .any(|r| r.kind == RefKind::Local && r.name == *branch)
+                {
+                    Some(branch.as_str())
+                } else if refs
+                    .iter()
+                    .any(|r| r.kind == RefKind::Remote && r.name == *branch)
+                {
+                    branch.split_once('/').map(|(_, local)| local)
+                } else {
+                    Some(branch.as_str())
+                }
+            } else {
+                Some(branch.as_str())
+            };
+            record_branch_switch(root, previous, target);
+        }
+        Operation::Workflow(Workflow::Checkout { .. }) => {
+            record_branch_switch(root, previous, None);
+        }
+        Operation::DeleteBranch { name }
+        | Operation::Workflow(Workflow::ForceDeleteBranch { name }) => {
+            remove_recent_branch(root, name);
+        }
+        Operation::Workflow(Workflow::RenameBranch { name, new_name }) => {
+            rename_recent_branch(root, name, new_name);
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn toggle_annotation() {

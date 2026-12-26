@@ -260,15 +260,22 @@ struct PrefixGroup {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Choice {
+    Recent(GitRef),
     Branch(GitRef),
     Group(PrefixGroup),
     Action(&'static str),
 }
 impl Choice {
+    fn branch_ref(&self) -> Option<&GitRef> {
+        match self {
+            Self::Recent(branch) | Self::Branch(branch) => Some(branch),
+            Self::Group(_) | Self::Action(_) => None,
+        }
+    }
     fn icon(&self) -> (Lucide, Tone) {
         match self {
             Self::Branch(r) if r.kind == RefKind::Remote => (Lucide::Globe, Tone::Neutral),
-            Self::Branch(_) => (Lucide::GitBranch, Tone::Accent),
+            Self::Recent(_) | Self::Branch(_) => (Lucide::GitBranch, Tone::Accent),
             Self::Group(g) => (
                 if g.collapsed {
                     Lucide::Folder
@@ -296,11 +303,12 @@ impl Choice {
             Self::Action("vcs.status") => tr("vcs.commit_tab")(),
             Self::Action(k) => tr(k)(),
             Self::Group(g) => g.segment.clone().into(),
-            Self::Branch(r) => r.name.clone().into(),
+            Self::Recent(r) | Self::Branch(r) => r.name.clone().into(),
         }
     }
     fn section(&self) -> Option<&'static str> {
         match self {
+            Self::Recent(_) => Some("vcs.recent"),
             Self::Branch(r) if r.kind == RefKind::Local => Some("vcs.local"),
             Self::Group(g) if g.kind == RefKind::Local => Some("vcs.local"),
             Self::Branch(_) | Self::Group(_) => Some("vcs.remotes"),
@@ -313,7 +321,7 @@ impl Choice {
             Self::Branch(r) if r.kind == RefKind::Remote => Operation::Track {
                 name: r.name.clone(),
             },
-            Self::Branch(r) => Operation::SwitchBranch {
+            Self::Recent(r) | Self::Branch(r) => Operation::SwitchBranch {
                 name: r.name.clone(),
             },
             Self::Action("vcs.update" | "vcs.manage_remotes" | "vcs.operations") => {
@@ -1042,7 +1050,9 @@ struct BranchListOptions<'a> {
     merging: bool,
     annotated: bool,
     show_actions: bool,
+    show_recent: bool,
     group_by_prefix: bool,
+    recent: &'a [String],
     collapsed: &'a BTreeSet<(RefKind, String)>,
 }
 
@@ -1131,6 +1141,28 @@ fn flatten_prefix_tree(
     }
 }
 
+fn resolve_local_branch_fallback(rows: &[RowEntry], branch: &GitRef) -> Option<usize> {
+    if let Some(pos) = rows
+        .iter()
+        .position(|entry| matches!(&entry.choice, Choice::Branch(b) if b == branch))
+    {
+        return Some(pos);
+    }
+    let mut prefix: &str = &branch.name;
+    while let Some((parent, _)) = prefix.rsplit_once('/') {
+        if let Some(pos) = rows.iter().position(|entry| {
+            matches!(
+                &entry.choice,
+                Choice::Group(group) if group.kind == branch.kind && group.path == parent
+            )
+        }) {
+            return Some(pos);
+        }
+        prefix = parent;
+    }
+    None
+}
+
 fn resolve_preserved_index(rows: &[RowEntry], target: &Choice) -> Option<usize> {
     match target {
         Choice::Action(key) => rows
@@ -1154,27 +1186,11 @@ fn resolve_preserved_index(rows: &[RowEntry], target: &Choice) -> Option<usize> 
                     )
                 })
             }),
-        Choice::Branch(branch) => {
-            if let Some(pos) = rows
-                .iter()
-                .position(|entry| matches!(&entry.choice, Choice::Branch(b) if b == branch))
-            {
-                return Some(pos);
-            }
-            let mut prefix: &str = &branch.name;
-            while let Some((parent, _)) = prefix.rsplit_once('/') {
-                if let Some(pos) = rows.iter().position(|entry| {
-                    matches!(
-                        &entry.choice,
-                        Choice::Group(group) if group.kind == branch.kind && group.path == parent
-                    )
-                }) {
-                    return Some(pos);
-                }
-                prefix = parent;
-            }
-            None
-        }
+        Choice::Recent(branch) => rows
+            .iter()
+            .position(|entry| matches!(&entry.choice, Choice::Recent(b) if b == branch))
+            .or_else(|| resolve_local_branch_fallback(rows, branch)),
+        Choice::Branch(branch) => resolve_local_branch_fallback(rows, branch),
     }
 }
 
@@ -1226,6 +1242,24 @@ fn build_rows(
         .filter(|r| r.kind == RefKind::Local && r.name.to_lowercase().contains(&q))
         .map(|r| (r.clone(), branch_scope(r, ctx)))
         .collect();
+    if options.show_recent && !options.recent.is_empty() {
+        let mut seen = BTreeSet::new();
+        for recent_name in options.recent {
+            if !seen.insert(recent_name.as_str()) {
+                continue;
+            }
+            if let Some((branch, scope)) = locals
+                .iter()
+                .find(|(r, scope)| r.name == *recent_name && !scope.fully_checked_out)
+            {
+                rows.push(RowEntry {
+                    choice: Choice::Recent(branch.clone()),
+                    scope: Some(scope.clone()),
+                    depth: 0,
+                });
+            }
+        }
+    }
     let remotes: Vec<(GitRef, CurrentScope)> = refs
         .iter()
         .filter(|r| r.kind == RefKind::Remote && r.name.to_lowercase().contains(&q))
@@ -1293,7 +1327,9 @@ fn choices(
             merging,
             annotated,
             show_actions,
+            show_recent: false,
             group_by_prefix: false,
+            recent: &[],
             collapsed: &empty,
         },
     )
@@ -1353,11 +1389,14 @@ fn list(
         } else {
             search_collapsed.get()
         };
+        let recent = store::git::recent_branches();
         let options = BranchListOptions {
             merging: store::git::merging(),
             annotated: store::git::annotated(),
             show_actions: store::git::show_search_actions(),
+            show_recent: store::git::show_recent_branches(),
             group_by_prefix: store::git::group_by_prefix(),
+            recent: &recent,
             collapsed: &collapsed,
         };
         build_rows(&current_query, &scope_ctx, refs(), &options)
@@ -1418,14 +1457,14 @@ fn list(
         if let Some(open) = submenu.get_untracked()
             && !current_rows
                 .iter()
-                .any(|entry| entry.choice == Choice::Branch(open.branch.clone()))
+                .any(|entry| entry.choice.branch_ref() == Some(&open.branch))
         {
             submenu.set(None);
         }
         if let Some(pending) = pending_delete.get_untracked()
             && !current_rows
                 .iter()
-                .any(|entry| entry.choice == Choice::Branch(pending.branch.clone()))
+                .any(|entry| entry.choice.branch_ref() == Some(&pending.branch))
         {
             pending_delete.set(None);
         }
@@ -1658,7 +1697,7 @@ fn list(
             pending_delete.set(None);
             toggle_group(group.kind, group.path);
             field.focus();
-        } else if matches!(entry.choice, Choice::Branch(_))
+        } else if entry.choice.branch_ref().is_some()
             && entry.scope.as_ref().is_some_and(|s| s.fully_checked_out)
         {
             if let Some(target) =
@@ -1707,6 +1746,16 @@ fn list(
             .disabled(move || size.with(|s| s.0.is_none())),
         )
         .child(menu_divider())
+        .child(
+            crate::controls::context_menu_check_action(
+                store::git::show_recent_branches,
+                tr("vcs.show_recent_branches"),
+                None,
+                || false,
+                || store::git::set_show_recent_branches(!store::git::show_recent_branches()),
+            )
+            .test_id("branch.show_recent"),
+        )
         .child(
             crate::controls::context_menu_check_action(
                 store::git::show_search_actions,
@@ -2121,7 +2170,7 @@ fn list(
                                                     .into_element(),
                                             );
                                         }
-                                        Choice::Branch(branch) => {
+                                        Choice::Recent(branch) | Choice::Branch(branch) => {
                                             let scope = entry
                                                 .scope
                                                 .unwrap_or_else(CurrentScope::non_local);
@@ -3490,6 +3539,10 @@ mod tests {
 
     #[component]
     fn BranchMenuWorkspaceHarness() -> impl IntoElement {
+        branch_menu_workspace_body()
+    }
+
+    fn branch_menu_workspace_body() -> impl IntoElement {
         untracked(|| {
             crate::projects::test_scope();
             crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
@@ -4143,7 +4196,9 @@ mod tests {
                 merging: false,
                 annotated: false,
                 show_actions: false,
+                show_recent: false,
                 group_by_prefix: true,
+                recent: &[],
                 collapsed: &empty,
             },
         );
@@ -4191,7 +4246,9 @@ mod tests {
                 merging: false,
                 annotated: false,
                 show_actions: false,
+                show_recent: false,
                 group_by_prefix: true,
+                recent: &[],
                 collapsed: &empty,
             },
         );
@@ -4214,7 +4271,9 @@ mod tests {
                 merging: false,
                 annotated: false,
                 show_actions: false,
+                show_recent: false,
                 group_by_prefix: true,
+                recent: &[],
                 collapsed: &folded,
             },
         );
@@ -4245,7 +4304,9 @@ mod tests {
                 merging: false,
                 annotated: false,
                 show_actions: false,
+                show_recent: false,
                 group_by_prefix: false,
+                recent: &[],
                 collapsed: &empty,
             },
         );
@@ -4608,6 +4669,870 @@ mod tests {
                 .ok_or_else(|| "missing regrouped feature/target row".to_owned())?
                 .background_color;
             assert_eq!(regrouped_bg, selected_bg);
+        }
+        Ok(())
+    }
+
+    struct LiveRepoState {
+        branch: String,
+        refs: Vec<GitRef>,
+    }
+
+    #[derive(Default)]
+    struct StatefulVcsData {
+        repos: BTreeMap<PathBuf, LiveRepoState>,
+        fail_switches_for: BTreeSet<String>,
+        ops: Vec<(PathBuf, String)>,
+    }
+
+    struct StatefulBranchProject {
+        prefs: std::sync::Arc<std::sync::Mutex<open_deveco_core::IdePreferences>>,
+        state: std::sync::Arc<std::sync::Mutex<StatefulVcsData>>,
+        fallback: MockPrefsProject,
+    }
+
+    impl StatefulBranchProject {
+        fn new(
+            prefs: std::sync::Arc<std::sync::Mutex<open_deveco_core::IdePreferences>>,
+            state: std::sync::Arc<std::sync::Mutex<StatefulVcsData>>,
+        ) -> Self {
+            Self {
+                fallback: MockPrefsProject {
+                    prefs: prefs.clone(),
+                    ..Default::default()
+                },
+                prefs,
+                state,
+            }
+        }
+    }
+
+    impl open_deveco_core::ProjectService for StatefulBranchProject {
+        fn name(&self) -> &'static str {
+            "stateful-branch-mock"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.fallback.detect_project(root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.fallback.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            project: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_recent_project(project)
+        }
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.fallback.list_project_files(root)
+        }
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.fallback.read_project_file(path)
+        }
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.write_project_file(path, content)
+        }
+        fn rename_project_file(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.rename_project_file(from, to)
+        }
+        fn create_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+            dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.create_project_entry(root, path, dir)
+        }
+        fn delete_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.delete_project_entry(root, path)
+        }
+        fn index_resources(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.fallback.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            path: &std::path::Path,
+            source: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.fallback.extract_outline(path, source)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.fallback.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_toolchain_settings(settings)
+        }
+        fn load_preferences(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::IdePreferences> {
+            Ok(self.prefs.lock().unwrap().clone())
+        }
+        fn save_preferences(
+            &self,
+            prefs: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            *self.prefs.lock().unwrap() = prefs.clone();
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_log_level(level)
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.fallback.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            self.fallback.watch_workspace(root)
+        }
+        fn watch_folders(&self, folders: &[PathBuf]) -> open_deveco_core::CoreResult<()> {
+            self.fallback.watch_folders(folders)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.fallback.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            root: &std::path::Path,
+            token: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback.resolve_resource(root, token)
+        }
+        fn git_branch(
+            &self,
+            workspace_root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .repos
+                .get(workspace_root)
+                .map(|r| r.branch.clone()))
+        }
+        fn git_roots(&self, folders: &[PathBuf]) -> open_deveco_core::CoreResult<Vec<PathBuf>> {
+            let state = self.state.lock().unwrap();
+            if state.repos.is_empty() {
+                return Ok(Vec::new());
+            }
+            if folders.is_empty() {
+                return Ok(state.repos.keys().cloned().collect());
+            }
+            Ok(folders
+                .iter()
+                .filter(|folder| state.repos.contains_key(*folder))
+                .cloned()
+                .collect())
+        }
+        fn git_vcs(
+            &self,
+            workspace_root: &std::path::Path,
+            request: &vcs::Request,
+        ) -> open_deveco_core::CoreResult<vcs::Response> {
+            let mut state = self.state.lock().unwrap();
+            match &request.operation {
+                Operation::Status => {
+                    let branch = state
+                        .repos
+                        .get(workspace_root)
+                        .map(|r| r.branch.clone())
+                        .unwrap_or_default();
+                    Ok(vcs::Response::Status {
+                        branch,
+                        changes: Vec::new(),
+                    })
+                }
+                Operation::References => {
+                    let items = state
+                        .repos
+                        .get(workspace_root)
+                        .map(|r| r.refs.clone())
+                        .unwrap_or_default();
+                    Ok(vcs::Response::References { items })
+                }
+                Operation::Query(vcs::Query::Progress) => {
+                    Ok(vcs::Response::Snapshot(vcs::Snapshot::Progress(None)))
+                }
+                Operation::SwitchBranch { name } => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("Switch:{name}")));
+                    if state.fail_switches_for.contains(name) {
+                        return Err(open_deveco_core::CoreError::ProcessFailed(
+                            "checkout conflict".into(),
+                        ));
+                    }
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        repo.branch.clone_from(name);
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+                Operation::Track { name } => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("Track:{name}")));
+                    if let Some((_, local)) = name.split_once('/')
+                        && let Some(repo) = state.repos.get_mut(workspace_root)
+                    {
+                        if !repo
+                            .refs
+                            .iter()
+                            .any(|r| r.kind == RefKind::Local && r.name == local)
+                        {
+                            repo.refs.push(GitRef {
+                                kind: RefKind::Local,
+                                name: local.to_owned(),
+                            });
+                        }
+                        repo.branch = local.to_owned();
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+                Operation::DeleteBranch { name } => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("Delete:{name}")));
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        repo.refs
+                            .retain(|r| !(r.kind == RefKind::Local && r.name == *name));
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+                other => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("{other:?}")));
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recent_section_builds_above_local_respects_toggle_search_and_preserves_selection() {
+        let local = |name: &str| GitRef {
+            kind: RefKind::Local,
+            name: name.to_owned(),
+        };
+        let remote = |name: &str| GitRef {
+            kind: RefKind::Remote,
+            name: name.to_owned(),
+        };
+        let refs = vec![
+            local("main"),
+            local("feature/a"),
+            local("bugfix/b"),
+            remote("origin/main"),
+        ];
+        let ctx = RepoScope {
+            multi_roots: false,
+            sync_all: false,
+            selected_root: None,
+            selected_branch: Some("main".to_owned()),
+            roots: Vec::new(),
+            status: BTreeMap::new(),
+        };
+        let recent = vec![
+            "feature/a".to_owned(),
+            "deleted-gone".to_owned(),
+            "main".to_owned(),
+            "bugfix/b".to_owned(),
+        ];
+        let empty = BTreeSet::new();
+
+        let with_recent = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: true,
+                show_recent: true,
+                group_by_prefix: true,
+                recent: &recent,
+                collapsed: &empty,
+            },
+        );
+        let recent_entries: Vec<&RowEntry> = with_recent
+            .iter()
+            .filter(|entry| matches!(entry.choice, Choice::Recent(_)))
+            .collect();
+        assert_eq!(recent_entries.len(), 2);
+        assert_eq!(recent_entries[0].choice, Choice::Recent(local("feature/a")));
+        assert_eq!(recent_entries[0].depth, 0);
+        assert_eq!(recent_entries[0].choice.section(), Some("vcs.recent"));
+        assert_eq!(recent_entries[1].choice, Choice::Recent(local("bugfix/b")));
+
+        let first_recent_idx = with_recent
+            .iter()
+            .position(|e| matches!(e.choice, Choice::Recent(_)))
+            .unwrap();
+        let first_local_idx = with_recent
+            .iter()
+            .position(|e| e.choice.section() == Some("vcs.local"))
+            .unwrap();
+        assert!(first_recent_idx < first_local_idx);
+
+        // Selection in Local must remain on Local even when Recent also lists feature/a.
+        let local_idx = resolve_preserved_index(&with_recent, &Choice::Branch(local("feature/a")))
+            .expect("local feature/a preserved");
+        assert_eq!(
+            with_recent[local_idx].choice,
+            Choice::Branch(local("feature/a"))
+        );
+        assert!(local_idx > first_local_idx);
+
+        // Search query filters Recent cleanly alongside Local.
+        let filtered = build_rows(
+            "bug",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: true,
+                group_by_prefix: false,
+                recent: &recent,
+                collapsed: &empty,
+            },
+        );
+        assert_eq!(
+            filtered.iter().map(|e| &e.choice).collect::<Vec<_>>(),
+            vec![
+                &Choice::Recent(local("bugfix/b")),
+                &Choice::Branch(local("bugfix/b")),
+            ]
+        );
+
+        // Disabling Show Recent omits Recent and falls back Recent selection to Local (or its group).
+        let mut folded = BTreeSet::new();
+        folded.insert((RefKind::Local, "feature".to_owned()));
+        let without_recent = build_rows(
+            "",
+            &ctx,
+            refs,
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: true,
+                show_recent: false,
+                group_by_prefix: true,
+                recent: &recent,
+                collapsed: &folded,
+            },
+        );
+        assert!(
+            !without_recent
+                .iter()
+                .any(|entry| matches!(entry.choice, Choice::Recent(_)))
+        );
+        let fallback_idx =
+            resolve_preserved_index(&without_recent, &Choice::Recent(local("feature/a")))
+                .expect("Recent selection falls back to Local prefix group");
+        assert_eq!(
+            without_recent[fallback_idx].choice,
+            Choice::Group(PrefixGroup {
+                kind: RefKind::Local,
+                path: "feature".to_owned(),
+                segment: "feature".to_owned(),
+                depth: 0,
+                collapsed: true,
+            })
+        );
+    }
+
+    #[component]
+    fn RecentBranchHarness() -> impl IntoElement {
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(branch_menu_workspace_body()),
+            )
+            .child(view().w_full().h(px(18.)).child(text(|| {
+                crate::store::notices::history()
+                    .first()
+                    .map(|notice| notice.message.clone())
+                    .unwrap_or_default()
+            })))
+    }
+
+    #[test]
+    fn recent_branches_update_only_on_success_navigate_and_toggle_across_themes()
+    -> Result<(), String> {
+        use nsh_core::Checked;
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-306-single-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut repos = BTreeMap::new();
+            repos.insert(
+                root.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "alpha".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "beta".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/release".into(),
+                            kind: RefKind::Remote,
+                        },
+                    ],
+                },
+            );
+            let mut fail_switches_for = BTreeSet::new();
+            fail_switches_for.insert("beta".to_owned());
+            let vcs_state = std::sync::Arc::new(std::sync::Mutex::new(StatefulVcsData {
+                repos,
+                fail_switches_for,
+                ops: Vec::new(),
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(StatefulBranchProject::new(
+                    prefs.clone(),
+                    vcs_state.clone(),
+                )),
+                ..original
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app = nsh_testing::Headless::start(config).expect("recent single repo");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Current")?;
+            assert!(!app.screen().texts().contains(&"Recent"));
+
+            // Failed checkout must NOT mutate HEAD or populate Recent.
+            app.type_text("id:branch-search", "beta")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("process failed: checkout conflict")?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "main");
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Current")?;
+            assert!(!app.screen().texts().contains(&"Recent"));
+
+            // Switch main -> alpha via keyboard Enter: records `main` in Recent.
+            app.type_text("id:branch-search", "alpha")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("alpha")?;
+
+            // Track origin/release from alpha: records `alpha` ahead of `main` in Recent.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Recent")?;
+            app.type_text("id:branch-search", "origin/release")?;
+            app.wait_for("origin")?;
+            app.wait_for("origin/release")?;
+            app.wait_for_gone("id:branch-item-2", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("release")?;
+
+            // Reopen popup cleanly: Recent shows `alpha` above `main` (indices 8 and 9, before Local row 10+).
+            vcs_state.lock().unwrap().fail_switches_for.clear();
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Recent")?;
+            let alpha_recent_bounds = app
+                .screen()
+                .layout("id:branch-item-8")?
+                .ok_or_else(|| "missing first recent row".to_owned())?
+                .bounds;
+            let main_recent_bounds = app
+                .screen()
+                .layout("id:branch-item-9")?
+                .ok_or_else(|| "missing second recent row".to_owned())?
+                .bounds;
+            let local_first_bounds = app
+                .screen()
+                .layout("id:branch-item-10")?
+                .ok_or_else(|| "missing first local row".to_owned())?
+                .bounds;
+            assert!(alpha_recent_bounds.origin.y < main_recent_bounds.origin.y);
+            assert!(main_recent_bounds.origin.y < local_first_bounds.origin.y);
+
+            // Selecting Recent item 8 highlights ONLY item 8, leaving item 9 and Local items idle.
+            let idle_bg = app
+                .screen()
+                .view_style("id:branch-item-9")?
+                .unwrap()
+                .background_color;
+            for _ in 0..8 {
+                app.press_key("down")?;
+            }
+            let recent_selected_bg = app
+                .screen()
+                .view_style("id:branch-item-8")?
+                .unwrap()
+                .background_color;
+            let other_recent_bg = app
+                .screen()
+                .view_style("id:branch-item-9")?
+                .unwrap()
+                .background_color;
+            assert_ne!(recent_selected_bg, idle_bg);
+            assert_eq!(other_recent_bg, idle_bg);
+
+            // Open Recent row submenu via Right -> verify submenu actions, Escape cancels without switching.
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("New Branch from 'alpha'…")?;
+            app.wait_for("Compare 'alpha' with 'release'")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "release");
+
+            // Delete `alpha` from its Recent submenu and confirm: deleted branch disappears from Recent.
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press_key("up")?;
+            app.press_key("enter")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.press("id:branch-delete-confirm-btn")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+
+            // Reopen popup: `alpha` is pruned from Recent and only `main` remains under Recent.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for_gone("alpha", Duration::from_secs(2))?;
+            app.wait_for("Recent")?;
+            assert!(
+                !vcs_state.lock().unwrap().repos[&root]
+                    .refs
+                    .iter()
+                    .any(|r| r.name == "alpha")
+            );
+
+            // Select Local `beta` (row 10) so toggling Show Recent preserves selection & scroll visibility.
+            let beta_before_bg = app
+                .screen()
+                .view_style("id:branch-item-10")?
+                .unwrap()
+                .background_color;
+            for _ in 0..10 {
+                app.press_key("down")?;
+            }
+            let selected_beta_bg = app
+                .screen()
+                .view_style("id:branch-item-10")?
+                .unwrap()
+                .background_color;
+            assert_ne!(selected_beta_bg, beta_before_bg);
+
+            // Disable Settings -> Show Recent Branches: hides Recent, persists preference, preserves `beta` selection.
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.show_recent")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.show_recent")?
+                    .checked,
+                Some(Checked::True)
+            );
+            app.press("id:branch.show_recent")?;
+            app.wait_for_gone("id:branch.show_recent", Duration::from_secs(1))?;
+            assert!(!prefs.lock().unwrap().branch_show_recent);
+            assert!(!app.screen().texts().contains(&"Recent"));
+            let preserved_beta_bg = app
+                .screen()
+                .view_style("id:branch-item-9")?
+                .unwrap()
+                .background_color;
+            assert_eq!(preserved_beta_bg, selected_beta_bg);
+            let scroll_bounds = app
+                .screen()
+                .layout("id:branch.list-scroll")?
+                .ok_or_else(|| "missing branch list scroll".to_owned())?
+                .bounds;
+            let beta_bounds = app
+                .screen()
+                .layout("id:branch-item-9")?
+                .ok_or_else(|| "missing preserved beta bounds".to_owned())?
+                .bounds;
+            assert!(beta_bounds.origin.y >= scroll_bounds.origin.y);
+            assert!(
+                beta_bounds.origin.y + beta_bounds.size.height
+                    <= scroll_bounds.origin.y + scroll_bounds.size.height
+            );
+            app.press_key("right")?;
+            app.wait_for("New Branch from 'beta'…")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+
+            // Re-enable Settings -> Show Recent Branches: restores Recent and keeps `beta` selected.
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.show_recent")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.show_recent")?
+                    .checked,
+                Some(Checked::False)
+            );
+            app.press("id:branch.show_recent")?;
+            app.wait_for_gone("id:branch.show_recent", Duration::from_secs(1))?;
+            assert!(prefs.lock().unwrap().branch_show_recent);
+            app.wait_for("Recent")?;
+
+            // Escape closes without mutating HEAD, then reopening and pressing Enter on Recent `main` switches back.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "release");
+
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Recent")?;
+            for _ in 0..8 {
+                app.press_key("down")?;
+            }
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("main")?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "main");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recent_branches_stay_isolated_per_repository_across_themes() -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let base = std::env::temp_dir().join(format!(
+                "open-deveco-branch-306-multi-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let repo_a = base.join("app");
+            let repo_b = base.join("lib");
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut repos = BTreeMap::new();
+            repos.insert(
+                repo_a.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "shared".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "only-a".into(),
+                            kind: RefKind::Local,
+                        },
+                    ],
+                },
+            );
+            repos.insert(
+                repo_b.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "shared".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "only-b".into(),
+                            kind: RefKind::Local,
+                        },
+                    ],
+                },
+            );
+            let vcs_state = std::sync::Arc::new(std::sync::Mutex::new(StatefulVcsData {
+                repos,
+                fail_switches_for: BTreeSet::new(),
+                ops: Vec::new(),
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(StatefulBranchProject::new(prefs, vcs_state.clone())),
+                ..original
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app = nsh_testing::Headless::start(config).expect("recent multi repo");
+
+            // Switch branches inside `app`: main -> only-a -> shared.
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "only-a")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("only-a")?;
+
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "shared")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("shared")?;
+
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Recent")?;
+            let only_a_recent_y = app
+                .screen()
+                .layout("id:branch-item-8")?
+                .ok_or_else(|| "missing app first recent row".to_owned())?
+                .bounds
+                .origin
+                .y;
+            let main_recent_y = app
+                .screen()
+                .layout("id:branch-item-9")?
+                .ok_or_else(|| "missing app second recent row".to_owned())?
+                .bounds
+                .origin
+                .y;
+            assert!(only_a_recent_y < main_recent_y);
+
+            // Hide list badges temporarily via search query so `app` uniquely targets the repository picker trigger.
+            app.type_text("id:branch-search", "zzz-none")?;
+            app.wait_for_gone("id:branch-item-0", Duration::from_secs(1))?;
+            let lib_entry = format!("{} · main · Staged 0", repo_b.display());
+            app.press("app")?;
+            app.wait_for(&lib_entry)?;
+            app.press(&lib_entry)?;
+            app.type_text("id:branch-search", "")?;
+            for _ in 0..8 {
+                app.press_key("backspace")?;
+            }
+            app.wait_for("only-b")?;
+            assert!(!app.screen().texts().contains(&"Recent"));
+            assert!(!app.screen().texts().contains(&"only-a"));
+
+            // Switch `lib` main -> only-b, reopen popup on `lib`: `main` appears in `lib`'s Recent without `only-a`.
+            app.type_text("id:branch-search", "only-b")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("only-b")?;
+
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Recent")?;
+            assert!(!app.screen().texts().contains(&"only-a"));
+            assert!(app.screen().layout("id:branch-item-9")?.is_some());
+
+            // Switch back to `app` via repo picker: `app`'s Recent (`only-a`, `main`) remains intact.
+            app.type_text("id:branch-search", "zzz-none")?;
+            app.wait_for_gone("id:branch-item-0", Duration::from_secs(1))?;
+            let app_entry = format!("{} · shared · Staged 0", repo_a.display());
+            app.press("lib")?;
+            app.wait_for(&app_entry)?;
+            app.press(&app_entry)?;
+            app.type_text("id:branch-search", "")?;
+            for _ in 0..8 {
+                app.press_key("backspace")?;
+            }
+            app.wait_for("only-a")?;
+            app.wait_for("Recent")?;
         }
         Ok(())
     }
