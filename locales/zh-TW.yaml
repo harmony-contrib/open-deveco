@@ -2479,6 +2479,7 @@ vcs:
   worktree_name_error: "工作樹名稱只能包含一層目錄名稱。"
   jump_source: "跳至原始碼"
   branch_actions: "分支操作"
+  current_branch: "目前"
   rollback_lines: "回復這些行"
   diff_lines: "顯示行差異"
   copy_original: "複製原始文字"

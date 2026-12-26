@@ -2479,6 +2479,7 @@ vcs:
   worktree_name_error: "Укажите имя одной папки рабочего дерева."
   jump_source: "Перейти к исходному коду"
   branch_actions: "Действия с веткой"
+  current_branch: "Текущая"
   rollback_lines: "Откатить строки"
   diff_lines: "Показать различия строк"
   copy_original: "Копировать исходный текст"

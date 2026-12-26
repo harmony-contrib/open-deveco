@@ -2479,6 +2479,7 @@ vcs:
   worktree_name_error: "Enter a single folder name for the worktree."
   jump_source: "Jump to Source"
   branch_actions: "Branch Actions"
+  current_branch: "Current"
   rollback_lines: "Rollback Lines"
   diff_lines: "Show Diff for Lines"
   copy_original: "Copy Original Text"

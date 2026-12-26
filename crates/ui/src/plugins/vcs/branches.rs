@@ -4,13 +4,17 @@ use super::*;
 use crate::{
     controls::{
         command_menu_action, field_frame, hint_tooltip, icon_menu_action, inline_input,
-        item_background, lucide_icon, menu_divider, popup, popup_menu, popup_selection, popup_tabs,
+        item_background, lucide_icon, menu_divider, popup, popup_key, popup_menu, popup_tabs,
     },
     i18n::tr_string,
     icons::{Lucide, Tone},
 };
 use nsh_base::{HandleEdge, PopoverEvent, resize_handle, theme};
-use nsh_core::geometry::{Axis, Points};
+use nsh_core::geometry::{Axis, Point, Points};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use vcs::{GitRef, RefKind};
 
 const POPUP_WIDTH: f32 = 375.;
@@ -334,14 +338,324 @@ fn matches_action(key: &'static str, query: &str) -> bool {
     Choice::Action(key).title().to_lowercase().contains(query)
 }
 
-fn choices(
+struct RepoScope {
+    multi_roots: bool,
+    sync_all: bool,
+    selected_root: Option<PathBuf>,
+    selected_branch: Option<String>,
+    roots: Vec<PathBuf>,
+    status: BTreeMap<PathBuf, (String, usize)>,
+}
+
+impl RepoScope {
+    fn from_store() -> Self {
+        let roots = store::git::roots();
+        Self {
+            multi_roots: repositories::multi_roots(),
+            sync_all: repositories::enabled(),
+            selected_root: store::git::selected(),
+            selected_branch: store::git_branch(),
+            roots: roots.repos,
+            status: store::git::repository_status(),
+        }
+    }
+
+    fn effective_branch(&self, root: &Path) -> Option<&str> {
+        if let Some((branch, _)) = self.status.get(root)
+            && !branch.is_empty()
+        {
+            return Some(branch.as_str());
+        }
+        if self.selected_root.as_deref() == Some(root) {
+            return self.selected_branch.as_deref().filter(|s| !s.is_empty());
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CurrentScope {
+    is_current_target: bool,
+    fully_checked_out: bool,
+    blocks_delete: bool,
+    repo_badges: Vec<String>,
+}
+
+impl CurrentScope {
+    fn non_local() -> Self {
+        Self {
+            is_current_target: false,
+            fully_checked_out: false,
+            blocks_delete: true,
+            repo_badges: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowEntry {
+    choice: Choice,
+    scope: Option<CurrentScope>,
+}
+
+#[derive(Clone)]
+struct OpenSubmenu {
+    branch: GitRef,
+    scope: CurrentScope,
+    anchor: ElementRef,
+}
+
+impl PartialEq for OpenSubmenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.branch == other.branch && self.scope == other.scope
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmenuActionKind {
+    Checkout,
+    NewBranchFrom,
+    ShowDiffWithWorkingTree,
+    NewWorktreeFrom,
+    Push,
+    Rename,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SubmenuItem {
+    kind: SubmenuActionKind,
+    icon: Lucide,
+    label: SharedString,
+    disabled: bool,
+    separator_before: bool,
+}
+
+fn repo_label(repo: &Path, all: &[PathBuf]) -> String {
+    let name = repo.file_name().unwrap_or_default();
+    let duplicates = all.iter().filter(|p| p.file_name() == Some(name)).count() > 1;
+    if duplicates || name.is_empty() {
+        open_deveco_core::path::display_path(repo)
+    } else {
+        name.to_string_lossy().into_owned()
+    }
+}
+
+fn branch_scope(branch: &GitRef, ctx: &RepoScope) -> CurrentScope {
+    if branch.kind != RefKind::Local {
+        return CurrentScope::non_local();
+    }
+    if !ctx.multi_roots {
+        let current = ctx
+            .roots
+            .first()
+            .and_then(|root| ctx.effective_branch(root))
+            .or(ctx.selected_branch.as_deref().filter(|s| !s.is_empty()));
+        let matched = current == Some(branch.name.as_str());
+        return CurrentScope {
+            is_current_target: matched,
+            fully_checked_out: matched,
+            blocks_delete: matched,
+            repo_badges: Vec::new(),
+        };
+    }
+    let matching_roots: Vec<&PathBuf> = ctx
+        .roots
+        .iter()
+        .filter(|root| ctx.effective_branch(root) == Some(branch.name.as_str()))
+        .collect();
+    let repo_badges: Vec<String> = matching_roots
+        .iter()
+        .map(|root| repo_label(root, &ctx.roots))
+        .collect();
+    let in_selected = ctx
+        .selected_root
+        .as_ref()
+        .is_some_and(|selected| matching_roots.contains(&selected))
+        || (ctx
+            .roots
+            .iter()
+            .all(|root| ctx.selected_root.as_ref() != Some(root))
+            && ctx.selected_branch.as_deref() == Some(branch.name.as_str()));
+    if ctx.sync_all {
+        let all_match = !ctx.roots.is_empty() && matching_roots.len() == ctx.roots.len();
+        return CurrentScope {
+            is_current_target: all_match,
+            fully_checked_out: all_match,
+            blocks_delete: !matching_roots.is_empty(),
+            repo_badges: if all_match { Vec::new() } else { repo_badges },
+        };
+    }
+    CurrentScope {
+        is_current_target: in_selected,
+        fully_checked_out: in_selected,
+        blocks_delete: in_selected,
+        repo_badges,
+    }
+}
+
+fn submenu_kinds(branch: &GitRef, scope: &CurrentScope) -> Vec<SubmenuActionKind> {
+    let mut kinds = Vec::new();
+    if !scope.fully_checked_out {
+        kinds.push(SubmenuActionKind::Checkout);
+    }
+    kinds.push(SubmenuActionKind::NewBranchFrom);
+    kinds.push(SubmenuActionKind::ShowDiffWithWorkingTree);
+    kinds.push(SubmenuActionKind::NewWorktreeFrom);
+    if branch.kind == RefKind::Local {
+        kinds.push(SubmenuActionKind::Push);
+        kinds.push(SubmenuActionKind::Rename);
+        if !scope.blocks_delete {
+            kinds.push(SubmenuActionKind::Delete);
+        }
+    }
+    kinds
+}
+
+fn build_submenu_items(
+    branch: &GitRef,
+    scope: &CurrentScope,
+    write_locked: bool,
+) -> Vec<SubmenuItem> {
+    submenu_kinds(branch, scope)
+        .into_iter()
+        .map(|kind| match kind {
+            SubmenuActionKind::Checkout => SubmenuItem {
+                kind,
+                icon: Lucide::ArrowRight,
+                label: tr("vcs.checkout_branch")(),
+                disabled: write_locked,
+                separator_before: false,
+            },
+            SubmenuActionKind::NewBranchFrom => SubmenuItem {
+                kind,
+                icon: Lucide::GitBranch,
+                label: SharedString::from(nsh_core::t!(
+                    "vcs.new_branch_from",
+                    branch = branch.name.clone()
+                )),
+                disabled: write_locked,
+                separator_before: false,
+            },
+            SubmenuActionKind::ShowDiffWithWorkingTree => SubmenuItem {
+                kind,
+                icon: Lucide::GitCompare,
+                label: tr("vcs.show_diff_with_working_tree")(),
+                disabled: false,
+                separator_before: false,
+            },
+            SubmenuActionKind::NewWorktreeFrom => SubmenuItem {
+                kind,
+                icon: Lucide::FolderPlus,
+                label: SharedString::from(nsh_core::t!(
+                    "vcs.new_worktree_from",
+                    branch = branch.name.clone()
+                )),
+                disabled: write_locked,
+                separator_before: false,
+            },
+            SubmenuActionKind::Push => SubmenuItem {
+                kind,
+                icon: Lucide::ArrowUpFromLine,
+                label: tr("vcs.push_branch")(),
+                disabled: write_locked,
+                separator_before: true,
+            },
+            SubmenuActionKind::Rename => SubmenuItem {
+                kind,
+                icon: Lucide::Pencil,
+                label: tr("vcs.rename_branch_action")(),
+                disabled: write_locked,
+                separator_before: false,
+            },
+            SubmenuActionKind::Delete => SubmenuItem {
+                kind,
+                icon: Lucide::Trash,
+                label: tr("vcs.delete_branch_action")(),
+                disabled: write_locked,
+                separator_before: false,
+            },
+        })
+        .collect()
+}
+
+fn run_submenu_item(kind: SubmenuActionKind, branch: &GitRef, dispatch: impl Fn(Operation)) {
+    let source_ref = match branch.kind {
+        RefKind::Local => branch.name.clone(),
+        RefKind::Remote => format!("refs/remotes/{}", branch.name),
+        RefKind::Tag => format!("refs/tags/{}", branch.name),
+    };
+    match kind {
+        SubmenuActionKind::Checkout => {
+            if writing() {
+                return;
+            }
+            let op = if branch.kind == RefKind::Remote {
+                Operation::Track {
+                    name: branch.name.clone(),
+                }
+            } else {
+                Operation::SwitchBranch {
+                    name: branch.name.clone(),
+                }
+            };
+            dispatch(op);
+        }
+        SubmenuActionKind::NewBranchFrom => {
+            workflows::at(workflows::Dialog::NewBranch, source_ref);
+        }
+        SubmenuActionKind::ShowDiffWithWorkingTree => {
+            if writing() {
+                return;
+            }
+            if let Some(root) = store::git::selected() {
+                super::diff_tabs::history_detail(
+                    root,
+                    Operation::CompareWorkingTree {
+                        reference: source_ref,
+                    },
+                    false,
+                );
+            }
+        }
+        SubmenuActionKind::NewWorktreeFrom => {
+            workflows::at(workflows::Dialog::NewWorktree, source_ref);
+        }
+        SubmenuActionKind::Push => {
+            workflows::at(workflows::Dialog::Push, branch.name.clone());
+        }
+        SubmenuActionKind::Rename => {
+            workflows::at(workflows::Dialog::RenameBranch, branch.name.clone());
+        }
+        SubmenuActionKind::Delete => {
+            if writing() {
+                return;
+            }
+            dispatch(Operation::DeleteBranch {
+                name: branch.name.clone(),
+            });
+        }
+    }
+}
+
+fn branch_row_background(selected: bool, hovered: bool, is_current: bool) -> AdaptiveColor {
+    if selected || hovered {
+        item_background(selected, hovered)
+    } else if is_current {
+        theme().card
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
+fn build_rows(
     query: &str,
-    current: &str,
+    ctx: &RepoScope,
     refs: Vec<GitRef>,
     merging: bool,
     annotated: bool,
     show_actions: bool,
-) -> Vec<Choice> {
+) -> Vec<RowEntry> {
     let q = query.trim().to_lowercase();
     let include_action =
         |key: &'static str| q.is_empty() || (show_actions && matches_action(key, &q));
@@ -349,7 +663,10 @@ fn choices(
     if merging {
         for key in ["vcs.conflict_list", "vcs.abort"] {
             if include_action(key) {
-                rows.push(Choice::Action(key));
+                rows.push(RowEntry {
+                    choice: Choice::Action(key),
+                    scope: None,
+                });
             }
         }
     }
@@ -364,21 +681,43 @@ fn choices(
         "vcs.operations",
     ] {
         if include_action(key) {
-            rows.push(Choice::Action(key));
+            rows.push(RowEntry {
+                choice: Choice::Action(key),
+                scope: None,
+            });
         }
     }
-    for kind in [RefKind::Local, RefKind::Remote] {
-        rows.extend(
-            refs.iter()
-                .filter(|r| {
-                    r.kind == kind
-                        && (kind != RefKind::Local || r.name != current)
-                        && r.name.to_lowercase().contains(&q)
-                })
-                .cloned()
-                .map(Choice::Branch),
-        );
+    let mut current_locals = Vec::new();
+    let mut other_locals = Vec::new();
+    for r in refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Local && r.name.to_lowercase().contains(&q))
+    {
+        let scope = branch_scope(r, ctx);
+        let entry = RowEntry {
+            choice: Choice::Branch(r.clone()),
+            scope: Some(scope),
+        };
+        if entry.scope.as_ref().is_some_and(|s| s.is_current_target) {
+            current_locals.push(entry);
+        } else {
+            other_locals.push(entry);
+        }
     }
+    rows.extend(current_locals);
+    rows.extend(other_locals);
+    rows.extend(
+        refs.iter()
+            .filter(|r| r.kind == RefKind::Remote && r.name.to_lowercase().contains(&q))
+            .cloned()
+            .map(|r| {
+                let scope = branch_scope(&r, ctx);
+                RowEntry {
+                    choice: Choice::Branch(r),
+                    scope: Some(scope),
+                }
+            }),
+    );
     let annotation = if annotated {
         "vcs.hide_annotations"
     } else {
@@ -386,10 +725,36 @@ fn choices(
     };
     for key in [annotation, "vcs.branches"] {
         if include_action(key) {
-            rows.push(Choice::Action(key));
+            rows.push(RowEntry {
+                choice: Choice::Action(key),
+                scope: None,
+            });
         }
     }
     rows
+}
+
+#[cfg(test)]
+fn choices(
+    query: &str,
+    current: &str,
+    refs: Vec<GitRef>,
+    merging: bool,
+    annotated: bool,
+    show_actions: bool,
+) -> Vec<Choice> {
+    let ctx = RepoScope {
+        multi_roots: false,
+        sync_all: false,
+        selected_root: None,
+        selected_branch: (!current.is_empty()).then(|| current.to_owned()),
+        roots: Vec::new(),
+        status: BTreeMap::new(),
+    };
+    build_rows(query, &ctx, refs, merging, annotated, show_actions)
+        .into_iter()
+        .map(|entry| entry.choice)
+        .collect()
 }
 
 fn list(
@@ -400,24 +765,30 @@ fn list(
     let query = signal(String::new());
     let creating = signal(false);
     let rows = computed(move || {
-        // The selected branch may still need to be checked out in other roots.
-        let current = if repositories::enabled() {
-            String::new()
-        } else {
-            store::git_branch().unwrap_or_default()
-        };
-        choices(
+        let scope_ctx = RepoScope::from_store();
+        build_rows(
             &query.get(),
-            &current,
+            &scope_ctx,
             refs(),
             store::git::merging(),
             store::git::annotated(),
             store::git::show_search_actions(),
         )
     });
-    let selected = popup_selection(move || rows.with(Vec::len));
+    let selected = signal(0usize);
+    let submenu: Signal<Option<OpenSubmenu>> = signal(None);
+    let submenu_index = signal(0usize);
+    let row_targets: Stored<Vec<Option<OpenSubmenu>>> = stored(Vec::new());
+    let submenu_items = computed(move || {
+        if let Some(open) = submenu.get() {
+            build_submenu_items(&open.branch, &open.scope, writing())
+        } else {
+            Vec::new()
+        }
+    });
     effect(move || {
-        let len = rows.with(Vec::len);
+        let current_rows = rows.get();
+        let len = current_rows.len();
         let current = selected.get_untracked();
         if len == 0 {
             if current != 0 {
@@ -425,6 +796,24 @@ fn list(
             }
         } else if current >= len {
             selected.set(len - 1);
+        }
+        if let Some(open) = submenu.get_untracked()
+            && !current_rows
+                .iter()
+                .any(|entry| entry.choice == Choice::Branch(open.branch.clone()))
+        {
+            submenu.set(None);
+        }
+    });
+    effect(move || {
+        let len = submenu_items.with(Vec::len);
+        let current = submenu_index.get_untracked();
+        if len == 0 {
+            if current != 0 {
+                submenu_index.set(0);
+            }
+        } else if current >= len {
+            submenu_index.set(len - 1);
         }
     });
     let size = popup_size_state();
@@ -441,16 +830,82 @@ fn list(
     } else {
         popup_tabs(vec![field, settings]);
     }
-    let choose = move |index: usize| {
-        let Some(choice) = rows.with(|v| v.get(index).cloned()) else {
+    let open_submenu = move |target: OpenSubmenu| {
+        submenu_index.set(0);
+        submenu.set(Some(target));
+        field.focus();
+    };
+    let activate_submenu = move |index: usize| {
+        let Some(open) = submenu.get_untracked() else {
             return;
         };
-        if choice == Choice::Action("vcs.create") {
+        let Some(item) = submenu_items.with_untracked(|items| items.get(index).cloned()) else {
+            return;
+        };
+        if item.disabled {
+            return;
+        }
+        submenu.set(None);
+        shown.set(false);
+        run_submenu_item(item.kind, &open.branch, dispatch);
+    };
+    for (key, forward) in [("up", false), ("down", true)] {
+        popup_key(key, move || {
+            if creating.get_untracked() {
+                return;
+            }
+            if submenu.with_untracked(Option::is_some) {
+                let len = submenu_items.with_untracked(Vec::len);
+                if len == 0 {
+                    return;
+                }
+                submenu_index.update(|i| *i = (*i + if forward { 1 } else { len - 1 }) % len);
+            } else {
+                let len = rows.with_untracked(Vec::len);
+                if len == 0 {
+                    return;
+                }
+                selected.update(|i| *i = (*i + if forward { 1 } else { len - 1 }) % len);
+            }
+        });
+    }
+    popup_key("right", move || {
+        if creating.get_untracked() || submenu.with_untracked(Option::is_some) {
+            return;
+        }
+        let index = selected.get_untracked();
+        if let Some(target) = row_targets.with(|targets| targets.get(index).and_then(Clone::clone))
+        {
+            open_submenu(target);
+        }
+    });
+    popup_key("left", move || {
+        if creating.get_untracked() || submenu.with_untracked(Option::is_none) {
+            return;
+        }
+        submenu.set(None);
+        field.focus();
+    });
+    let choose = move |index: usize| {
+        let Some(entry) = rows.with(|v| v.get(index).cloned()) else {
+            return;
+        };
+        if entry.choice == Choice::Action("vcs.create") {
             creating.set(true);
+            submenu.set(None);
             field.focus();
+        } else if matches!(entry.choice, Choice::Branch(_))
+            && entry.scope.as_ref().is_some_and(|s| s.fully_checked_out)
+        {
+            if let Some(target) =
+                row_targets.with(|targets| targets.get(index).and_then(Clone::clone))
+            {
+                open_submenu(target);
+            }
         } else {
+            submenu.set(None);
             shown.set(false);
-            choice.run(dispatch);
+            entry.choice.run(dispatch);
         }
     };
     let branch_card = move || !repositories::multi_roots() && store::git_branch().is_some();
@@ -647,6 +1102,9 @@ fn list(
                             ))()
                         })
                         .on_change(move |s: &str| {
+                            if query.get_untracked() != s {
+                                submenu.set(None);
+                            }
                             query.set(s.to_owned());
                             selected.set(0)
                         })
@@ -658,6 +1116,8 @@ fn list(
                                         name: value.trim().to_owned(),
                                     })
                                 }
+                            } else if submenu.with_untracked(Option::is_some) {
+                                activate_submenu(submenu_index.get_untracked())
                             } else {
                                 choose(selected.get_untracked())
                             }
@@ -699,7 +1159,9 @@ fn list(
                             .child(dynamic(move || {
                                 let mut prev = None;
                                 let mut result = vec![];
-                                for (i, row) in rows.get().into_iter().enumerate() {
+                                let mut targets = Vec::new();
+                                for (i, entry) in rows.get().into_iter().enumerate() {
+                                    let row = entry.choice;
                                     if row.section() != prev {
                                         if i > 0 {
                                             result.push(
@@ -730,53 +1192,270 @@ fn list(
                                             anchor.reveal(Default::default())
                                         }
                                     });
-                                    result.push(
-                                        crate::controls::button()
-                                            .element_ref(&anchor)
-                                            .test_id(&format!("branch-item-{i}"))
-                                            .h(px(27.))
-                                            .w_full()
-                                            .px_2()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2()
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .justify_start()
-                                            .bg(move || item_background(selected.get() == i, false))
-                                            .hover(move |s| {
-                                                s.bg(move || {
-                                                    item_background(selected.get() == i, true)
-                                                })
-                                            })
-                                            .focus_visible(|s| {
-                                                s.outline(px(2.)).outline_color(|| theme().ring)
-                                            })
-                                            .on_press(move || choose(i))
-                                            .child(lucide_icon(icon, 13.5, move || {
-                                                color(if selected.get() == i {
-                                                    theme().sidebar_primary_foreground
-                                                } else {
-                                                    tone.color()
-                                                })
-                                            }))
-                                            .child(
-                                                text(row.title())
-                                                    .min_w(px(0.))
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .text_size(px(12.5))
-                                                    .text_color(move || {
-                                                        if selected.get() == i {
+                                    match row {
+                                        Choice::Action(_) => {
+                                            targets.push(None);
+                                            result.push(
+                                                crate::controls::button()
+                                                    .element_ref(&anchor)
+                                                    .test_id(&format!("branch-item-{i}"))
+                                                    .h(px(27.))
+                                                    .w_full()
+                                                    .px_2()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .justify_start()
+                                                    .bg(move || {
+                                                        item_background(selected.get() == i, false)
+                                                    })
+                                                    .hover(move |s| {
+                                                        s.bg(move || {
+                                                            item_background(
+                                                                selected.get() == i,
+                                                                true,
+                                                            )
+                                                        })
+                                                    })
+                                                    .focus_visible(|s| {
+                                                        s.outline(px(2.))
+                                                            .outline_color(|| theme().ring)
+                                                    })
+                                                    .on_press(move || choose(i))
+                                                    .child(lucide_icon(icon, 13.5, move || {
+                                                        color(if selected.get() == i {
                                                             theme().sidebar_primary_foreground
                                                         } else {
-                                                            theme().popover_foreground
-                                                        }
-                                                    }),
-                                            )
-                                            .into_element(),
-                                    );
+                                                            tone.color()
+                                                        })
+                                                    }))
+                                                    .child(
+                                                        text(row.title())
+                                                            .min_w(px(0.))
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .text_size(px(12.5))
+                                                            .text_color(move || {
+                                                                if selected.get() == i {
+                                                                    theme()
+                                                                        .sidebar_primary_foreground
+                                                                } else {
+                                                                    theme().popover_foreground
+                                                                }
+                                                            }),
+                                                    )
+                                                    .into_element(),
+                                            );
+                                        }
+                                        Choice::Branch(branch) => {
+                                            let scope = entry
+                                                .scope
+                                                .unwrap_or_else(CurrentScope::non_local);
+                                            let target = OpenSubmenu {
+                                                branch: branch.clone(),
+                                                scope: scope.clone(),
+                                                anchor,
+                                            };
+                                            targets.push(Some(target.clone()));
+                                            let is_current = scope.is_current_target;
+                                            let branch_title = branch.name.clone();
+                                            let row_icon = if is_current {
+                                                Lucide::Check
+                                            } else {
+                                                icon
+                                            };
+                                            let badge_text = if !scope.repo_badges.is_empty() {
+                                                Some(SharedString::from(
+                                                    scope.repo_badges.join(", "),
+                                                ))
+                                            } else if is_current {
+                                                Some(tr("vcs.current_branch")())
+                                            } else {
+                                                None
+                                            };
+                                            let row_id = format!("branch-item-{i}");
+                                            let badge_id = format!("branch-badge-{i}");
+                                            let submenu_id = format!("branch-submenu-{i}");
+                                            result.push(
+                                                view()
+                                                    .element_ref(&anchor)
+                                                    .h(px(27.))
+                                                    .w_full()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_0()
+                                                    .rounded(px(4.))
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        crate::controls::button()
+                                                            .test_id(&row_id)
+                                                            .flex_1()
+                                                            .min_w(px(0.))
+                                                            .h_full()
+                                                            .px_2()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .justify_start()
+                                                            .gap_1p5()
+                                                            .cursor_pointer()
+                                                            .bg(move || {
+                                                                branch_row_background(
+                                                                    selected.get() == i,
+                                                                    false,
+                                                                    is_current,
+                                                                )
+                                                            })
+                                                            .hover(move |s| {
+                                                                s.bg(move || {
+                                                                    branch_row_background(
+                                                                        selected.get() == i,
+                                                                        true,
+                                                                        is_current,
+                                                                    )
+                                                                })
+                                                            })
+                                                            .accessibility_label(SharedString::from(
+                                                                if let Some(ref badge) = badge_text
+                                                                {
+                                                                    format!(
+                                                                        "{branch_title} ({badge})"
+                                                                    )
+                                                                } else {
+                                                                    branch_title.clone()
+                                                                },
+                                                            ))
+                                                            .on_press(move || choose(i))
+                                                            .child(lucide_icon(
+                                                                row_icon,
+                                                                13.5,
+                                                                move || {
+                                                                    color(if selected.get() == i {
+                                                                        theme()
+                                                                            .sidebar_primary_foreground
+                                                                    } else if is_current {
+                                                                        theme().ring
+                                                                    } else {
+                                                                        tone.color()
+                                                                    })
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                text(SharedString::from(
+                                                                    branch_title.clone(),
+                                                                ))
+                                                                .min_w(px(0.))
+                                                                .flex_1()
+                                                                .truncate()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(if is_current {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::NORMAL
+                                                                })
+                                                                .text_color(move || {
+                                                                    if selected.get() == i {
+                                                                        theme()
+                                                                            .sidebar_primary_foreground
+                                                                    } else {
+                                                                        theme().popover_foreground
+                                                                    }
+                                                                }),
+                                                            )
+                                                            .child({
+                                                                let has_badge = badge_text.is_some();
+                                                                let badge_value = badge_text
+                                                                    .unwrap_or_default();
+                                                                when(move || has_badge, move || {
+                                                                    view()
+                                                                        .test_id(&badge_id)
+                                                                        .max_w(px(136.))
+                                                                        .flex_shrink_0()
+                                                                        .px_1p5()
+                                                                        .py(px(1.))
+                                                                        .rounded(px(3.))
+                                                                        .bg(move || {
+                                                                            if is_current {
+                                                                                theme().secondary
+                                                                            } else {
+                                                                                theme().muted
+                                                                            }
+                                                                        })
+                                                                        .child(
+                                                                            text(
+                                                                                badge_value.clone(),
+                                                                            )
+                                                                            .truncate()
+                                                                            .text_size(px(10.5))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(move || {
+                                                                                if is_current {
+                                                                                    theme().secondary_foreground
+                                                                                } else {
+                                                                                    theme().muted_foreground
+                                                                                }
+                                                                            }),
+                                                                        )
+                                                                })
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        crate::controls::button()
+                                                            .test_id(&submenu_id)
+                                                            .accessibility_label(tr(
+                                                                "vcs.branch_actions",
+                                                            ))
+                                                            .tooltip(hint_tooltip(tr(
+                                                                "vcs.branch_actions",
+                                                            )))
+                                                            .flex_shrink_0()
+                                                            .w(px(26.))
+                                                            .h_full()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .bg(move || {
+                                                                branch_row_background(
+                                                                    selected.get() == i,
+                                                                    false,
+                                                                    is_current,
+                                                                )
+                                                            })
+                                                            .hover(move |s| {
+                                                                s.bg(move || {
+                                                                    if selected.get() == i {
+                                                                        theme().sidebar_primary
+                                                                    } else {
+                                                                        theme().accent
+                                                                    }
+                                                                })
+                                                            })
+                                                            .on_press(move || {
+                                                                open_submenu(target.clone())
+                                                            })
+                                                            .child(lucide_icon(
+                                                                Lucide::ChevronRight,
+                                                                12.5,
+                                                                move || {
+                                                                    color(if selected.get() == i {
+                                                                        theme()
+                                                                            .sidebar_primary_foreground
+                                                                    } else {
+                                                                        theme().muted_foreground
+                                                                    })
+                                                                },
+                                                            )),
+                                                    )
+                                                    .into_element(),
+                                            );
+                                        }
+                                    }
                                 }
+                                row_targets.replace(targets);
                                 result
                             })),
                     )
@@ -813,6 +1492,109 @@ fn list(
                         ),
                 ),
         )
+        .child(dynamic(move || {
+            let Some(open) = submenu.get() else {
+                return Vec::new();
+            };
+            let menu = nsh_core::element::overlay()
+                .anchor(&open.anchor)
+                .placement(Placement::Right)
+                .align(Align::Start)
+                .offset(px(2.))
+                .margin(px(6.))
+                .on_cancel(move || {
+                    submenu.set(None);
+                    field.focus();
+                })
+                .on_press_outside(move |_: &Point<Points>| submenu.set(None))
+                .child(
+                    view()
+                        .test_id("branch-submenu")
+                        .min_w(px(210.))
+                        .max_w(px(300.))
+                        .flex_col()
+                        .p_1()
+                        .rounded(|| theme().radius)
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .shadow_md()
+                        .bg(|| theme().popover)
+                        .child(dynamic(move || {
+                            let items = submenu_items.get();
+                            let mut children = Vec::new();
+                            for (j, item) in items.into_iter().enumerate() {
+                                if item.separator_before {
+                                    children.push(
+                                        view()
+                                            .h(px(1.))
+                                            .my_1()
+                                            .bg(|| theme().border)
+                                            .into_element(),
+                                    );
+                                }
+                                let disabled = item.disabled;
+                                let kind = item.kind;
+                                let label = item.label;
+                                children.push(
+                                    crate::controls::button()
+                                        .test_id(&format!("branch-submenu-item-{j}"))
+                                        .accessibility_label(label.clone())
+                                        .disabled(move || disabled)
+                                        .h(px(27.))
+                                        .w_full()
+                                        .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_start()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .bg(move || {
+                                            item_background(submenu_index.get() == j, false)
+                                        })
+                                        .hover(move |s| {
+                                            s.bg(move || {
+                                                item_background(submenu_index.get() == j, true)
+                                            })
+                                        })
+                                        .on_press(move || activate_submenu(j))
+                                        .child(lucide_icon(item.icon, 13.5, move || {
+                                            color(if disabled {
+                                                theme().muted_foreground
+                                            } else if submenu_index.get() == j {
+                                                theme().sidebar_primary_foreground
+                                            } else if kind == SubmenuActionKind::Delete {
+                                                theme().destructive
+                                            } else {
+                                                theme().popover_foreground
+                                            })
+                                        }))
+                                        .child(
+                                            text(label)
+                                                .min_w(px(0.))
+                                                .flex_1()
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .text_color(move || {
+                                                    if disabled {
+                                                        theme().muted_foreground
+                                                    } else if submenu_index.get() == j {
+                                                        theme().sidebar_primary_foreground
+                                                    } else if kind == SubmenuActionKind::Delete {
+                                                        theme().destructive
+                                                    } else {
+                                                        theme().popover_foreground
+                                                    }
+                                                }),
+                                        )
+                                        .into_element(),
+                                );
+                            }
+                            children
+                        })),
+                );
+            vec![menu.into_element()]
+        }))
         .child(width_handle)
         .child(height_handle)
 }
@@ -896,7 +1678,14 @@ mod tests {
             false,
             false,
         );
-        assert!(found == vec![Choice::Branch(local), Choice::Branch(remote)]);
+        assert_eq!(
+            found,
+            vec![
+                Choice::Branch(make("upper", RefKind::Local)),
+                Choice::Branch(local),
+                Choice::Branch(remote),
+            ]
+        );
     }
 
     use nsh_core::geometry::point;
@@ -1097,8 +1886,12 @@ mod tests {
         app.wait_for("branch-filter-ok")
     }
 
+    #[derive(Default)]
     struct MockPrefsProject {
         prefs: std::sync::Arc<std::sync::Mutex<open_deveco_core::IdePreferences>>,
+        branches_by_root: BTreeMap<PathBuf, String>,
+        refs: Vec<GitRef>,
+        vcs_ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl open_deveco_core::ProjectService for MockPrefsProject {
@@ -1250,6 +2043,83 @@ mod tests {
         ) -> open_deveco_core::CoreResult<Option<String>> {
             Ok(None)
         }
+        fn git_branch(
+            &self,
+            workspace_root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(self.branches_by_root.get(workspace_root).cloned())
+        }
+        fn git_roots(
+            &self,
+            folders: &[std::path::PathBuf],
+        ) -> open_deveco_core::CoreResult<Vec<std::path::PathBuf>> {
+            if self.branches_by_root.is_empty() {
+                return Ok(Vec::new());
+            }
+            if folders.is_empty() {
+                return Ok(self.branches_by_root.keys().cloned().collect());
+            }
+            Ok(folders
+                .iter()
+                .filter(|folder| self.branches_by_root.contains_key(*folder))
+                .cloned()
+                .collect())
+        }
+        fn git_vcs(
+            &self,
+            workspace_root: &std::path::Path,
+            request: &vcs::Request,
+        ) -> open_deveco_core::CoreResult<vcs::Response> {
+            match &request.operation {
+                Operation::Status => Ok(vcs::Response::Status {
+                    branch: self
+                        .branches_by_root
+                        .get(workspace_root)
+                        .cloned()
+                        .unwrap_or_default(),
+                    changes: Vec::new(),
+                }),
+                Operation::References => Ok(vcs::Response::References {
+                    items: self.refs.clone(),
+                }),
+                Operation::Query(vcs::Query::Progress) => {
+                    Ok(vcs::Response::Snapshot(vcs::Snapshot::Progress(None)))
+                }
+                Operation::Query(vcs::Query::PushTarget { source }) => {
+                    let target = source.clone().unwrap_or_default();
+                    self.vcs_ops
+                        .lock()
+                        .unwrap()
+                        .push(format!("PushTarget:{target}"));
+                    Ok(vcs::Response::Snapshot(vcs::Snapshot::PushTarget {
+                        target: vcs::PushTarget {
+                            source: target.clone(),
+                            remote: "origin".into(),
+                            branch: target,
+                            set_upstream: false,
+                            force_with_lease: false,
+                        },
+                        remotes: Vec::new(),
+                        branches: Vec::new(),
+                    }))
+                }
+                Operation::CompareWorkingTree { reference } => {
+                    self.vcs_ops
+                        .lock()
+                        .unwrap()
+                        .push(format!("CompareWorkingTree:{reference}"));
+                    Ok(vcs::Response::Diff {
+                        patch: String::new(),
+                    })
+                }
+                other => {
+                    self.vcs_ops.lock().unwrap().push(format!("{other:?}"));
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+            }
+        }
     }
 
     struct RestoreBranchServices(open_deveco_core::AppServices);
@@ -1326,6 +2196,7 @@ mod tests {
             crate::services::set_app_services(open_deveco_core::AppServices {
                 project: std::sync::Arc::new(MockPrefsProject {
                     prefs: prefs.clone(),
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -1403,6 +2274,412 @@ mod tests {
             app.press_key("escape")?;
             app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn multi_repo_scope_distinguishes_targeted_aligned_and_diverged_branches() {
+        let base = std::env::temp_dir().join("open-deveco-branch-scope-unit");
+        let app_root = base.join("app");
+        let lib_root = base.join("lib");
+        let main_ref = GitRef {
+            name: "main".into(),
+            kind: RefKind::Local,
+        };
+        let dev_ref = GitRef {
+            name: "dev".into(),
+            kind: RefKind::Local,
+        };
+        let remote_ref = GitRef {
+            name: "origin/main".into(),
+            kind: RefKind::Remote,
+        };
+
+        // Single repository: current local branch is current and omits Checkout/Delete.
+        let single_ctx = RepoScope {
+            multi_roots: false,
+            sync_all: false,
+            selected_root: Some(app_root.clone()),
+            selected_branch: Some("main".into()),
+            roots: vec![app_root.clone()],
+            status: BTreeMap::from([(app_root.clone(), ("main".into(), 0))]),
+        };
+        let single_main = branch_scope(&main_ref, &single_ctx);
+        assert!(single_main.is_current_target);
+        assert!(single_main.fully_checked_out);
+        assert!(single_main.blocks_delete);
+        assert!(single_main.repo_badges.is_empty());
+        let main_kinds = submenu_kinds(&main_ref, &single_main);
+        assert_eq!(
+            main_kinds,
+            vec![
+                SubmenuActionKind::NewBranchFrom,
+                SubmenuActionKind::ShowDiffWithWorkingTree,
+                SubmenuActionKind::NewWorktreeFrom,
+                SubmenuActionKind::Push,
+                SubmenuActionKind::Rename,
+            ]
+        );
+
+        let single_dev = branch_scope(&dev_ref, &single_ctx);
+        assert!(!single_dev.is_current_target);
+        assert!(!single_dev.fully_checked_out);
+        assert!(!single_dev.blocks_delete);
+        let dev_kinds = submenu_kinds(&dev_ref, &single_dev);
+        assert!(dev_kinds.contains(&SubmenuActionKind::Checkout));
+        assert!(dev_kinds.contains(&SubmenuActionKind::Delete));
+
+        let remote_scope = branch_scope(&remote_ref, &single_ctx);
+        let remote_kinds = submenu_kinds(&remote_ref, &remote_scope);
+        assert_eq!(
+            remote_kinds,
+            vec![
+                SubmenuActionKind::Checkout,
+                SubmenuActionKind::NewBranchFrom,
+                SubmenuActionKind::ShowDiffWithWorkingTree,
+                SubmenuActionKind::NewWorktreeFrom,
+            ]
+        );
+
+        // Multi-repo sync OFF: current marker & Checkout omission apply only to selected repo.
+        let nonsync_ctx = RepoScope {
+            multi_roots: true,
+            sync_all: false,
+            selected_root: Some(app_root.clone()),
+            selected_branch: Some("main".into()),
+            roots: vec![app_root.clone(), lib_root.clone()],
+            status: BTreeMap::from([
+                (app_root.clone(), ("main".into(), 0)),
+                (lib_root.clone(), ("dev".into(), 0)),
+            ]),
+        };
+        let nonsync_main = branch_scope(&main_ref, &nonsync_ctx);
+        assert!(nonsync_main.is_current_target);
+        assert!(nonsync_main.fully_checked_out);
+        assert_eq!(nonsync_main.repo_badges, vec!["app".to_owned()]);
+        let nonsync_dev = branch_scope(&dev_ref, &nonsync_ctx);
+        assert!(!nonsync_dev.is_current_target);
+        assert!(!nonsync_dev.fully_checked_out);
+        assert_eq!(nonsync_dev.repo_badges, vec!["lib".to_owned()]);
+        assert!(submenu_kinds(&dev_ref, &nonsync_dev).contains(&SubmenuActionKind::Checkout));
+
+        // Multi-repo sync ON & diverged: neither branch claims global Current or hides Checkout.
+        let diverged_ctx = RepoScope {
+            multi_roots: true,
+            sync_all: true,
+            selected_root: Some(app_root.clone()),
+            selected_branch: Some("main".into()),
+            roots: vec![app_root.clone(), lib_root.clone()],
+            status: BTreeMap::from([
+                (app_root.clone(), ("main".into(), 0)),
+                (lib_root.clone(), ("dev".into(), 0)),
+            ]),
+        };
+        let diverged_main = branch_scope(&main_ref, &diverged_ctx);
+        assert!(!diverged_main.is_current_target);
+        assert!(!diverged_main.fully_checked_out);
+        assert!(diverged_main.blocks_delete);
+        assert_eq!(diverged_main.repo_badges, vec!["app".to_owned()]);
+        assert!(submenu_kinds(&main_ref, &diverged_main).contains(&SubmenuActionKind::Checkout));
+
+        // Multi-repo sync ON & aligned: globally current, omits Checkout.
+        let aligned_ctx = RepoScope {
+            multi_roots: true,
+            sync_all: true,
+            selected_root: Some(app_root.clone()),
+            selected_branch: Some("main".into()),
+            roots: vec![app_root.clone(), lib_root.clone()],
+            status: BTreeMap::from([
+                (app_root.clone(), ("main".into(), 0)),
+                (lib_root.clone(), ("main".into(), 0)),
+            ]),
+        };
+        let aligned_main = branch_scope(&main_ref, &aligned_ctx);
+        assert!(aligned_main.is_current_target);
+        assert!(aligned_main.fully_checked_out);
+        assert!(aligned_main.repo_badges.is_empty());
+
+        // Duplicate leaf folder names disambiguate cleanly.
+        let dup_a = base.join("team-a").join("pkg");
+        let dup_b = base.join("team-b").join("pkg");
+        let dup_ctx = RepoScope {
+            multi_roots: true,
+            sync_all: true,
+            selected_root: Some(dup_a.clone()),
+            selected_branch: Some("main".into()),
+            roots: vec![dup_a.clone(), dup_b.clone()],
+            status: BTreeMap::from([
+                (dup_a.clone(), ("main".into(), 0)),
+                (dup_b.clone(), ("dev".into(), 0)),
+            ]),
+        };
+        let dup_scope = branch_scope(&main_ref, &dup_ctx);
+        assert_eq!(
+            dup_scope.repo_badges,
+            vec![open_deveco_core::path::display_path(&dup_a)]
+        );
+    }
+
+    #[component]
+    fn BranchMenuWorkspaceHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::theme::apply_ide_theme();
+            crate::plugins::initialize();
+            let folders = crate::services::app_services()
+                .project
+                .git_roots(&[])
+                .unwrap_or_default();
+            crate::store::open_here(folders);
+            store::git::watch();
+            store::git::refresh();
+        });
+        let room = computed(|| 1000.0_f32);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .child(branch_menu(room)),
+            )
+            .child(super::diff_tabs::strip(false))
+            .child(when(workflows::visible, || {
+                crate::modals::dismiss_on_escape(workflows::close);
+                dynamic(workflows::dialog)
+            }))
+    }
+
+    #[test]
+    fn current_branch_appears_in_local_submenu_and_handles_keyboard_and_escape_across_themes()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-303-single-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "main".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs,
+                    branches_by_root,
+                    refs: vec![
+                        GitRef {
+                            name: "dev".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Remote,
+                        },
+                    ],
+                    vcs_ops: ops.clone(),
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("branch menu single repo");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Current")?;
+
+            // Search current branch name "main": current Local branch stays visible above origin/main.
+            app.type_text("id:branch-search", "main")?;
+            app.wait_for("origin/main")?;
+            let current_bg = app
+                .screen()
+                .view_style("id:branch-item-0")?
+                .unwrap()
+                .background_color;
+            let remote_bg = app
+                .screen()
+                .view_style("id:branch-item-1")?
+                .unwrap()
+                .background_color;
+            assert_ne!(current_bg, remote_bg);
+
+            // Right arrow opens the current branch submenu without Checkout or Delete.
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("New Branch from 'main'…")?;
+            app.wait_for("Show Diff with Working Tree")?;
+            app.wait_for("New Worktree from 'main'…")?;
+            app.wait_for("Push…")?;
+            app.wait_for("Rename…")?;
+            let submenu_texts = app.screen().texts();
+            assert!(!submenu_texts.contains(&"Checkout"));
+            assert!(!submenu_texts.contains(&"Delete"));
+
+            // Down moves submenu selection highlight to item 1; Up returns to item 0.
+            let item0_active = app
+                .screen()
+                .view_style("id:branch-submenu-item-0")?
+                .unwrap()
+                .background_color;
+            let item1_idle = app
+                .screen()
+                .view_style("id:branch-submenu-item-1")?
+                .unwrap()
+                .background_color;
+            assert_ne!(item0_active, item1_idle);
+            app.press_key("down")?;
+            let item1_active = app
+                .screen()
+                .view_style("id:branch-submenu-item-1")?
+                .unwrap()
+                .background_color;
+            assert_eq!(item1_active, item0_active);
+            app.press_key("up")?;
+
+            // Escape closes ONLY the submenu while keeping the outer branch popup and query intact.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert_eq!(app.screen().input_text("id:branch-search")?, Some("main"));
+
+            // Right reopens submenu and Left cancels back to the branch popup.
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press_key("left")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+
+            // Click the submenu trigger, move to Show Diff with Working Tree, and invoke via Enter.
+            app.press("id:branch-submenu-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press_key("down")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("Compare with Local")?;
+            assert!(
+                ops.lock()
+                    .unwrap()
+                    .contains(&"CompareWorkingTree:main".to_owned())
+            );
+
+            // Reopen popup, filter "main", click current row directly to open submenu, and invoke Rename…
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "main")?;
+            app.wait_for("Current")?;
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press("id:branch-submenu-item-4")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("Rename Branch…")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multi_repo_diverged_branches_scope_current_badges_and_checkout() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!(
+            "open-deveco-branch-303-multi-{}",
+            std::process::id()
+        ));
+        let app_root = base.join("app");
+        let lib_root = base.join("lib");
+        let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+            open_deveco_core::IdePreferences::default(),
+        ));
+        let mut branches_by_root = BTreeMap::new();
+        branches_by_root.insert(app_root.clone(), "main".to_owned());
+        branches_by_root.insert(lib_root.clone(), "dev".to_owned());
+        let original = crate::services::app_services();
+        let _restore = RestoreBranchServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(MockPrefsProject {
+                prefs,
+                branches_by_root,
+                refs: vec![
+                    GitRef {
+                        name: "main".into(),
+                        kind: RefKind::Local,
+                    },
+                    GitRef {
+                        name: "dev".into(),
+                        kind: RefKind::Local,
+                    },
+                ],
+                vcs_ops: ops,
+            }),
+            ..original
+        });
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            BranchMenuWorkspaceHarness,
+        >());
+        config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+        let mut app = nsh_testing::Headless::start(config).expect("branch menu multi repo");
+
+        app.wait_for("id:toolbar.branch")?;
+        app.press("id:toolbar.branch")?;
+        app.wait_for("id:branch-search")?;
+        app.wait_for("id:sync-repositories")?;
+
+        // Sync OFF (selected = app on main): main scopes to "app" (omits Checkout); dev badges "lib" (keeps Checkout).
+        app.type_text("id:branch-search", "dev")?;
+        app.wait_for("lib")?;
+        assert!(app.screen().layout("id:branch-badge-0")?.is_some());
+        assert!(!app.screen().texts().contains(&"Current"));
+        app.press_key("right")?;
+        app.wait_for("id:branch-submenu")?;
+        app.wait_for("Checkout")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+
+        // Replace query with "main": scoped to "app" as target current, omits Checkout.
+        app.type_text("id:branch-search", "")?;
+        for _ in 0..3 {
+            app.press_key("backspace")?;
+        }
+        app.type_text("id:branch-search", "main")?;
+        app.wait_for("id:branch-badge-0")?;
+        assert!(app.screen().texts().iter().filter(|t| **t == "app").count() >= 2);
+        assert!(!app.screen().texts().contains(&"lib"));
+        app.press_key("right")?;
+        app.wait_for("id:branch-submenu")?;
+        assert!(!app.screen().texts().contains(&"Checkout"));
+        app.press_key("left")?;
+        app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+
+        // Toggle Sync ON while diverged: main badges ONLY "app", must NOT show "Current", and keeps Checkout.
+        app.press("id:sync-repositories")?;
+        app.wait_for("id:branch-badge-0")?;
+        assert!(!app.screen().texts().contains(&"Current"));
+        assert!(!app.screen().texts().contains(&"lib"));
+        app.press("id:branch-submenu-0")?;
+        app.wait_for("id:branch-submenu")?;
+        app.wait_for("Checkout")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+        assert!(app.screen().layout("id:branch.popup")?.is_some());
         Ok(())
     }
 }
