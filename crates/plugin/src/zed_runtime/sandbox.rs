@@ -584,22 +584,19 @@ pub(crate) fn which_in_path(binary_name: &str) -> Option<String> {
     None
 }
 
+#[cfg(unix)]
+fn has_executable_permission(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    (meta.permissions().mode() & 0o111) != 0
+}
+
+#[cfg(not(unix))]
+fn has_executable_permission(_meta: &fs::Metadata) -> bool {
+    true
+}
+
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && has_executable_permission(&meta))
 }
 
 /// Filter sensitive credential/secret variables before returning `shell-env`.
@@ -617,6 +614,10 @@ pub(crate) fn sanitized_shell_env(custom: &[(String, String)]) -> Vec<(String, S
         "TMPDIR",
         "TEMP",
         "TMP",
+        "SYSTEMROOT",
+        "WINDIR",
+        "PATHEXT",
+        "COMSPEC",
         "CARGO_HOME",
         "RUSTUP_HOME",
         "GOPATH",
