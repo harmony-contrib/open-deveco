@@ -2490,14 +2490,8 @@ mod tests {
             assert_eq!(service.save_calls.load(Ordering::Acquire), 0);
             assert!(store.read_profile().settings.mcp_endpoint.is_empty());
             assert!(ui.screen().selected("id:assistant-mcp-http")?);
-            assert_eq!(
-                ui.screen().input_text("id:ai.mcp_header")?,
-                Some("X-Draft".into())
-            );
-            assert_eq!(
-                ui.screen().input_text("id:ai.model")?,
-                Some("draft-model".into())
-            );
+            assert_eq!(ui.screen().input_text("id:ai.mcp_header")?, Some("X-Draft"));
+            assert_eq!(ui.screen().input_text("id:ai.model")?, Some("draft-model"));
 
             // Whitespace-only endpoint must also be blocked before touching persistence.
             ui.type_text("id:ai.mcp_url", "   ")?;
@@ -2513,10 +2507,7 @@ mod tests {
             ui.wait_for("id:assistant-status >> text:invalid input: Invalid endpoint URL")?;
             assert!(store.read_profile().settings.mcp_endpoint.is_empty());
             assert!(ui.screen().selected("id:assistant-mcp-http")?);
-            assert_eq!(
-                ui.screen().input_text("id:ai.mcp_header")?,
-                Some("X-Draft".into())
-            );
+            assert_eq!(ui.screen().input_text("id:ai.mcp_header")?, Some("X-Draft"));
 
             // Non-loopback HTTP URL rejected while preserving drafts.
             ui.clear("id:ai.mcp_url")?;
@@ -2551,11 +2542,11 @@ mod tests {
             assert!(ui.screen().selected("id:assistant-mcp-http")?);
             assert_eq!(
                 ui.screen().input_text("id:ai.mcp_url")?,
-                Some("http://127.0.0.1:8080/mcp".into())
+                Some("http://127.0.0.1:8080/mcp")
             );
             assert_eq!(
                 ui.screen().input_text("id:ai.mcp_header")?,
-                Some("X-Mcp-Auth".into())
+                Some("X-Mcp-Auth")
             );
 
             // Explicit switch to Off clears persisted MCP transport and restores Off on reopen.
