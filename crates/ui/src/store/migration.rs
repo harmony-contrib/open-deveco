@@ -58,7 +58,10 @@ pub(crate) struct Assistant {
     pub model_error: Option<String>,
     pub model_note: Option<String>,
     pub model_loaded: bool,
+    pub model_compatible: bool,
     pub model_root: Option<PathBuf>,
+    pub ohpm_needed: Option<bool>,
+    pub ohpm_error: Option<String>,
 }
 impl Assistant {
     pub fn valid(&self) -> bool {
@@ -83,7 +86,6 @@ impl Assistant {
     }
     fn configure(&mut self, project: &ProjectInfo, product: &str) {
         let (min, target) = versions(project, product);
-        self.visible = true;
         self.sync_modules(project);
         if self.memory == 0 {
             self.memory = 3072;
@@ -154,7 +156,8 @@ fn show() {
 
 pub(crate) fn open() {
     show();
-    configure();
+    super::dock::set_active_tool(Some(super::dock::Tool::Bottom(BottomTab::ApiChange)));
+    prepare_api_toggle(true);
 }
 
 fn show_migrate() {
@@ -163,8 +166,52 @@ fn show_migrate() {
 
 pub(crate) fn open_migrate() {
     show_migrate();
-    assistant().update(|a| a.migrate_visible = true);
-    configure();
+    super::dock::set_active_tool(Some(super::dock::Tool::Bottom(BottomTab::MigrateAssistant)));
+    prepare_migrate_toggle(true);
+}
+
+pub(crate) fn close_migrate() {
+    let tool = super::dock::Tool::Bottom(BottomTab::MigrateAssistant);
+    super::dock::clear_active_tool(tool);
+    state().update(|s| s.hide_tool(tool));
+    prepare_migrate_toggle(false);
+}
+
+pub(super) fn prepare_api_toggle(opening: bool) {
+    if opening {
+        assistant().update(|a| a.visible = true);
+        configure();
+    } else {
+        Query::Migration.cancel();
+        assistant().update(|a| {
+            a.visible = false;
+            a.busy = false;
+        });
+    }
+}
+
+pub(super) fn prepare_migrate_toggle(opening: bool) {
+    if opening {
+        assistant().update(|a| a.migrate_visible = true);
+        configure();
+    } else {
+        Query::MigrateModel.cancel();
+        Query::MigrateModelVersions.cancel();
+        assistant().update(|a| {
+            a.migrate_visible = false;
+            a.model_busy = false;
+            a.model_confirm = false;
+            a.migrate_confirm = false;
+        });
+    }
+}
+
+pub(super) fn on_removed(tool: super::dock::Tool) {
+    match tool {
+        super::dock::Tool::Bottom(BottomTab::ApiChange) => prepare_api_toggle(false),
+        super::dock::Tool::Bottom(BottomTab::MigrateAssistant) => prepare_migrate_toggle(false),
+        _ => {}
+    }
 }
 
 pub(crate) fn migrate_visible() -> bool {
@@ -226,8 +273,13 @@ fn configure() {
     modules_changed();
     let project = state().with_untracked(|s| s.project.clone());
     assistant().update(|a| {
-        if !a.visible || !a.has_version_pair() {
+        if !a.has_version_pair() || (a.modules.is_empty() && !project.modules.is_empty()) {
             a.configure(&project, &product);
+        } else if a.memory == 0 {
+            a.memory = 3072;
+        }
+        if a.migrate_categories.is_empty() {
+            a.migrate_categories = MigrationCategory::ALL.into_iter().collect();
         }
     });
     let lsp = app_services().lsp;
@@ -254,7 +306,7 @@ fn configure() {
 fn modules_changed() {
     state().with_untracked(|s| {
         if assistant().with_untracked(|a| {
-            a.visible
+            (a.visible || a.migrate_visible)
                 && a.modules
                     .iter()
                     .ne(s.project.modules.iter().map(|m| &m.name))
@@ -341,16 +393,27 @@ fn rescan_changed_levels(old: Levels, new: Levels) {
             (a != b).then_some((a.min(b), a.max(b)))
         });
     if let Some((from, to)) = range {
-        open();
-        assistant().update(|s| {
-            for n in [from, to] {
-                s.levels.entry(n).or_insert_with(|| format!("API {n}"));
-            }
-            s.from = from;
-            s.to = to;
-        });
-        scan();
-    } else if visible {
+        if visible || !assistant().with_untracked(|a| a.migrate_visible) {
+            open();
+            assistant().update(|s| {
+                for n in [from, to] {
+                    s.levels.entry(n).or_insert_with(|| format!("API {n}"));
+                }
+                s.from = from;
+                s.to = to;
+            });
+            scan();
+        } else {
+            configure();
+            assistant().update(|s| {
+                for n in [from, to] {
+                    s.levels.entry(n).or_insert_with(|| format!("API {n}"));
+                }
+                s.from = from;
+                s.to = to;
+            });
+        }
+    } else if visible || assistant().with_untracked(|a| a.migrate_visible) {
         configure();
     }
     ensure_model_versions();
@@ -731,52 +794,129 @@ fn dirty_change_files(changes: &[MigrationChange]) -> Option<String> {
     })
 }
 
+struct PrecheckResult {
+    compatible: bool,
+    model: Result<open_deveco_core::migration::MigrationModelVersions, String>,
+    ohpm: Result<bool, String>,
+}
+
 fn ensure_model_versions() {
-    let root = super::current_project_root();
+    let (root, has_project_metadata) = state().with_untracked(|s| {
+        (
+            s.project.root.clone(),
+            !s.project.modules.is_empty() || !s.project.products.is_empty(),
+        )
+    });
     let (visible, loaded, current_root) =
         assistant().with_untracked(|a| (a.migrate_visible, a.model_loaded, a.model_root.clone()));
     if !visible || (loaded && current_root.as_ref() == Some(&root)) {
         return;
     }
+    if root.as_os_str().is_empty() {
+        assistant().update(|a| {
+            a.model_loaded = true;
+            a.model_compatible = false;
+            a.model_root = Some(root);
+            a.model_hvigor = None;
+            a.model_ohpm = None;
+            a.model_targets.clear();
+            a.model_target = None;
+            a.model_plan = None;
+            a.model_error = None;
+            a.ohpm_needed = None;
+            a.ohpm_error = None;
+        });
+        return;
+    }
+    let has_markers = has_project_metadata
+        || root.join("build-profile.json5").is_file()
+        || root.join("hvigorfile.ts").is_file()
+        || root.join("hvigorfile.js").is_file();
     let query_root = root.clone();
     let finish_root = root;
     let project = app_services().project;
     assistant().update(|a| {
         a.model_error = None;
+        a.ohpm_error = None;
     });
     Query::MigrateModelVersions.schedule(
         move |_, _| {
-            project
+            let model = project
                 .migration_model_versions(&query_root)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
+            let ohpm = project
+                .needs_ohpm_migration(&query_root)
+                .map_err(|error| error.to_string());
+            let compatible = has_markers
+                || model
+                    .as_ref()
+                    .is_ok_and(|info| info.hvigor.is_some() || info.ohpm.is_some())
+                || matches!(ohpm, Ok(true));
+            Ok(PrecheckResult {
+                compatible,
+                model,
+                ohpm,
+            })
         },
         move |result| {
-            assistant().update(|a| match result {
-                Ok(info) => {
-                    a.model_hvigor = info.hvigor;
-                    a.model_ohpm = info.ohpm;
-                    a.model_targets = info.targets;
+            let Ok(precheck) = result else { return };
+            let mut refresh_preview = false;
+            assistant().update(|a| {
+                a.model_compatible = precheck.compatible;
+                match precheck.ohpm {
+                    Ok(needed) => {
+                        a.ohpm_needed = Some(needed);
+                        a.ohpm_error = None;
+                    }
+                    Err(err) => {
+                        a.ohpm_needed = None;
+                        a.ohpm_error = Some(err);
+                    }
+                }
+                if !precheck.compatible {
                     a.model_loaded = true;
                     a.model_root = Some(finish_root.clone());
-                    a.model_error = None;
-                    if !a
-                        .model_target
-                        .as_ref()
-                        .is_some_and(|target| a.model_targets.contains(target))
-                    {
-                        a.model_target = a.model_targets.first().cloned();
-                    }
-                    a.model_plan = None;
-                }
-                Err(error) => {
-                    a.model_loaded = false;
+                    a.model_hvigor = None;
+                    a.model_ohpm = None;
                     a.model_targets.clear();
                     a.model_target = None;
                     a.model_plan = None;
-                    a.model_error = Some(error);
+                    a.model_error = None;
+                    return;
+                }
+                match precheck.model {
+                    Ok(info) => {
+                        a.model_hvigor = info.hvigor;
+                        a.model_ohpm = info.ohpm;
+                        a.model_targets = info.targets;
+                        a.model_loaded = true;
+                        a.model_root = Some(finish_root.clone());
+                        a.model_error = None;
+                        if !a
+                            .model_target
+                            .as_ref()
+                            .is_some_and(|target| a.model_targets.contains(target))
+                        {
+                            a.model_target = a.model_targets.first().cloned();
+                        }
+                        a.model_plan = None;
+                        refresh_preview = true;
+                    }
+                    Err(error) => {
+                        a.model_loaded = true;
+                        a.model_root = Some(finish_root.clone());
+                        a.model_hvigor = None;
+                        a.model_ohpm = None;
+                        a.model_targets.clear();
+                        a.model_target = None;
+                        a.model_plan = None;
+                        a.model_error = Some(error);
+                    }
                 }
             });
-            refresh_model_preview();
+            if refresh_preview {
+                refresh_model_preview();
+            }
         },
     );
 }
@@ -784,6 +924,10 @@ fn ensure_model_versions() {
 fn refresh_model_preview() {
     let settings = assistant().get_untracked();
     if settings.model_busy || settings.model_applying || !settings.migrate_visible {
+        return;
+    }
+    if !settings.model_compatible {
+        assistant().update(|a| a.model_plan = None);
         return;
     }
     let Some(target) = settings.model_target.clone() else {

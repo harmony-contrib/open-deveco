@@ -882,6 +882,8 @@ impl Tool {
         });
         if self == Self::Ohpm {
             super::ohpm::closed();
+        } else {
+            super::migration::on_removed(self);
         }
     }
     pub(crate) fn move_to(self, slot: Slot) {
@@ -1518,6 +1520,18 @@ fn toggle(t: Tool) {
             }
             Tool::Left(LeftToolTab::ProgrammingAgent) => super::programming_agent::reset_declined(),
             Tool::Ohpm => super::ohpm::prepare_open(),
+            Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(true),
+            Tool::Bottom(BottomTab::MigrateAssistant) => {
+                super::migration::prepare_migrate_toggle(true)
+            }
+            _ => {}
+        }
+    } else {
+        match t {
+            Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(false),
+            Tool::Bottom(BottomTab::MigrateAssistant) => {
+                super::migration::prepare_migrate_toggle(false)
+            }
             _ => {}
         }
     }
