@@ -3483,7 +3483,7 @@ mod tests {
         app.wait_for_gone("测试", timeout)?;
 
         app.press("id:stripe.more")?;
-        app.wait_for("更多工具窗口")?;
+        app.wait_for("id:stripe.open.testing.title")?;
         app.wait_for("id:stripe.pin.testing.title")?;
         app.press("id:stripe.pin.testing.title")?;
         app.wait_for("测试")?;
