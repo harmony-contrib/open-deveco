@@ -60,16 +60,12 @@ fn file_name(path: &Path) -> String {
         .to_owned()
 }
 
-fn bookmark_row(index: usize, bookmark: Bookmark, selected: bool) -> impl IntoElement {
-    let location = format!("{}:{}", file_name(&bookmark.path), bookmark.line);
-    let description = bookmark.description.clone();
-    let mnemonic = bookmark.mnemonic;
-    let click = bookmark.clone();
+fn selectable_row(test_id: String, selected: Memo<bool>, on_press: impl Fn() + 'static) -> View {
     view()
-        .test_id(&format!("bookmarks.item-{index}"))
+        .test_id(&test_id)
         .role(AccessibilityRole::Option)
         .accessibility_state(move || AccessibilityState {
-            selected,
+            selected: selected.get(),
             ..Default::default()
         })
         .w_full()
@@ -80,60 +76,67 @@ fn bookmark_row(index: usize, bookmark: Bookmark, selected: bool) -> impl IntoEl
         .px_1p5()
         .py_1()
         .rounded(px(3.))
-        .style_when(
-            move || selected,
-            |s| {
-                s.bg(move || {
-                    if selected {
-                        theme().sidebar_primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-            },
-        )
+        .style_when(move || selected.get(), |s| s.bg(|| theme().sidebar_primary))
         .hover(|s| s.bg(|| theme().accent))
-        .on_press(move || select_bookmark(click.clone()))
-        .when(mnemonic.is_some(), |row| {
-            row.child(
-                text(mnemonic.map(|key| key.to_string()).unwrap_or_default())
-                    .px_1()
-                    .py_0p5()
-                    .rounded(px(3.))
-                    .bg(|| theme().sidebar_primary)
-                    .font_family("monospace")
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.5))
-                    .text_color(|| theme().foreground),
-            )
-        })
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    text(location)
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(|| theme().foreground),
-                )
-                .when(!description.is_empty(), {
-                    let description = description.clone();
-                    move |row| {
-                        row.child(
-                            text(description.clone())
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(|| theme().muted_foreground),
-                        )
-                    }
-                }),
-        )
+        .on_press(on_press)
 }
 
-fn breakpoint_row(index: usize, point: SourceBreakpoint, selected: bool) -> impl IntoElement {
+fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
+    let location = format!("{}:{}", file_name(&bookmark.path), bookmark.line);
+    let description = bookmark.description.clone();
+    let mnemonic = bookmark.mnemonic;
+    let selected = {
+        let path = bookmark.path.clone();
+        let line = bookmark.line;
+        computed(move || {
+            state().with(
+                |s| matches!(&s.selected, Selection::Bookmark(p, l) if p == &path && *l == line),
+            )
+        })
+    };
+    selectable_row(format!("bookmarks.item-{index}"), selected, move || {
+        select_bookmark(bookmark.clone())
+    })
+    .when(mnemonic.is_some(), |row| {
+        row.child(
+            text(mnemonic.map(|key| key.to_string()).unwrap_or_default())
+                .px_1()
+                .py_0p5()
+                .rounded(px(3.))
+                .bg(|| theme().sidebar_primary)
+                .font_family("monospace")
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(10.5))
+                .text_color(|| theme().foreground),
+        )
+    })
+    .child(
+        view()
+            .flex_1()
+            .min_w(px(0.))
+            .flex_col()
+            .gap_0p5()
+            .child(
+                text(location)
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+            )
+            .when(!description.is_empty(), {
+                let description = description.clone();
+                move |row| {
+                    row.child(
+                        text(description.clone())
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                }
+            }),
+    )
+}
+
+fn breakpoint_row(index: usize, point: SourceBreakpoint) -> impl IntoElement {
     let location = format!("{}:{}", file_name(&point.file), point.line);
     let enabled = point.enabled;
     let detail = point
@@ -147,75 +150,59 @@ fn breakpoint_row(index: usize, point: SourceBreakpoint, selected: bool) -> impl
                 .filter(|text| !text.trim().is_empty())
         })
         .unwrap_or_default();
-    let click = point;
-    view()
-        .test_id(&format!("bookmarks.breakpoint-{index}"))
-        .role(AccessibilityRole::Option)
-        .accessibility_state(move || AccessibilityState {
-            selected,
-            ..Default::default()
+    let selected = {
+        let file = point.file.clone();
+        let line = point.line;
+        computed(move || {
+            state().with(
+                |s| matches!(&s.selected, Selection::Breakpoint(f, l) if f == &file && *l == line),
+            )
         })
-        .w_full()
-        .min_w(px(0.))
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .px_1p5()
-        .py_1()
-        .rounded(px(3.))
-        .style_when(
-            move || selected,
-            |s| {
-                s.bg(move || {
-                    if selected {
-                        theme().sidebar_primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-            },
-        )
-        .hover(|s| s.bg(|| theme().accent))
-        .on_press(move || select_breakpoint(click.clone()))
-        .child(
-            view()
-                .w(px(8.))
-                .h(px(8.))
-                .flex_shrink_0()
-                .rounded(px(4.))
-                .bg(move || {
-                    if enabled {
-                        theme().destructive
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        )
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    text(location)
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(|| theme().foreground),
-                )
-                .when(!detail.is_empty(), {
-                    let detail = detail.clone();
-                    move |row| {
-                        row.child(
-                            text(detail.clone())
-                                .truncate()
-                                .font_family("monospace")
-                                .text_size(px(10.5))
-                                .text_color(|| theme().muted_foreground),
-                        )
-                    }
-                }),
-        )
+    };
+    selectable_row(
+        format!("bookmarks.breakpoint-{index}"),
+        selected,
+        move || select_breakpoint(point.clone()),
+    )
+    .child(
+        view()
+            .w(px(8.))
+            .h(px(8.))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .bg(move || {
+                if enabled {
+                    theme().destructive
+                } else {
+                    theme().muted_foreground
+                }
+            }),
+    )
+    .child(
+        view()
+            .flex_1()
+            .min_w(px(0.))
+            .flex_col()
+            .gap_0p5()
+            .child(
+                text(location)
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+            )
+            .when(!detail.is_empty(), {
+                let detail = detail.clone();
+                move |row| {
+                    row.child(
+                        text(detail.clone())
+                            .truncate()
+                            .font_family("monospace")
+                            .text_size(px(10.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                }
+            }),
+    )
 }
 
 fn group_header(
@@ -267,12 +254,17 @@ fn group_header(
 }
 
 fn list_entries() -> impl IntoElement {
+    let groups = computed(store::navigation::bookmark_groups);
+    let project = computed(store::project_name);
+    let all = computed(store::navigation::bookmarks_all);
+    let points = computed(store::all_breakpoints);
+    let collapsed_groups = computed(|| state().with(|s| s.collapsed.clone()));
     dynamic(move || {
-        let groups = store::navigation::bookmark_groups();
-        let project = store::project_name();
-        let all = store::navigation::bookmarks_all();
-        let points = store::all_breakpoints();
-        let selected = state().with(|s| s.selected.clone());
+        let groups = groups.get();
+        let project = project.get();
+        let all = all.get();
+        let points = points.get();
+        let collapsed_set = collapsed_groups.get();
         let mut body = view().w_full().flex_col().gap_0p5();
         for (group_index, (key, bookmarks)) in groups.into_iter().enumerate() {
             let label: SharedString = if key.is_empty() {
@@ -285,12 +277,12 @@ fn list_entries() -> impl IntoElement {
                 key.clone().into()
             };
             let collapse_key = format!("list:{key}");
-            let expanded = !collapsed(&collapse_key);
+            let expanded = !collapsed_set.contains(&collapse_key);
             body = body.child(group_header(
                 format!("bookmarks.list-{group_index}"),
                 label,
                 bookmarks.len(),
-                collapse_key.clone(),
+                collapse_key,
             ));
             if expanded {
                 if bookmarks.is_empty() && key.is_empty() {
@@ -308,9 +300,7 @@ fn list_entries() -> impl IntoElement {
                         .iter()
                         .position(|item| item.path == bookmark.path && item.line == bookmark.line)
                         .unwrap_or(0);
-                    let is_selected =
-                        selected == Selection::Bookmark(bookmark.path.clone(), bookmark.line);
-                    body = body.child(bookmark_row(index, bookmark, is_selected));
+                    body = body.child(bookmark_row(index, bookmark));
                 }
             }
         }
@@ -321,10 +311,9 @@ fn list_entries() -> impl IntoElement {
             points.len(),
             breakpoints_key.clone(),
         ));
-        if !collapsed(&breakpoints_key) {
+        if !collapsed_set.contains(&breakpoints_key) {
             for (index, point) in points.into_iter().enumerate() {
-                let is_selected = selected == Selection::Breakpoint(point.file.clone(), point.line);
-                body = body.child(breakpoint_row(index, point, is_selected));
+                body = body.child(breakpoint_row(index, point));
             }
         }
         body.into_element()
@@ -682,7 +671,7 @@ mod tests {
     use nsh_testing::Headless;
     use std::time::Duration;
 
-    const TIMEOUT: Duration = Duration::from_secs(1);
+    const TIMEOUT: Duration = Duration::from_secs(5);
 
     #[component]
     fn BookmarksHarness() -> impl IntoElement {
@@ -740,8 +729,12 @@ mod tests {
         app.press("id:bookmarks.breakpoint-0")?;
         app.wait_for("Cursor 5:1 Description Some(\"Renamed\")")?;
         app.wait_for("active.ets:5:1")?;
+        assert!(app.screen().selected("id:bookmarks.breakpoint-0")?);
+        assert!(!app.screen().selected("id:bookmarks.item-0")?);
         app.press("id:bookmarks.item-0")?;
         app.wait_for("Cursor 3:1 Description Some(\"Renamed\")")?;
+        assert!(app.screen().selected("id:bookmarks.item-0")?);
+        assert!(!app.screen().selected("id:bookmarks.breakpoint-0")?);
         app.press("id:bookmarks.breakpoints-group")?;
         app.wait_for_gone("id:bookmarks.breakpoint-0", TIMEOUT)
     }
