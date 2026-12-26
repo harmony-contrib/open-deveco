@@ -586,6 +586,9 @@ pub(super) struct IdeState {
     ohpm_search_query: String,
     ohpm_use_custom_host: bool,
     ohpm_custom_host: String,
+    ohpm_custom_host_draft: String,
+    ohpm_custom_host_pending: Option<ohpm::PendingCustomHost>,
+    ohpm_custom_host_error: Option<SharedString>,
     ohpm_page: u32,
     ohpm_pages: usize,
     ohpm_total: usize,
@@ -842,13 +845,8 @@ impl Default for IdeState {
             .unwrap_or_else(|| services.log.level());
         services.log.set_level(log_level);
 
-        let ohpm_custom_host = services
-            .project
-            .load_ohpm_custom_host()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let ohpm_use_custom_host = !ohpm_custom_host.trim().is_empty();
+        let (ohpm_use_custom_host, ohpm_custom_host) = ohpm::load_persisted_custom_host(&services);
+        let ohpm_custom_host_draft = ohpm_custom_host.clone();
 
         let profiles = configurations::defaults(&project);
         Self {
@@ -963,6 +961,9 @@ impl Default for IdeState {
             ohpm_search_query: String::new(),
             ohpm_use_custom_host,
             ohpm_custom_host,
+            ohpm_custom_host_draft,
+            ohpm_custom_host_pending: None,
+            ohpm_custom_host_error: None,
             ohpm_page: 1,
             ohpm_pages: 1,
             ohpm_total: 0,

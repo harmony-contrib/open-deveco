@@ -2068,15 +2068,162 @@ fn custom_host_section() -> impl IntoElement {
                 .h(px(28.0))
                 .disabled_style(|s| s.opacity(0.55))
                 .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
-                .value(store::ohpm_custom_host)
+                .value(store::ohpm_custom_host_draft)
                 .disabled(store::ohpm_busy)
                 .on_change(move |val: &str| store::set_ohpm_custom_host(val.to_owned()))
-                .on_submit(move |val: &str| {
-                    store::set_ohpm_custom_host(val.to_owned());
-                    store::ohpm_search(false);
-                })
+                .on_submit(move |val: &str| store::submit_ohpm_custom_host(val.to_owned()))
                 .placeholder(tr_string("panels.ohpm_host_placeholder"))
         }))
+        .child(
+            view()
+                .test_id("ohpm.custom-host-effective")
+                .w_full()
+                .min_w(px(0.0))
+                .px_1()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .child(lucide_icon(
+                    move || {
+                        if store::is_default_registry(&store::ohpm_active_registry_source()) {
+                            Lucide::Globe
+                        } else {
+                            Lucide::Server
+                        }
+                    },
+                    10.5,
+                    move || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(move || -> SharedString {
+                        let source = store::ohpm_active_registry_source();
+                        nsh_core::t!("panels.ohpm_custom_host_effective", source = source).into()
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_normal()
+                    .text_size(px(10.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(when(
+            || store::ohpm_custom_host_error().is_some(),
+            || {
+                view()
+                    .test_id("ohpm.custom-host-error")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_2()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().destructive.opacity(0.08))
+                    .border_1()
+                    .border_color(move || theme().destructive.opacity(0.45))
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        view()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .flex_row()
+                            .items_start()
+                            .gap_1p5()
+                            .child(lucide_icon(
+                                Lucide::CircleExclamationPoint,
+                                12.0,
+                                move || color(theme().destructive),
+                            ))
+                            .child(
+                                text(move || -> SharedString {
+                                    let error = store::ohpm_custom_host_error().unwrap_or_default();
+                                    nsh_core::t!(
+                                        "panels.ohpm_custom_host_save_failed",
+                                        error = error
+                                    )
+                                    .into()
+                                })
+                                .test_id("ohpm.custom-host-error-text")
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_normal()
+                                .text_size(px(11.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().destructive),
+                            ),
+                    )
+                    .child(when(
+                        || store::ohpm_custom_host_pending().is_some(),
+                        || {
+                            text(move || -> SharedString {
+                                match store::ohpm_custom_host_pending() {
+                                    Some(store::PendingCustomHost::Toggle {
+                                        enabled: false,
+                                        ..
+                                    }) => nsh_core::t!(
+                                        "panels.ohpm_custom_host_pending_default",
+                                        source = store::DEFAULT_OHPM_REGISTRY
+                                    )
+                                    .into(),
+                                    Some(
+                                        store::PendingCustomHost::Toggle {
+                                            enabled: true,
+                                            host,
+                                        }
+                                        | store::PendingCustomHost::Host(host),
+                                    ) => {
+                                        let trimmed = host.trim();
+                                        if trimmed.is_empty() {
+                                            nsh_core::t!(
+                                                "panels.ohpm_custom_host_pending_default",
+                                                source = store::DEFAULT_OHPM_REGISTRY
+                                            )
+                                            .into()
+                                        } else {
+                                            nsh_core::t!(
+                                                "panels.ohpm_custom_host_pending_url",
+                                                source = trimmed
+                                            )
+                                            .into()
+                                        }
+                                    }
+                                    None => SharedString::default(),
+                                }
+                            })
+                            .test_id("ohpm.custom-host-pending")
+                            .w_full()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
+                            .text_size(px(10.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().foreground)
+                        },
+                    ))
+                    .child(
+                        view()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                secondary_button(
+                                    tr("panels.ohpm_retry"),
+                                    store::retry_ohpm_custom_host,
+                                )
+                                .test_id("ohpm.custom-host-retry")
+                                .disabled(store::ohpm_busy),
+                            )
+                            .child(
+                                secondary_button(
+                                    tr("panels.ohpm_custom_host_discard"),
+                                    store::discard_ohpm_custom_host_changes,
+                                )
+                                .test_id("ohpm.custom-host-discard")
+                                .disabled(store::ohpm_busy),
+                            ),
+                    )
+            },
+        ))
 }
 
 fn ohpm_package_card(entry: store::OhpmResultEntry) -> impl IntoElement {
@@ -3866,6 +4013,8 @@ mod tests {
         repository_calls: std::sync::Mutex<Vec<(String, bool)>>,
         search_calls: std::sync::Mutex<SearchCallLog>,
         search_handler: std::sync::Mutex<Option<SearchHandler>>,
+        persisted_custom_host: std::sync::Mutex<Option<String>>,
+        custom_host_save_error: std::sync::Mutex<Option<String>>,
     }
 
     #[derive(Clone, Default)]
@@ -4154,6 +4303,19 @@ mod tests {
         }
         fn list_ohpm_modules(&self, _: &Path) -> open_deveco_core::CoreResult<Vec<OhpmModuleDeps>> {
             Ok(self.0.modules.lock().unwrap().clone())
+        }
+        fn load_ohpm_custom_host(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(self.0.persisted_custom_host.lock().unwrap().clone())
+        }
+        fn save_ohpm_custom_host(&self, host: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            if let Some(err) = self.0.custom_host_save_error.lock().unwrap().clone() {
+                return Err(open_deveco_core::CoreError::Internal(err));
+            }
+            *self.0.persisted_custom_host.lock().unwrap() = host
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(ToOwned::to_owned);
+            Ok(())
         }
     }
 
@@ -6096,6 +6258,271 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[component]
+    fn CustomHostFailUiHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::clear_ohpm_results();
+            store::reload_ohpm_custom_host();
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(text(move || {
+                        format!(
+                            "probe eff={} draft={}",
+                            store::ohpm_active_registry_source(),
+                            store::ohpm_custom_host_draft()
+                        )
+                    }))
+                    .child(secondary_button(
+                        "Reload From Storage",
+                        store::reload_ohpm_custom_host,
+                    ))
+                    .child(secondary_button(
+                        "Clear Search Results",
+                        store::clear_ohpm_results,
+                    )),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(ohpm_window_content()))
+    }
+
+    #[test]
+    fn custom_host_save_failure_preserves_effective_registry_and_retries_across_themes()
+    -> Result<(), String> {
+        const HOST_A: &str = "https://repo-a.example.test/ohpm/";
+        const HOST_B: &str = "https://repo-b.example.test/ohpm/";
+        const HOST_C: &str = "https://repo-c.example.test/ohpm/";
+        let gone = std::time::Duration::from_secs(2);
+
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        let stub = DetailStub::default();
+        *stub.0.modules.lock().unwrap() = vec![OhpmModuleDeps {
+            module_name: "entry".into(),
+            oh_package_path: PathBuf::from("entry/oh-package.json5"),
+            package_dir: PathBuf::from("entry"),
+            ..Default::default()
+        }];
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            *stub.0.persisted_custom_host.lock().unwrap() = Some(HOST_A.to_owned());
+            *stub.0.custom_host_save_error.lock().unwrap() = None;
+            stub.0.search_calls.lock().unwrap().clear();
+
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(stub.clone()),
+                ..original.clone()
+            });
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<CustomHostFailUiHarness>());
+            config.viewport = Size::new(Points(1180.), Points(900.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:ohpm.search")?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {HOST_A}"
+            ))?;
+            app.wait_for("Active registry: repo-a.example.test/ohpm")?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::True)
+            );
+
+            // 1. Failing save on input edit + submit to B keeps effective A and shows error/draft.
+            *stub.0.custom_host_save_error.lock().unwrap() = Some("disk read-only".to_owned());
+            app.clear("id:ohpm.custom-host-input")?;
+            app.type_text("id:ohpm.custom-host-input", HOST_B)?;
+            app.press_key("enter")?;
+
+            app.wait_for(
+                "id:ohpm.custom-host-error >> text:Could not save custom OHPM registry: internal error: disk read-only",
+            )?;
+            let err_box = app.screen().layout("id:ohpm.custom-host-error")?.unwrap();
+            assert!(
+                !err_box.clipped,
+                "custom host error must not clip in {scheme:?}"
+            );
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {HOST_A}"
+            ))?;
+            app.wait_for("id:ohpm.custom-host-pending")?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-error >> text:Unsaved draft: {HOST_B}"
+            ))?;
+            app.wait_for(&format!("text:probe eff={HOST_A} draft={HOST_B}"))?;
+            app.wait_for("Active registry: repo-a.example.test/ohpm")?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::True)
+            );
+            assert_eq!(
+                stub.0.persisted_custom_host.lock().unwrap().as_deref(),
+                Some(HOST_A)
+            );
+
+            // Searching while error is visible must still query effective persisted registry A.
+            app.press("id:ohpm.search")?;
+            app.wait_for("id:ohpm.result.source.shared-pkg >> repo-a.example.test/ohpm")?;
+            assert_eq!(
+                stub.0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .and_then(|c| c.2.as_deref()),
+                Some(HOST_A)
+            );
+
+            // 2. Retrying once persistence works commits draft B, clears error, and survives reload.
+            *stub.0.custom_host_save_error.lock().unwrap() = None;
+            app.press("id:ohpm.custom-host-retry")?;
+            app.wait_for_gone("id:ohpm.custom-host-error", gone)?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {HOST_B}"
+            ))?;
+            app.wait_for("Active registry: repo-b.example.test/ohpm")?;
+            app.wait_for("id:ohpm.stale-source")?;
+            assert_eq!(
+                stub.0.persisted_custom_host.lock().unwrap().as_deref(),
+                Some(HOST_B)
+            );
+
+            app.press("id:ohpm.search")?;
+            app.wait_for("id:ohpm.result.source.shared-pkg >> repo-b.example.test/ohpm")?;
+            app.wait_for_gone("id:ohpm.stale-source", gone)?;
+            assert_eq!(
+                stub.0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .and_then(|c| c.2.as_deref()),
+                Some(HOST_B)
+            );
+
+            app.press("Reload From Storage")?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {HOST_B}"
+            ))?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::True)
+            );
+
+            // 3. Discarding a failed edit clears the error and reverts the unsaved draft back to B.
+            *stub.0.custom_host_save_error.lock().unwrap() = Some("permission denied".to_owned());
+            app.clear("id:ohpm.custom-host-input")?;
+            app.type_text("id:ohpm.custom-host-input", HOST_C)?;
+            app.wait_for(
+                "id:ohpm.custom-host-error >> text:Could not save custom OHPM registry: internal error: permission denied",
+            )?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-error >> text:Unsaved draft: {HOST_C}"
+            ))?;
+            app.press("id:ohpm.custom-host-discard")?;
+            app.wait_for_gone("id:ohpm.custom-host-error", gone)?;
+            app.wait_for(&format!("text:probe eff={HOST_B} draft={HOST_B}"))?;
+
+            // 4. Failing toggle-off preserves toggle ON & effective B, surfaces error, and recovers on retry.
+            *stub.0.custom_host_save_error.lock().unwrap() = Some("database locked".to_owned());
+            app.press("id:ohpm.custom-host-toggle")?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::True)
+            );
+            app.wait_for(
+                "id:ohpm.custom-host-error >> text:Could not save custom OHPM registry: internal error: database locked",
+            )?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {HOST_B}"
+            ))?;
+            app.wait_for("id:ohpm.custom-host-pending")?;
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-error >> text:Unsaved switch: Default OHPM registry ({})",
+                store::DEFAULT_OHPM_REGISTRY
+            ))?;
+            app.wait_for("Active registry: repo-b.example.test/ohpm")?;
+            assert_eq!(
+                stub.0.persisted_custom_host.lock().unwrap().as_deref(),
+                Some(HOST_B)
+            );
+
+            app.press("Clear Search Results")?;
+            app.wait_for_gone("id:ohpm.result.shared-pkg", gone)?;
+            app.press("id:ohpm.search")?;
+            app.wait_for("id:ohpm.result.source.shared-pkg >> repo-b.example.test/ohpm")?;
+            assert_eq!(
+                stub.0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .and_then(|c| c.2.as_deref()),
+                Some(HOST_B)
+            );
+
+            *stub.0.custom_host_save_error.lock().unwrap() = None;
+            app.press("id:ohpm.custom-host-retry")?;
+            app.wait_for_gone("id:ohpm.custom-host-error", gone)?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::False)
+            );
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {}",
+                store::DEFAULT_OHPM_REGISTRY
+            ))?;
+            app.wait_for("Active registry: ohpm.openharmony.cn/ohpm")?;
+            assert_eq!(*stub.0.persisted_custom_host.lock().unwrap(), None);
+
+            app.press("id:ohpm.search")?;
+            app.wait_for("id:ohpm.result.source.shared-pkg >> ohpm.openharmony.cn/ohpm")?;
+            app.wait_for_gone("id:ohpm.stale-source", gone)?;
+            assert_eq!(
+                stub.0
+                    .search_calls
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .and_then(|c| c.2.clone()),
+                None
+            );
+
+            app.press("Reload From Storage")?;
+            assert_eq!(
+                checked(&app, "id:ohpm.custom-host-toggle")?,
+                Some(nsh_core::Checked::False)
+            );
+            app.wait_for(&format!(
+                "id:ohpm.custom-host-effective >> text:Effective (saved): {}",
+                store::DEFAULT_OHPM_REGISTRY
+            ))?;
+        }
         Ok(())
     }
 }
