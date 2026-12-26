@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use open_deveco_core::plugin::{Catalog, PluginInfo, Theme};
+use open_deveco_core::plugin::{Catalog, IconTheme, PluginInfo, Theme};
 use serde::{Deserialize, Serialize};
 
 use crate::package::{Package, PluginManifest, read_bounded};
@@ -103,6 +103,7 @@ pub(super) struct Loaded {
     pub grammars: BTreeMap<String, Arc<[u8]>>,
     pub manifest: PluginManifest,
     pub themes: Vec<Theme>,
+    pub icon_themes: Vec<IconTheme>,
 }
 
 #[derive(Clone)]
@@ -121,6 +122,7 @@ impl Entry {
                     grammars: p.grammars.clone(),
                     manifest: p.manifest.clone(),
                     themes: p.themes.clone(),
+                    icon_themes: p.icon_themes.clone(),
                 })
             }),
             compiled: Arc::default(),
@@ -422,6 +424,9 @@ impl Registry {
             for theme in &loaded.themes {
                 reserve("theme", &theme.id)?;
             }
+            for icon_theme in &loaded.icon_themes {
+                reserve("icon_theme", &icon_theme.id)?;
+            }
             for ext in &m.extensions {
                 reserve("contribution", &ext.id)?;
             }
@@ -429,6 +434,7 @@ impl Registry {
                 continue;
             }
             catalog.themes.extend_from_slice(&loaded.themes);
+            catalog.icon_themes.extend_from_slice(&loaded.icon_themes);
             catalog.commands.extend_from_slice(&m.commands);
             catalog.menus.extend_from_slice(&m.menus);
             catalog.action_groups.extend_from_slice(&m.action_groups);

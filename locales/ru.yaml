@@ -5119,6 +5119,8 @@ appearance:
   actions: "Действия со схемой"
   import: "Импорт темы JSON…"
   export: "Экспорт темы JSON…"
+  icon_theme: "Тема иконок"
+  icon_theme_default: "Встроенная"
 
 context:
   undo: "Отменить"

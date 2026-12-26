@@ -9,6 +9,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
     match page {
         Appearance => &[
             "plugins.colors",
+            "appearance.icon_theme",
             "customize.zoom",
             "customize.font_family",
             "customize.font_size",

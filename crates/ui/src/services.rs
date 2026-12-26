@@ -211,6 +211,34 @@ impl ProjectService for FallbackStub {
         db.set(Some(saved.clone()));
         Ok(Some(saved))
     }
+    #[cfg(test)]
+    fn load_theme(&self) -> CoreResult<open_deveco_core::ThemeSettings> {
+        if nsh_core::element::try_global::<()>().is_some()
+            && let Some(saved) =
+                nsh_core::element::global::<Option<open_deveco_core::ThemeSettings>>()
+                    .get_untracked()
+        {
+            return Ok(saved);
+        }
+        Ok(open_deveco_core::ThemeSettings {
+            mode: match self.load_welcome()?.dark {
+                None => open_deveco_core::ThemeMode::System,
+                Some(true) => open_deveco_core::ThemeMode::Dark,
+                Some(false) => open_deveco_core::ThemeMode::Light,
+            },
+            ..Default::default()
+        })
+    }
+    #[cfg(test)]
+    fn save_theme(&self, settings: &open_deveco_core::ThemeSettings) -> CoreResult<()> {
+        if nsh_core::element::try_global::<()>().is_some() {
+            nsh_core::element::global::<Option<open_deveco_core::ThemeSettings>>()
+                .set(Some(settings.clone()));
+            return Ok(());
+        }
+        let _ = settings;
+        Ok(())
+    }
     fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
         // The fallback host keeps settings for the lifetime of its IdeState.
         Ok(())

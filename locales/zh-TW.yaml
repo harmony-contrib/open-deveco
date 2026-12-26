@@ -5119,6 +5119,8 @@ appearance:
   actions: "配色方案操作"
   import: "匯入 JSON 佈景主題…"
   export: "匯出 JSON 佈景主題…"
+  icon_theme: "圖示佈景主題"
+  icon_theme_default: "內建預設"
 
 context:
   undo: "復原"

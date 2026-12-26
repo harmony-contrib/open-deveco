@@ -1,8 +1,14 @@
 //! Dual-mode extension manifest detection and unmodified Zed `extension.toml` DTOs.
+#[path = "zed_icon_theme.rs"]
+mod icon_theme;
 #[path = "zed_theme.rs"]
 mod theme;
 use super::{
     Extension, GrammarQueries, HOST_API_VERSION, Language, PluginManifest, SCHEMA_VERSION,
+};
+pub use icon_theme::{
+    DirectoryIconSet, FileIconEntry, IconTheme, normalize_icon_rel_path,
+    parse_zed_icon_theme_family,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -8578,6 +8578,8 @@ dependencies = [
  "open-deveco-core",
  "open-deveco-syntax",
  "regex",
+ "resvg 0.49.0",
+ "roxmltree",
  "semver",
  "serde-saphyr",
  "serde_json",

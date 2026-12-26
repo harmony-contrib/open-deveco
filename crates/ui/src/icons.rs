@@ -2,6 +2,7 @@
 
 mod path;
 mod semantic;
+pub(crate) mod svg;
 pub(crate) use semantic::*;
 
 use nsh_core::element::ImageSrc;

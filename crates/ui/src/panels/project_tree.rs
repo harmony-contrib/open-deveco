@@ -18,7 +18,7 @@ use crate::controls::{
     lucide_icon, menu_divider, show_floating_context_menu, with_context_menu,
 };
 use crate::i18n::tr;
-use crate::icons::{Lucide, dir_icon_for_role, module_icon, outline_icon};
+use crate::icons::{Lucide, module_icon, outline_icon};
 use crate::store::{self, CopyPathKind, LeftToolTab, SplitDirection};
 
 use super::resource_index::resource_index_body;
@@ -1588,16 +1588,20 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
     let selected = move || selected.get();
     let icon_name = name.clone();
     let expanded = is_dir.then(|| computed(move || !store::is_dir_collapsed(&id_for_folder)));
-    let file_icon = crate::plugins::file_icon(move || icon_name.clone(), lang, expanded);
+    let directory_role = snapshot.directory_role;
+    let file_icon = crate::plugins::project_tree_icon(
+        move || icon_name.clone(),
+        lang,
+        expanded,
+        directory_role,
+    );
     let module_kind = snapshot.module_kind;
     let module_unloaded = snapshot.module_unloaded;
-    let directory_role = snapshot.directory_role;
     let member_line = snapshot.member_line;
     let member_kind = snapshot.member_kind.clone();
     let expandable = snapshot.expandable;
     let semantic_icon = module_kind
         .map(|kind| module_icon(kind, module_unloaded))
-        .or_else(|| directory_role.map(|role| dir_icon_for_role(role, true)))
         .or_else(|| member_kind.as_deref().map(outline_icon));
     let scratch_name = snapshot.id.strip_prefix("/scratches/").map(str::to_owned);
     let scratch_file = scratch_name.as_deref().and_then(store::scratch::list_entry);
@@ -1725,21 +1729,7 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                 move || is_dir || expandable,
                 move || {
                     let id_rot = id_for_chevron.clone();
-                    view()
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .items_center()
-                        .justify_center()
-                        .rotate(move || {
-                            if store::is_dir_collapsed(&id_rot) {
-                                deg(0.0)
-                            } else {
-                                deg(90.0)
-                            }
-                        })
-                        .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
-                            color(theme().muted_foreground)
-                        }))
+                    crate::plugins::tree_chevron(move || store::is_dir_collapsed(&id_rot))
                 },
             )
             .otherwise(|| view().w(px(14.0)).h(px(14.0))),
@@ -2003,5 +1993,191 @@ mod tests {
             std::path::Path::new("/Project/media/icon.svg"),
             ImageConvertFormat::WebP
         ));
+    }
+
+    struct ProjectTreeIconPlugins(std::sync::Arc<open_deveco_core::plugin::Catalog>);
+
+    impl open_deveco_core::plugin::PluginService for ProjectTreeIconPlugins {
+        fn catalog(&self) -> std::sync::Arc<open_deveco_core::plugin::Catalog> {
+            self.0.clone()
+        }
+    }
+
+    struct RestoreProjectTreeIcons(open_deveco_core::AppServices);
+
+    impl Drop for RestoreProjectTreeIcons {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn ProjectTreeZedIconsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::theme::choose_icon_theme(false, Some("tree.light".into()));
+        store::seed_sample_workspace_tree();
+        view()
+            .w(px(320.0))
+            .h(px(640.0))
+            .child(left_explorer_panel())
+    }
+
+    #[test]
+    fn project_tree_renders_zed_icon_theme_chevron_directory_and_file_icons_light_and_dark()
+    -> Result<(), String> {
+        use open_deveco_core::plugin::{
+            Catalog, DirectoryIconSet, FileIconEntry, IconTheme, ThemeAppearance,
+        };
+        use std::{collections::BTreeMap, sync::Arc};
+
+        let old = crate::services::app_services();
+        let _restore = RestoreProjectTreeIcons(old.clone());
+        let light_svg: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#2288ff"/></svg>"##
+                .as_slice(),
+        );
+        let dark_svg: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#ffcc44"/></svg>"##
+                .as_slice(),
+        );
+        let catalog = Arc::new(Catalog {
+            generation: 1,
+            icon_themes: vec![
+                IconTheme {
+                    id: "tree.light".into(),
+                    plugin_id: "tree-icons".into(),
+                    family: "Tree Icons".into(),
+                    name: "Tree Light".into(),
+                    appearance: Some(ThemeAppearance::Light),
+                    directory_icons: DirectoryIconSet {
+                        collapsed: Some("icons/dir-closed.svg".into()),
+                        expanded: Some("icons/dir-open.svg".into()),
+                    },
+                    named_directory_icons: BTreeMap::from([(
+                        "src".into(),
+                        DirectoryIconSet {
+                            collapsed: Some("icons/src-closed.svg".into()),
+                            expanded: Some("icons/src-open.svg".into()),
+                        },
+                    )]),
+                    chevron_icons: DirectoryIconSet {
+                        collapsed: Some("icons/chev-right.svg".into()),
+                        expanded: Some("icons/chev-down.svg".into()),
+                    },
+                    file_stems: BTreeMap::from([("README.md".into(), "readme".into())]),
+                    file_suffixes: BTreeMap::from([("ets".into(), "ets".into())]),
+                    file_icons: BTreeMap::from([
+                        (
+                            "readme".into(),
+                            FileIconEntry {
+                                path: "icons/readme.svg".into(),
+                            },
+                        ),
+                        (
+                            "ets".into(),
+                            FileIconEntry {
+                                path: "icons/ets.svg".into(),
+                            },
+                        ),
+                    ]),
+                    assets: BTreeMap::from([
+                        ("icons/dir-closed.svg".into(), light_svg.clone()),
+                        ("icons/dir-open.svg".into(), light_svg.clone()),
+                        ("icons/src-closed.svg".into(), light_svg.clone()),
+                        ("icons/src-open.svg".into(), light_svg.clone()),
+                        ("icons/chev-right.svg".into(), light_svg.clone()),
+                        ("icons/chev-down.svg".into(), light_svg.clone()),
+                        ("icons/readme.svg".into(), light_svg.clone()),
+                        ("icons/ets.svg".into(), light_svg),
+                    ]),
+                },
+                IconTheme {
+                    id: "tree.dark".into(),
+                    plugin_id: "tree-icons".into(),
+                    family: "Tree Icons".into(),
+                    name: "Tree Dark".into(),
+                    appearance: Some(ThemeAppearance::Dark),
+                    directory_icons: DirectoryIconSet {
+                        collapsed: Some("icons/dark-dir-closed.svg".into()),
+                        expanded: Some("icons/dark-dir-open.svg".into()),
+                    },
+                    named_directory_icons: BTreeMap::from([(
+                        "src".into(),
+                        DirectoryIconSet {
+                            collapsed: Some("icons/dark-src-closed.svg".into()),
+                            expanded: Some("icons/dark-src-open.svg".into()),
+                        },
+                    )]),
+                    chevron_icons: DirectoryIconSet {
+                        collapsed: Some("icons/dark-chev-right.svg".into()),
+                        expanded: Some("icons/dark-chev-down.svg".into()),
+                    },
+                    file_stems: BTreeMap::from([("README.md".into(), "readme".into())]),
+                    file_suffixes: BTreeMap::from([("ets".into(), "ets".into())]),
+                    file_icons: BTreeMap::from([
+                        (
+                            "readme".into(),
+                            FileIconEntry {
+                                path: "icons/dark-readme.svg".into(),
+                            },
+                        ),
+                        (
+                            "ets".into(),
+                            FileIconEntry {
+                                path: "icons/dark-ets.svg".into(),
+                            },
+                        ),
+                    ]),
+                    assets: BTreeMap::from([
+                        ("icons/dark-dir-closed.svg".into(), dark_svg.clone()),
+                        ("icons/dark-dir-open.svg".into(), dark_svg.clone()),
+                        ("icons/dark-src-closed.svg".into(), dark_svg.clone()),
+                        ("icons/dark-src-open.svg".into(), dark_svg.clone()),
+                        ("icons/dark-chev-right.svg".into(), dark_svg.clone()),
+                        ("icons/dark-chev-down.svg".into(), dark_svg.clone()),
+                        ("icons/dark-readme.svg".into(), dark_svg.clone()),
+                        ("icons/dark-ets.svg".into(), dark_svg),
+                    ]),
+                },
+            ],
+            ..Default::default()
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: Arc::new(ProjectTreeIconPlugins(catalog)),
+            ..old
+        });
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ProjectTreeZedIconsHarness,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        cfg.viewport = nsh_engine::Size::new(px(360.0), px(640.0));
+        let mut app = nsh_testing::Headless::start(cfg).expect("project tree headless");
+
+        for expected in [
+            "id:zed-icon:icons/chev-down.svg",
+            "id:zed-icon:icons/src-open.svg",
+            "id:zed-icon:icons/dir-open.svg",
+            "id:zed-icon:icons/readme.svg",
+            "id:zed-icon:icons/ets.svg",
+        ] {
+            app.wait_for(expected)?;
+        }
+
+        app.set_environment("dark", |env| {
+            env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+        })?;
+        for expected in [
+            "id:zed-icon:icons/dark-chev-down.svg",
+            "id:zed-icon:icons/dark-src-open.svg",
+            "id:zed-icon:icons/dark-readme.svg",
+            "id:zed-icon:icons/dark-ets.svg",
+        ] {
+            app.wait_for(expected)?;
+        }
+        Ok(())
     }
 }

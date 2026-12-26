@@ -5,7 +5,7 @@ use crate::{
 };
 use open_deveco_core::{
     AppServices,
-    plugin::{Catalog, PluginService, Theme},
+    plugin::{Catalog, IconTheme, PluginService, Theme},
 };
 use std::sync::{
     Arc,
@@ -27,6 +27,13 @@ impl PluginService for Plugins {
                 colors: [("background".into(), "#245987".into())].into(),
                 ..Default::default()
             });
+            catalog.icon_themes.push(IconTheme {
+                id: "ocean-icons".into(),
+                plugin_id: "ocean".into(),
+                family: "Ocean Icons".into(),
+                name: "Ocean Icons".into(),
+                ..Default::default()
+            });
         }
         Arc::new(catalog)
     }
@@ -46,6 +53,7 @@ fn Themes() -> impl IntoElement {
         .flex_col()
         .child(crate::controls::text_field().test_id("before-theme"))
         .child(selector(true))
+        .child(icon_theme_row(true))
         .child(text(|| {
             format!(
                 "Current {:?} {}",
@@ -125,5 +133,22 @@ fn keyboard_theme_picker_tracks_system_checkmarks_and_plugin_changes() -> Result
     app.press("High Contrast")?;
     app.wait_for("Current Some(HighContrast) #000000")?;
     app.press("From manager")?;
-    app.wait_for("Current None #245987")
+    app.wait_for("Current None #245987")?;
+
+    app.press("id:appearance.icon_theme")?;
+    app.wait_for("role:menuitemradio[Ocean Icons]")?;
+    app.press("Ocean Icons")?;
+    app.wait_for_gone(
+        "role:menuitemradio[Ocean Icons]",
+        std::time::Duration::from_secs(1),
+    )?;
+    app.wait_for("label:Icon theme: Ocean Icons")?;
+    app.press("id:appearance.icon_theme")?;
+    app.wait_for("role:menuitemradio[Built-in Default]")?;
+    app.press("Built-in Default")?;
+    app.wait_for_gone(
+        "role:menuitemradio[Built-in Default]",
+        std::time::Duration::from_secs(1),
+    )?;
+    app.wait_for("label:Icon theme: Built-in Default")
 }

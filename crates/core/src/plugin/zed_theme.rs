@@ -182,7 +182,10 @@ fn first_color(
     Ok(None)
 }
 
-fn parse_appearance(raw: Option<&str>, path: &str) -> Result<Option<ThemeAppearance>, String> {
+pub(super) fn parse_appearance(
+    raw: Option<&str>,
+    path: &str,
+) -> Result<Option<ThemeAppearance>, String> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
         Some("light") => Ok(Some(ThemeAppearance::Light)),

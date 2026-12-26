@@ -9,7 +9,9 @@ use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use open_deveco_core::plugin::{HOST_API_VERSION, Language, PackageFormat, SCHEMA_VERSION, Theme};
+use open_deveco_core::plugin::{
+    HOST_API_VERSION, IconTheme, Language, PackageFormat, SCHEMA_VERSION, Theme,
+};
 
 use sha2::{Digest, Sha256};
 
@@ -140,6 +142,7 @@ impl PackageQuota {
 pub(crate) struct Package {
     pub manifest: PluginManifest,
     pub themes: Vec<Theme>,
+    pub icon_themes: Vec<IconTheme>,
     pub digest: String,
     pub grammars: BTreeMap<String, Arc<[u8]>>,
     files: BTreeMap<PathBuf, Arc<[u8]>>,
@@ -335,6 +338,7 @@ impl Package {
         Ok(Self {
             manifest,
             themes,
+            icon_themes: Vec::new(),
             grammars,
             digest,
             files,

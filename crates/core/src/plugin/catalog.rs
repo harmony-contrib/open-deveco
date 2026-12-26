@@ -1,4 +1,7 @@
-use super::{Action, ActionGroup, Command, Context, Extension, Language, Menu, PluginInfo, Theme};
+use super::{
+    Action, ActionGroup, Command, Context, Extension, IconTheme, Language, Menu, PluginInfo, Theme,
+    ThemeAppearance,
+};
 use std::path::Path;
 
 /// One rendered menu entry: a single action or a nested action group.
@@ -21,6 +24,7 @@ pub struct Catalog {
     pub plugins: Vec<PluginInfo>,
     pub themes: Vec<Theme>,
     pub active_theme: Option<String>,
+    pub icon_themes: Vec<IconTheme>,
     pub languages: Vec<Language>,
     pub commands: Vec<Command>,
     pub menus: Vec<Menu>,
@@ -249,7 +253,39 @@ impl Catalog {
     ) -> impl Iterator<Item = &'a Extension> {
         self.extensions
             .iter()
-            .filter(move |e| e.point == point && e.version == version)
+            .filter(move |entry| entry.point == point && entry.version == version)
+    }
+
+    /// Resolve the active icon theme for `target` appearance, automatically
+    /// pairing same-family light/dark variants when the selected variant has
+    /// the opposite appearance.
+    pub fn resolve_icon_theme(
+        &self,
+        active_id: Option<&str>,
+        target: ThemeAppearance,
+    ) -> Option<&IconTheme> {
+        let id = active_id?;
+        let selected = self
+            .icon_themes
+            .iter()
+            .find(|theme| theme.id == id)
+            .or_else(|| {
+                self.icon_themes
+                    .iter()
+                    .find(|theme| theme.family == id && theme.appearance == Some(target))
+            })
+            .or_else(|| self.icon_themes.iter().find(|theme| theme.family == id))?;
+        if selected.appearance.is_none() || selected.appearance == Some(target) {
+            return Some(selected);
+        }
+        self.icon_themes
+            .iter()
+            .find(|theme| {
+                theme.plugin_id == selected.plugin_id
+                    && theme.family == selected.family
+                    && theme.appearance == Some(target)
+            })
+            .or(Some(selected))
     }
 }
 

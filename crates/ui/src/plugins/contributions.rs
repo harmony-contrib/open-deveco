@@ -1,19 +1,23 @@
 //! Host-owned extension points backed by declarative v1 contributions.
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_base::theme;
+use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 use open_deveco_core::{
-    LanguageId,
-    plugin::{Catalog, Extension},
+    LanguageId, ProjectDirectoryRole,
+    plugin::{Catalog, Extension, IconTheme, ThemeAppearance},
 };
 use serde_json::Value;
 
 use crate::{
     app_menu::{Item, command},
-    icons::{Lucide, PathIcon, Tone, dir_icon_for_name, file_icon_for_path},
+    icons::{Lucide, PathIcon, Tone, dir_icon_for_name, dir_icon_for_role, file_icon_for_path},
 };
 
-use super::controller::{Page, show, workbench};
+use super::{
+    catalog,
+    controller::{Page, show, workbench},
+};
 
 /// A deliberately small Lucide vocabulary keeps the rest of the catalog
 /// out of the application and prevents a plugin from injecting SVG markup.
@@ -148,17 +152,22 @@ impl FileIcons {
         })
     }
 
-    fn resolve(
+    fn resolve_vector(
         &self,
         name: &str,
         language: Option<LanguageId>,
         expanded: Option<bool>,
+        role: Option<ProjectDirectoryRole>,
     ) -> (ImageSrc, Tone) {
         let fallback = if let Some(open) = expanded {
             if let Some(pair) = self.folders.get(name).or_else(|| self.folders.get("*")) {
                 return pair[usize::from(open)].image();
             }
-            dir_icon_for_name(name, !open)
+            if let Some(dir_role) = role {
+                dir_icon_for_role(dir_role, !open)
+            } else {
+                dir_icon_for_name(name, !open)
+            }
         } else {
             if let Some(rule) = self.lookup(name) {
                 return rule.image();
@@ -167,23 +176,229 @@ impl FileIcons {
         };
         (fallback.glyph.source(), fallback.tone)
     }
+
+    #[cfg(test)]
+    fn resolve(
+        &self,
+        name: &str,
+        language: Option<LanguageId>,
+        expanded: Option<bool>,
+    ) -> (ImageSrc, Tone) {
+        self.resolve_vector(name, language, expanded, None)
+    }
 }
 
-/// One reactive binding for tabs, Git changes and the tree. Plugin rules
-/// take precedence over built-in filename, extension and language mappings.
+#[derive(Clone, PartialEq)]
+pub(crate) enum ResolvedIcon {
+    Vector { source: ImageSrc, tint: Tone },
+    Raster { source: ImageSrc, key: String },
+}
+
+fn current_appearance() -> ThemeAppearance {
+    if nsh_core::element::dark() {
+        ThemeAppearance::Dark
+    } else {
+        ThemeAppearance::Light
+    }
+}
+
+fn active_zed_icon_theme(snapshot: &Catalog) -> Option<&IconTheme> {
+    let selected = crate::theme::active_icon_theme();
+    snapshot.resolve_icon_theme(selected.as_deref(), current_appearance())
+}
+
+fn rasterize_theme_asset(
+    theme: &IconTheme,
+    asset_path: &str,
+    pixel_size: u32,
+    tint_hex: &str,
+) -> Option<ResolvedIcon> {
+    let raw = theme.asset(asset_path)?;
+    let source = crate::icons::svg::cached_icon(&theme.id, asset_path, raw, pixel_size, tint_hex)?;
+    Some(ResolvedIcon::Raster {
+        source,
+        key: asset_path.to_owned(),
+    })
+}
+
+fn resolve_zed_icon_theme_asset(
+    icon_theme: &IconTheme,
+    name: &str,
+    expanded: Option<bool>,
+    pixel_size: u32,
+    tint_hex: &str,
+) -> Option<ResolvedIcon> {
+    match expanded {
+        Some(open) => {
+            let asset_path = icon_theme.resolve_directory(name, open)?;
+            rasterize_theme_asset(icon_theme, asset_path, pixel_size, tint_hex)
+        }
+        None => {
+            let asset_path = icon_theme.resolve_file(name)?;
+            if let Some(resolved) =
+                rasterize_theme_asset(icon_theme, asset_path, pixel_size, tint_hex)
+            {
+                return Some(resolved);
+            }
+            let default_entry = icon_theme.file_icons.get("default")?;
+            (default_entry.path != asset_path)
+                .then(|| {
+                    rasterize_theme_asset(icon_theme, &default_entry.path, pixel_size, tint_hex)
+                })
+                .flatten()
+        }
+    }
+}
+
+fn resolve_icon(
+    snapshot: &Catalog,
+    legacy: &FileIcons,
+    name: &str,
+    language: Option<LanguageId>,
+    expanded: Option<bool>,
+    role: Option<ProjectDirectoryRole>,
+    pixel_size: u32,
+) -> ResolvedIcon {
+    let tint_hex = color(theme().foreground).to_hex();
+    if let Some(icon_theme) = active_zed_icon_theme(snapshot)
+        && let Some(resolved) =
+            resolve_zed_icon_theme_asset(icon_theme, name, expanded, pixel_size, &tint_hex)
+    {
+        return resolved;
+    }
+    let (source, tint) = legacy.resolve_vector(name, language, expanded, role);
+    ResolvedIcon::Vector { source, tint }
+}
+
+fn render_resolved_icon(binding: Memo<ResolvedIcon>, size: f32) -> impl IntoElement {
+    dynamic(move || match binding.get() {
+        ResolvedIcon::Vector { source, tint } => vec![
+            svg(source)
+                .w(px(size))
+                .h(px(size))
+                .flex_shrink_0()
+                .text_color(move || color(tint.color()))
+                .into_element(),
+        ],
+        ResolvedIcon::Raster { source, key } => vec![
+            image(source)
+                .test_id(&format!("zed-icon:{key}"))
+                .w(px(size))
+                .h(px(size))
+                .flex_shrink_0()
+                .object_fit(ResizeMode::Contain)
+                .into_element(),
+        ],
+    })
+}
+
+/// One reactive binding for tabs, Git changes and the tree. Active Zed Icon Themes
+/// and v1 plugin rules take precedence over built-in filename and extension mappings.
 pub(crate) fn file_icon(
     name: impl Fn() -> SharedString + 'static,
     language: Option<LanguageId>,
     expanded: Option<Memo<bool>>,
 ) -> impl IntoElement {
-    let image = icon_binding(workbench, name, language, expanded);
-    svg(move || image.get().0)
-        .w(px(15.))
-        .h(px(15.))
-        .flex_shrink_0()
-        .text_color(move || color(image.with(|(_, tint)| tint.color())))
+    file_icon_sized(name, language, expanded, 15.)
 }
 
+pub(crate) fn file_icon_sized(
+    name: impl Fn() -> SharedString + 'static,
+    language: Option<LanguageId>,
+    expanded: Option<Memo<bool>>,
+    size: f32,
+) -> impl IntoElement {
+    let binding = resolved_icon_binding(name, language, expanded, None, size);
+    render_resolved_icon(binding, size)
+}
+
+pub(crate) fn project_tree_icon(
+    name: impl Fn() -> SharedString + 'static,
+    language: Option<LanguageId>,
+    expanded: Option<Memo<bool>>,
+    role: Option<ProjectDirectoryRole>,
+) -> impl IntoElement {
+    let binding = resolved_icon_binding(name, language, expanded, role, 15.);
+    render_resolved_icon(binding, 15.)
+}
+
+/// Tree disclosure chevron honoring `chevron_icons` from the active Zed Icon Theme
+/// when present, otherwise falling back to the rotating Lucide chevron.
+pub(crate) fn tree_chevron(collapsed: impl Fn() -> bool + 'static) -> impl IntoElement {
+    let collapsed = Arc::new(collapsed);
+    let collapsed_open = Arc::clone(&collapsed);
+    let custom = computed(move || {
+        let open = !collapsed_open();
+        let snapshot = catalog();
+        let icon_theme = active_zed_icon_theme(&snapshot)?;
+        let asset_path = icon_theme.resolve_chevron(open)?;
+        let tint_hex = color(theme().muted_foreground).to_hex();
+        let raw = icon_theme.asset(asset_path)?;
+        let source =
+            crate::icons::svg::cached_icon(&icon_theme.id, asset_path, raw, 24, &tint_hex)?;
+        Some((source, asset_path.to_owned()))
+    });
+    dynamic(move || match custom.get() {
+        Some((source, key)) => vec![
+            view()
+                .w(px(14.0))
+                .h(px(14.0))
+                .items_center()
+                .justify_center()
+                .child(
+                    image(source)
+                        .test_id(&format!("zed-icon:{key}"))
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .object_fit(ResizeMode::Contain),
+                )
+                .into_element(),
+        ],
+        None => {
+            let collapsed = Arc::clone(&collapsed);
+            vec![
+                view()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .items_center()
+                    .justify_center()
+                    .rotate(move || if collapsed() { deg(0.0) } else { deg(90.0) })
+                    .child(crate::controls::lucide_icon(
+                        Lucide::ChevronRight,
+                        12.0,
+                        move || color(theme().muted_foreground),
+                    ))
+                    .into_element(),
+            ]
+        }
+    })
+}
+
+fn resolved_icon_binding(
+    name: impl Fn() -> SharedString + 'static,
+    language: Option<LanguageId>,
+    expanded: Option<Memo<bool>>,
+    role: Option<ProjectDirectoryRole>,
+    size: f32,
+) -> Memo<ResolvedIcon> {
+    let name = computed(name);
+    let pixel_size = ((size * 2.0).round() as u32).clamp(16, 128);
+    computed(move || {
+        let snapshot = catalog();
+        let wb = workbench();
+        resolve_icon(
+            &snapshot,
+            &wb.icons,
+            &name.get(),
+            language,
+            expanded.map(|open| open.get()),
+            role,
+            pixel_size,
+        )
+    })
+}
+
+#[cfg(test)]
 fn icon_binding(
     index: impl Fn() -> Arc<Workbench> + 'static,
     name: impl Fn() -> SharedString + 'static,
@@ -482,5 +697,312 @@ mod tests {
         );
         assert!(icons.lookup("sample.demo").unwrap().tint.is_some());
         assert!(icons.lookup("sample.ets").is_none());
+    }
+
+    fn zed_icon_catalog() -> Catalog {
+        use open_deveco_core::plugin::{DirectoryIconSet, FileIconEntry};
+
+        let ok_svg: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="#2288ff"/></svg>"##
+                .as_slice(),
+        );
+        let dark_svg: Arc<[u8]> = Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#ffcc44"/></svg>"##
+                .as_slice(),
+        );
+        let evil_svg: Arc<[u8]> = Arc::from(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>alert(1)</script></svg>"#
+                .as_slice(),
+        );
+
+        let light = IconTheme {
+            id: "zed.demo.light".into(),
+            plugin_id: "demo-icons".into(),
+            family: "Demo Icons".into(),
+            name: "Demo Light".into(),
+            appearance: Some(ThemeAppearance::Light),
+            directory_icons: DirectoryIconSet {
+                collapsed: Some("icons/folder-closed.svg".into()),
+                expanded: Some("icons/folder-open.svg".into()),
+            },
+            named_directory_icons: BTreeMap::from([(
+                "src".into(),
+                DirectoryIconSet {
+                    collapsed: Some("icons/folder-src.svg".into()),
+                    expanded: Some("icons/folder-src-open.svg".into()),
+                },
+            )]),
+            chevron_icons: DirectoryIconSet {
+                collapsed: Some("icons/chevron-right.svg".into()),
+                expanded: Some("icons/chevron-down.svg".into()),
+            },
+            file_stems: BTreeMap::from([("Cargo.toml".into(), "cargo".into())]),
+            file_suffixes: BTreeMap::from([
+                ("ts".into(), "ts".into()),
+                ("d.ts".into(), "dts".into()),
+                ("xss".into(), "evil".into()),
+            ]),
+            file_icons: BTreeMap::from([
+                (
+                    "default".into(),
+                    FileIconEntry {
+                        path: "icons/default.svg".into(),
+                    },
+                ),
+                (
+                    "cargo".into(),
+                    FileIconEntry {
+                        path: "icons/cargo.svg".into(),
+                    },
+                ),
+                (
+                    "ts".into(),
+                    FileIconEntry {
+                        path: "icons/ts.svg".into(),
+                    },
+                ),
+                (
+                    "dts".into(),
+                    FileIconEntry {
+                        path: "icons/dts.svg".into(),
+                    },
+                ),
+                (
+                    "evil".into(),
+                    FileIconEntry {
+                        path: "icons/evil.svg".into(),
+                    },
+                ),
+            ]),
+            assets: BTreeMap::from([
+                ("icons/folder-closed.svg".into(), ok_svg.clone()),
+                ("icons/folder-open.svg".into(), ok_svg.clone()),
+                ("icons/folder-src.svg".into(), ok_svg.clone()),
+                ("icons/folder-src-open.svg".into(), ok_svg.clone()),
+                ("icons/chevron-right.svg".into(), ok_svg.clone()),
+                ("icons/chevron-down.svg".into(), ok_svg.clone()),
+                ("icons/default.svg".into(), ok_svg.clone()),
+                ("icons/cargo.svg".into(), ok_svg.clone()),
+                ("icons/ts.svg".into(), ok_svg.clone()),
+                ("icons/dts.svg".into(), ok_svg),
+                ("icons/evil.svg".into(), evil_svg),
+            ]),
+        };
+
+        let dark = IconTheme {
+            id: "zed.demo.dark".into(),
+            plugin_id: "demo-icons".into(),
+            family: "Demo Icons".into(),
+            name: "Demo Dark".into(),
+            appearance: Some(ThemeAppearance::Dark),
+            directory_icons: DirectoryIconSet {
+                collapsed: Some("icons/dark-folder.svg".into()),
+                expanded: Some("icons/dark-folder-open.svg".into()),
+            },
+            named_directory_icons: BTreeMap::from([(
+                "src".into(),
+                DirectoryIconSet {
+                    collapsed: Some("icons/dark-src.svg".into()),
+                    expanded: Some("icons/dark-src-open.svg".into()),
+                },
+            )]),
+            chevron_icons: DirectoryIconSet {
+                collapsed: Some("icons/dark-chevron-right.svg".into()),
+                expanded: Some("icons/dark-chevron-down.svg".into()),
+            },
+            file_stems: BTreeMap::from([("Cargo.toml".into(), "cargo".into())]),
+            file_suffixes: BTreeMap::from([
+                ("ts".into(), "ts".into()),
+                ("d.ts".into(), "dts".into()),
+            ]),
+            file_icons: BTreeMap::from([
+                (
+                    "default".into(),
+                    FileIconEntry {
+                        path: "icons/dark-default.svg".into(),
+                    },
+                ),
+                (
+                    "cargo".into(),
+                    FileIconEntry {
+                        path: "icons/dark-cargo.svg".into(),
+                    },
+                ),
+                (
+                    "ts".into(),
+                    FileIconEntry {
+                        path: "icons/dark-ts.svg".into(),
+                    },
+                ),
+                (
+                    "dts".into(),
+                    FileIconEntry {
+                        path: "icons/dark-dts.svg".into(),
+                    },
+                ),
+            ]),
+            assets: BTreeMap::from([
+                ("icons/dark-folder.svg".into(), dark_svg.clone()),
+                ("icons/dark-folder-open.svg".into(), dark_svg.clone()),
+                ("icons/dark-src.svg".into(), dark_svg.clone()),
+                ("icons/dark-src-open.svg".into(), dark_svg.clone()),
+                ("icons/dark-chevron-right.svg".into(), dark_svg.clone()),
+                ("icons/dark-chevron-down.svg".into(), dark_svg.clone()),
+                ("icons/dark-default.svg".into(), dark_svg.clone()),
+                ("icons/dark-cargo.svg".into(), dark_svg.clone()),
+                ("icons/dark-ts.svg".into(), dark_svg.clone()),
+                ("icons/dark-dts.svg".into(), dark_svg),
+            ]),
+        };
+
+        Catalog {
+            generation: 1,
+            icon_themes: vec![light, dark],
+            ..Default::default()
+        }
+    }
+
+    struct MockIconPlugins(Arc<Catalog>);
+
+    impl open_deveco_core::plugin::PluginService for MockIconPlugins {
+        fn catalog(&self) -> Arc<Catalog> {
+            self.0.clone()
+        }
+    }
+
+    struct RestoreIconEnv(open_deveco_core::AppServices);
+
+    impl Drop for RestoreIconEnv {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[test]
+    fn zed_icon_theme_resolution_precedence_light_dark_and_malicious_svg_fallback() {
+        let catalog = zed_icon_catalog();
+        let light = catalog
+            .resolve_icon_theme(Some("zed.demo.light"), ThemeAppearance::Light)
+            .expect("light icon theme");
+        let dark = catalog
+            .resolve_icon_theme(Some("zed.demo.light"), ThemeAppearance::Dark)
+            .expect("dark icon theme pairing");
+        assert_eq!(dark.id, "zed.demo.dark");
+
+        let resolve_key = |theme: &IconTheme, name, expanded| match resolve_zed_icon_theme_asset(
+            theme, name, expanded, 24, "#222222",
+        ) {
+            Some(ResolvedIcon::Raster { key, .. }) => key,
+            _ => panic!("expected raster icon for {name}"),
+        };
+
+        assert_eq!(
+            resolve_key(light, "src", Some(false)),
+            "icons/folder-src.svg"
+        );
+        assert_eq!(
+            resolve_key(light, "SRC", Some(true)),
+            "icons/folder-src-open.svg"
+        );
+        assert_eq!(
+            resolve_key(light, "other", Some(false)),
+            "icons/folder-closed.svg"
+        );
+        assert_eq!(resolve_key(light, "Cargo.toml", None), "icons/cargo.svg");
+        assert_eq!(resolve_key(light, "types.d.ts", None), "icons/dts.svg");
+        assert_eq!(resolve_key(light, "index.ts", None), "icons/ts.svg");
+        assert_eq!(
+            resolve_key(light, "README.unknown", None),
+            "icons/default.svg"
+        );
+        // Malicious script-only SVG fails sanitization and falls back to safe theme default icon.
+        assert_eq!(resolve_key(light, "exploit.xss", None), "icons/default.svg");
+        assert_eq!(
+            resolve_key(dark, "Cargo.toml", None),
+            "icons/dark-cargo.svg"
+        );
+        assert_eq!(
+            resolve_key(dark, "other", Some(false)),
+            "icons/dark-folder.svg"
+        );
+    }
+
+    #[component]
+    fn ZedIconsView() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::theme::choose_icon_theme(false, Some("zed.demo.light".into()));
+        let expanded = signal(false);
+        let dir_open = computed(move || expanded.get());
+        view()
+            .flex_col()
+            .gap_2()
+            .child(
+                nsh_base::button()
+                    .test_id("toggle-dir")
+                    .on_press(move || expanded.update(|open| *open = !*open))
+                    .child(text("Toggle Dir")),
+            )
+            .child(tree_chevron(move || !expanded.get()))
+            .child(project_tree_icon(
+                || "src".into(),
+                None,
+                Some(dir_open),
+                Some(ProjectDirectoryRole::Source),
+            ))
+            .child(project_tree_icon(
+                || "other".into(),
+                None,
+                Some(dir_open),
+                None,
+            ))
+            .child(file_icon(|| "Cargo.toml".into(), None, None))
+            .child(file_icon(|| "api.d.ts".into(), None, None))
+            .child(file_icon(|| "bad.xss".into(), None, None))
+    }
+
+    #[test]
+    fn zed_icon_theme_renders_across_light_and_dark_tree_tabs_and_chevron() -> Result<(), String> {
+        let old = crate::services::app_services();
+        let _restore = RestoreIconEnv(old.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: Arc::new(MockIconPlugins(Arc::new(zed_icon_catalog()))),
+            ..old
+        });
+
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<ZedIconsView>());
+        cfg.environment.color_scheme = nsh_core::platform::ColorScheme::Light;
+        let mut app = Headless::start(cfg).expect("start zed icon view");
+
+        for expected in [
+            "id:zed-icon:icons/chevron-right.svg",
+            "id:zed-icon:icons/folder-src.svg",
+            "id:zed-icon:icons/folder-closed.svg",
+            "id:zed-icon:icons/cargo.svg",
+            "id:zed-icon:icons/dts.svg",
+            "id:zed-icon:icons/default.svg",
+        ] {
+            app.wait_for(expected)?;
+        }
+
+        app.press("id:toggle-dir")?;
+        app.wait_for("id:zed-icon:icons/chevron-down.svg")?;
+        app.wait_for("id:zed-icon:icons/folder-src-open.svg")?;
+        app.wait_for("id:zed-icon:icons/folder-open.svg")?;
+
+        app.set_environment("dark", |env| {
+            env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+        })?;
+        for expected in [
+            "id:zed-icon:icons/dark-chevron-down.svg",
+            "id:zed-icon:icons/dark-src-open.svg",
+            "id:zed-icon:icons/dark-folder-open.svg",
+            "id:zed-icon:icons/dark-cargo.svg",
+            "id:zed-icon:icons/dark-dts.svg",
+        ] {
+            app.wait_for(expected)?;
+        }
+        Ok(())
     }
 }

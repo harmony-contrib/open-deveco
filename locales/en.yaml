@@ -5119,6 +5119,8 @@ appearance:
   actions: "Show scheme actions"
   import: "Import JSON Theme…"
   export: "Export JSON Theme…"
+  icon_theme: "Icon theme"
+  icon_theme_default: "Built-in Default"
 
 context:
   undo: "Undo"
