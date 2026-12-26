@@ -57,3 +57,29 @@ pub fn bookmark_mnemonic(ch: char) -> Option<char> {
     let upper = ch.to_ascii_uppercase();
     (upper.is_ascii_digit() || upper.is_ascii_uppercase()).then_some(upper)
 }
+
+/// Metadata for a user-created named bookmark list in a workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BookmarkList {
+    pub name: String,
+    pub collapsed: bool,
+}
+
+/// Persistent named bookmark lists, target list, and group collapse state per workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BookmarkWorkspaceLists {
+    pub lists: Vec<BookmarkList>,
+    pub active_list: String,
+    pub default_collapsed: bool,
+    pub breakpoints_collapsed: bool,
+}
+
+/// Validation failures when creating or renaming a named bookmark list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookmarkListNameError {
+    Empty,
+    Duplicate,
+    Protected,
+}

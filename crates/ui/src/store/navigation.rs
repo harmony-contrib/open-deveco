@@ -2,6 +2,7 @@
 //! and bookmarks are scoped to the current project and use one-based locations.
 use super::{GroupId, IdeState, state};
 use crate::services::app_services;
+use open_deveco_core::model::{BookmarkList, BookmarkListNameError, BookmarkWorkspaceLists};
 use open_deveco_core::{BOOKMARK_MNEMONICS, Bookmark, bookmark_mnemonic};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,12 @@ pub(super) struct Navigation {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
     marks: Vec<Bookmark>,
+    bookmark_lists: Vec<BookmarkList>,
+    active_bookmark_list: String,
+    default_list_collapsed: bool,
+    breakpoints_collapsed: bool,
+    lists_dirty: bool,
+    lists_loaded_for: Option<PathBuf>,
     recent: VecDeque<PathBuf>,
     cycling: Vec<PathBuf>,
     last_edit: Option<Location>,
@@ -408,21 +415,123 @@ pub(crate) fn parse_target(value: &str, at: u32, text: &str) -> Option<(u32, u32
     Some((line, column))
 }
 
+fn sync_lists_from_marks(nav: &mut Navigation) {
+    let mut known: BTreeSet<String> = nav
+        .bookmark_lists
+        .iter()
+        .map(|list| list.name.trim().to_owned())
+        .collect();
+    for mark in &mut nav.marks {
+        let trimmed = mark.list.trim().to_owned();
+        if mark.list != trimmed {
+            mark.list = trimmed.clone();
+        }
+        if !trimmed.is_empty() && known.insert(trimmed.clone()) {
+            nav.bookmark_lists.push(BookmarkList {
+                name: trimmed,
+                collapsed: false,
+            });
+        }
+    }
+    if !nav.active_bookmark_list.is_empty() && !known.contains(nav.active_bookmark_list.trim()) {
+        nav.active_bookmark_list.clear();
+    }
+}
+
+fn bookmark_lists_snapshot(nav: &Navigation) -> BookmarkWorkspaceLists {
+    let mut lists = Vec::new();
+    let mut seen = BTreeSet::new();
+    for list in &nav.bookmark_lists {
+        let trimmed = list.name.trim().to_owned();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            lists.push(BookmarkList {
+                name: trimmed,
+                collapsed: list.collapsed,
+            });
+        }
+    }
+    for mark in &nav.marks {
+        let trimmed = mark.list.trim().to_owned();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            lists.push(BookmarkList {
+                name: trimmed,
+                collapsed: false,
+            });
+        }
+    }
+    let active_list = nav.active_bookmark_list.trim().to_owned();
+    let active_list = if !active_list.is_empty() && seen.contains(&active_list) {
+        active_list
+    } else {
+        String::new()
+    };
+    BookmarkWorkspaceLists {
+        lists,
+        active_list,
+        default_collapsed: nav.default_list_collapsed,
+        breakpoints_collapsed: nav.breakpoints_collapsed,
+    }
+}
+
+fn apply_loaded_lists(nav: &mut Navigation, loaded: BookmarkWorkspaceLists) {
+    if !nav.lists_dirty {
+        nav.bookmark_lists.clear();
+        let mut seen = BTreeSet::new();
+        for list in loaded.lists {
+            let trimmed = list.name.trim().to_owned();
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                nav.bookmark_lists.push(BookmarkList {
+                    name: trimmed,
+                    collapsed: list.collapsed,
+                });
+            }
+        }
+        let active = loaded.active_list.trim().to_owned();
+        nav.active_bookmark_list = if !active.is_empty() && seen.contains(&active) {
+            active
+        } else {
+            String::new()
+        };
+        nav.default_list_collapsed = loaded.default_collapsed;
+        nav.breakpoints_collapsed = loaded.breakpoints_collapsed;
+    }
+    sync_lists_from_marks(nav);
+}
+
 fn persist_if_dirty() {
     let pending = state().with_untracked(|s| {
-        s.navigation
-            .dirty
-            .then(|| (s.project.root.clone(), s.navigation.marks.clone()))
+        let bookmarks = s.navigation.dirty.then(|| s.navigation.marks.clone());
+        let lists = s
+            .navigation
+            .lists_dirty
+            .then(|| bookmark_lists_snapshot(&s.navigation));
+        (bookmarks.is_some() || lists.is_some()).then(|| (s.project.root.clone(), bookmarks, lists))
     });
-    let Some((root, bookmarks)) = pending else {
+    let Some((root, bookmarks, lists)) = pending else {
         return;
     };
-    state().update(|s| s.navigation.dirty = false);
+    state().update(|s| {
+        if bookmarks.is_some() {
+            s.navigation.dirty = false;
+        }
+        if lists.is_some() {
+            s.navigation.lists_dirty = false;
+        }
+    });
     if root.as_os_str().is_empty() {
         return;
     }
-    if let Err(error) = app_services().project.save_bookmarks(&root, &bookmarks) {
+    let project = app_services().project;
+    if let Some(bookmarks) = bookmarks
+        && let Err(error) = project.save_bookmarks(&root, &bookmarks)
+    {
         log::warn!("Could not save bookmarks: {error}");
+    }
+    if let Some(lists) = lists
+        && let Err(error) = project.save_bookmark_lists(&root, &lists)
+        && !matches!(error, open_deveco_core::CoreError::NotImplemented(_))
+    {
+        log::warn!("Could not save bookmark lists: {error}");
     }
 }
 
@@ -430,6 +539,36 @@ fn persist_if_dirty() {
 /// line offsets from an editor edit or a file rename).
 pub(crate) fn flush() {
     persist_if_dirty();
+}
+
+pub(crate) fn project_root() -> PathBuf {
+    state().with(|s| s.project.root.clone())
+}
+
+pub(crate) fn ensure_bookmark_lists_loaded() {
+    let root = state().with_untracked(|s| {
+        let root = &s.project.root;
+        if root.as_os_str().is_empty() || s.navigation.lists_loaded_for.as_ref() == Some(root) {
+            None
+        } else {
+            Some(root.clone())
+        }
+    });
+    let Some(root) = root else {
+        return;
+    };
+    let loaded = app_services().project.load_bookmark_lists(&root);
+    state().update(|s| {
+        if s.project.root != root || s.navigation.lists_loaded_for.as_ref() == Some(&root) {
+            return;
+        }
+        if let Ok(loaded) = loaded {
+            apply_loaded_lists(&mut s.navigation, loaded);
+        } else {
+            sync_lists_from_marks(&mut s.navigation);
+        }
+        s.navigation.lists_loaded_for = Some(root);
+    });
 }
 
 pub(super) fn install(s: &mut IdeState, mut bookmarks: Vec<Bookmark>) {
@@ -441,11 +580,14 @@ pub(super) fn install(s: &mut IdeState, mut bookmarks: Vec<Bookmark>) {
             .mnemonic
             .and_then(bookmark_mnemonic)
             .filter(|ch| mnemonics.insert(*ch));
+        bookmark.list = bookmark.list.trim().to_owned();
     }
-    s.navigation = Navigation {
+    let mut nav = Navigation {
         marks: bookmarks,
         ..Default::default()
     };
+    sync_lists_from_marks(&mut nav);
+    s.navigation = nav;
 }
 
 /// Load persisted bookmarks for the current project root into state.
@@ -459,7 +601,20 @@ pub(crate) fn reload_bookmarks() {
             Vec::new()
         }
     };
-    state().update(|s| install(s, bookmarks));
+    let lists = if root.as_os_str().is_empty() {
+        Ok(BookmarkWorkspaceLists::default())
+    } else {
+        app_services().project.load_bookmark_lists(&root)
+    };
+    state().update(|s| {
+        install(s, bookmarks);
+        if let Ok(loaded) = lists {
+            apply_loaded_lists(&mut s.navigation, loaded);
+        }
+        if !root.as_os_str().is_empty() {
+            s.navigation.lists_loaded_for = Some(root);
+        }
+    });
 }
 
 fn current_bookmark(s: &IdeState) -> Option<Bookmark> {
@@ -472,6 +627,7 @@ fn current_bookmark(s: &IdeState) -> Option<Bookmark> {
 }
 
 pub(crate) fn toggle_bookmark() {
+    ensure_bookmark_lists_loaded();
     state().update(|s| {
         if let Some(point) = current(s) {
             let nav = &mut s.navigation;
@@ -482,8 +638,9 @@ pub(crate) fn toggle_bookmark() {
             {
                 nav.marks.remove(index);
             } else {
-                nav.marks
-                    .push(Bookmark::new(point.path, point.line, point.column));
+                let mut mark = Bookmark::new(point.path, point.line, point.column);
+                mark.list = nav.active_bookmark_list.clone();
+                nav.marks.push(mark);
                 nav.sort_marks();
             }
             nav.dirty = true;
@@ -534,22 +691,368 @@ pub(crate) fn bookmarks_all() -> Vec<Bookmark> {
     state().with(|s| s.navigation.marks.clone())
 }
 
-/// Groups bookmarks by their list. The empty key is the project's default list.
+/// Groups bookmarks by their list, preserving empty named lists.
+/// The empty key is the project's default list.
 pub(crate) fn bookmark_groups() -> Vec<(String, Vec<Bookmark>)> {
     state().with(|s| {
-        let mut groups: BTreeMap<String, Vec<Bookmark>> = BTreeMap::new();
-        groups.entry(String::new()).or_default();
+        let mut grouped: BTreeMap<String, Vec<Bookmark>> = BTreeMap::new();
         for bookmark in &s.navigation.marks {
-            groups
+            grouped
                 .entry(bookmark.list.trim().to_owned())
                 .or_default()
                 .push(bookmark.clone());
         }
-        let default = groups.remove("").unwrap_or_default();
+        let default = grouped.remove("").unwrap_or_default();
         let mut out = vec![(String::new(), default)];
-        out.extend(groups);
+        let mut seen = BTreeSet::new();
+        for list in &s.navigation.bookmark_lists {
+            let key = list.name.trim().to_owned();
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            let items = grouped.remove(&key).unwrap_or_default();
+            out.push((key, items));
+        }
+        for (key, items) in grouped {
+            if !key.is_empty() && seen.insert(key.clone()) {
+                out.push((key, items));
+            }
+        }
         out
     })
+}
+
+pub(crate) fn active_bookmark_list() -> String {
+    state().with(|s| s.navigation.active_bookmark_list.clone())
+}
+
+pub(crate) fn bookmark_collapse_snapshot() -> (bool, BTreeMap<String, bool>, bool) {
+    state().with(|s| {
+        let mut custom = BTreeMap::new();
+        for list in &s.navigation.bookmark_lists {
+            let key = list.name.trim().to_owned();
+            if !key.is_empty() {
+                custom.insert(key, list.collapsed);
+            }
+        }
+        (
+            s.navigation.default_list_collapsed,
+            custom,
+            s.navigation.breakpoints_collapsed,
+        )
+    })
+}
+
+fn mark_lists_mutated(s: &mut IdeState) {
+    s.navigation.lists_dirty = true;
+    if !s.project.root.as_os_str().is_empty() {
+        s.navigation.lists_loaded_for = Some(s.project.root.clone());
+    }
+}
+
+fn validate_list_name_in_state(
+    s: &IdeState,
+    name: &str,
+    renaming_from: Option<&str>,
+    default_label: &str,
+) -> Result<String, BookmarkListNameError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(BookmarkListNameError::Empty);
+    }
+    if let Some(old) = renaming_from
+        && old.trim().is_empty()
+    {
+        return Err(BookmarkListNameError::Protected);
+    }
+    let project_title = s.project.name.trim();
+    let fallback_default = default_label.trim();
+    if (!project_title.is_empty() && trimmed == project_title)
+        || (!fallback_default.is_empty() && trimmed == fallback_default)
+    {
+        return Err(BookmarkListNameError::Duplicate);
+    }
+    if let Some(old) = renaming_from
+        && trimmed == old.trim()
+    {
+        return Ok(trimmed.to_owned());
+    }
+    let old_trimmed = renaming_from.map(str::trim);
+    let duplicate_list = s
+        .navigation
+        .bookmark_lists
+        .iter()
+        .any(|list| list.name.trim() == trimmed && old_trimmed != Some(list.name.trim()));
+    let duplicate_mark_list = s.navigation.marks.iter().any(|mark| {
+        let existing = mark.list.trim();
+        !existing.is_empty() && existing == trimmed && old_trimmed != Some(existing)
+    });
+    if duplicate_list || duplicate_mark_list {
+        return Err(BookmarkListNameError::Duplicate);
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(crate) fn validate_bookmark_list_name(
+    name: &str,
+    renaming_from: Option<&str>,
+    default_label: &str,
+) -> Result<String, BookmarkListNameError> {
+    state().with(|s| validate_list_name_in_state(s, name, renaming_from, default_label))
+}
+
+pub(crate) fn create_bookmark_list(
+    name: &str,
+    default_label: &str,
+    make_default: bool,
+) -> Result<String, BookmarkListNameError> {
+    ensure_bookmark_lists_loaded();
+    let mut outcome = Err(BookmarkListNameError::Empty);
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        match validate_list_name_in_state(s, name, None, default_label) {
+            Ok(valid) => {
+                s.navigation.bookmark_lists.push(BookmarkList {
+                    name: valid.clone(),
+                    collapsed: false,
+                });
+                if make_default {
+                    s.navigation.active_bookmark_list = valid.clone();
+                }
+                mark_lists_mutated(s);
+                outcome = Ok(valid);
+            }
+            Err(err) => outcome = Err(err),
+        }
+    });
+    if outcome.is_ok() {
+        flush();
+    }
+    outcome
+}
+
+pub(crate) fn rename_bookmark_list(
+    old_name: &str,
+    new_name: &str,
+    default_label: &str,
+    make_default: Option<bool>,
+) -> Result<String, BookmarkListNameError> {
+    ensure_bookmark_lists_loaded();
+    let old_trimmed = old_name.trim().to_owned();
+    if old_trimmed.is_empty() {
+        return Err(BookmarkListNameError::Protected);
+    }
+    let mut outcome = Err(BookmarkListNameError::Protected);
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        let Some(pos) = s
+            .navigation
+            .bookmark_lists
+            .iter()
+            .position(|list| list.name.trim() == old_trimmed)
+        else {
+            outcome = Err(BookmarkListNameError::Protected);
+            return;
+        };
+        match validate_list_name_in_state(s, new_name, Some(&old_trimmed), default_label) {
+            Ok(valid) => {
+                let mut changed = false;
+                if s.navigation.bookmark_lists[pos].name != valid {
+                    s.navigation.bookmark_lists[pos].name = valid.clone();
+                    for mark in &mut s.navigation.marks {
+                        if mark.list.trim() == old_trimmed {
+                            mark.list = valid.clone();
+                            s.navigation.dirty = true;
+                        }
+                    }
+                    if s.navigation.active_bookmark_list.trim() == old_trimmed {
+                        s.navigation.active_bookmark_list = valid.clone();
+                    }
+                    changed = true;
+                }
+                if let Some(make_default) = make_default {
+                    if make_default && s.navigation.active_bookmark_list != valid {
+                        s.navigation.active_bookmark_list = valid.clone();
+                        changed = true;
+                    } else if !make_default && s.navigation.active_bookmark_list == valid {
+                        s.navigation.active_bookmark_list.clear();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    mark_lists_mutated(s);
+                }
+                outcome = Ok(valid);
+            }
+            Err(err) => outcome = Err(err),
+        }
+    });
+    if outcome.is_ok() {
+        flush();
+    }
+    outcome
+}
+
+pub(crate) fn delete_bookmark_list(name: &str) -> bool {
+    ensure_bookmark_lists_loaded();
+    let target = name.trim().to_owned();
+    if target.is_empty() {
+        return false;
+    }
+    let mut deleted = false;
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        let before = s.navigation.bookmark_lists.len();
+        s.navigation
+            .bookmark_lists
+            .retain(|list| list.name.trim() != target);
+        if s.navigation.bookmark_lists.len() != before {
+            for mark in &mut s.navigation.marks {
+                if mark.list.trim() == target {
+                    mark.list.clear();
+                    s.navigation.dirty = true;
+                }
+            }
+            if s.navigation.active_bookmark_list.trim() == target {
+                s.navigation.active_bookmark_list.clear();
+            }
+            mark_lists_mutated(s);
+            deleted = true;
+        }
+    });
+    if deleted {
+        flush();
+    }
+    deleted
+}
+
+pub(crate) fn set_active_bookmark_list(name: &str) -> bool {
+    ensure_bookmark_lists_loaded();
+    let target = name.trim().to_owned();
+    let mut changed = false;
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        let exists = target.is_empty()
+            || s.navigation
+                .bookmark_lists
+                .iter()
+                .any(|list| list.name.trim() == target);
+        if exists && s.navigation.active_bookmark_list != target {
+            s.navigation.active_bookmark_list = target;
+            mark_lists_mutated(s);
+            changed = true;
+        }
+    });
+    if changed {
+        flush();
+    }
+    changed
+}
+
+pub(crate) fn move_bookmark_to_list(path: &Path, line: u32, target_list: &str) -> bool {
+    ensure_bookmark_lists_loaded();
+    let target = target_list.trim().to_owned();
+    let mut changed = false;
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        let Some(bookmark) = s
+            .navigation
+            .marks
+            .iter_mut()
+            .find(|bookmark| bookmark.same_location(path, line))
+        else {
+            return;
+        };
+        if bookmark.list.trim() == target {
+            return;
+        }
+        bookmark.list = target.clone();
+        s.navigation.dirty = true;
+        if !target.is_empty()
+            && !s
+                .navigation
+                .bookmark_lists
+                .iter()
+                .any(|list| list.name.trim() == target)
+        {
+            s.navigation.bookmark_lists.push(BookmarkList {
+                name: target,
+                collapsed: false,
+            });
+            mark_lists_mutated(s);
+        }
+        changed = true;
+    });
+    if changed {
+        flush();
+    }
+    changed
+}
+
+pub(crate) fn toggle_bookmark_list_collapsed(key: &str) {
+    ensure_bookmark_lists_loaded();
+    let target = key.trim().to_owned();
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        if target.is_empty() {
+            s.navigation.default_list_collapsed = !s.navigation.default_list_collapsed;
+            mark_lists_mutated(s);
+        } else if let Some(list) = s
+            .navigation
+            .bookmark_lists
+            .iter_mut()
+            .find(|list| list.name.trim() == target)
+        {
+            list.collapsed = !list.collapsed;
+            mark_lists_mutated(s);
+        }
+    });
+    flush();
+}
+
+pub(crate) fn toggle_breakpoints_collapsed() {
+    ensure_bookmark_lists_loaded();
+    state().update(|s| {
+        s.navigation.breakpoints_collapsed = !s.navigation.breakpoints_collapsed;
+        mark_lists_mutated(s);
+    });
+    flush();
+}
+
+pub(crate) fn set_all_bookmark_groups_collapsed(collapsed: bool) {
+    ensure_bookmark_lists_loaded();
+    let mut changed = false;
+    state().update(|s| {
+        sync_lists_from_marks(&mut s.navigation);
+        if s.navigation.default_list_collapsed != collapsed {
+            s.navigation.default_list_collapsed = collapsed;
+            changed = true;
+        }
+        if s.navigation.breakpoints_collapsed != collapsed {
+            s.navigation.breakpoints_collapsed = collapsed;
+            changed = true;
+        }
+        for list in &mut s.navigation.bookmark_lists {
+            if list.collapsed != collapsed {
+                list.collapsed = collapsed;
+                changed = true;
+            }
+        }
+        if changed {
+            mark_lists_mutated(s);
+        }
+    });
+    if changed {
+        flush();
+    }
+}
+
+pub(crate) fn expand_all_bookmark_lists() {
+    set_all_bookmark_groups_collapsed(false);
+}
+
+pub(crate) fn collapse_all_bookmark_lists() {
+    set_all_bookmark_groups_collapsed(true);
 }
 
 #[cfg(test)]
@@ -611,6 +1114,7 @@ pub(crate) fn toggle_bookmark_with_mnemonic(key: char, description: &str) -> boo
 }
 
 fn toggle_bookmark_with_mnemonic_inner(key: char, description: &str, close_modal: bool) -> bool {
+    ensure_bookmark_lists_loaded();
     let Some(mnemonic) = bookmark_mnemonic(key) else {
         return false;
     };
@@ -649,6 +1153,7 @@ fn toggle_bookmark_with_mnemonic_inner(key: char, description: &str, close_modal
             let mut bookmark = Bookmark::new(point.path, point.line, point.column);
             bookmark.description = description.trim().to_owned();
             bookmark.mnemonic = Some(mnemonic);
+            bookmark.list = nav.active_bookmark_list.clone();
             nav.marks.push(bookmark);
         }
         nav.sort_marks();
@@ -1271,6 +1776,138 @@ mod tests {
         app.wait_for("Run Cycle Split Check")?;
         app.press("Run Cycle Split Check")?;
         app.wait_for("cycle-tabs-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn bookmark_lists_validate_rename_collapse_and_preserve_locations() -> Result<(), String> {
+        use nsh_core::prelude::*;
+
+        #[component]
+        fn ListsStoreHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let ok = signal(false);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Bookmark Lists Store Check",
+                    move || {
+                        super::super::seed_project_root(PathBuf::from("/samples/nav-lists-342"));
+                        state().update(|s| {
+                            s.project.name = "MyApp".into();
+                        });
+                        super::super::editor::seed_test_files(&[
+                            ("A.ets", "a1\na2\na3\na4", false, false),
+                            ("B.ets", "b1\nb2\nb3\nb4", false, false),
+                        ]);
+
+                        assert_eq!(
+                            create_bookmark_list("   ", "MyApp", false),
+                            Err(BookmarkListNameError::Empty)
+                        );
+                        assert_eq!(
+                            create_bookmark_list("MyApp", "MyApp", false),
+                            Err(BookmarkListNameError::Duplicate)
+                        );
+                        assert_eq!(
+                            rename_bookmark_list("", "Renamed", "MyApp", None),
+                            Err(BookmarkListNameError::Protected)
+                        );
+                        assert!(!delete_bookmark_list(""));
+
+                        assert_eq!(
+                            create_bookmark_list(" Sprint ", "MyApp", true),
+                            Ok("Sprint".into())
+                        );
+                        assert_eq!(
+                            create_bookmark_list("Sprint", "MyApp", false),
+                            Err(BookmarkListNameError::Duplicate)
+                        );
+                        assert_eq!(
+                            create_bookmark_list("Review", "MyApp", false),
+                            Ok("Review".into())
+                        );
+                        assert_eq!(active_bookmark_list(), "Sprint");
+
+                        super::super::set_editor_cursor_pos(3, 2);
+                        toggle_bookmark();
+                        super::super::editor::select_file(1);
+                        super::super::set_editor_cursor_pos(2, 4);
+                        assert!(toggle_bookmark_with_mnemonic('K', "Second"));
+                        assert!(move_bookmark_to_list(Path::new("B.ets"), 2, "Review"));
+
+                        toggle_bookmark_list_collapsed("Review");
+                        assert_eq!(
+                            bookmark_collapse_snapshot().1.get("Review").copied(),
+                            Some(true)
+                        );
+
+                        assert_eq!(
+                            rename_bookmark_list("Review", "  ", "MyApp", None),
+                            Err(BookmarkListNameError::Empty)
+                        );
+                        assert_eq!(
+                            rename_bookmark_list("Review", "Sprint", "MyApp", None),
+                            Err(BookmarkListNameError::Duplicate)
+                        );
+                        assert_eq!(
+                            rename_bookmark_list("Review", "QA", "MyApp", Some(true)),
+                            Ok("QA".into())
+                        );
+                        assert_eq!(active_bookmark_list(), "QA");
+                        assert_eq!(
+                            bookmark_collapse_snapshot().1.get("QA").copied(),
+                            Some(true)
+                        );
+
+                        let groups = bookmark_groups();
+                        assert_eq!(groups.len(), 3);
+                        assert_eq!(groups[0].0, "");
+                        assert_eq!(groups[1].0, "Sprint");
+                        assert_eq!(groups[1].1.len(), 1);
+                        assert_eq!(groups[1].1[0].path, PathBuf::from("A.ets"));
+                        assert_eq!(groups[1].1[0].line, 3);
+                        assert_eq!(groups[2].0, "QA");
+                        assert_eq!(groups[2].1.len(), 1);
+                        assert_eq!(groups[2].1[0].path, PathBuf::from("B.ets"));
+                        assert_eq!(groups[2].1[0].line, 2);
+                        assert_eq!(groups[2].1[0].column, 4);
+                        assert_eq!(groups[2].1[0].description, "Second");
+                        assert_eq!(groups[2].1[0].mnemonic, Some('K'));
+
+                        collapse_all_bookmark_lists();
+                        let (def_c, map_c, bp_c) = bookmark_collapse_snapshot();
+                        assert!(def_c && bp_c);
+                        assert!(map_c.values().all(|&v| v));
+                        expand_all_bookmark_lists();
+                        let (def_e, map_e, bp_e) = bookmark_collapse_snapshot();
+                        assert!(!def_e && !bp_e);
+                        assert!(map_e.values().all(|&v| !v));
+
+                        assert!(delete_bookmark_list("QA"));
+                        assert_eq!(active_bookmark_list(), "");
+                        let after_del = bookmark_groups();
+                        assert_eq!(after_del[0].1.len(), 1);
+                        assert_eq!(after_del[0].1[0].path, PathBuf::from("B.ets"));
+
+                        ok.set(true);
+                    },
+                ))
+                .child(when(move || ok.get(), || text("bookmark-lists-ok")))
+        }
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ListsStoreHarness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Bookmark Lists Store Check")?;
+        app.press("Run Bookmark Lists Store Check")?;
+        app.wait_for("bookmark-lists-ok")?;
         Ok(())
     }
 }

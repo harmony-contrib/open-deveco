@@ -1,11 +1,20 @@
-//! Bookmarks tool window: grouped bookmarks and breakpoints with a live
-//! syntax-highlighted source preview and bookmark description editing.
-use crate::controls::{button, code, icon_button, lucide_icon, text_field};
+//! Bookmarks tool window: grouped named bookmark lists and breakpoints with
+//! list creation/renaming, expand/collapse controls, source preview, and
+//! bookmark description editing.
+use crate::controls::{
+    code, context_menu_action, context_menu_radio_action, context_submenu, hint_tooltip,
+    icon_button, icon_menu_action, lucide_icon, menu_divider, modal_layer, modal_shell, popup_menu,
+    primary_button, rows::Rows, secondary_button, select_trigger, selected_input, state_checkbox,
+    text_field, with_context_menu,
+};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store;
 use nsh_base::{h_resizable, resizable_panel, theme};
+use nsh_core::element::{KeyOptions, after_render, on_key_with};
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
+use open_deveco_core::model::BookmarkListNameError;
 use open_deveco_core::{Bookmark, SourceBreakpoint};
 use std::path::{Path, PathBuf};
 
@@ -13,30 +22,271 @@ use std::path::{Path, PathBuf};
 enum Selection {
     #[default]
     None,
+    List(String),
     Bookmark(PathBuf, u32),
+    BreakpointsGroup,
     Breakpoint(PathBuf, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ListDialog {
+    Create {
+        name: String,
+        make_default: bool,
+        move_bookmark: Option<(PathBuf, u32)>,
+        error: Option<&'static str>,
+        touched: bool,
+    },
+    Rename {
+        original: String,
+        name: String,
+        make_default: bool,
+        error: Option<&'static str>,
+        touched: bool,
+    },
 }
 
 #[derive(Clone, Default)]
 struct PanelState {
     selected: Selection,
-    collapsed: std::collections::BTreeSet<String>,
+    dialog: Option<ListDialog>,
+}
+
+#[derive(Clone, Default)]
+struct FocusState {
+    pending: Option<Selection>,
+    return_to: Option<ElementRef>,
 }
 
 fn state() -> Signal<PanelState> {
     crate::projects::local::<PanelState>()
 }
 
-fn toggle_group(key: &str) {
+fn focus_state() -> Signal<FocusState> {
+    crate::projects::local::<FocusState>()
+}
+
+fn default_list_label() -> String {
+    let project = store::project_name();
+    if project.is_empty() {
+        tr("tabs.bookmarks")().to_string()
+    } else {
+        project.to_string()
+    }
+}
+
+fn list_display_name(key: &str, project_name: &str) -> SharedString {
+    if key.is_empty() {
+        if project_name.is_empty() {
+            tr("tabs.bookmarks")()
+        } else {
+            SharedString::from(project_name.to_owned())
+        }
+    } else {
+        SharedString::from(key.to_owned())
+    }
+}
+
+fn selected_named_list() -> Option<String> {
+    state().with(|s| match &s.selected {
+        Selection::List(name) if !name.trim().is_empty() => Some(name.trim().to_owned()),
+        Selection::Bookmark(path, line) => store::navigation::bookmarks_all()
+            .into_iter()
+            .find(|bookmark| bookmark.same_location(path, *line))
+            .map(|bookmark| bookmark.list.trim().to_owned())
+            .filter(|name| !name.is_empty()),
+        _ => None,
+    })
+}
+
+fn list_name_error_key(err: BookmarkListNameError) -> &'static str {
+    match err {
+        BookmarkListNameError::Empty => "navigation.bookmark_list_empty",
+        BookmarkListNameError::Duplicate | BookmarkListNameError::Protected => {
+            "navigation.bookmark_list_duplicate"
+        }
+    }
+}
+
+fn open_create_dialog(move_bookmark: Option<(PathBuf, u32)>, return_to: Option<ElementRef>) {
+    focus_state().update(|f| f.return_to = return_to);
     state().update(|s| {
-        if !s.collapsed.remove(key) {
-            s.collapsed.insert(key.to_owned());
+        s.dialog = Some(ListDialog::Create {
+            name: String::new(),
+            make_default: true,
+            move_bookmark,
+            error: None,
+            touched: false,
+        });
+    });
+}
+
+fn open_rename_dialog(list_name: &str, return_to: Option<ElementRef>) {
+    let trimmed = list_name.trim().to_owned();
+    if trimmed.is_empty() {
+        return;
+    }
+    let make_default = store::navigation::active_bookmark_list() == trimmed;
+    focus_state().update(|f| f.return_to = return_to);
+    state().update(|s| {
+        s.dialog = Some(ListDialog::Rename {
+            original: trimmed.clone(),
+            name: trimmed,
+            make_default,
+            error: None,
+            touched: false,
+        });
+    });
+}
+
+fn open_selected_rename_dialog(return_to: Option<ElementRef>) {
+    if let Some(name) = selected_named_list() {
+        open_rename_dialog(&name, return_to);
+    }
+}
+
+fn close_dialog_and_restore_focus() {
+    let return_to = focus_state().with_untracked(|f| f.return_to);
+    state().update(|s| s.dialog = None);
+    focus_state().update(|f| f.return_to = None);
+    if let Some(target) = return_to {
+        after_render(move || target.focus());
+    }
+}
+
+fn update_dialog_name(value: &str) {
+    let default_label = default_list_label();
+    state().update(|s| {
+        let Some(dialog) = s.dialog.as_mut() else {
+            return;
+        };
+        let (original, name, error, touched) = match dialog {
+            ListDialog::Create {
+                name,
+                error,
+                touched,
+                ..
+            } => (None, name, error, touched),
+            ListDialog::Rename {
+                original,
+                name,
+                error,
+                touched,
+                ..
+            } => (Some(original.as_str()), name, error, touched),
+        };
+        *name = value.to_owned();
+        *touched = true;
+        *error = store::navigation::validate_bookmark_list_name(name, original, &default_label)
+            .err()
+            .map(list_name_error_key);
+    });
+}
+
+fn submit_dialog(input_ref: ElementRef) {
+    let Some(dialog) = state().with_untracked(|s| s.dialog.clone()) else {
+        return;
+    };
+    let default_label = default_list_label();
+    let result = match dialog {
+        ListDialog::Create {
+            name,
+            make_default,
+            move_bookmark,
+            ..
+        } => store::navigation::create_bookmark_list(&name, &default_label, make_default).inspect(
+            |created| {
+                if let Some((path, line)) = move_bookmark {
+                    store::navigation::move_bookmark_to_list(&path, line, created);
+                }
+            },
+        ),
+        ListDialog::Rename {
+            original,
+            name,
+            make_default,
+            ..
+        } => store::navigation::rename_bookmark_list(
+            &original,
+            &name,
+            &default_label,
+            Some(make_default),
+        ),
+    };
+    match result {
+        Ok(list_name) => {
+            state().update(|s| {
+                s.dialog = None;
+                s.selected = Selection::List(list_name.clone());
+            });
+            focus_state().update(|f| {
+                f.return_to = None;
+                f.pending = Some(Selection::List(list_name));
+            });
+        }
+        Err(err) => {
+            let key = list_name_error_key(err);
+            state().update(|s| {
+                if let Some(
+                    ListDialog::Create { error, touched, .. }
+                    | ListDialog::Rename { error, touched, .. },
+                ) = s.dialog.as_mut()
+                {
+                    *error = Some(key);
+                    *touched = true;
+                }
+            });
+            after_render(move || input_ref.focus());
+        }
+    }
+}
+
+fn bind_tree_shortcuts(
+    anchor: ElementRef,
+    focused: Signal<bool>,
+    rename_list_name: Option<String>,
+    activate: impl Fn() + 'static,
+    activate_on_key: bool,
+) {
+    let activate = stored(activate);
+    effect(move || {
+        if !focused.get() || state().with(|s| s.dialog.is_some()) {
+            return;
+        }
+        let opts = KeyOptions {
+            for_focus: true,
+            when: When::Always,
+            ..Default::default()
+        };
+        if activate_on_key {
+            on_key_with("enter", opts, move |_| activate.with(|f| f()));
+            on_key_with("space", opts, move |_| activate.with(|f| f()));
+        }
+        on_key_with("mod+n", opts, move |_| {
+            open_create_dialog(None, Some(anchor));
+        });
+        if let Some(list_name) = rename_list_name.clone() {
+            for key in ["f2", "shift+f6"] {
+                let list_name = list_name.clone();
+                on_key_with(key, opts, move |_| {
+                    open_rename_dialog(&list_name, Some(anchor));
+                });
+            }
         }
     });
 }
 
-fn collapsed(key: &str) -> bool {
-    state().with(|s| s.collapsed.contains(key))
+fn bind_pending_focus(anchor: ElementRef, target: Selection) {
+    effect(move || {
+        if focus_state().with(|f| f.pending.as_ref() == Some(&target)) {
+            focus_state().update(|f| {
+                if f.pending.as_ref() == Some(&target) {
+                    f.pending = None;
+                }
+            });
+            after_render(move || anchor.focus());
+        }
+    });
 }
 
 fn select_bookmark(bookmark: Bookmark) {
@@ -60,10 +310,23 @@ fn file_name(path: &Path) -> String {
         .to_owned()
 }
 
-fn selectable_row(test_id: String, selected: Memo<bool>, on_press: impl Fn() + 'static) -> View {
+fn selectable_row(
+    test_id: String,
+    rank: usize,
+    rows: Rows,
+    anchor: ElementRef,
+    selected: Memo<bool>,
+    on_focus: impl Fn() + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    rows.bind(move || rank, 1, anchor, || None, || {});
+    anchor.on_focus_in(on_focus);
     view()
+        .element_ref(&anchor)
         .test_id(&test_id)
         .role(AccessibilityRole::Option)
+        .accessible(true)
+        .focusable(true)
         .accessibility_state(move || AccessibilityState {
             selected: selected.get(),
             ..Default::default()
@@ -78,13 +341,70 @@ fn selectable_row(test_id: String, selected: Memo<bool>, on_press: impl Fn() + '
         .rounded(px(3.))
         .style_when(move || selected.get(), |s| s.bg(|| theme().sidebar_primary))
         .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .on_press_down(move || anchor.focus())
         .on_press(on_press)
 }
 
-fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
+fn move_to_list_submenu(
+    path: PathBuf,
+    line: u32,
+    current_list: String,
+    lists: &[String],
+    project_name: &str,
+    anchor: ElementRef,
+) -> AnyElement {
+    let mut items: Vec<AnyElement> = Vec::new();
+    for key in lists {
+        let key_owned = key.clone();
+        let target_path = path.clone();
+        let label = list_display_name(key, project_name);
+        let is_current = current_list == *key;
+        items.push(
+            context_menu_radio_action(
+                move || is_current,
+                label,
+                None,
+                || false,
+                move || {
+                    store::navigation::move_bookmark_to_list(&target_path, line, &key_owned);
+                },
+            )
+            .into_element(),
+        );
+    }
+    items.push(menu_divider().into_element());
+    let move_target = (path, line);
+    items.push(
+        context_menu_action(
+            Some(Lucide::FolderPlus),
+            tr("navigation.create_bookmark_list"),
+            None,
+            || false,
+            move || open_create_dialog(Some(move_target.clone()), Some(anchor)),
+        )
+        .into_element(),
+    );
+    context_submenu(
+        Some(Lucide::FolderInput),
+        tr("navigation.move_bookmark_to_list"),
+        items,
+    )
+    .into_element()
+}
+
+fn bookmark_row(
+    index: usize,
+    rank: usize,
+    rows: Rows,
+    bookmark: Bookmark,
+    lists: &[String],
+    project_name: &str,
+) -> impl IntoElement {
     let location = format!("{}:{}", file_name(&bookmark.path), bookmark.line);
     let description = bookmark.description.clone();
     let mnemonic = bookmark.mnemonic;
+    let list_name = bookmark.list.trim().to_owned();
     let selected = {
         let path = bookmark.path.clone();
         let line = bookmark.line;
@@ -94,9 +414,36 @@ fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
             )
         })
     };
-    selectable_row(format!("bookmarks.item-{index}"), selected, move || {
-        select_bookmark(bookmark.clone())
-    })
+    let anchor = element_ref();
+    let focused = signal(false);
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+
+    let activate_bookmark = bookmark.clone();
+    bind_tree_shortcuts(
+        anchor,
+        focused,
+        (!list_name.is_empty()).then_some(list_name.clone()),
+        move || select_bookmark(activate_bookmark.clone()),
+        true,
+    );
+
+    let focus_path = bookmark.path.clone();
+    let focus_line = bookmark.line;
+    let press_bookmark = bookmark.clone();
+    let row = selectable_row(
+        format!("bookmarks.item-{index}"),
+        rank,
+        rows,
+        anchor,
+        selected,
+        move || {
+            state().update(|s| {
+                s.selected = Selection::Bookmark(focus_path.clone(), focus_line);
+            });
+        },
+        move || select_bookmark(press_bookmark.clone()),
+    )
     .when(mnemonic.is_some(), |row| {
         row.child(
             text(mnemonic.map(|key| key.to_string()).unwrap_or_default())
@@ -107,7 +454,7 @@ fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
                 .font_family("monospace")
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(10.5))
-                .text_color(|| theme().foreground),
+                .text_color(|| theme().sidebar_primary_foreground),
         )
     })
     .child(
@@ -120,7 +467,13 @@ fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
                 text(location)
                     .truncate()
                     .text_size(px(12.))
-                    .text_color(|| theme().foreground),
+                    .text_color(move || {
+                        if selected.get() {
+                            theme().sidebar_primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    }),
             )
             .when(!description.is_empty(), {
                 let description = description.clone();
@@ -129,14 +482,62 @@ fn bookmark_row(index: usize, bookmark: Bookmark) -> impl IntoElement {
                         text(description.clone())
                             .truncate()
                             .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(move || {
+                                if selected.get() {
+                                    theme().sidebar_primary_foreground.opacity(0.82)
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
                     )
                 }
             }),
-    )
+    );
+
+    let remove_path = bookmark.path.clone();
+    let remove_line = bookmark.line;
+    let mut menu_items = vec![move_to_list_submenu(
+        bookmark.path,
+        bookmark.line,
+        list_name.clone(),
+        lists,
+        project_name,
+        anchor,
+    )];
+    if !list_name.is_empty() {
+        menu_items.push(
+            context_menu_action(
+                Some(Lucide::Pencil),
+                tr("navigation.rename_bookmark_list"),
+                None,
+                || false,
+                move || open_rename_dialog(&list_name, Some(anchor)),
+            )
+            .into_element(),
+        );
+    }
+    menu_items.push(menu_divider().into_element());
+    menu_items.push(
+        context_menu_action(
+            Some(Lucide::X),
+            tr("navigation.remove_bookmark"),
+            None,
+            || false,
+            move || {
+                store::navigation::remove_bookmark(&remove_path, remove_line);
+            },
+        )
+        .into_element(),
+    );
+    with_context_menu(row, menu_items)
 }
 
-fn breakpoint_row(index: usize, point: SourceBreakpoint) -> impl IntoElement {
+fn breakpoint_row(
+    index: usize,
+    rank: usize,
+    rows: Rows,
+    point: SourceBreakpoint,
+) -> impl IntoElement {
     let location = format!("{}:{}", file_name(&point.file), point.line);
     let enabled = point.enabled;
     let detail = point
@@ -159,10 +560,35 @@ fn breakpoint_row(index: usize, point: SourceBreakpoint) -> impl IntoElement {
             )
         })
     };
+    let anchor = element_ref();
+    let focused = signal(false);
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+
+    let activate_point = point.clone();
+    bind_tree_shortcuts(
+        anchor,
+        focused,
+        None,
+        move || select_breakpoint(activate_point.clone()),
+        true,
+    );
+
+    let focus_file = point.file.clone();
+    let focus_line = point.line;
+    let press_point = point.clone();
     selectable_row(
         format!("bookmarks.breakpoint-{index}"),
+        rank,
+        rows,
+        anchor,
         selected,
-        move || select_breakpoint(point.clone()),
+        move || {
+            state().update(|s| {
+                s.selected = Selection::Breakpoint(focus_file.clone(), focus_line);
+            });
+        },
+        move || select_breakpoint(press_point.clone()),
     )
     .child(
         view()
@@ -188,7 +614,13 @@ fn breakpoint_row(index: usize, point: SourceBreakpoint) -> impl IntoElement {
                 text(location)
                     .truncate()
                     .text_size(px(12.))
-                    .text_color(|| theme().foreground),
+                    .text_color(move || {
+                        if selected.get() {
+                            theme().sidebar_primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    }),
             )
             .when(!detail.is_empty(), {
                 let detail = detail.clone();
@@ -198,22 +630,54 @@ fn breakpoint_row(index: usize, point: SourceBreakpoint) -> impl IntoElement {
                             .truncate()
                             .font_family("monospace")
                             .text_size(px(10.5))
-                            .text_color(|| theme().muted_foreground),
+                            .text_color(move || {
+                                if selected.get() {
+                                    theme().sidebar_primary_foreground.opacity(0.82)
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
                     )
                 }
             }),
     )
 }
 
-fn group_header(
+struct GroupHeaderSpec {
     test_id: String,
     label: SharedString,
     count: usize,
-    collapse_key: String,
-) -> impl IntoElement {
-    let click_key = collapse_key.clone();
-    button()
+    rank: usize,
+    expanded: bool,
+    selected: Memo<bool>,
+    is_default_target: Option<Memo<bool>>,
+}
+
+fn group_header_button(
+    spec: GroupHeaderSpec,
+    rows: Rows,
+    anchor: ElementRef,
+    on_focus: impl Fn() + 'static,
+    on_toggle: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let GroupHeaderSpec {
+        test_id,
+        label,
+        count,
+        rank,
+        expanded,
+        selected,
+        is_default_target,
+    } = spec;
+    let on_toggle = stored(on_toggle);
+    let toggle = move || {
+        on_toggle.with(|f| f());
+        rows.restore_after_render(rank);
+    };
+    anchor.on_focus_in(on_focus);
+    rows.node(move || rank, 0, anchor, move || Some(expanded), toggle)
         .test_id(&test_id)
+        .selected(move || selected.get())
         .w_full()
         .min_w(px(0.))
         .flex_row()
@@ -223,18 +687,23 @@ fn group_header(
         .py_1()
         .justify_start()
         .rounded(px(3.))
+        .style_when(move || selected.get(), |s| s.bg(|| theme().sidebar_primary))
         .hover(|s| s.bg(|| theme().accent))
-        .on_press(move || toggle_group(&click_key))
+        .on_press(toggle)
         .child(lucide_icon(
-            move || {
-                if collapsed(&collapse_key) {
-                    Lucide::ChevronRight
-                } else {
-                    Lucide::ChevronDown
-                }
+            if expanded {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
             },
             12.,
-            || color(theme().muted_foreground),
+            move || {
+                color(if selected.get() {
+                    theme().sidebar_primary_foreground
+                } else {
+                    theme().muted_foreground
+                })
+            },
         ))
         .child(
             text(label)
@@ -244,76 +713,291 @@ fn group_header(
                 .text_left()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(11.5))
-                .text_color(|| theme().foreground),
+                .text_color(move || {
+                    if selected.get() {
+                        theme().sidebar_primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
         )
+        .when_some(is_default_target, |row, default_target| {
+            row.child(when(
+                move || default_target.get(),
+                move || {
+                    text(tr("navigation.bookmark_list_default"))
+                        .test_id("bookmarks.list-active")
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(move || {
+                            if selected.get() {
+                                theme().sidebar_primary_foreground.opacity(0.18)
+                            } else {
+                                theme().muted
+                            }
+                        })
+                        .text_size(px(9.5))
+                        .text_color(move || {
+                            if selected.get() {
+                                theme().sidebar_primary_foreground
+                            } else {
+                                theme().muted_foreground
+                            }
+                        })
+                },
+            ))
+        })
         .child(
             text(count.to_string())
                 .text_size(px(10.5))
-                .text_color(|| theme().muted_foreground),
+                .text_color(move || {
+                    if selected.get() {
+                        theme().sidebar_primary_foreground.opacity(0.82)
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         )
 }
 
-fn list_entries() -> impl IntoElement {
+struct ListHeaderSpec {
+    group_index: usize,
+    key: String,
+    label: SharedString,
+    count: usize,
+    rank: usize,
+    expanded: bool,
+    has_custom_lists: bool,
+}
+
+fn bookmark_list_header(spec: ListHeaderSpec, rows: Rows) -> impl IntoElement {
+    let ListHeaderSpec {
+        group_index,
+        key,
+        label,
+        count,
+        rank,
+        expanded,
+        has_custom_lists,
+    } = spec;
+    let anchor = element_ref();
+    let focused = signal(false);
+    anchor.on_focus_in(move || focused.set(true));
+    anchor.on_focus_out(move || focused.set(false));
+
+    bind_pending_focus(anchor, Selection::List(key.clone()));
+
+    let key_for_selected = key.clone();
+    let selected = computed(move || {
+        state().with(|s| matches!(&s.selected, Selection::List(k) if k == &key_for_selected))
+    });
+    let key_for_default = key.clone();
+    let is_default_target = computed(move || {
+        (!key_for_default.is_empty() || has_custom_lists)
+            && store::navigation::active_bookmark_list() == key_for_default
+    });
+    let key_for_focus = key.clone();
+    let key_for_toggle = key.clone();
+
+    let rename_key = (!key.is_empty()).then_some(key.clone());
+    bind_tree_shortcuts(anchor, focused, rename_key, || {}, false);
+
+    let button_row = group_header_button(
+        GroupHeaderSpec {
+            test_id: format!("bookmarks.list-{group_index}"),
+            label,
+            count,
+            rank,
+            expanded,
+            selected,
+            is_default_target: Some(is_default_target),
+        },
+        rows,
+        anchor,
+        move || {
+            state().update(|s| s.selected = Selection::List(key_for_focus.clone()));
+        },
+        move || {
+            state().update(|s| s.selected = Selection::List(key_for_toggle.clone()));
+            store::navigation::toggle_bookmark_list_collapsed(&key_for_toggle);
+        },
+    );
+
+    let is_custom = !key.is_empty();
+    let menu_key_rename = key.clone();
+    let menu_key_default = key.clone();
+    let menu_key_checked = key.clone();
+    let menu_key_delete = key;
+    with_context_menu(
+        button_row,
+        [
+            context_menu_action(
+                Some(Lucide::FolderPlus),
+                tr("navigation.create_bookmark_list"),
+                None,
+                || false,
+                move || open_create_dialog(None, Some(anchor)),
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Pencil),
+                tr("navigation.rename_bookmark_list"),
+                None,
+                move || !is_custom,
+                move || open_rename_dialog(&menu_key_rename, Some(anchor)),
+            )
+            .into_element(),
+            context_menu_radio_action(
+                move || store::navigation::active_bookmark_list() == menu_key_checked,
+                tr("navigation.bookmark_list_set_default"),
+                None,
+                || false,
+                move || {
+                    store::navigation::set_active_bookmark_list(&menu_key_default);
+                },
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::Trash),
+                tr("navigation.delete_bookmark_list"),
+                None,
+                move || !is_custom,
+                move || {
+                    store::navigation::delete_bookmark_list(&menu_key_delete);
+                },
+            )
+            .into_element(),
+            menu_divider().into_element(),
+            context_menu_action(
+                Some(Lucide::ChevronsUpDown),
+                tr("navigation.bookmarks_expand_all"),
+                None,
+                || false,
+                store::navigation::expand_all_bookmark_lists,
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::ChevronsDownUp),
+                tr("navigation.bookmarks_collapse_all"),
+                None,
+                || false,
+                store::navigation::collapse_all_bookmark_lists,
+            )
+            .into_element(),
+        ],
+    )
+}
+
+fn list_entries(rows: Rows) -> impl IntoElement {
     let groups = computed(store::navigation::bookmark_groups);
     let project = computed(store::project_name);
     let all = computed(store::navigation::bookmarks_all);
     let points = computed(store::all_breakpoints);
-    let collapsed_groups = computed(|| state().with(|s| s.collapsed.clone()));
+    let collapse = computed(store::navigation::bookmark_collapse_snapshot);
     dynamic(move || {
         let groups = groups.get();
         let project = project.get();
         let all = all.get();
         let points = points.get();
-        let collapsed_set = collapsed_groups.get();
-        let mut body = view().w_full().flex_col().gap_0p5();
+        let (default_collapsed, custom_collapsed, breakpoints_collapsed) = collapse.get();
+        let has_custom_lists = groups.len() > 1;
+        let list_keys: Vec<String> = groups.iter().map(|(key, _)| key.clone()).collect();
+        let mut body = view()
+            .test_id("bookmarks.tree")
+            .w_full()
+            .flex_col()
+            .gap_0p5();
+        let mut rank = 0usize;
+
         for (group_index, (key, bookmarks)) in groups.into_iter().enumerate() {
-            let label: SharedString = if key.is_empty() {
-                if project.is_empty() {
-                    tr("tabs.bookmarks")()
-                } else {
-                    project.clone()
-                }
+            let label = list_display_name(&key, &project);
+            let collapsed = if key.is_empty() {
+                default_collapsed
             } else {
-                key.clone().into()
+                custom_collapsed.get(&key).copied().unwrap_or(false)
             };
-            let collapse_key = format!("list:{key}");
-            let expanded = !collapsed_set.contains(&collapse_key);
-            body = body.child(group_header(
-                format!("bookmarks.list-{group_index}"),
-                label,
-                bookmarks.len(),
-                collapse_key,
+            let expanded = !collapsed;
+            body = body.child(bookmark_list_header(
+                ListHeaderSpec {
+                    group_index,
+                    key: key.clone(),
+                    label,
+                    count: bookmarks.len(),
+                    rank,
+                    expanded,
+                    has_custom_lists,
+                },
+                rows,
             ));
+            rank += 1;
             if expanded {
-                if bookmarks.is_empty() && key.is_empty() {
-                    body = body.child(
-                        text(tr("navigation.bookmarks_empty"))
-                            .test_id("bookmarks.empty")
-                            .px_2()
-                            .py_1()
-                            .text_size(px(11.5))
-                            .text_color(|| theme().muted_foreground),
-                    );
+                if bookmarks.is_empty() {
+                    if key.is_empty() {
+                        body = body.child(
+                            text(tr("navigation.bookmarks_empty"))
+                                .test_id("bookmarks.empty")
+                                .px_2()
+                                .py_1()
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    } else {
+                        body = body.child(
+                            text(tr("navigation.bookmark_list_empty_items"))
+                                .test_id(&format!("bookmarks.list-empty-{group_index}"))
+                                .px_2()
+                                .py_1()
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    }
                 }
                 for bookmark in bookmarks {
                     let index = all
                         .iter()
                         .position(|item| item.path == bookmark.path && item.line == bookmark.line)
                         .unwrap_or(0);
-                    body = body.child(bookmark_row(index, bookmark));
+                    body = body.child(bookmark_row(
+                        index, rank, rows, bookmark, &list_keys, &project,
+                    ));
+                    rank += 1;
                 }
             }
         }
-        let breakpoints_key = "breakpoints".to_owned();
-        body = body.child(group_header(
-            "bookmarks.breakpoints-group".to_owned(),
-            tr("navigation.breakpoints_group")(),
-            points.len(),
-            breakpoints_key.clone(),
+
+        let bp_anchor = element_ref();
+        let bp_focused = signal(false);
+        bp_anchor.on_focus_in(move || bp_focused.set(true));
+        bp_anchor.on_focus_out(move || bp_focused.set(false));
+        bind_tree_shortcuts(bp_anchor, bp_focused, None, || {}, false);
+        let bp_selected =
+            computed(|| state().with(|s| matches!(s.selected, Selection::BreakpointsGroup)));
+        body = body.child(group_header_button(
+            GroupHeaderSpec {
+                test_id: "bookmarks.breakpoints-group".to_owned(),
+                label: tr("navigation.breakpoints_group")(),
+                count: points.len(),
+                rank,
+                expanded: !breakpoints_collapsed,
+                selected: bp_selected,
+                is_default_target: None,
+            },
+            rows,
+            bp_anchor,
+            || {
+                state().update(|s| s.selected = Selection::BreakpointsGroup);
+            },
+            || {
+                state().update(|s| s.selected = Selection::BreakpointsGroup);
+                store::navigation::toggle_breakpoints_collapsed();
+            },
         ));
-        if !collapsed_set.contains(&breakpoints_key) {
+        rank += 1;
+        if !breakpoints_collapsed {
             for (index, point) in points.into_iter().enumerate() {
-                body = body.child(breakpoint_row(index, point));
+                body = body.child(breakpoint_row(index, rank, rows, point));
+                rank += 1;
             }
         }
         body.into_element()
@@ -331,6 +1015,12 @@ fn resolve(
     points: &[SourceBreakpoint],
 ) -> Option<Resolved> {
     match selection {
+        Selection::List(list_name) => bookmarks
+            .iter()
+            .find(|bookmark| bookmark.list.trim() == list_name.trim())
+            .cloned()
+            .map(Resolved::Bookmark)
+            .or_else(|| fallback(bookmarks, points)),
         Selection::Bookmark(path, line) => bookmarks
             .iter()
             .find(|bookmark| bookmark.same_location(path, *line))
@@ -340,6 +1030,11 @@ fn resolve(
         Selection::Breakpoint(file, line) => points
             .iter()
             .find(|point| point.file == *file && point.line == *line)
+            .cloned()
+            .map(Resolved::Breakpoint)
+            .or_else(|| fallback(bookmarks, points)),
+        Selection::BreakpointsGroup => points
+            .first()
             .cloned()
             .map(Resolved::Breakpoint)
             .or_else(|| fallback(bookmarks, points)),
@@ -365,6 +1060,65 @@ struct PreviewCache {
 struct DescriptionDraft {
     key: Option<(PathBuf, u32)>,
     text: String,
+}
+
+fn bookmark_list_selector(path: PathBuf, line: u32, current_list: String) -> impl IntoElement {
+    let project = store::project_name();
+    let current_label = list_display_name(&current_list, &project);
+    let selector_ref = element_ref();
+    let trigger = select_trigger()
+        .element_ref(&selector_ref)
+        .test_id("bookmarks.bookmark-list")
+        .flex_1()
+        .min_w(px(0.))
+        .justify_between()
+        .label(tr("navigation.bookmark_list_label"))
+        .tooltip(hint_tooltip(tr("navigation.move_bookmark_to_list")))
+        .child(
+            text(current_label)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }));
+    popup_menu().trigger(trigger).child(dynamic(move || {
+        let project = store::project_name();
+        let groups = store::navigation::bookmark_groups();
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (group_index, (key, _)) in groups.into_iter().enumerate() {
+            let label = list_display_name(&key, &project);
+            let is_current = current_list == key;
+            let target_path = path.clone();
+            items.push(
+                crate::controls::icon_menu_radio_action(
+                    move || is_current,
+                    label,
+                    move || {
+                        store::navigation::move_bookmark_to_list(&target_path, line, &key);
+                    },
+                )
+                .test_id(&format!("bookmarks.bookmark-list-item-{group_index}"))
+                .into_element(),
+            );
+        }
+        items.push(menu_divider().into_element());
+        let target = (path.clone(), line);
+        items.push(
+            icon_menu_action(
+                Some(Lucide::FolderPlus),
+                tr("navigation.create_bookmark_list"),
+                None,
+                move || open_create_dialog(Some(target.clone()), Some(selector_ref)),
+            )
+            .test_id("bookmarks.bookmark-list-create")
+            .into_element(),
+        );
+        items
+    }))
 }
 
 fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
@@ -423,7 +1177,7 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                         .font_family("monospace")
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(10.5))
-                        .text_color(|| theme().foreground),
+                        .text_color(|| theme().sidebar_primary_foreground),
                 );
             }
             let remove_path = bookmark.path.clone();
@@ -479,42 +1233,61 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
             }
             let submit_key = key.clone();
             let blur_key = key;
-            body = body.child(
-                view()
-                    .w_full()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        text(tr("navigation.description"))
-                            .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(
-                        text_field()
-                            .test_id("bookmarks.description")
-                            .w_full()
-                            .value(move || draft.with(|current| current.text.clone()))
-                            .placeholder(tr_string("navigation.description_placeholder"))
-                            .on_change(move |value: &str| {
-                                draft.update(|current| current.text = value.to_owned());
-                            })
-                            .on_submit(move |value: &str| {
-                                store::navigation::set_bookmark_description(
-                                    &submit_key.0,
-                                    submit_key.1,
-                                    value,
-                                );
-                            })
-                            .on_blur(move || {
-                                let value = draft.with_untracked(|current| current.text.clone());
-                                store::navigation::set_bookmark_description(
-                                    &blur_key.0,
-                                    blur_key.1,
-                                    &value,
-                                );
-                            }),
-                    ),
-            );
+            body = body
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text(tr("navigation.bookmark_list_label"))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(bookmark_list_selector(
+                            bookmark.path.clone(),
+                            bookmark.line,
+                            bookmark.list.trim().to_owned(),
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text(tr("navigation.description"))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            text_field()
+                                .test_id("bookmarks.description")
+                                .w_full()
+                                .value(move || draft.with(|current| current.text.clone()))
+                                .placeholder(tr_string("navigation.description_placeholder"))
+                                .on_change(move |value: &str| {
+                                    draft.update(|current| current.text = value.to_owned());
+                                })
+                                .on_submit(move |value: &str| {
+                                    store::navigation::set_bookmark_description(
+                                        &submit_key.0,
+                                        submit_key.1,
+                                        value,
+                                    );
+                                })
+                                .on_blur(move || {
+                                    let value =
+                                        draft.with_untracked(|current| current.text.clone());
+                                    store::navigation::set_bookmark_description(
+                                        &blur_key.0,
+                                        blur_key.1,
+                                        &value,
+                                    );
+                                }),
+                        ),
+                );
         } else if let Resolved::Breakpoint(point) = &resolved {
             let detail = point
                 .condition
@@ -604,9 +1377,299 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
     })
 }
 
+fn options_menu(create_btn: ElementRef, rename_btn: ElementRef) -> impl IntoElement {
+    let options_label = tr("navigation.bookmarks_options");
+    let trigger = view()
+        .test_id("bookmarks.options")
+        .w(px(26.0))
+        .h(px(26.0))
+        .accessible(true)
+        .label(options_label)
+        .focusable(true)
+        .cursor_pointer()
+        .items_center()
+        .justify_center()
+        .rounded(|| theme().radius)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .tooltip(hint_tooltip(options_label))
+        .child(lucide_icon(Lucide::EllipsisVertical, 15.6, || {
+            color(theme().sidebar_foreground)
+        }));
+    popup_menu().trigger(trigger).child(dynamic(move || {
+        let can_modify_list = selected_named_list().is_some();
+        vec![
+            icon_menu_action(
+                Some(Lucide::FolderPlus),
+                tr("navigation.create_bookmark_list"),
+                None,
+                move || open_create_dialog(None, Some(create_btn)),
+            )
+            .test_id("bookmarks.options-create")
+            .into_element(),
+            icon_menu_action(
+                Some(Lucide::Pencil),
+                tr("navigation.rename_bookmark_list"),
+                None,
+                move || open_selected_rename_dialog(Some(rename_btn)),
+            )
+            .test_id("bookmarks.options-rename")
+            .disabled(move || !can_modify_list)
+            .into_element(),
+            icon_menu_action(
+                Some(Lucide::Trash),
+                tr("navigation.delete_bookmark_list"),
+                None,
+                move || {
+                    if let Some(name) = selected_named_list() {
+                        store::navigation::delete_bookmark_list(&name);
+                    }
+                },
+            )
+            .test_id("bookmarks.options-delete")
+            .disabled(move || !can_modify_list)
+            .into_element(),
+            menu_divider().into_element(),
+            icon_menu_action(
+                Some(Lucide::ChevronsUpDown),
+                tr("navigation.bookmarks_expand_all"),
+                None,
+                store::navigation::expand_all_bookmark_lists,
+            )
+            .test_id("bookmarks.options-expand-all")
+            .into_element(),
+            icon_menu_action(
+                Some(Lucide::ChevronsDownUp),
+                tr("navigation.bookmarks_collapse_all"),
+                None,
+                store::navigation::collapse_all_bookmark_lists,
+            )
+            .test_id("bookmarks.options-collapse-all")
+            .into_element(),
+            menu_divider().into_element(),
+            icon_menu_action(
+                Some(Lucide::Minus),
+                tr("explorer.hide_panel"),
+                None,
+                store::toggle_left_sidebar,
+            )
+            .test_id("bookmarks.options-hide")
+            .into_element(),
+        ]
+    }))
+}
+
+fn toolbar() -> impl IntoElement {
+    let create_btn = element_ref();
+    let rename_btn = element_ref();
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .child(
+            icon_button(
+                Lucide::BookmarkPlus,
+                tr("navigation.mark"),
+                || false,
+                store::navigation::toggle_bookmark,
+            )
+            .test_id("bookmarks.add"),
+        )
+        .child(
+            icon_button(
+                Lucide::FolderPlus,
+                tr("navigation.create_bookmark_list"),
+                || false,
+                move || open_create_dialog(None, Some(create_btn)),
+            )
+            .element_ref(&create_btn)
+            .test_id("bookmarks.create_list"),
+        )
+        .child(
+            icon_button(
+                Lucide::Pencil,
+                tr("navigation.rename_bookmark_list"),
+                || false,
+                move || open_selected_rename_dialog(Some(rename_btn)),
+            )
+            .element_ref(&rename_btn)
+            .disabled(move || selected_named_list().is_none())
+            .test_id("bookmarks.rename_list"),
+        )
+        .child(
+            icon_button(
+                Lucide::ChevronsUpDown,
+                tr("navigation.bookmarks_expand_all"),
+                || false,
+                store::navigation::expand_all_bookmark_lists,
+            )
+            .test_id("bookmarks.expand_all"),
+        )
+        .child(
+            icon_button(
+                Lucide::ChevronsDownUp,
+                tr("navigation.bookmarks_collapse_all"),
+                || false,
+                store::navigation::collapse_all_bookmark_lists,
+            )
+            .test_id("bookmarks.collapse_all"),
+        )
+        .child(options_menu(create_btn, rename_btn))
+}
+
+fn list_dialog_modal() -> impl IntoElement {
+    let Some(initial) = state().with_untracked(|s| s.dialog.clone()) else {
+        return view().into_element();
+    };
+    let (title_key, initial_name) = match &initial {
+        ListDialog::Create { name, .. } => ("navigation.create_bookmark_list_title", name.clone()),
+        ListDialog::Rename { name, .. } => ("navigation.rename_bookmark_list_title", name.clone()),
+    };
+    let end = initial_name.encode_utf16().count() as u32;
+    let (input_ref, name_input) = selected_input(initial_name, end);
+    let submit_from_input = input_ref;
+    let submit_from_button = input_ref;
+    let submit_from_key = input_ref;
+
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            over_focused: OverFocused::Always,
+            ..Default::default()
+        },
+        move |_| close_dialog_and_restore_focus(),
+    );
+    on_key_with(
+        "enter",
+        KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        },
+        move |_| submit_dialog(submit_from_key),
+    );
+
+    let name_value = move || {
+        state().with(|s| match &s.dialog {
+            Some(ListDialog::Create { name, .. } | ListDialog::Rename { name, .. }) => name.clone(),
+            None => String::new(),
+        })
+    };
+    let error_key = computed(|| {
+        state().with(|s| match &s.dialog {
+            Some(ListDialog::Create { error, .. } | ListDialog::Rename { error, .. }) => *error,
+            None => None,
+        })
+    });
+    let make_default = move || {
+        state().with(|s| match &s.dialog {
+            Some(
+                ListDialog::Create { make_default, .. } | ListDialog::Rename { make_default, .. },
+            ) => *make_default,
+            None => false,
+        })
+    };
+    let set_make_default = move |checked: bool| {
+        state().update(|s| {
+            if let Some(
+                ListDialog::Create { make_default, .. } | ListDialog::Rename { make_default, .. },
+            ) = s.dialog.as_mut()
+            {
+                *make_default = checked;
+            }
+        });
+    };
+
+    modal_layer(
+        tr(title_key),
+        145,
+        modal_shell(380.0)
+            .test_id("bookmarks.list-dialog")
+            .child(
+                text(tr(title_key))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().popover_foreground),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        text(tr("navigation.bookmark_list_name"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        name_input
+                            .test_id("bookmarks.list-name")
+                            .w_full()
+                            .value(name_value)
+                            .placeholder(tr_string("navigation.bookmark_list_name_placeholder"))
+                            .on_change(update_dialog_name)
+                            .on_submit(move |_: &str| submit_dialog(submit_from_input)),
+                    )
+                    .child(when(
+                        move || error_key.get().is_some(),
+                        move || {
+                            text(move || error_key.get().map(|key| tr(key)()).unwrap_or_default())
+                                .test_id("bookmarks.list-error")
+                                .text_size(px(11.5))
+                                .text_color(|| theme().destructive)
+                        },
+                    )),
+            )
+            .child(
+                state_checkbox(
+                    tr("navigation.bookmark_list_set_default"),
+                    move || {
+                        if make_default() {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }
+                    },
+                    || false,
+                    set_make_default,
+                )
+                .test_id("bookmarks.list-default-toggle"),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        secondary_button(tr("modals.cancel"), close_dialog_and_restore_focus)
+                            .test_id("bookmarks.list-cancel"),
+                    )
+                    .child(
+                        primary_button(tr("modals.ok"), move || submit_dialog(submit_from_button))
+                            .test_id("bookmarks.list-submit"),
+                    ),
+            ),
+    )
+    .into_element()
+}
+
 pub(crate) fn panel() -> View {
     let owner = Owner::current();
     let draft = signal(DescriptionDraft::default());
+    let rows = Rows::new();
+    let dialog_kind = computed(|| {
+        state().with(|s| {
+            s.dialog.as_ref().map(|dialog| match dialog {
+                ListDialog::Create { .. } => (false, String::new()),
+                ListDialog::Rename { original, .. } => (true, original.clone()),
+            })
+        })
+    });
+    effect(move || {
+        let _ = store::navigation::project_root();
+        store::navigation::ensure_bookmark_lists_loaded();
+    });
     view()
         .test_id("bookmarks.panel")
         .flex_1()
@@ -621,25 +1684,21 @@ pub(crate) fn panel() -> View {
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap_1()
                 .px_2()
                 .py_1()
                 .border_b_1()
                 .border_color(|| theme().sidebar_border)
                 .child(
                     text(tr("tabs.bookmarks"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(11.5))
                         .text_color(|| theme().muted_foreground),
                 )
-                .child(
-                    icon_button(
-                        Lucide::BookmarkPlus,
-                        tr("navigation.mark"),
-                        || false,
-                        store::navigation::toggle_bookmark,
-                    )
-                    .test_id("bookmarks.add"),
-                ),
+                .child(toolbar()),
         )
         .child(
             view().flex_1().w_full().min_h(px(0.)).child(
@@ -649,7 +1708,7 @@ pub(crate) fn panel() -> View {
                         resizable_panel()
                             .size(px(176.))
                             .size_range(px(112.)..px(260.))
-                            .child(scroll().w_full().h_full().p_1p5().child(list_entries())),
+                            .child(scroll().w_full().h_full().p_1p5().child(list_entries(rows))),
                     )
                     .child(
                         resizable_panel().min_size(px(128.)).child(
@@ -663,6 +1722,7 @@ pub(crate) fn panel() -> View {
                     ),
             ),
         )
+        .child(when(move || dialog_kind.get().is_some(), list_dialog_modal))
 }
 
 #[cfg(test)]
@@ -737,5 +1797,218 @@ mod tests {
         assert!(!app.screen().selected("id:bookmarks.breakpoint-0")?);
         app.press("id:bookmarks.breakpoints-group")?;
         app.wait_for_gone("id:bookmarks.breakpoint-0", TIMEOUT)
+    }
+
+    #[component]
+    fn NamedListsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::projects::test_scope();
+        store::seed_project_root(PathBuf::from("/samples/bookmarks-lists-342"));
+        store::seed_plugin_editor_arkts("l1\nl2\nl3\nl4\nl5\nl6");
+        store::set_editor_cursor_pos(3, 1);
+        store::navigation::toggle_bookmark_with_mnemonic('1', "Entry point");
+        store::set_editor_cursor_pos(1, 1);
+        let open = signal(true);
+
+        view()
+            .size_full()
+            .flex_row()
+            .child(when(
+                move || open.get(),
+                move || view().w(px(560.)).h_full().child(panel()),
+            ))
+            .child(
+                view()
+                    .w(px(260.))
+                    .flex_col()
+                    .gap_1()
+                    .child(text(|| {
+                        let (line, column) = store::editor_cursor_pos();
+                        format!("Cursor {line}:{column}")
+                    }))
+                    .child(text(|| {
+                        let groups: Vec<_> = store::navigation::bookmark_groups()
+                            .into_iter()
+                            .map(|(name, marks)| {
+                                (
+                                    name,
+                                    marks
+                                        .into_iter()
+                                        .map(|m| (m.line, m.column, m.description, m.mnemonic))
+                                        .collect::<Vec<_>>(),
+                                )
+                            })
+                            .collect();
+                        format!("Groups {groups:?}")
+                    }))
+                    .child(
+                        crate::controls::secondary_button("Top", || {
+                            store::set_editor_cursor_pos(1, 1);
+                        })
+                        .test_id("bookmarks.cursor-top"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Toggle Panel", move || {
+                            open.update(|v| *v = !*v)
+                        })
+                        .test_id("bookmarks.toggle-host"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Light Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Light,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        })
+                        .test_id("bookmarks.theme-light"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Dark Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Dark,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        })
+                        .test_id("bookmarks.theme-dark"),
+                    ),
+            )
+    }
+
+    fn run_named_list_flow(theme_btn: &str) -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NamedListsHarness>());
+        config.viewport = nsh_engine::Size::new(px(860.), px(620.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:bookmarks.panel")?;
+        app.press(theme_btn)?;
+        app.wait_for("id:bookmarks.list-0")?;
+        app.wait_for("id:bookmarks.item-0")?;
+
+        // Default list is protected against rename.
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+        assert!(!app.screen().enabled("id:bookmarks.rename_list")?);
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("id:bookmarks.item-0")?;
+
+        // Empty name, whitespace, default-name duplicate, and Escape cancel create nothing.
+        app.press("id:bookmarks.create_list")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.press("id:bookmarks.list-submit")?;
+        app.wait_for("id:bookmarks.list-error")?;
+        app.wait_for("List name cannot be empty.")?;
+        app.type_text("id:bookmarks.list-name", "open-deveco")?;
+        app.wait_for("A bookmark list with this name already exists.")?;
+        app.clear("id:bookmarks.list-name")?;
+        app.type_text("id:bookmarks.list-name", "   ")?;
+        app.press_key("enter")?;
+        app.wait_for("List name cannot be empty.")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        assert_eq!(app.screen().count("id:bookmarks.list-1")?, 0);
+
+        // Create named empty list via keyboard (mod+n) while tree has focus.
+        app.press("id:bookmarks.item-0")?;
+        app.press_key("ctrl+n")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.type_text("id:bookmarks.list-name", "Sprint")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        app.wait_for("id:bookmarks.list-1")?;
+        app.wait_for("Sprint")?;
+        app.wait_for("id:bookmarks.list-empty-1")?;
+        app.wait_for("id:bookmarks.list-active")?;
+
+        // Duplicate name rejected and Cancel closes without adding another group.
+        app.press("id:bookmarks.create_list")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.type_text("id:bookmarks.list-name", "Sprint")?;
+        app.wait_for("A bookmark list with this name already exists.")?;
+        app.press("id:bookmarks.list-cancel")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        assert_eq!(app.screen().count("id:bookmarks.list-2")?, 0);
+
+        // Move bookmark to named list via preview dropdown, preserving metadata & location.
+        app.press("id:bookmarks.item-0")?;
+        app.wait_for("id:bookmarks.bookmark-list")?;
+        app.press("id:bookmarks.bookmark-list")?;
+        app.wait_for("id:bookmarks.bookmark-list-item-1")?;
+        app.press("id:bookmarks.bookmark-list-item-1")?;
+        app.wait_for("id:bookmarks.empty")?;
+        app.wait_for("Groups [(\"\", []), (\"Sprint\", [(3, 1, \"Entry point\", Some('1'))])]")?;
+
+        // Expand All & Collapse All controls.
+        app.press("id:bookmarks.collapse_all")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+        app.press("id:bookmarks.expand_all")?;
+        app.wait_for("id:bookmarks.item-0")?;
+
+        // Collapse Sprint list, close and reopen Bookmarks panel -> state persists intact.
+        app.press("id:bookmarks.list-1")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for_gone("id:bookmarks.panel", TIMEOUT)?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for("id:bookmarks.panel")?;
+        app.wait_for("id:bookmarks.list-1")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+
+        // Re-focus Sprint header and verify keyboard Left collapse + F2 rename + Escape focus restore.
+        app.press("id:bookmarks.list-1")?;
+        app.wait_for("id:bookmarks.item-0")?;
+        app.press_key("left")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+
+        assert!(app.screen().enabled("id:bookmarks.rename_list")?);
+        app.press_key("f2")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.clear("id:bookmarks.list-name")?;
+        app.press("id:bookmarks.list-submit")?;
+        app.wait_for("List name cannot be empty.")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        app.wait_for("Sprint")?;
+
+        // Escape restored focus to Sprint header, so F2 opens rename again right away.
+        app.press_key("f2")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.clear("id:bookmarks.list-name")?;
+        app.type_text("id:bookmarks.list-name", "QA Review")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        app.wait_for("QA Review")?;
+        // Preserved collapsed state after rename and untouched target file/line/mnemonic.
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+        app.wait_for("Groups [(\"\", []), (\"QA Review\", [(3, 1, \"Entry point\", Some('1'))])]")?;
+
+        // Focus stayed on renamed QA Review header: Right expands, reset cursor to 1:1, focus header -> Right/Down/Enter jumps to 3:1.
+        app.press_key("right")?;
+        app.wait_for("id:bookmarks.item-0")?;
+        app.press("id:bookmarks.cursor-top")?;
+        app.wait_for("Cursor 1:1")?;
+        app.press("id:bookmarks.list-1")?;
+        app.wait_for_gone("id:bookmarks.item-0", TIMEOUT)?;
+        app.press_key("right")?;
+        app.wait_for("id:bookmarks.item-0")?;
+        app.press_key("down")?;
+        app.press_key("enter")?;
+        app.wait_for("Cursor 3:1")
+    }
+
+    #[test]
+    fn bookmarks_panel_named_lists_validation_rename_collapse_keyboard_light_and_dark()
+    -> Result<(), String> {
+        run_named_list_flow("id:bookmarks.theme-light")?;
+        run_named_list_flow("id:bookmarks.theme-dark")
     }
 }
