@@ -7,10 +7,18 @@ use open_deveco_core::{
     mcp::AgentSession,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::AtomicU64,
     time::{Duration, Instant},
 };
+
+const MAX_TOOL_NAME: usize = 64;
+const ALIAS_PREFIX: &str = "mcp_";
+const MAX_AGENT_TOOLS: usize = 128;
+const MAX_AGENT_SCHEMA_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SKIPPED_NOTICES: usize = 32;
+pub(crate) const SOURCE_EXTERNAL: &str = "agent.external_source";
+pub(crate) const SOURCE_WORKSPACE: &str = "agent.workspace_source";
 
 pub(crate) type Local = Arc<dyn AgentSession>;
 
@@ -18,6 +26,7 @@ pub(crate) type Local = Arc<dyn AgentSession>;
 pub(crate) struct Card {
     pub name: String,
     pub status: &'static str,
+    pub source: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -30,16 +39,18 @@ pub(crate) enum Permit {
 pub(crate) struct Consent {
     pub id: u64,
     pub name: String,
+    pub source: Option<&'static str>,
     pub details: String,
     pub permit: Permit,
 }
 
 impl Consent {
-    fn new(name: String, details: String, permit: Permit) -> Self {
+    fn new(name: String, source: Option<&'static str>, details: String, permit: Permit) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             name,
+            source,
             details,
             permit,
         }
@@ -49,10 +60,111 @@ impl Consent {
 pub(super) enum Event {
     Usage(AiUsage),
     Text(String),
-    Start(String),
+    Start {
+        name: String,
+        source: Option<&'static str>,
+    },
     Finish(bool),
+    Skipped {
+        name: String,
+        source: Option<&'static str>,
+    },
     Ask(Consent),
     Done(Result<(), String>),
+}
+
+struct RemoteTool {
+    raw_name: String,
+    display_name: String,
+}
+
+fn escape_display(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| match c {
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' => {
+                c.escape_unicode().collect::<Vec<_>>()
+            }
+            _ => vec![c],
+        })
+        .collect()
+}
+
+fn clean_display(raw: &str) -> String {
+    let stripped: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_ascii_control())
+        .collect();
+    escape_display(&stripped)
+}
+
+fn tool_hash(raw: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let folded = hash ^ (hash >> 24);
+    format!("{:010x}", folded & 0x00ff_ffff_ffff)
+}
+
+fn ascii_slug(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len().min(MAX_TOOL_NAME));
+    let mut prev_underscore = false;
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            slug.push(byte as char);
+            prev_underscore = false;
+        } else if !prev_underscore && !slug.is_empty() {
+            slug.push('_');
+            prev_underscore = true;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("tool");
+    }
+    slug
+}
+
+fn make_alias(raw: &str, used: &mut HashSet<String>) -> Option<String> {
+    if raw.trim().is_empty() || raw.bytes().any(|b| b.is_ascii_control()) {
+        return None;
+    }
+    let clean = raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if clean && ALIAS_PREFIX.len() + raw.len() <= MAX_TOOL_NAME {
+        let direct = format!("{ALIAS_PREFIX}{raw}");
+        if used.insert(direct.clone()) {
+            return Some(direct);
+        }
+    }
+    let tag = tool_hash(raw);
+    let slug = ascii_slug(raw);
+    for seq in 0usize.. {
+        let suffix = if seq == 0 {
+            format!("_{tag}")
+        } else {
+            format!("_{tag}_{seq}")
+        };
+        let budget = MAX_TOOL_NAME.checked_sub(ALIAS_PREFIX.len() + suffix.len())?;
+        let prefix_len = slug.len().min(budget);
+        let head = slug[..prefix_len].trim_end_matches('_');
+        let head = if head.is_empty() { "t" } else { head };
+        let candidate = format!("{ALIAS_PREFIX}{head}{suffix}");
+        if used.insert(candidate.clone()) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn valid_schema(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .is_ok_and(|v| v.is_object() && (v.get("type").is_none() || v["type"] == "object"))
 }
 
 pub(super) fn connect() -> CoreResult<Local> {
@@ -77,20 +189,80 @@ impl Runner {
         CoreError::ProcessFailed(self.cancelled.clone())
     }
 
-    fn confirm_external(&self, name: &str, args: &str) -> CoreResult<()> {
-        let (send, recv) = mpsc::channel();
-        let details = args
-            .chars()
-            .flat_map(|c| match c {
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' => {
-                    c.escape_unicode().collect::<Vec<_>>()
-                }
-                _ => vec![c],
+    fn emit_skipped(&self, name: String, count: &mut usize) -> CoreResult<()> {
+        if *count >= MAX_SKIPPED_NOTICES {
+            return Ok(());
+        }
+        *count += 1;
+        self.tx
+            .send(Event::Skipped {
+                name,
+                source: Some(SOURCE_EXTERNAL),
             })
-            .collect();
+            .map_err(|_| self.stopped())
+    }
+
+    fn register_external_tools(
+        &self,
+        tools: &mut Vec<McpTool>,
+    ) -> CoreResult<HashMap<String, RemoteTool>> {
+        let mut external = HashMap::new();
+        if !self.external {
+            return Ok(external);
+        }
+        let mut used: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
+        let mut used_bytes: usize = tools
+            .iter()
+            .map(|t| t.name.len() + t.description.len() + t.input_schema.len())
+            .sum();
+        let mut seen_remote = HashSet::new();
+        let mut skipped = 0;
+        for t in self.provider.tools(&self.cancel)? {
+            if self.cancel.load(Ordering::Acquire) {
+                return Err(self.stopped());
+            }
+            let display_name = clean_display(&t.name);
+            if !seen_remote.insert(t.name.clone()) || !valid_schema(&t.input_schema) {
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            }
+            let Some(alias) = make_alias(&t.name, &mut used) else {
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            };
+            let entry_bytes = alias.len() + t.description.len() + t.input_schema.len();
+            if tools.len() >= MAX_AGENT_TOOLS
+                || used_bytes.saturating_add(entry_bytes) > MAX_AGENT_SCHEMA_BYTES
+            {
+                used.remove(&alias);
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            }
+            used_bytes += entry_bytes;
+            external.insert(
+                alias.clone(),
+                RemoteTool {
+                    raw_name: t.name.clone(),
+                    display_name,
+                },
+            );
+            tools.push(McpTool { name: alias, ..t });
+        }
+        Ok(external)
+    }
+
+    fn confirm_external(
+        &self,
+        name: &str,
+        source: Option<&'static str>,
+        args: &str,
+    ) -> CoreResult<()> {
+        let (send, recv) = mpsc::channel();
+        let details = escape_display(args);
         self.tx
             .send(Event::Ask(Consent::new(
                 name.to_owned(),
+                source,
                 details,
                 Permit::External(send),
             )))
@@ -130,23 +302,7 @@ impl Runner {
         }
         let local = self.local.as_ref().ok_or_else(|| self.stopped())?;
         let mut tools = local.tools();
-        let mut external = HashMap::new();
-        if self.external {
-            for t in self.provider.tools(&self.cancel)? {
-                // Never let a remote server shadow or impersonate a local tool.
-                let name = format!("mcp_{}", t.name);
-                if name.len() > 64
-                    || !name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-                    || tools.iter().any(|tool| tool.name == name)
-                {
-                    return Err(CoreError::InvalidInput(name));
-                }
-                external.insert(name.clone(), t.name.clone());
-                tools.push(McpTool { name, ..t });
-            }
-        }
+        let external = self.register_external_tools(&mut tools)?;
         let mut call = |name: &str, args: &str| -> CoreResult<String> {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(self.stopped());
@@ -154,12 +310,20 @@ impl Runner {
             if !tools.iter().any(|t| t.name == name) || args.len() > 512 * 1024 {
                 return Err(CoreError::InvalidInput(name.to_owned()));
             }
+            let remote = external.get(name);
+            let (display_name, source) = match remote {
+                Some(entry) => (entry.display_name.clone(), Some(SOURCE_EXTERNAL)),
+                None => (name.to_owned(), Some(SOURCE_WORKSPACE)),
+            };
             self.tx
-                .send(Event::Start(name.to_owned()))
+                .send(Event::Start {
+                    name: display_name.clone(),
+                    source,
+                })
                 .map_err(|_| self.stopped())?;
-            let response = if let Some(remote) = external.get(name) {
-                self.confirm_external(name, args)
-                    .and_then(|()| self.provider.call_tool(remote, args, &self.cancel))
+            let response = if let Some(entry) = remote {
+                self.confirm_external(&display_name, source, args)
+                    .and_then(|()| self.provider.call_tool(&entry.raw_name, args, &self.cancel))
             } else {
                 local.call(name, args, &self.cancel)
             };
@@ -237,6 +401,7 @@ pub(super) fn poll() {
         if let Some(a) = fresh {
             c.consent = Some(Consent::new(
                 a.tool.to_owned(),
+                Some(SOURCE_WORKSPACE),
                 a.details,
                 Permit::Workspace(a.id),
             ));
@@ -256,15 +421,23 @@ pub(super) fn poll() {
                         turn.usage.summary = usage.summary;
                     }
                 }
-                Event::Start(name) => turn.calls.push(Card {
+                Event::Start { name, source } => turn.calls.push(Card {
                     name,
                     status: "agent.running",
+                    source,
+                }),
+                Event::Skipped { name, source } => turn.calls.push(Card {
+                    name,
+                    status: "agent.skipped",
+                    source,
                 }),
                 Event::Ask(item) => c.consent = Some(item),
                 Event::Finish(ok) => {
                     c.consent = None;
-                    if let Some(last) = turn.calls.last_mut() {
-                        last.status = if ok { "agent.done" } else { "agent.failed" }
+                    if let Some(last) = turn.calls.last_mut()
+                        && last.status == "agent.running"
+                    {
+                        last.status = if ok { "agent.done" } else { "agent.failed" };
                     }
                 }
                 Event::Done(result) => {
@@ -359,10 +532,16 @@ mod tests {
         let worker = std::thread::spawn(move || runner.run(&AiRequest::default(), true));
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let ask = || {
-            assert!(matches!(next(),Event::Start(name) if name=="mcp_update"));
+            assert!(matches!(
+                next(),
+                Event::Start { name, source }
+                    if name == "update" && source == Some(SOURCE_EXTERNAL)
+            ));
             let Event::Ask(item) = next() else {
                 panic!("missing approval")
             };
+            assert_eq!(item.name, "update");
+            assert_eq!(item.source, Some(SOURCE_EXTERNAL));
             let Permit::External(reply) = item.permit else {
                 panic!("wrong authority")
             };
@@ -382,5 +561,368 @@ mod tests {
         assert!(matches!(next(), Event::Finish(false)));
         assert!(worker.join().unwrap().is_err());
         assert_eq!(*tools.0.lock().unwrap(), [r#"{"path":"a"}"#]);
+    }
+
+    struct MixedSession {
+        local_calls: Mutex<Vec<String>>,
+        remote_calls: Mutex<Vec<(String, String)>>,
+    }
+
+    impl AgentSession for MixedSession {
+        fn tools(&self) -> Vec<McpTool> {
+            vec![
+                McpTool {
+                    name: "read_file".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "mcp_update".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+            ]
+        }
+
+        fn call(&self, name: &str, args: &str, _: &AtomicBool) -> CoreResult<String> {
+            self.local_calls
+                .lock()
+                .unwrap()
+                .push(format!("{name}:{args}"));
+            Ok(format!("local:{name}"))
+        }
+
+        fn decide(&self, _: u64, _: bool) {
+            panic!("unexpected local consent");
+        }
+
+        fn stop(&self) {}
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+    }
+
+    impl AiProvider for MixedSession {
+        fn stream(&self, _: &AiRequest, _: &AtomicBool, _: &mut dyn FnMut(&str)) -> CoreResult<()> {
+            panic!("agent must request tool support")
+        }
+
+        fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            let long_a = "very_long_namespace_segment_that_exceeds_sixty_four_bytes_alpha_001";
+            let long_b = "very_long_namespace_segment_that_exceeds_sixty_four_bytes_alpha_002";
+            Ok(vec![
+                McpTool {
+                    name: "search_docs".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "docs.search".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "docs_search".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "ns:find".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "update".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: long_a.into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: long_b.into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: "broken.schema".into(),
+                    description: String::new(),
+                    input_schema: r#"{"type":"string"}"#.into(),
+                },
+                McpTool {
+                    name: "docs.search".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+                McpTool {
+                    name: String::new(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                },
+            ])
+        }
+
+        fn agent(
+            &self,
+            _: &AiRequest,
+            _: &AtomicBool,
+            tools: &[McpTool],
+            emit: &mut dyn FnMut(&str),
+            call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+        ) -> CoreResult<()> {
+            assert_eq!(tools.len(), 9);
+            let mut unique = HashSet::new();
+            for tool in tools {
+                assert!(tool.name.len() <= MAX_TOOL_NAME, "{}", tool.name);
+                assert!(
+                    tool.name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+                    "{}",
+                    tool.name
+                );
+                assert!(unique.insert(tool.name.as_str()), "{}", tool.name);
+            }
+            assert!(tools.iter().any(|t| t.name == "read_file"));
+            assert!(tools.iter().any(|t| t.name == "mcp_update"));
+            assert!(tools.iter().any(|t| t.name == "mcp_search_docs"));
+            assert!(tools.iter().any(|t| t.name == "mcp_docs_search"));
+
+            let dotted = tools
+                .iter()
+                .find(|t| t.name.starts_with("mcp_docs_search_"))
+                .expect("dotted alias")
+                .name
+                .clone();
+            let colon = tools
+                .iter()
+                .find(|t| t.name.starts_with("mcp_ns_find_"))
+                .expect("colon alias")
+                .name
+                .clone();
+            let disambiguated_update = tools
+                .iter()
+                .find(|t| t.name.starts_with("mcp_update_"))
+                .expect("local collision alias")
+                .name
+                .clone();
+            let long_aliases: Vec<_> = tools
+                .iter()
+                .filter(|t| t.name.starts_with("mcp_very_long_namespace_"))
+                .collect();
+            assert_eq!(long_aliases.len(), 2);
+            assert_ne!(long_aliases[0].name, long_aliases[1].name);
+
+            assert!(call("docs.search", "{}").is_err());
+            emit(&call("read_file", r#"{"path":"Entry.ets"}"#)?);
+            emit(&call("mcp_update", r#"{"local":true}"#)?);
+            emit(&call(&dotted, r#"{"q":"arkui"}"#)?);
+            emit(&call("mcp_docs_search", r#"{"q":"clean"}"#)?);
+            emit(&call(&colon, r#"{"id":"1"}"#)?);
+            emit(&call(&disambiguated_update, r#"{"remote":true}"#)?);
+            Ok(())
+        }
+
+        fn call_tool(&self, name: &str, args: &str, _: &AtomicBool) -> CoreResult<String> {
+            self.remote_calls
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), args.to_owned()));
+            Ok(format!("remote:{name}"))
+        }
+    }
+
+    #[test]
+    fn mixed_dotted_colon_and_long_external_tools_alias_deterministically_without_blocking_workspace()
+     {
+        let session = Arc::new(MixedSession {
+            local_calls: Mutex::new(Vec::new()),
+            remote_calls: Mutex::new(Vec::new()),
+        });
+        let (tx, rx) = mpsc::sync_channel(64);
+        let runner = Runner {
+            provider: session.clone(),
+            local: Some(session.clone()),
+            denied: "denied".into(),
+            cancelled: "cancelled".into(),
+            external: true,
+            tx,
+            cancel: Arc::default(),
+        };
+        let worker = std::thread::spawn(move || runner.run(&AiRequest::default(), true));
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        assert!(matches!(
+            next(),
+            Event::Skipped { name, source } if name == "broken.schema" && source == Some(SOURCE_EXTERNAL)
+        ));
+        assert!(matches!(
+            next(),
+            Event::Skipped { name, source } if name == "docs.search" && source == Some(SOURCE_EXTERNAL)
+        ));
+        assert!(matches!(
+            next(),
+            Event::Skipped { name, source } if name.is_empty() && source == Some(SOURCE_EXTERNAL)
+        ));
+
+        assert!(matches!(
+            next(),
+            Event::Start { name, source } if name == "read_file" && source == Some(SOURCE_WORKSPACE)
+        ));
+        assert!(matches!(next(), Event::Finish(true)));
+        assert!(matches!(next(), Event::Text(text) if text == "local:read_file"));
+
+        assert!(matches!(
+            next(),
+            Event::Start { name, source } if name == "mcp_update" && source == Some(SOURCE_WORKSPACE)
+        ));
+        assert!(matches!(next(), Event::Finish(true)));
+        assert!(matches!(next(), Event::Text(text) if text == "local:mcp_update"));
+
+        for (expected_name, expected_args) in [
+            ("docs.search", r#"{"q":"arkui"}"#),
+            ("docs_search", r#"{"q":"clean"}"#),
+            ("ns:find", r#"{"id":"1"}"#),
+            ("update", r#"{"remote":true}"#),
+        ] {
+            assert!(matches!(
+                next(),
+                Event::Start { name, source }
+                    if name == expected_name && source == Some(SOURCE_EXTERNAL)
+            ));
+            let Event::Ask(item) = next() else {
+                panic!("missing external approval for {expected_name}");
+            };
+            assert_eq!(item.name, expected_name);
+            assert_eq!(item.source, Some(SOURCE_EXTERNAL));
+            assert_eq!(item.details, expected_args);
+            let Permit::External(allow) = item.permit else {
+                panic!("expected external permit for {expected_name}");
+            };
+            allow.send(true).unwrap();
+            assert!(matches!(next(), Event::Finish(true)));
+            let expected_reply = format!("remote:{expected_name}");
+            assert!(matches!(next(), Event::Text(text) if text == expected_reply));
+        }
+
+        worker.join().unwrap().unwrap();
+        assert_eq!(
+            *session.local_calls.lock().unwrap(),
+            [
+                r#"read_file:{"path":"Entry.ets"}"#,
+                r#"mcp_update:{"local":true}"#,
+            ]
+        );
+        assert_eq!(
+            *session.remote_calls.lock().unwrap(),
+            [
+                ("docs.search".to_owned(), r#"{"q":"arkui"}"#.to_owned()),
+                ("docs_search".to_owned(), r#"{"q":"clean"}"#.to_owned()),
+                ("ns:find".to_owned(), r#"{"id":"1"}"#.to_owned()),
+                ("update".to_owned(), r#"{"remote":true}"#.to_owned()),
+            ]
+        );
+    }
+
+    struct OverflowProvider;
+
+    impl AgentSession for OverflowProvider {
+        fn tools(&self) -> Vec<McpTool> {
+            vec![McpTool {
+                name: "local_only".into(),
+                description: String::new(),
+                input_schema: "{}".into(),
+            }]
+        }
+
+        fn call(&self, name: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+            Ok(name.to_owned())
+        }
+
+        fn decide(&self, _: u64, _: bool) {}
+
+        fn stop(&self) {}
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+    }
+
+    impl AiProvider for OverflowProvider {
+        fn stream(&self, _: &AiRequest, _: &AtomicBool, _: &mut dyn FnMut(&str)) -> CoreResult<()> {
+            unreachable!()
+        }
+
+        fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            Ok((0..MAX_AGENT_TOOLS + 4)
+                .map(|i| McpTool {
+                    name: format!("tool.{i}"),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                })
+                .collect())
+        }
+
+        fn agent(
+            &self,
+            _: &AiRequest,
+            _: &AtomicBool,
+            tools: &[McpTool],
+            emit: &mut dyn FnMut(&str),
+            call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+        ) -> CoreResult<()> {
+            assert_eq!(tools.len(), MAX_AGENT_TOOLS);
+            emit(&call("local_only", "{}")?);
+            Ok(())
+        }
+
+        fn call_tool(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn aliasing_stays_deterministic_across_orders_and_skips_capacity_overflow() {
+        let mut forward = HashSet::new();
+        let a_dotted = make_alias("docs.search", &mut forward).unwrap();
+        let a_clean = make_alias("docs_search", &mut forward).unwrap();
+        let mut reverse = HashSet::new();
+        let b_clean = make_alias("docs_search", &mut reverse).unwrap();
+        let b_dotted = make_alias("docs.search", &mut reverse).unwrap();
+        assert_eq!(a_dotted, b_dotted);
+        assert_eq!(a_clean, b_clean);
+        assert_eq!(a_clean, "mcp_docs_search");
+        assert_ne!(a_dotted, a_clean);
+
+        let provider = Arc::new(OverflowProvider);
+        let (tx, rx) = mpsc::sync_channel(32);
+        let runner = Runner {
+            provider: provider.clone(),
+            local: Some(provider),
+            denied: "denied".into(),
+            cancelled: "cancelled".into(),
+            external: true,
+            tx,
+            cancel: Arc::default(),
+        };
+        runner.run(&AiRequest::default(), true).unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        let skipped_count = events
+            .iter()
+            .filter(|e| matches!(e, Event::Skipped { .. }))
+            .count();
+        assert_eq!(skipped_count, 5);
+        assert!(events.iter().any(
+            |e| matches!(e, Event::Start { name, source } if name == "local_only" && *source == Some(SOURCE_WORKSPACE))
+        ));
     }
 }
