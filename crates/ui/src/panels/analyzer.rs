@@ -44,6 +44,13 @@ fn empty() -> View {
     )
 }
 
+fn package_tooltip(path: Option<&std::path::Path>) -> SharedString {
+    SharedString::from(
+        path.and_then(analysis::unsupported_artifact_reason)
+            .unwrap_or_else(|| nsh_core::t!("analysis.package")),
+    )
+}
+
 pub(super) fn actions() -> impl IntoElement {
     view()
         .flex_row()
@@ -74,6 +81,11 @@ pub(super) fn actions() -> impl IntoElement {
                     },
                 )
                 .test_id("build-artifact-open")
+                .disabled(|| !analysis::artifact_supported(analysis::artifact().as_deref()))
+                .tooltip(crate::controls::hint_tooltip(|| {
+                    package_tooltip(analysis::artifact().as_deref())
+                }))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             },
         ))
 }
@@ -534,12 +546,22 @@ fn detail(
             },
         ));
     if let Some(path) = report.artifact.clone() {
-        head = head.child(icon_button(
-            Lucide::Package,
-            tr("analysis.package"),
-            || false,
-            move || analysis::open_package(path.clone()),
-        ));
+        let tip_path = path.clone();
+        let disabled = !analysis::artifact_supported(Some(&path));
+        head = head.child(
+            icon_button(
+                Lucide::Package,
+                tr("analysis.package"),
+                || false,
+                move || analysis::open_package(path.clone()),
+            )
+            .test_id("analysis.artifact-open")
+            .disabled(move || disabled)
+            .tooltip(crate::controls::hint_tooltip(move || {
+                package_tooltip(Some(&tip_path))
+            }))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
+        );
     }
     column()
         .flex_1()
@@ -2644,5 +2666,172 @@ mod tests {
             .unwrap();
         assert!(!badge.clipped && badge.bounds.right() <= px(980.));
         Ok(())
+    }
+
+    fn artifact_gate_harness(appearance: Appearance) -> impl IntoElement {
+        use open_deveco_core::{BuildArtifact, BuildReport, BuildTarget, arkui_x::ArkUiXTarget};
+
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(appearance);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+
+        let root = std::env::temp_dir().join("open-deveco-analyzer-ui-test");
+        let artifact_button = |id: &'static str, file: &'static str, target: BuildTarget| {
+            let path = root.join(file);
+            button().test_id(id).child(text(file)).on_press(move || {
+                analysis::record_for_test(&BuildReport {
+                    success: true,
+                    elapsed_ms: 42,
+                    artifact: Some(BuildArtifact {
+                        target: target.clone(),
+                        output_path: path.clone(),
+                        signed: false,
+                    }),
+                    ..Default::default()
+                });
+            })
+        };
+
+        let model = Model {
+            disk: signal(Vec::new()),
+            imported: signal(Vec::new()),
+            index: signal(0),
+            error: signal(String::new()),
+            busy: signal(false),
+        };
+        let unsupported_path = root.join("app-debug.apk");
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(artifact_button(
+                        "seed.apk",
+                        "app-debug.apk",
+                        BuildTarget::ArkUiX(ArkUiXTarget::AndroidApk),
+                    ))
+                    .child(artifact_button(
+                        "seed.aab",
+                        "app-release.aab",
+                        BuildTarget::ArkUiX(ArkUiXTarget::AndroidAab),
+                    ))
+                    .child(artifact_button(
+                        "seed.framework",
+                        "ArkUI.framework",
+                        BuildTarget::ArkUiX(ArkUiXTarget::IosFramework),
+                    ))
+                    .child(artifact_button("seed.hap", "entry.hap", BuildTarget::Hap))
+                    .child(artifact_button("seed.hsp", "shared.hsp", BuildTarget::Hsp))
+                    .child(artifact_button("seed.har", "lib.har", BuildTarget::Har))
+                    .child(artifact_button("seed.app", "bundle.app", BuildTarget::App))
+                    .child(
+                        button()
+                            .test_id("trigger-unsupported-direct")
+                            .child(text("Direct APK"))
+                            .on_press(move || analysis::open_package(unsupported_path.clone())),
+                    )
+                    .child(actions()),
+            )
+            .child(text(|| {
+                let active = store::ai::active_file_name().unwrap_or_default();
+                format!("active={active}")
+            }))
+            .child(text(|| format!("status={}", store::status_message())))
+            .child(view().flex_1().min_h(px(0.)).child(analyzer(model)))
+    }
+
+    #[component]
+    fn ArtifactGateLightHarness() -> impl IntoElement {
+        artifact_gate_harness(Appearance::Light)
+    }
+
+    #[component]
+    fn ArtifactGateDarkHarness() -> impl IntoElement {
+        artifact_gate_harness(Appearance::Dark)
+    }
+
+    fn check_artifact_gating(mut app: nsh_testing::Headless) -> Result<(), String> {
+        app.wait_for("No History")?;
+        assert_eq!(app.screen().count("id:build-artifact-open")?, 0);
+
+        for (seed_id, file_name) in [
+            ("id:seed.apk", "app-debug.apk"),
+            ("id:seed.aab", "app-release.aab"),
+            ("id:seed.framework", "ArkUI.framework"),
+        ] {
+            app.press(seed_id)?;
+            app.wait_for("id:build-artifact-open")?;
+            app.wait_for("id:analysis.artifact-open")?;
+            assert!(
+                !app.screen().enabled("id:build-artifact-open")?,
+                "toolbar action must be disabled for {file_name}"
+            );
+            assert!(
+                !app.screen().enabled("id:analysis.artifact-open")?,
+                "analyzer detail action must be disabled for {file_name}"
+            );
+            assert!(
+                !app.screen()
+                    .layout("id:build-artifact-open")?
+                    .unwrap()
+                    .clipped
+            );
+            assert!(
+                !app.screen()
+                    .layout("id:analysis.artifact-open")?
+                    .unwrap()
+                    .clipped
+            );
+        }
+
+        // Direct open_package on unsupported artifact surfaces status feedback without opening a file.
+        app.press("id:trigger-unsupported-direct")?;
+        app.wait_for(
+            "status=Analyze HAP/APP supports .hap, .hsp, .har, .app, and .hqf packages (.apk is unsupported).",
+        )?;
+        app.wait_for("active=")?;
+
+        for (seed_id, button_id, file_name) in [
+            ("id:seed.hap", "id:build-artifact-open", "entry.hap"),
+            ("id:seed.hsp", "id:analysis.artifact-open", "shared.hsp"),
+            ("id:seed.har", "id:build-artifact-open", "lib.har"),
+            ("id:seed.app", "id:analysis.artifact-open", "bundle.app"),
+        ] {
+            app.press(seed_id)?;
+            app.wait_for("id:build-artifact-open")?;
+            app.wait_for("id:analysis.artifact-open")?;
+            assert!(
+                app.screen().enabled("id:build-artifact-open")?,
+                "toolbar action must be enabled for {file_name}"
+            );
+            assert!(
+                app.screen().enabled("id:analysis.artifact-open")?,
+                "analyzer detail action must be enabled for {file_name}"
+            );
+            app.press(button_id)?;
+            app.wait_for(&format!("active={file_name}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_and_supported_artifacts_gate_both_analyzer_actions_in_light_theme()
+    -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ArtifactGateLightHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(640.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_artifact_gating(app)
+    }
+
+    #[test]
+    fn artifact_gating_stays_accessible_and_unclipped_in_dark_theme() -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ArtifactGateDarkHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(640.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_artifact_gating(app)
     }
 }

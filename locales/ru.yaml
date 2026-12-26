@@ -3519,6 +3519,8 @@ analysis:
   select_entry: "Выберите файл для просмотра"
   build: "Анализ сборки"
   package: "Анализ HAP/APP…"
+  unsupported_format: "Анализ HAP/APP поддерживает только пакеты .hap, .hsp, .har, .app и .hqf (формат %{format} не поддерживается)."
+  unsupported_artifact: "Анализ HAP/APP поддерживает только пакеты .hap, .hsp, .har, .app и .hqf."
   output: "Вывод сборки"
   history: "История сборок"
   import: "Импорт отчёта о сборке…"
