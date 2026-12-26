@@ -3272,4 +3272,138 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn StatusBarAppearanceMenuHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::set_ui_language(LanguageOption::En);
+        crate::workbench::apply_keymap(Default::default());
+
+        let bar = std::rc::Rc::new(menus(false));
+        let status_item = {
+            let bar = bar.clone();
+            move || {
+                let items = bar();
+                let view_menu = items
+                    .into_iter()
+                    .find(|item| item.key == Some("menu.view"))
+                    .expect("View menu");
+                let appearance = view_menu
+                    .children
+                    .into_iter()
+                    .find(|item| item.key == Some("menu.appearance"))
+                    .expect("Appearance submenu");
+                let expected = nsh_core::t!("menu.status_bar");
+                appearance
+                    .children
+                    .into_iter()
+                    .find(|item| item.label == expected)
+                    .expect("Status Bar menu item")
+            }
+        };
+
+        store::breadcrumbs::set_position(crate::store::breadcrumbs::Position::Bottom);
+        let initial = status_item();
+        assert_eq!(initial.checked, Some(true));
+        assert!(!initial.disabled);
+        assert!(store::status_bar_visible());
+        assert!(!store::distraction_free());
+        assert!((crate::workbench::action("menu.status_bar").enabled)());
+
+        (initial.run.as_ref().expect("toggle status bar"))();
+        assert!(!store::status_bar_preference());
+        assert!(!store::status_bar_visible());
+        assert!(!store::distraction_free());
+        assert_eq!(
+            store::breadcrumbs::position(),
+            crate::store::breadcrumbs::Position::Bottom
+        );
+        let hidden = status_item();
+        assert_eq!(hidden.checked, Some(false));
+        assert!(!hidden.disabled);
+
+        // Presentation mode temporarily disables chrome toggles while preserving preference.
+        store::toggle_presentation_mode();
+        assert!(store::presentation_mode_active());
+        assert!(!(crate::workbench::action("menu.status_bar").enabled)());
+        let presenting = status_item();
+        assert!(presenting.disabled);
+        assert_eq!(presenting.checked, Some(false));
+        store::toggle_status_bar();
+        assert!(!store::status_bar_preference());
+        store::exit_presentation_mode();
+        assert!(!store::status_bar_preference());
+        assert!(!store::status_bar_visible());
+
+        // Turn Status Bar back on, verify distraction-free mode preserves true preference.
+        (status_item().run.as_ref().expect("show status bar"))();
+        assert!(store::status_bar_preference());
+        assert!(store::status_bar_visible());
+        assert_eq!(status_item().checked, Some(true));
+
+        toggle_distraction_free();
+        assert!(store::distraction_free());
+        assert!(!(crate::workbench::action("menu.status_bar").enabled)());
+        let df_item = status_item();
+        assert!(df_item.disabled);
+        assert_eq!(df_item.checked, Some(false));
+        assert!(store::status_bar_preference());
+        toggle_distraction_free();
+        assert!(!store::distraction_free());
+        assert!(store::status_bar_visible());
+        assert_eq!(status_item().checked, Some(true));
+        assert_eq!(
+            store::breadcrumbs::position(),
+            crate::store::breadcrumbs::Position::Bottom
+        );
+
+        view()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "MenuStatusBar:{}:{}",
+                    status_item().label,
+                    status_item().checked == Some(true)
+                )
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(LanguageOption::En);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(LanguageOption::Ru);
+            }))
+    }
+
+    #[test]
+    fn status_bar_appearance_menu_toggles_cleanly_across_locales_and_presentation_modes()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<StatusBarAppearanceMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("status bar appearance menu");
+        app.wait_for("MenuStatusBar:Status Bar:true")?;
+        for (button, expected) in [
+            ("Lang ZhCn", "MenuStatusBar:状态栏:true"),
+            ("Lang ZhTw", "MenuStatusBar:狀態列:true"),
+            ("Lang Ru", "MenuStatusBar:Строка состояния:true"),
+            ("Lang En", "MenuStatusBar:Status Bar:true"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 }

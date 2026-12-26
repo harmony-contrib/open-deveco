@@ -141,6 +141,7 @@ menu:
   nav_bottom: "Bottom"
   nav_hidden: "Don't Show"
   nav_members: "Show Members"
+  status_bar: "Status Bar"
   active_editor: "Active Editor"
   distraction_free: "Enter Distraction Free Mode"
   exit_distraction_free: "Exit Distraction Free Mode"
