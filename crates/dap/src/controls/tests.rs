@@ -230,3 +230,183 @@ fn cdp_restart_uses_runtime_frame_id_or_ark_drop_protocol() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn set_source_breakpoints_propagates_verification_messages_events_and_errors() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (event_tx, event_rx) = std::sync::mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut set_calls = 0usize;
+        while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+            let cmd = req["command"].as_str().unwrap_or("");
+            match cmd {
+                "initialize" => {
+                    write_dap_frame(
+                        &mut stream,
+                        &json!({"type":"response","request_seq":req["seq"],"command":cmd,"success":true,"body":{}}),
+                    )
+                    .unwrap();
+                    write_dap_frame(&mut stream, &json!({"type":"event","event":"initialized"}))
+                        .unwrap();
+                }
+                "attach" | "configurationDone" => {
+                    write_dap_frame(
+                        &mut stream,
+                        &json!({"type":"response","request_seq":req["seq"],"command":cmd,"success":true,"body":{}}),
+                    )
+                    .unwrap();
+                }
+                "threads" => {
+                    write_dap_frame(
+                        &mut stream,
+                        &json!({"type":"response","request_seq":req["seq"],"command":cmd,"success":true,"body":{"threads":[{"id":1,"name":"main"}]}}),
+                    )
+                    .unwrap();
+                }
+                "setBreakpoints" => {
+                    set_calls += 1;
+                    let source_path = req["arguments"]["source"]["path"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    if set_calls == 1 {
+                        write_dap_frame(
+                            &mut stream,
+                            &json!({
+                                "type": "response",
+                                "request_seq": req["seq"],
+                                "command": cmd,
+                                "success": true,
+                                "body": {
+                                    "breakpoints": [
+                                        { "id": 1, "verified": true, "line": 4 },
+                                        { "id": 2, "verified": false, "line": 8, "message": "No executable code" }
+                                    ]
+                                }
+                            }),
+                        )
+                        .unwrap();
+                    } else if set_calls == 2 {
+                        write_dap_frame(
+                            &mut stream,
+                            &json!({
+                                "type": "response",
+                                "request_seq": req["seq"],
+                                "command": cmd,
+                                "success": false,
+                                "message": "adapter busy"
+                            }),
+                        )
+                        .unwrap();
+                        write_dap_frame(
+                            &mut stream,
+                            &json!({
+                                "type": "event",
+                                "event": "breakpoint",
+                                "body": {
+                                    "reason": "changed",
+                                    "breakpoint": {
+                                        "source": { "path": source_path },
+                                        "line": 8,
+                                        "verified": true
+                                    }
+                                }
+                            }),
+                        )
+                        .unwrap();
+                        let _ = event_rx.recv_timeout(Duration::from_secs(2));
+                        write_dap_frame(
+                            &mut stream,
+                            &json!({
+                                "type": "event",
+                                "event": "breakpoint",
+                                "body": {
+                                    "reason": "changed",
+                                    "breakpoint": {
+                                        "source": { "path": source_path },
+                                        "line": 8,
+                                        "verified": false,
+                                        "message": "Source unloaded"
+                                    }
+                                }
+                            }),
+                        )
+                        .unwrap();
+                    }
+                }
+                "disconnect" => {
+                    write_dap_frame(
+                        &mut stream,
+                        &json!({"type":"response","request_seq":req["seq"],"command":cmd,"success":true,"body":{}}),
+                    )
+                    .unwrap();
+                    break;
+                }
+                other => panic!("unexpected {other}"),
+            }
+        }
+    });
+
+    let dap = DapManager::new();
+    let file = std::env::temp_dir().join("dap-bp-verification-test.ets");
+    let points = vec![
+        SourceBreakpoint {
+            file: file.clone(),
+            line: 4,
+            ..Default::default()
+        },
+        SourceBreakpoint {
+            file: file.clone(),
+            line: 8,
+            ..Default::default()
+        },
+    ];
+    let h = dap
+        .connect_dap_tcp(&addr, DebugSessionConfig::default())
+        .unwrap();
+    let sid = &h.session_id;
+    let first = dap.set_source_breakpoints(sid, &file, &points).unwrap();
+    assert!(first[0].verified);
+    assert_eq!(first[0].verification_message, None);
+    assert!(!first[1].verified);
+    assert_eq!(
+        first[1].verification_message.as_deref(),
+        Some("No executable code")
+    );
+
+    let err = dap.set_source_breakpoints(sid, &file, &points).unwrap_err();
+    assert!(err.to_string().contains("adapter busy"), "{err}");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(snap) = dap.snapshot(sid)
+            && snap.breakpoints.len() == 2
+            && snap.breakpoints[1].verified
+            && snap.breakpoints[1].verification_message.is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "breakpoint event did not bind");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = event_tx.send(());
+    loop {
+        if let Some(snap) = dap.snapshot(sid)
+            && snap.breakpoints.len() == 2
+            && !snap.breakpoints[1].verified
+            && snap.breakpoints[1].verification_message.as_deref() == Some("Source unloaded")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "breakpoint event did not unverify"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    dap.stop_session(&h).unwrap();
+    server.join().unwrap();
+}

@@ -10,12 +10,15 @@ use super::*;
 mod capability_tests;
 #[cfg(test)]
 mod migration_tests;
+#[cfg(test)]
+mod verification_tests;
 
 #[cfg(test)]
 pub(crate) fn seed_debug_snapshot(snapshot: DebugSessionSnapshot) {
     state().update(|s| {
         s.watches = snapshot.watches.iter().map(|w| w.name.clone()).collect();
-        s.debug_snapshot = Some(snapshot);
+        s.breakpoint_runtime.clear();
+        s.record_session(snapshot);
     });
 }
 
@@ -72,7 +75,12 @@ pub(crate) fn seed_breakpoint_migration_fixture(
         s.active_file_index = (!entries.is_empty()).then_some(0);
         s.files = entries;
         s.breakpoints = points;
-        s.debug_snapshot = session;
+        s.breakpoint_runtime.clear();
+        if let Some(snap) = session {
+            s.record_session(snap);
+        } else {
+            s.clear_debug_session();
+        }
     });
 }
 
@@ -185,9 +193,8 @@ fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) 
     state().update(|s| {
         sessions::attaching(s, &cfg);
         s.job = Some(job);
-        s.debug_snapshot = None;
+        s.clear_debug_session();
         s.debug_console_logs.clear();
-        s.last_paused_location = None;
         s.reload = None;
         s.open_tool(BottomTab::Debug);
         s.status_message = StatusText::Key("status.debug_progress");
@@ -395,8 +402,7 @@ pub(super) fn deploy(debug: bool) {
             build_output::begin(s, None, config.activate_output);
         }
         if debug {
-            s.debug_snapshot = None;
-            s.last_paused_location = None;
+            s.clear_debug_session();
             s.debug_console_logs.clear();
             push_log(
                 s,
@@ -1005,6 +1011,337 @@ pub(super) fn persist_breakpoints_for(root: &std::path::Path, data: &DebugBreakp
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum BreakpointKey {
+    Source {
+        file: PathBuf,
+        line: u32,
+        column: Option<u32>,
+    },
+    ArkSymbol {
+        method: String,
+    },
+    CppSymbol {
+        symbol: String,
+        module: Option<String>,
+    },
+    Instruction {
+        address: String,
+    },
+}
+
+impl BreakpointKey {
+    pub(super) fn from_point(bp: &SourceBreakpoint) -> Self {
+        match &bp.target {
+            BreakpointTarget::Source => Self::Source {
+                file: open_deveco_core::path::normalize_workspace_path(&bp.file),
+                line: bp.line,
+                column: bp.column,
+            },
+            BreakpointTarget::ArkSymbol { method } => Self::ArkSymbol {
+                method: method.clone(),
+            },
+            BreakpointTarget::CppSymbol { symbol, module } => Self::CppSymbol {
+                symbol: symbol.clone(),
+                module: module.clone(),
+            },
+            BreakpointTarget::Instruction { address } => Self::Instruction {
+                address: address.clone(),
+            },
+        }
+    }
+
+    fn group_key(&self) -> PathBuf {
+        match self {
+            Self::Source { file, .. } => file.clone(),
+            Self::ArkSymbol { .. } | Self::CppSymbol { .. } | Self::Instruction { .. } => {
+                PathBuf::new()
+            }
+        }
+    }
+}
+
+pub(super) fn file_group_key(path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        open_deveco_core::path::normalize_workspace_path(path)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SyncPointState {
+    pub verified: bool,
+    pub message: Option<String>,
+    pub resolved_line: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::store) struct DebugBreakpointRuntime {
+    pub(super) session_id: String,
+    pub(super) pending: std::collections::HashSet<BreakpointKey>,
+    pub(super) file_errors: std::collections::HashMap<PathBuf, String>,
+    pub(super) sync_results: std::collections::HashMap<BreakpointKey, SyncPointState>,
+}
+
+fn same_breakpoint_target(a: &SourceBreakpoint, b: &SourceBreakpoint) -> bool {
+    match (&a.target, &b.target) {
+        (BreakpointTarget::Source, BreakpointTarget::Source) => {
+            same_source_path(&a.file, &b.file) && a.line == b.line && a.column == b.column
+        }
+        _ => a.target == b.target && a.line == b.line && a.column == b.column,
+    }
+}
+
+impl DebugBreakpointRuntime {
+    pub(in crate::store) fn clear(&mut self) {
+        self.session_id.clear();
+        self.pending.clear();
+        self.file_errors.clear();
+        self.sync_results.clear();
+    }
+
+    fn ensure_session(&mut self, session_id: &str) {
+        if self.session_id != session_id {
+            self.clear();
+            self.session_id = session_id.to_owned();
+        }
+    }
+
+    fn begin_sync(&mut self, session_id: &str, file_keys: &[PathBuf], points: &[SourceBreakpoint]) {
+        self.ensure_session(session_id);
+        for key in file_keys {
+            self.file_errors.remove(key);
+            self.sync_results.retain(|k, _| &k.group_key() != key);
+            self.pending.retain(|k| &k.group_key() != key);
+            for bp in points {
+                if bp.enabled && &file_group_key(&bp.file) == key {
+                    self.pending.insert(BreakpointKey::from_point(bp));
+                }
+            }
+        }
+    }
+
+    fn apply_sync_result(
+        &mut self,
+        session_id: &str,
+        file_key: &Path,
+        sent: &[SourceBreakpoint],
+        result: Result<Vec<SourceBreakpoint>, String>,
+    ) {
+        if self.session_id != session_id {
+            return;
+        }
+        self.pending.retain(|k| k.group_key() != file_key);
+        self.sync_results.retain(|k, _| k.group_key() != file_key);
+        match result {
+            Ok(installed) => {
+                self.file_errors.remove(file_key);
+                let positional = installed.len() == sent.len()
+                    && sent.iter().zip(&installed).all(|(req, res)| {
+                        same_breakpoint_target(req, res)
+                            || (req.target == BreakpointTarget::Source
+                                && res.target == BreakpointTarget::Source
+                                && same_source_path(&req.file, &res.file)
+                                && req.column == res.column)
+                    });
+                for (index, req) in sent.iter().enumerate() {
+                    if !req.enabled {
+                        continue;
+                    }
+                    let matched = if positional {
+                        installed.get(index)
+                    } else {
+                        installed
+                            .iter()
+                            .find(|res| same_breakpoint_target(req, res))
+                    };
+                    let state = match matched {
+                        Some(res) => SyncPointState {
+                            verified: res.verified,
+                            message: if res.verified {
+                                None
+                            } else {
+                                res.verification_message.clone()
+                            },
+                            resolved_line: (res.target == BreakpointTarget::Source
+                                && res.line > 0
+                                && res.line != req.line)
+                                .then_some(res.line),
+                        },
+                        None => SyncPointState {
+                            verified: false,
+                            message: None,
+                            resolved_line: None,
+                        },
+                    };
+                    self.sync_results
+                        .insert(BreakpointKey::from_point(req), state);
+                }
+            }
+            Err(err) => {
+                self.file_errors.insert(file_key.to_path_buf(), err);
+            }
+        }
+    }
+
+    pub(in crate::store) fn absorb_snapshot_changes(
+        &mut self,
+        prev: Option<&DebugSessionSnapshot>,
+        next: &DebugSessionSnapshot,
+    ) {
+        self.ensure_session(&next.session_id);
+        let prev_bps = prev
+            .filter(|old| old.session_id == next.session_id)
+            .map(|old| old.breakpoints.as_slice())
+            .unwrap_or_default();
+        for bp in &next.breakpoints {
+            let key = BreakpointKey::from_point(bp);
+            let old = prev_bps.iter().find(|old| same_breakpoint_target(old, bp));
+            let changed = old.is_some_and(|old| {
+                old.verified != bp.verified
+                    || old.verification_message != bp.verification_message
+                    || old.enabled != bp.enabled
+            });
+            if changed {
+                self.pending.remove(&key);
+                if bp.enabled {
+                    self.sync_results.insert(
+                        key,
+                        SyncPointState {
+                            verified: bp.verified,
+                            message: if bp.verified {
+                                None
+                            } else {
+                                bp.verification_message.clone()
+                            },
+                            resolved_line: None,
+                        },
+                    );
+                } else {
+                    self.sync_results.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn breakpoint_runtime_status_in(
+    s: &IdeState,
+    bp: &SourceBreakpoint,
+) -> BreakpointRuntimeStatus {
+    if !bp.enabled {
+        return BreakpointRuntimeStatus::Disabled;
+    }
+    let Some(snap) = s.debug_snapshot.as_ref().filter(|snap| {
+        !matches!(
+            snap.status,
+            DebugSessionStatus::Stopped | DebugSessionStatus::Error(_)
+        )
+    }) else {
+        return BreakpointRuntimeStatus::Idle;
+    };
+    let key = BreakpointKey::from_point(bp);
+    let file_key = key.group_key();
+    let runtime_matches = s.breakpoint_runtime.session_id == snap.session_id;
+    if runtime_matches && s.breakpoint_runtime.pending.contains(&key) {
+        return BreakpointRuntimeStatus::Pending;
+    }
+    if runtime_matches && let Some(err) = s.breakpoint_runtime.file_errors.get(&file_key) {
+        return BreakpointRuntimeStatus::Failed {
+            message: err.clone(),
+        };
+    }
+    if snap.breakpoints_muted {
+        return BreakpointRuntimeStatus::Unverified {
+            message: Some(nsh_core::t!("debugger.bp_reason_muted")),
+        };
+    }
+    if runtime_matches && let Some(res) = s.breakpoint_runtime.sync_results.get(&key) {
+        return if res.verified {
+            BreakpointRuntimeStatus::Verified {
+                resolved_line: res.resolved_line,
+            }
+        } else {
+            BreakpointRuntimeStatus::Unverified {
+                message: res.message.clone(),
+            }
+        };
+    }
+    if let Some(snap_bp) = snap
+        .breakpoints
+        .iter()
+        .find(|cand| same_breakpoint_target(bp, cand))
+    {
+        return if snap_bp.verified {
+            BreakpointRuntimeStatus::Verified {
+                resolved_line: (snap_bp.target == BreakpointTarget::Source
+                    && snap_bp.line > 0
+                    && snap_bp.line != bp.line)
+                    .then_some(snap_bp.line),
+            }
+        } else {
+            BreakpointRuntimeStatus::Unverified {
+                message: snap_bp.verification_message.clone(),
+            }
+        };
+    }
+    if !snap.capabilities.supports_function_breakpoints
+        && matches!(
+            bp.target,
+            BreakpointTarget::ArkSymbol { .. } | BreakpointTarget::CppSymbol { .. }
+        )
+    {
+        return BreakpointRuntimeStatus::Unverified { message: None };
+    }
+    if !snap.capabilities.supports_instruction_breakpoints
+        && matches!(bp.target, BreakpointTarget::Instruction { .. })
+    {
+        return BreakpointRuntimeStatus::Unverified { message: None };
+    }
+    BreakpointRuntimeStatus::Pending
+}
+
+pub(crate) fn breakpoint_runtime_status(point: &SourceBreakpoint) -> BreakpointRuntimeStatus {
+    state().with(|s| breakpoint_runtime_status_in(s, point))
+}
+
+pub(crate) fn breakpoint_status_label(status: &BreakpointRuntimeStatus) -> Option<String> {
+    let key = match status {
+        BreakpointRuntimeStatus::Idle => return None,
+        BreakpointRuntimeStatus::Disabled => "debugger.bp_status_disabled",
+        BreakpointRuntimeStatus::Pending => "debugger.bp_status_pending",
+        BreakpointRuntimeStatus::Verified { .. } => "debugger.bp_status_verified",
+        BreakpointRuntimeStatus::Unverified { .. } => "debugger.bp_status_unverified",
+        BreakpointRuntimeStatus::Failed { .. } => "debugger.bp_status_failed",
+    };
+    Some(nsh_core::t!(key))
+}
+
+pub(crate) fn breakpoint_status_detail(status: &BreakpointRuntimeStatus) -> Option<String> {
+    match status {
+        BreakpointRuntimeStatus::Idle => None,
+        BreakpointRuntimeStatus::Disabled => Some(nsh_core::t!("debugger.bp_reason_disabled")),
+        BreakpointRuntimeStatus::Pending => Some(nsh_core::t!("debugger.bp_reason_pending")),
+        BreakpointRuntimeStatus::Verified {
+            resolved_line: Some(line),
+        } => Some(nsh_core::t!(
+            "debugger.bp_reason_verified_moved",
+            line = *line
+        )),
+        BreakpointRuntimeStatus::Verified {
+            resolved_line: None,
+        } => Some(nsh_core::t!("debugger.bp_reason_verified")),
+        BreakpointRuntimeStatus::Unverified { message: Some(msg) } if !msg.trim().is_empty() => {
+            Some(msg.clone())
+        }
+        BreakpointRuntimeStatus::Unverified { .. } => {
+            Some(nsh_core::t!("debugger.bp_reason_unverified"))
+        }
+        BreakpointRuntimeStatus::Failed { message } => Some(message.clone()),
+    }
+}
+
 /// A line-only edit must not apply a preference from a different engine.
 /// An explicit choice may retry a mode already saved but rejected on the wire.
 pub(crate) fn update_breakpoints(
@@ -1014,41 +1351,127 @@ pub(crate) fn update_breakpoints(
     commit_breakpoints(points, mode, None);
 }
 
-fn sync_dap_source_breakpoints(
-    dap: &dyn DapService,
-    sid: &str,
+type GroupSyncPayload = (PathBuf, PathBuf, Vec<SourceBreakpoint>);
+
+fn collect_sync_groups(
     old: &[SourceBreakpoint],
     new: &[SourceBreakpoint],
-) -> CoreResult<()> {
-    let paths: std::collections::BTreeSet<&Path> =
-        old.iter().chain(new).map(|p| p.file.as_path()).collect();
-    for path in paths {
-        let group: Vec<SourceBreakpoint> = new
+    force_files: &std::collections::BTreeSet<PathBuf>,
+) -> Vec<GroupSyncPayload> {
+    let mut keys: std::collections::BTreeSet<PathBuf> = old
+        .iter()
+        .chain(new)
+        .map(|p| file_group_key(&p.file))
+        .chain(force_files.iter().cloned())
+        .collect();
+    let mut out = Vec::new();
+    for norm_key in std::mem::take(&mut keys) {
+        let old_group: Vec<SourceBreakpoint> = old
             .iter()
-            .filter(|p| p.file.as_path() == path)
+            .filter(|p| file_group_key(&p.file) == norm_key)
             .cloned()
             .collect();
-        if !old
+        let new_group: Vec<SourceBreakpoint> = new
             .iter()
-            .filter(|p| p.file.as_path() == path)
-            .eq(group.iter())
-        {
-            dap.set_source_breakpoints(sid, path, &group)?;
+            .filter(|p| file_group_key(&p.file) == norm_key)
+            .cloned()
+            .collect();
+        if force_files.contains(&norm_key) || old_group != new_group {
+            let raw_path = new_group
+                .first()
+                .or_else(|| old_group.first())
+                .map(|p| p.file.clone())
+                .unwrap_or_else(|| norm_key.clone());
+            out.push((raw_path, norm_key, new_group));
         }
     }
-    Ok(())
+    out
 }
 
-pub(crate) fn commit_breakpoints(
+fn dispatch_breakpoint_sync(
+    old: Vec<SourceBreakpoint>,
+    new: Vec<SourceBreakpoint>,
+    force_files: std::collections::BTreeSet<PathBuf>,
+    change: Option<ExceptionBreakpoints>,
+    native_change: Option<(bool, bool)>,
+    has_native_session: bool,
+) {
+    let groups = collect_sync_groups(&old, &new, &force_files);
+    if groups.is_empty() && change.is_none() && (!has_native_session || native_change.is_none()) {
+        return;
+    }
+    let Some(sid) = live_session_id() else {
+        return;
+    };
+    let file_keys: Vec<PathBuf> = groups.iter().map(|(_, key, _)| key.clone()).collect();
+    if !file_keys.is_empty() {
+        state().update(|s| {
+            s.breakpoint_runtime.begin_sync(&sid, &file_keys, &new);
+        });
+    }
+    let sid_for_apply = sid.clone();
+    dispatch_outcome(move |dap, active_sid| {
+        let mut group_results = Vec::with_capacity(groups.len());
+        let mut errors = Vec::new();
+        for (raw_path, norm_key, group) in groups {
+            let result = dap
+                .set_source_breakpoints(active_sid, &raw_path, &group)
+                .map_err(|e| e.to_string());
+            if let Err(err) = &result {
+                errors.push(err.clone());
+            }
+            group_results.push((norm_key, group, result));
+        }
+        if let Some(mode) = change
+            && let Err(err) = dap.set_exception_breakpoints(active_sid, mode)
+        {
+            errors.push(err.to_string());
+        }
+        if has_native_session
+            && let Some((caught, thrown)) = native_change
+            && let Err(err) = dap.set_native_exceptions(active_sid, caught, thrown)
+        {
+            errors.push(err.to_string());
+        }
+        DispatchOutcome::Apply(Box::new(move |s| {
+            for (norm_key, sent, result) in group_results {
+                s.breakpoint_runtime
+                    .apply_sync_result(&sid_for_apply, &norm_key, &sent, result);
+            }
+            for err in errors {
+                s.status_message = StatusText::DebugNotice(err.clone().into());
+                s.debug_console_logs.push(format!("[dap] {err}").into());
+            }
+        }))
+    });
+}
+
+fn commit_breakpoints_inner(
     points: Vec<SourceBreakpoint>,
     mode: Option<ExceptionBreakpoints>,
     native: Option<(bool, bool)>,
+    mut force_files: std::collections::BTreeSet<PathBuf>,
 ) {
     let mode = mode.filter(|&value| supports_exceptions(value));
     let old = all_breakpoints();
     let old_native = native_exceptions();
     let native_change = native.filter(|&value| value != old_native);
-    if old == points && mode.is_none() && native_change.is_none() {
+    let auto_retry: std::collections::BTreeSet<PathBuf> = state().with_untracked(|s| {
+        if s.live_session_id().is_none() {
+            return std::collections::BTreeSet::new();
+        }
+        s.breakpoint_runtime
+            .file_errors
+            .keys()
+            .filter(|err_key| {
+                points.iter().any(|p| file_group_key(&p.file) == **err_key)
+                    || old.iter().any(|p| file_group_key(&p.file) == **err_key)
+            })
+            .cloned()
+            .collect()
+    });
+    force_files.extend(auto_retry);
+    if old == points && force_files.is_empty() && mode.is_none() && native_change.is_none() {
         return;
     }
     let change = mode.filter(|&value| value != displayed_exceptions());
@@ -1069,16 +1492,40 @@ pub(crate) fn commit_breakpoints(
     let has_native_session = native_change.is_some()
         && read_debug(|s| s.backend == DebugBackendKind::LldbDap || s.peer_status.is_some())
             .unwrap_or(false);
-    dispatch(move |dap, sid| {
-        sync_dap_source_breakpoints(dap, sid, &old, &points)?;
-        if let Some(mode) = change {
-            dap.set_exception_breakpoints(sid, mode)?;
-        }
-        if has_native_session && let Some((caught, thrown)) = native_change {
-            dap.set_native_exceptions(sid, caught, thrown)?;
-        }
-        Ok(())
-    });
+    dispatch_breakpoint_sync(
+        old,
+        points,
+        force_files,
+        change,
+        native_change,
+        has_native_session,
+    );
+}
+
+pub(crate) fn commit_breakpoints(
+    points: Vec<SourceBreakpoint>,
+    mode: Option<ExceptionBreakpoints>,
+    native: Option<(bool, bool)>,
+) {
+    commit_breakpoints_inner(points, mode, native, Default::default());
+}
+
+pub(crate) fn retry_breakpoint(point: &SourceBreakpoint) {
+    let points = all_breakpoints();
+    let mut force_files = std::collections::BTreeSet::new();
+    force_files.insert(file_group_key(&point.file));
+    commit_breakpoints_inner(points, None, None, force_files);
+}
+
+pub(crate) fn retry_breakpoints_snapshot(
+    points: Vec<SourceBreakpoint>,
+    mode: Option<ExceptionBreakpoints>,
+    native: Option<(bool, bool)>,
+    target: &SourceBreakpoint,
+) {
+    let mut force_files = std::collections::BTreeSet::new();
+    force_files.insert(file_group_key(&target.file));
+    commit_breakpoints_inner(points, mode, native, force_files);
 }
 
 #[derive(Clone)]
@@ -1443,7 +1890,7 @@ pub(super) fn apply_breakpoint_edit_syncs(mut syncs: Vec<BreakpointEditSync>) {
         .map_or_else(|| last.before.clone(), |first| first.before);
     persist_breakpoints_for(&last.root, &last.data);
     let after = last.after;
-    dispatch(move |dap, sid| sync_dap_source_breakpoints(dap, sid, &before, &after));
+    dispatch_breakpoint_sync(before, after, Default::default(), None, None, false);
 }
 
 pub(crate) fn watches() -> Vec<String> {
@@ -1482,6 +1929,25 @@ pub(crate) fn pane_points(split: impl Into<GroupId>) -> Vec<SourceBreakpoint> {
             .iter()
             .filter(|bp| same_source_path(&bp.file, &file.full_path))
             .cloned()
+            .collect()
+    })
+}
+
+pub(crate) fn pane_points_with_status(
+    split: impl Into<GroupId>,
+) -> Vec<(SourceBreakpoint, BreakpointRuntimeStatus)> {
+    let split = split.into();
+    state().with(|s| {
+        let Some(idx) = s.pane_index(split) else {
+            return Vec::new();
+        };
+        let Some(file) = s.files.get(idx) else {
+            return Vec::new();
+        };
+        s.breakpoints
+            .iter()
+            .filter(|bp| same_source_path(&bp.file, &file.full_path))
+            .map(|bp| (bp.clone(), breakpoint_runtime_status_in(s, bp)))
             .collect()
     })
 }
@@ -1554,7 +2020,12 @@ pub(super) fn live_session_id() -> Option<String> {
     state().with(|s| s.live_session_id().map(str::to_owned))
 }
 
-type Command = Box<dyn FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send>;
+enum DispatchOutcome {
+    Error(String),
+    Apply(Box<dyn FnOnce(&mut IdeState) + Send>),
+}
+
+type Command = Box<dyn FnOnce(&dyn DapService, &str) -> DispatchOutcome + Send>;
 #[derive(Default)]
 struct Queue {
     running: bool,
@@ -1563,6 +2034,13 @@ struct Queue {
 
 // Preserve edit and step order without blocking the desktop event loop.
 fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + 'static) {
+    dispatch_outcome(move |dap, sid| match run(dap, sid) {
+        Ok(()) => DispatchOutcome::Apply(Box::new(|_| {})),
+        Err(err) => DispatchOutcome::Error(err.to_string()),
+    });
+}
+
+fn dispatch_outcome(run: impl FnOnce(&dyn DapService, &str) -> DispatchOutcome + Send + 'static) {
     if nsh_core::element::try_global::<()>().is_none() {
         return;
     }
@@ -1594,11 +2072,11 @@ fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + '
                 let id = sid.clone();
                 let result = blocking(move || job(dap.as_ref(), &id))
                     .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|out| out.map_err(|e| e.to_string()));
+                    .unwrap_or_else(|e| DispatchOutcome::Error(e.to_string()));
                 if state().with_untracked(|s| s.live_session_id() == Some(sid.as_str())) {
-                    if let Err(e) = result {
-                        report_error(e.to_string());
+                    match result {
+                        DispatchOutcome::Error(e) => report_error(e),
+                        DispatchOutcome::Apply(apply) => state().update(apply),
                     }
                     poll_runtime_streams();
                 }
@@ -1727,8 +2205,7 @@ pub fn debug_stop() {
     }
     state().update(|s| {
         s.reload = None;
-        s.debug_snapshot = None;
-        s.last_paused_location = None;
+        s.clear_debug_session();
         s.status_message = StatusText::Key("status.debug_stopped");
         s.debug_console_logs
             .push(format!("[dap] {}", nsh_core::t!("status.debug_stopped")).into());

@@ -15,7 +15,8 @@ use crate::{
 use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{
-    BreakpointTarget as Target, ExceptionBreakpoints as Exceptions, SourceBreakpoint as Point,
+    BreakpointRuntimeStatus, BreakpointTarget as Target, ExceptionBreakpoints as Exceptions,
+    SourceBreakpoint as Point,
 };
 use policy::{Group, invalid_hits, source};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -117,6 +118,54 @@ fn done() -> bool {
     store::commit_breakpoints(points, mode, native);
     close();
     true
+}
+
+fn retry_selected(i: usize) {
+    if !is_open() || symbolic::is_open() {
+        return;
+    }
+    if invalid() {
+        reveal_invalid();
+        return;
+    }
+    let payload = draft().with_untracked(|s| {
+        let target = s.points.get(i)?.clone();
+        Some((
+            s.points.clone(),
+            (s.exceptions != s.original_mode).then_some(s.exceptions),
+            s.native.changed_filters(),
+            target,
+        ))
+    });
+    if let Some((points, mode, native, target)) = payload {
+        if let Some(m) = mode {
+            draft().update(|s| s.original_mode = m);
+        }
+        store::retry_breakpoints_snapshot(points, mode, native, &target);
+    }
+}
+
+fn runtime_accent(status: &BreakpointRuntimeStatus) -> AdaptiveColor {
+    match status {
+        BreakpointRuntimeStatus::Failed { .. } => theme().destructive,
+        BreakpointRuntimeStatus::Unverified { .. } => crate::theme::warning(),
+        BreakpointRuntimeStatus::Verified { .. } => crate::theme::success(),
+        BreakpointRuntimeStatus::Pending => crate::theme::link(),
+        BreakpointRuntimeStatus::Disabled | BreakpointRuntimeStatus::Idle => {
+            theme().muted_foreground
+        }
+    }
+}
+
+fn runtime_badge_icon(status: &BreakpointRuntimeStatus) -> Lucide {
+    match status {
+        BreakpointRuntimeStatus::Failed { .. } => Lucide::CircleX,
+        BreakpointRuntimeStatus::Unverified { .. } => Lucide::TriangleExclamationPoint,
+        BreakpointRuntimeStatus::Verified { .. } => Lucide::CircleCheck,
+        BreakpointRuntimeStatus::Pending => Lucide::Clock,
+        BreakpointRuntimeStatus::Disabled => Lucide::CircleSlash,
+        BreakpointRuntimeStatus::Idle => Lucide::CircleDot,
+    }
 }
 
 pub(crate) fn toggle() {
@@ -540,6 +589,8 @@ fn list(project: Owner) -> impl IntoElement {
         .test_id("debugger-breakpoint-list")
         .size_full()
         .min_w(px(0.))
+        .min_h(px(0.))
+        .overflow_hidden()
         .pr_1p5()
         .flex_col()
         .gap_1()
@@ -716,6 +767,35 @@ fn list(project: Owner) -> impl IntoElement {
                                     draft()
                                         .with(|s| s.points.get(i).is_some_and(policy::missing_file))
                                 };
+                                let runtime_status = move || {
+                                    draft()
+                                        .with(|s| {
+                                            s.points
+                                                .get(i)
+                                                .map(store::breakpoint_runtime_status)
+                                                .unwrap_or_default()
+                                        })
+                                };
+                                let row_tooltip = move || {
+                                    draft().with(|s| {
+                                        let Some(p) = s.points.get(i) else {
+                                            return SharedString::default();
+                                        };
+                                        let base = policy::caption(p, true);
+                                        let st = store::breakpoint_runtime_status(p);
+                                        let Some(label) = store::breakpoint_status_label(&st)
+                                        else {
+                                            return SharedString::from(base);
+                                        };
+                                        let header = format!("{base} · {label}");
+                                        match store::breakpoint_status_detail(&st) {
+                                            Some(detail) if !detail.is_empty() => {
+                                                SharedString::from(format!("{header}\n{detail}"))
+                                            }
+                                            _ => SharedString::from(header),
+                                        }
+                                    })
+                                };
                                 let toggle = move || {
                                     draft().update(|s| {
                                         if let Some(p) = s.points.get_mut(i) {
@@ -772,18 +852,8 @@ fn list(project: Owner) -> impl IntoElement {
                                         button()
                                             .test_id(&format!("debugger.point-{i}"))
                                             .selected(selected_row)
-                                            .tooltip(crate::controls::hint_tooltip(move || {
-                                                draft().with(|s| {
-                                                    s.points
-                                                        .get(i)
-                                                        .map(|p| {
-                                                            SharedString::from(policy::caption(
-                                                                p, true,
-                                                            ))
-                                                        })
-                                                        .unwrap_or_default()
-                                                })
-                                            }))
+                                            .accessibility_label(row_tooltip)
+                                            .tooltip(crate::controls::hint_tooltip(row_tooltip))
                                             .min_w(px(0.))
                                             .flex_1()
                                             .h(px(24.))
@@ -817,22 +887,50 @@ fn list(project: Owner) -> impl IntoElement {
                                                     if missing_row() {
                                                         Lucide::TriangleExclamationPoint
                                                     } else {
-                                                        icon
+                                                        let st = runtime_status();
+                                                        match st {
+                                                            BreakpointRuntimeStatus::Failed { .. }
+                                                            | BreakpointRuntimeStatus::Unverified { .. }
+                                                            | BreakpointRuntimeStatus::Pending => {
+                                                                runtime_badge_icon(&st)
+                                                            }
+                                                            _ => icon,
+                                                        }
                                                     }
                                                 },
                                                 13.,
                                                 move || {
                                                     color(if missing_row() {
                                                         crate::theme::warning()
-                                                    } else if enabled() {
-                                                        theme().destructive
                                                     } else {
-                                                        theme().muted_foreground
+                                                        let st = runtime_status();
+                                                        match st {
+                                                            BreakpointRuntimeStatus::Failed { .. }
+                                                            | BreakpointRuntimeStatus::Unverified { .. }
+                                                            | BreakpointRuntimeStatus::Pending => {
+                                                                runtime_accent(&st)
+                                                            }
+                                                            BreakpointRuntimeStatus::Disabled => {
+                                                                theme().muted_foreground
+                                                            }
+                                                            BreakpointRuntimeStatus::Verified {
+                                                                ..
+                                                            }
+                                                            | BreakpointRuntimeStatus::Idle => {
+                                                                if enabled() {
+                                                                    theme().destructive
+                                                                } else {
+                                                                    theme().muted_foreground
+                                                                }
+                                                            }
+                                                        }
                                                     })
                                                 },
                                             ))
                                             .child(
                                                 text(name)
+                                                    .flex_1()
+                                                    .min_w(px(0.))
                                                     .text_color(move || {
                                                         if draft().with(|s| s.error(i).is_some()) {
                                                             theme().destructive
@@ -848,7 +946,38 @@ fn list(project: Owner) -> impl IntoElement {
                                                     })
                                                     .truncate()
                                                     .text_size(px(13.)),
-                                            ),
+                                            )
+                                            .child(when(
+                                                move || {
+                                                    !matches!(
+                                                        runtime_status(),
+                                                        BreakpointRuntimeStatus::Idle
+                                                            | BreakpointRuntimeStatus::Disabled
+                                                    )
+                                                },
+                                                move || {
+                                                    text(move || {
+                                                        let st = runtime_status();
+                                                        store::breakpoint_status_label(&st)
+                                                            .unwrap_or_default()
+                                                    })
+                                                    .test_id(&format!("debugger.point-status-{i}"))
+                                                    .text_size(px(11.))
+                                                    .text_color(move || {
+                                                        if selected_row() {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            let st = runtime_status();
+                                                            match st {
+                                                                BreakpointRuntimeStatus::Verified {
+                                                                    ..
+                                                                } => crate::theme::success(),
+                                                                _ => runtime_accent(&st),
+                                                            }
+                                                        }
+                                                    })
+                                                },
+                                            )),
                                     );
                                 list = list.child(with_context_menu(
                                     item,
@@ -986,7 +1115,109 @@ fn options(project: Owner) -> impl IntoElement {
                         },
                     )
                     .test_id("debugger.point_enabled"),
-                )
+                );
+            let runtime_status = move || {
+                draft().with(|s| {
+                    s.points
+                        .get(i)
+                        .map(store::breakpoint_runtime_status)
+                        .unwrap_or_default()
+                })
+            };
+            body = body
+                .child(when(
+                    move || !matches!(runtime_status(), BreakpointRuntimeStatus::Idle),
+                    move || {
+                        let missing_source = move || {
+                            draft().with(|s| s.points.get(i).is_some_and(policy::missing_file))
+                        };
+                        view()
+                            .test_id("debugger.runtime_status")
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .flex_col()
+                            .gap_0p5()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(move || runtime_accent(&runtime_status()).opacity(0.45))
+                            .bg(move || runtime_accent(&runtime_status()).opacity(0.10))
+                            .child(
+                                row()
+                                    .w_full()
+                                    .justify_between()
+                                    .child(
+                                        row()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .child(lucide_icon(
+                                                move || runtime_badge_icon(&runtime_status()),
+                                                14.,
+                                                move || color(runtime_accent(&runtime_status())),
+                                            ))
+                                            .child(
+                                                text(move || {
+                                                    store::breakpoint_status_label(
+                                                        &runtime_status(),
+                                                    )
+                                                    .unwrap_or_default()
+                                                })
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(|| theme().foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        row()
+                                            .child(when(
+                                                move || {
+                                                    is_source
+                                                        && !missing_source()
+                                                        && matches!(
+                                                            runtime_status(),
+                                                            BreakpointRuntimeStatus::Unverified {
+                                                                ..
+                                                            } | BreakpointRuntimeStatus::Failed {
+                                                                ..
+                                                            }
+                                                        )
+                                                },
+                                                move || {
+                                                    secondary_button(tr("debugger.locate"), move || {
+                                                        jump_selected(project)
+                                                    })
+                                                    .test_id("debugger.locate_breakpoint")
+                                                },
+                                            ))
+                                            .child(when(
+                                                move || {
+                                                    matches!(
+                                                        runtime_status(),
+                                                        BreakpointRuntimeStatus::Unverified { .. }
+                                                            | BreakpointRuntimeStatus::Failed { .. }
+                                                    )
+                                                },
+                                                move || {
+                                                    secondary_button(tr("debugger.retry"), move || {
+                                                        retry_selected(i)
+                                                    })
+                                                    .test_id("debugger.retry_breakpoint")
+                                                    .disabled(invalid)
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                text(move || {
+                                    store::breakpoint_status_detail(&runtime_status())
+                                        .unwrap_or_default()
+                                })
+                                .test_id("debugger.runtime_reason")
+                                .text_size(px(12.))
+                                .text_color(|| theme().muted_foreground),
+                            )
+                    },
+                ))
                 .child(policy::controls(i, is_source))
                 .child(field("debugger.condition", |p| &mut p.condition))
                 .child(field("debugger.hits", |p| &mut p.hit_condition))
@@ -1193,10 +1424,13 @@ pub(crate) fn window() -> impl IntoElement {
             );
             view()
                 .size_full()
+                .min_h(px(0.))
                 .flex_col()
+                .overflow_hidden()
                 .child(
                     super::modal_background(symbolic::is_open)
                         .flex_col()
+                        .overflow_hidden()
                         .bg(|| theme().sidebar)
                         .text_color(|| theme().foreground)
                         .child(window_title_bar(
@@ -1205,11 +1439,21 @@ pub(crate) fn window() -> impl IntoElement {
                             None,
                         ))
                         .child(
-                            view().w_full().flex_1().min_h(px(0.)).px_3().pt_2().child(
-                                h_resizable()
-                                    .handle_class(
-                                        "bg-border group-hover:bg-primary group-active:bg-primary",
-                                    )
+                            view()
+                                .w_full()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_hidden()
+                                .px_3()
+                                .pt_2()
+                                .child(
+                                    h_resizable()
+                                        .w_full()
+                                        .h_full()
+                                        .min_h(px(0.))
+                                        .handle_class(
+                                            "bg-border group-hover:bg-primary group-active:bg-primary",
+                                        )
                                     .child(
                                         resizable_panel()
                                             .size(Some(px(288.)))
@@ -1218,20 +1462,36 @@ pub(crate) fn window() -> impl IntoElement {
                                     )
                                     .child(
                                         resizable_panel().min_size(px(268.)).child(
-                                            scroll().size_full().child(
-                                                view()
-                                                    .w_full()
-                                                    .min_w(px(0.))
-                                                    .pl_1p5()
-                                                    .py_1()
-                                                    .child(options(project)),
-                                            ),
+                                            view()
+                                                .size_full()
+                                                .min_h(px(0.))
+                                                .min_w(px(0.))
+                                                .flex_col()
+                                                .overflow_hidden()
+                                                .child(
+                                                    scroll()
+                                                        .flex_1()
+                                                        .min_h(px(0.))
+                                                        .min_w(px(0.))
+                                                        .w_full()
+                                                        .child(
+                                                            view()
+                                                                .w_full()
+                                                                .min_w(px(0.))
+                                                                .flex_col()
+                                                                .flex_shrink_0()
+                                                                .pl_1p5()
+                                                                .py_1()
+                                                                .child(options(project)),
+                                                        ),
+                                                ),
                                         ),
                                     ),
                             ),
                         )
                         .child(
                             row()
+                                .flex_none()
                                 .w_full()
                                 .p_3()
                                 .gap_2()

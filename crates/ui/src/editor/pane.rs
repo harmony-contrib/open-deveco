@@ -16,7 +16,10 @@ use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
+use open_deveco_core::{
+    BreakpointRuntimeStatus, CompletionKind, DiagnosticSeverity, MediaKind, SourceBreakpoint,
+    TextPosition, TextRange,
+};
 
 use super::{PaneEditorTypography, code_label_style};
 use crate::controls::lucide_icon;
@@ -511,22 +514,37 @@ fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecorati
     })
 }
 
-fn to_editor_decorations(
-    breakpoints: Vec<open_deveco_core::SourceBreakpoint>,
+pub(crate) fn breakpoint_decoration_class(
+    bp: &SourceBreakpoint,
+    status: &BreakpointRuntimeStatus,
+) -> &'static str {
+    match status {
+        BreakpointRuntimeStatus::Disabled => "bg-gray-400",
+        BreakpointRuntimeStatus::Pending => "bg-gray-400/60 border border-amber-400",
+        BreakpointRuntimeStatus::Unverified { .. } => "bg-transparent border border-amber-500",
+        BreakpointRuntimeStatus::Failed { .. } => "bg-red-500/20 border border-red-500",
+        BreakpointRuntimeStatus::Verified { .. } | BreakpointRuntimeStatus::Idle => {
+            if !bp.enabled {
+                "bg-gray-400"
+            } else if bp.log_message.is_some() {
+                "bg-green-500"
+            } else if bp.condition.is_some() || bp.hit_condition.is_some() {
+                "bg-orange-500"
+            } else {
+                "bg-red-500"
+            }
+        }
+    }
+}
+
+fn to_editor_decorations_with_status(
+    breakpoints: Vec<(SourceBreakpoint, BreakpointRuntimeStatus)>,
     paused_line: Option<u32>,
 ) -> Vec<EditorDecoration> {
     let mut decos = Vec::new();
-    for bp in breakpoints {
+    for (bp, status) in breakpoints {
         let line1 = bp.line;
-        let mark = if !bp.enabled {
-            "bg-gray-400"
-        } else if bp.log_message.is_some() {
-            "bg-green-500"
-        } else if bp.condition.is_some() || bp.hit_condition.is_some() {
-            "bg-orange-500"
-        } else {
-            "bg-red-500"
-        };
+        let mark = breakpoint_decoration_class(&bp, &status);
         let line0 = line1.saturating_sub(1);
         let pos = EditorPosition::new(line0, 0);
         let mut gutter = EditorGutterMark::default();
@@ -557,6 +575,21 @@ fn to_editor_decorations(
         decos.push(dec);
     }
     decos
+}
+
+#[cfg(test)]
+fn to_editor_decorations(
+    breakpoints: Vec<open_deveco_core::SourceBreakpoint>,
+    paused_line: Option<u32>,
+) -> Vec<EditorDecoration> {
+    let with_status = breakpoints
+        .into_iter()
+        .map(|bp| {
+            let status = store::breakpoint_runtime_status(&bp);
+            (bp, status)
+        })
+        .collect();
+    to_editor_decorations_with_status(with_status, paused_line)
 }
 
 fn hint_labels(split: GroupId) -> impl Iterator<Item = EditorDecoration> {
@@ -632,6 +665,8 @@ fn apply_condition_draft(
     let log = log.trim();
     updated.enabled = enabled;
     updated.temporary = temporary;
+    updated.verified = false;
+    updated.verification_message = None;
     updated.condition = (!condition.is_empty()).then(|| condition.to_owned());
     updated.hit_condition = (!hits.is_empty()).then(|| hits.to_owned());
     updated.log_message = (!log.is_empty()).then(|| log.to_owned());
@@ -697,6 +732,8 @@ fn condition_popover(
             let invalid_hits =
                 computed(move || hits.with(|raw| !open_deveco_core::valid_hit_condition(raw)));
             let save_point = point.clone();
+            let retry_point = point.clone();
+            let runtime_point = point.clone();
             let save = move || {
                 if expanded.get_untracked().is_some() || invalid_hits.get_untracked() {
                     return;
@@ -713,6 +750,27 @@ fn condition_popover(
                 store::update_single_breakpoint(updated);
                 close();
             };
+            let retry = move || {
+                if expanded.get_untracked().is_some() || invalid_hits.get_untracked() {
+                    return;
+                }
+                let updated = apply_condition_draft(
+                    &retry_point,
+                    &cond.get_untracked(),
+                    &hits.get_untracked(),
+                    &log.get_untracked(),
+                    enabled.get_untracked(),
+                    suspend.get_untracked(),
+                    temporary.get_untracked(),
+                );
+                store::update_single_breakpoint(updated.clone());
+                store::retry_breakpoint(&updated);
+            };
+            let runtime = computed(move || {
+                let mut probe = runtime_point.clone();
+                probe.enabled = enabled.get();
+                store::breakpoint_runtime_status(&probe)
+            });
             let more = move || {
                 let updated = apply_condition_draft(
                     &point,
@@ -791,6 +849,97 @@ fn condition_popover(
                                 })),
                         ),
                 )
+                .child(when(
+                    move || !matches!(runtime.get(), BreakpointRuntimeStatus::Idle),
+                    move || {
+                        let retry_btn = retry.clone();
+                        dynamic(move || {
+                            let st = runtime.get();
+                            let heading = store::breakpoint_status_label(&st).unwrap_or_default();
+                            let detail = store::breakpoint_status_detail(&st).unwrap_or_default();
+                            let can_retry = matches!(
+                                st,
+                                BreakpointRuntimeStatus::Failed { .. }
+                                    | BreakpointRuntimeStatus::Unverified { .. }
+                            );
+                            let (accent, badge_icon) = match &st {
+                                BreakpointRuntimeStatus::Failed { .. } => {
+                                    (theme().destructive, Lucide::CircleX)
+                                }
+                                BreakpointRuntimeStatus::Unverified { .. } => {
+                                    (crate::theme::warning(), Lucide::TriangleExclamationPoint)
+                                }
+                                BreakpointRuntimeStatus::Verified { .. } => {
+                                    (crate::theme::success(), Lucide::CircleCheck)
+                                }
+                                BreakpointRuntimeStatus::Pending => {
+                                    (crate::theme::link(), Lucide::Clock)
+                                }
+                                BreakpointRuntimeStatus::Disabled => {
+                                    (theme().muted_foreground, Lucide::CircleSlash)
+                                }
+                                BreakpointRuntimeStatus::Idle => {
+                                    (theme().border, Lucide::CircleDot)
+                                }
+                            };
+                            let has_detail = !detail.is_empty();
+                            view()
+                                .test_id("bp-popover-status")
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .flex_col()
+                                .gap_1()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(move || accent.opacity(0.45))
+                                .bg(move || accent.opacity(0.10))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1p5()
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .min_w(px(0.))
+                                                .flex_1()
+                                                .child(lucide_icon(badge_icon, 12.5, move || {
+                                                    color(accent)
+                                                }))
+                                                .child(
+                                                    text(heading)
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate(),
+                                                ),
+                                        )
+                                        .child(when(move || can_retry, {
+                                            let retry_btn = retry_btn.clone();
+                                            move || {
+                                                secondary_button(
+                                                    tr("debugger.retry"),
+                                                    retry_btn.clone(),
+                                                )
+                                                .test_id("bp-popover-retry")
+                                                .disabled(move || invalid_hits.get())
+                                            }
+                                        })),
+                                )
+                                .child(when(move || has_detail, {
+                                    let detail = detail.clone();
+                                    move || {
+                                        text(detail.clone())
+                                            .text_size(px(11.))
+                                            .text_color(|| theme().muted_foreground)
+                                    }
+                                }))
+                        })
+                    },
+                ))
                 .child(
                     view()
                         .w_full()
@@ -1009,7 +1158,7 @@ fn code_editor_pane(
     let hypium = store::testing::decorations(group);
     let debug_marks = computed(move || {
         (
-            store::pane_points(group),
+            store::pane_points_with_status(group),
             store::pane_debug_paused_line(group),
         )
     });
@@ -1244,7 +1393,10 @@ fn code_editor_pane(
                             let (breakpoints, paused_line) = debug_marks.get();
                             let mut decorations = coverage.get();
                             decorations.extend(hypium.get());
-                            decorations.extend(to_editor_decorations(breakpoints, paused_line));
+                            decorations.extend(to_editor_decorations_with_status(
+                                breakpoints,
+                                paused_line,
+                            ));
                             if !simplified.get() {
                                 decorations.extend(syntax.get());
                             }

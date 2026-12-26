@@ -597,10 +597,12 @@ impl CdpClient {
                     point: bp.clone(),
                 },
             );
-            bp.verified |= bp.target != open_deveco_core::BreakpointTarget::Source
+            let bound = bp.target != open_deveco_core::BreakpointTarget::Source
                 || response["locations"]
                     .as_array()
                     .is_some_and(|v| !v.is_empty());
+            bp.verified = bound;
+            bp.verification_message = None;
         }
         Ok(())
     }
@@ -1467,6 +1469,8 @@ impl CdpClient {
                                         .find(|p| p.same_location(&point))
                                     {
                                         orig.verified = point.verified;
+                                        orig.verification_message =
+                                            point.verification_message.clone();
                                     }
                                 }
                             }

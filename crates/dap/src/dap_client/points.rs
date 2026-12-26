@@ -102,6 +102,15 @@ impl DapClient {
             for (index, point) in entries.into_iter().enumerate() {
                 let returned = &response["breakpoints"][index];
                 point.verified = returned["verified"] == true;
+                point.verification_message = if point.verified {
+                    None
+                } else {
+                    returned["message"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
                 if point.target == Target::Source
                     && let Some(n) = returned["line"]
                         .as_u64()

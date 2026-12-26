@@ -4,9 +4,9 @@
 use super::*;
 use crate::controls::hint_tooltip;
 use open_deveco_core::{
-    Diagnostic, DiagnosticSeverity, GutterNavigationKind, GutterNavigationMarker,
-    GutterPreviewKind, GutterPreviewMarker, GutterTarget, GutterTestMarker, TestStatus,
-    TextPosition, TextRange,
+    BreakpointRuntimeStatus, Diagnostic, DiagnosticSeverity, GutterNavigationKind,
+    GutterNavigationMarker, GutterPreviewKind, GutterPreviewMarker, GutterTarget, GutterTestMarker,
+    SourceBreakpoint, TestStatus, TextPosition, TextRange,
 };
 use std::collections::BTreeMap;
 
@@ -41,6 +41,164 @@ struct LintRow {
     message: String,
     code: Option<String>,
     range: TextRange,
+}
+
+#[derive(Clone, PartialEq)]
+struct BreakpointRow {
+    line: u32,
+    top: Points,
+    point: SourceBreakpoint,
+    status: BreakpointRuntimeStatus,
+}
+
+fn breakpoint_priority(status: &BreakpointRuntimeStatus) -> u8 {
+    match status {
+        BreakpointRuntimeStatus::Failed { .. } => 0,
+        BreakpointRuntimeStatus::Pending => 1,
+        BreakpointRuntimeStatus::Unverified { .. } => 2,
+        BreakpointRuntimeStatus::Verified { .. } => 3,
+        BreakpointRuntimeStatus::Idle => 4,
+        BreakpointRuntimeStatus::Disabled => 5,
+    }
+}
+
+fn breakpoint_tooltip(point: &SourceBreakpoint, status: &BreakpointRuntimeStatus) -> String {
+    let name = point
+        .file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let header = match point.column {
+        Some(col) => format!("{name}:{}:{col}", point.line),
+        None => format!("{name}:{}", point.line),
+    };
+    let Some(label) = store::breakpoint_status_label(status) else {
+        return header;
+    };
+    let first = format!("{header} · {label}");
+    match store::breakpoint_status_detail(status) {
+        Some(detail) if !detail.is_empty() => format!("{first}\n{detail}"),
+        _ => first,
+    }
+}
+
+fn breakpoint_dot_color(point: &SourceBreakpoint) -> AdaptiveColor {
+    if point.log_message.is_some() {
+        crate::theme::success()
+    } else if point.condition.is_some() || point.hit_condition.is_some() {
+        crate::theme::warning()
+    } else {
+        theme().destructive
+    }
+}
+
+fn breakpoint_glyph(point: &SourceBreakpoint, status: &BreakpointRuntimeStatus) -> AnyElement {
+    let fill = breakpoint_dot_color(point);
+    match status {
+        BreakpointRuntimeStatus::Failed { .. } => view()
+            .size(px(11.))
+            .rounded_full()
+            .border_1()
+            .border_color(|| color(theme().destructive))
+            .bg(|| theme().destructive.opacity(0.18))
+            .items_center()
+            .justify_center()
+            .child(lucide_icon(Lucide::X, 7., || color(theme().destructive)))
+            .into_element(),
+        BreakpointRuntimeStatus::Unverified { .. } => view()
+            .size(px(11.))
+            .rounded_full()
+            .border_1()
+            .border_color(|| color(crate::theme::warning()))
+            .bg(|| theme().background)
+            .items_center()
+            .justify_center()
+            .child(lucide_icon(Lucide::TriangleExclamationPoint, 7., || {
+                color(crate::theme::warning())
+            }))
+            .into_element(),
+        BreakpointRuntimeStatus::Pending => view()
+            .size(px(11.))
+            .rounded_full()
+            .border_1()
+            .border_color(|| color(theme().muted_foreground))
+            .bg(|| theme().background)
+            .items_center()
+            .justify_center()
+            .child(lucide_icon(Lucide::Clock, 7., || {
+                color(theme().muted_foreground)
+            }))
+            .into_element(),
+        BreakpointRuntimeStatus::Disabled => view()
+            .size(px(10.))
+            .rounded_full()
+            .border_1()
+            .border_color(|| color(theme().muted_foreground))
+            .bg(|| theme().background)
+            .opacity(0.65)
+            .into_element(),
+        BreakpointRuntimeStatus::Verified { .. } => view()
+            .relative()
+            .size(px(12.))
+            .items_center()
+            .justify_center()
+            .child(view().size(px(10.)).rounded_full().bg(move || color(fill)))
+            .child(
+                view()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(|| theme().background)
+                    .items_center()
+                    .justify_center()
+                    .child(lucide_icon(Lucide::Check, 5., || {
+                        color(crate::theme::success())
+                    })),
+            )
+            .into_element(),
+        BreakpointRuntimeStatus::Idle => view()
+            .size(px(10.))
+            .rounded_full()
+            .bg(move || color(fill))
+            .into_element(),
+    }
+}
+
+fn breakpoint_icon(
+    item: BreakpointRow,
+    split: crate::store::GroupId,
+    handle: Handle,
+) -> AnyElement {
+    let label = breakpoint_tooltip(&item.point, &item.status);
+    let line1 = item.line;
+    let line0 = line1.saturating_sub(1);
+    button()
+        .test_id(&format!("gutter-breakpoint-{line1}"))
+        .w(px(ICON))
+        .h(px(ICON))
+        .rounded(px(3.))
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .accessibility_label(SharedString::from(label.clone()))
+        .tooltip(hint_tooltip(SharedString::from(label)))
+        .on_press(move || {
+            store::focus_group(split);
+            if let Some(api) = handle.api::<EditorApi>() {
+                api.focus();
+            }
+            if crate::workbench::shift_held() {
+                store::toggle_breakpoint_enabled_at_line(line0);
+            } else {
+                store::toggle_breakpoint_at_line(line0);
+            }
+        })
+        .child(breakpoint_glyph(&item.point, &item.status))
+        .into_element()
 }
 
 fn status_key(status: TestStatus) -> &'static str {
@@ -533,6 +691,12 @@ pub(super) fn layer(
     let lint_left = computed(move || {
         viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_LINT)))
     });
+    let bp_left = computed(move || {
+        viewport.with(|v| {
+            v.as_ref()
+                .map_or(px(0.), |view| slot_left(view, SLOT_BREAKPOINT))
+        })
+    });
 
     let tests = computed(move || {
         let set = store::gutter::markers(split);
@@ -644,6 +808,39 @@ pub(super) fn layer(
             })
             .collect::<Vec<_>>()
     });
+    let breakpoints = computed(move || {
+        let Some(view) = viewport.get() else {
+            return Vec::new();
+        };
+        let Some(api) = handle.api::<EditorApi>() else {
+            return Vec::new();
+        };
+        let mut by_line: BTreeMap<u32, (SourceBreakpoint, BreakpointRuntimeStatus)> =
+            BTreeMap::new();
+        for (point, status) in store::pane_points_with_status(split) {
+            if point.line == 0 {
+                continue;
+            }
+            if let Some(existing) = by_line.get(&point.line)
+                && breakpoint_priority(&existing.1) <= breakpoint_priority(&status)
+            {
+                continue;
+            }
+            by_line.insert(point.line, (point, status));
+        }
+        by_line
+            .into_iter()
+            .filter_map(|(line, (point, status))| {
+                let top = visible_row(&api, &view, line.saturating_sub(1))?;
+                Some(BreakpointRow {
+                    line,
+                    top,
+                    point,
+                    status,
+                })
+            })
+            .collect::<Vec<_>>()
+    });
 
     let nav_slot = |kind: GutterNavigationKind| match kind {
         GutterNavigationKind::Declaration | GutterNavigationKind::Definition => SLOT_CPP,
@@ -740,6 +937,22 @@ pub(super) fn layer(
                     .left(move || left.get())
                     .top(top)
                     .child(dynamic(move || lint_icon(marker.get(), split)))
+            },
+        ))
+        .child(each(
+            move || breakpoints.get(),
+            |row| row.line,
+            move |row, _| {
+                let top = move || row.with(|r| r.top);
+                let left = bp_left;
+                let marker = computed(move || row.with(|r| r.clone()));
+                view()
+                    .absolute()
+                    .left(move || left.get())
+                    .top(top)
+                    .child(dynamic(move || {
+                        breakpoint_icon(marker.get(), split, handle)
+                    }))
             },
         ))
 }

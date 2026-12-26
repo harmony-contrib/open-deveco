@@ -47,7 +47,8 @@ pub(super) const SLOT_PREVIEW: usize = 2;
 pub(super) const SLOT_NAV: usize = 3;
 pub(super) const SLOT_CPP: usize = 4;
 pub(super) const SLOT_LINT: usize = 5;
-const SLOTS: usize = 6;
+pub(super) const SLOT_BREAKPOINT: usize = 6;
+const SLOTS: usize = 7;
 type Handle = ComponentRef<Editor>;
 
 pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {

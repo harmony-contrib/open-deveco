@@ -741,15 +741,31 @@ pub fn apply_dap_event(
         "breakpoint" => {
             // A pending native breakpoint can resolve when a shared object loads.
             let bp = &body["breakpoint"];
+            let message = bp["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             if let (Some(path), Some(line), Some(verified)) = (
                 bp["source"]["path"].as_str(),
                 bp["line"].as_u64(),
                 bp["verified"].as_bool(),
             ) {
+                let event_path = Path::new(path);
+                let norm_event = open_deveco_core::path::normalize_workspace_path(event_path);
+                let next_verified = verified && body["reason"] != "removed";
                 let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
                 for point in &mut snap.breakpoints {
-                    if point.file == Path::new(path) && u64::from(point.line) == line {
-                        point.verified = point.enabled && verified && body["reason"] != "removed";
+                    let same_file = point.file == event_path
+                        || open_deveco_core::path::normalize_workspace_path(&point.file)
+                            == norm_event;
+                    if same_file && u64::from(point.line) == line {
+                        point.verified = point.enabled && next_verified;
+                        point.verification_message = if point.verified || !point.enabled {
+                            None
+                        } else {
+                            message.clone()
+                        };
                     }
                 }
             }

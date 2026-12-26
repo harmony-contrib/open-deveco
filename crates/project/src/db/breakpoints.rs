@@ -159,6 +159,7 @@ impl ProjectDb {
                 log_message: clean_opt(&entry.log_message),
                 enabled: entry.enabled,
                 verified: false,
+                verification_message: None,
             };
             if !out
                 .iter()

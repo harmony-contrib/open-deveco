@@ -7,12 +7,12 @@ use std::sync::mpsc::Receiver;
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, IdePreferences, LanguageId,
-    LocationLink, LogRecordLevel, OhpmCategoryCatalog, OhpmModuleDeps, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry,
-    RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo,
-    SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
+    BreakpointRuntimeStatus, BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo,
+    DeviceState, Diagnostic, DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel,
+    IdePreferences, LanguageId, LocationLink, LogRecordLevel, OhpmCategoryCatalog, OhpmModuleDeps,
+    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord,
+    ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion,
+    SdkPackageInfo, SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -577,6 +577,7 @@ pub(super) struct IdeState {
     debug_tabs: debug_sessions::Sessions,
     debug_view: debug::ViewState,
     debug_snapshot: Option<DebugSessionSnapshot>,
+    breakpoint_runtime: debug::DebugBreakpointRuntime,
     debug_eval_input: String,
     debug_console_logs: Vec<SharedString>,
     last_paused_location: Option<(Option<PathBuf>, u32)>,
@@ -951,6 +952,7 @@ impl Default for IdeState {
             debug_tabs: Default::default(),
             debug_view: Default::default(),
             debug_snapshot: None,
+            breakpoint_runtime: Default::default(),
             debug_eval_input: String::new(),
             debug_console_logs: Vec::new(),
             last_paused_location: None,

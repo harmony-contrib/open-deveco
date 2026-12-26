@@ -551,8 +551,7 @@ pub fn poll_runtime_streams() {
             s.record_session(snap);
         } else if debug_changed && s.live_session_id() == active_debug_sid.as_deref() {
             s.status_message = StatusText::Key("status.debug_stopped");
-            s.debug_snapshot = None;
-            s.last_paused_location = None;
+            s.clear_debug_session();
         }
         if let Some(op_out) = ohpm_op_done {
             s.job = None;

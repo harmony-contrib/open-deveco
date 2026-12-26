@@ -75,6 +75,7 @@ fn install(
         installed = points.to_vec();
         for p in &mut installed {
             p.verified = false;
+            p.verification_message = None;
         }
     }
     let mut snapshot = session.snapshot.lock().unwrap();

@@ -193,8 +193,7 @@ pub(crate) fn show_preview_session(target: PreviewDebugTarget) {
 pub(crate) fn forget_preview_session(target: PreviewDebugTarget) {
     if live_session_id().as_ref() == Some(&target.handle.session_id) {
         state().update(|s| {
-            s.last_paused_location = None;
-            s.debug_snapshot = None;
+            s.clear_debug_session();
             s.status_message = StatusText::Key("status.debug_stopped");
         });
     }
@@ -220,8 +219,7 @@ pub(crate) fn launch_native(launch: LaunchJsonImport) {
     state().update(|s| {
         s.job = Some(job);
         s.open_tool(BottomTab::Debug);
-        s.debug_snapshot = None;
-        s.last_paused_location = None;
+        s.clear_debug_session();
         s.debug_console_logs.clear();
         s.status_message = StatusText::Key("status.debug_progress");
     });
