@@ -2347,7 +2347,9 @@ mod tests {
                 package_tx
                     .send(OhpmOpOutcome {
                         root: old_root,
+                        dir: PathBuf::new(),
                         manifest: PathBuf::new(),
+                        project_scope: false,
                         pkg_name: String::new(),
                         report: Err("old project".into())
                     })

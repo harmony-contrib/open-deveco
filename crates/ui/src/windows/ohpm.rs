@@ -880,6 +880,7 @@ fn package_columns() -> impl IntoElement {
 }
 
 fn compact_toolbar_button(
+    test_id: &'static str,
     icon: Lucide,
     label_key: &'static str,
     primary: bool,
@@ -892,6 +893,7 @@ fn compact_toolbar_button(
         secondary_icon_button(icon, tr(label_key), on_press)
     };
     action
+        .test_id(test_id)
         .accessibility_label(tr(label_key))
         .tooltip(hint_tooltip(tr(label_key)))
         .disabled(disabled)
@@ -1011,6 +1013,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(compact_toolbar_button(
+                            "ohpm.open-manifest",
                             Lucide::FileText,
                             "panels.ohpm_open_manifest",
                             false,
@@ -1018,6 +1021,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             open_active_manifest,
                         ))
                         .child(compact_toolbar_button(
+                            "ohpm.run-install",
                             Lucide::Download,
                             "panels.ohpm_run_install",
                             true,
@@ -1025,6 +1029,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             store::ohpm_run_install_active,
                         ))
                         .child(compact_toolbar_button(
+                            "ohpm.update-module",
                             Lucide::RefreshCw,
                             "panels.ohpm_update_module",
                             false,
@@ -3901,8 +3906,8 @@ mod tests {
         ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
             Ok(Vec::new())
         }
-        fn read_project_file(&self, _: &Path) -> open_deveco_core::CoreResult<String> {
-            Ok(String::new())
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            Ok(std::fs::read_to_string(path).unwrap_or_default())
         }
         fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
             Ok(())
@@ -5878,6 +5883,219 @@ mod tests {
             app.wait_for("id:ohpm.scope-dependencies >> No dependencies in this scope")?;
             app.wait_for_gone("id:ohpm.clear-filter-dependencies", gone)?;
         }
+        Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct LockNoticeBuildStub {
+        runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl open_deveco_core::BuildService for LockNoticeBuildStub {
+        fn name(&self) -> &'static str {
+            "ohpm-ui-lock-notice-build"
+        }
+        fn sync_project(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn run_ohpm_with_proxy(
+            &self,
+            project_root: &Path,
+            _: &open_deveco_core::OhpmOperation,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            let n = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let _ = std::fs::write(
+                project_root.join("oh-package-lock.json5"),
+                format!("lock-refreshed-{n}"),
+            );
+            Ok(open_deveco_core::BuildReport {
+                success: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    static UI_LOCK_RUNS: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>> =
+        std::sync::OnceLock::new();
+
+    #[component]
+    fn LockfileNoticeUiHarness() -> impl IntoElement {
+        let root = std::env::temp_dir().join("open-deveco-ohpm-lockfile-ui-test");
+        let entry_dir = root.join("entry");
+        let lib_dir = root.join("lib");
+        let entry_lock = entry_dir.join("oh-package-lock.json5");
+        let lib_lock = lib_dir.join("oh-package-lock.json5");
+        let init_root = root.clone();
+        let init_entry_dir = entry_dir.clone();
+        let init_lib_dir = lib_dir.clone();
+        let init_entry_lock = entry_lock.clone();
+        let init_lib_lock = lib_lock.clone();
+
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            reset_workspace();
+            let modules = vec![
+                OhpmModuleDeps {
+                    module_name: "entry".into(),
+                    oh_package_path: init_entry_dir.join("oh-package.json5"),
+                    package_dir: init_entry_dir,
+                    ..Default::default()
+                },
+                OhpmModuleDeps {
+                    module_name: "lib".into(),
+                    oh_package_path: init_lib_dir.join("oh-package.json5"),
+                    package_dir: init_lib_dir,
+                    ..Default::default()
+                },
+            ];
+            store::seed_project_and_open_files_for_test(
+                init_root,
+                modules,
+                0,
+                vec![
+                    (init_entry_lock, "entry-unsaved", true),
+                    (init_lib_lock, "lib-unsaved", true),
+                ],
+            );
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        let runs = UI_LOCK_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        let save_entry_lock = entry_lock.clone();
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || {
+                        format!(
+                            "ui-runs={} busy={}",
+                            runs.load(std::sync::atomic::Ordering::SeqCst),
+                            store::ohpm_busy()
+                        )
+                    }))
+                    .child(text(move || {
+                        let lock_state = store::open_file_snapshot_for_test(&entry_lock)
+                            .map(|(d, c)| format!("{d}:{}", c.unwrap_or_default()))
+                            .unwrap_or_default();
+                        format!("lock={lock_state}")
+                    }))
+                    .child(secondary_button("Save Lockfile", move || {
+                        store::set_open_file_dirty_for_test(
+                            &save_entry_lock,
+                            false,
+                            Some("entry-clean"),
+                        );
+                    })),
+            )
+            .child(view().flex_1().min_h(px(0.0)).child(ohpm_window_content()))
+    }
+
+    #[test]
+    fn dirty_lockfile_notice_and_module_isolation_render_across_themes() -> Result<(), String> {
+        let root = std::env::temp_dir().join("open-deveco-ohpm-lockfile-ui-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let entry_dir = root.join("entry");
+        let lib_dir = root.join("lib");
+        std::fs::create_dir_all(&entry_dir).unwrap();
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(entry_dir.join("oh-package.json5"), r#"{"name":"entry"}"#).unwrap();
+        std::fs::write(entry_dir.join("oh-package-lock.json5"), "entry-clean").unwrap();
+        std::fs::write(lib_dir.join("oh-package.json5"), r#"{"name":"lib"}"#).unwrap();
+        std::fs::write(lib_dir.join("oh-package-lock.json5"), "lib-clean").unwrap();
+
+        let runs = UI_LOCK_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            runs.store(0, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::fs::write(entry_dir.join("oh-package-lock.json5"), "entry-clean");
+
+            let original = crate::services::app_services();
+            let _restore = RestoreServices(original.clone());
+            let stub = DetailStub::default();
+            *stub.0.modules.lock().unwrap() = vec![
+                OhpmModuleDeps {
+                    module_name: "entry".into(),
+                    oh_package_path: entry_dir.join("oh-package.json5"),
+                    package_dir: entry_dir.clone(),
+                    ..Default::default()
+                },
+                OhpmModuleDeps {
+                    module_name: "lib".into(),
+                    oh_package_path: lib_dir.join("oh-package.json5"),
+                    package_dir: lib_dir.clone(),
+                    ..Default::default()
+                },
+            ];
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(stub),
+                build: std::sync::Arc::new(LockNoticeBuildStub { runs: runs.clone() }),
+                ..original
+            });
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<LockfileNoticeUiHarness>());
+            config.viewport = Size::new(Points(1160.), Points(900.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("text:ui-runs=0 busy=false")?;
+            app.wait_for("text:lock=true:entry-unsaved")?;
+            app.wait_for("id:ohpm.run-install")?;
+            app.wait_for("id:ohpm.update-module")?;
+
+            // Dirty lockfile blocks both Install and Update All and shows file-level notice.
+            app.press("id:ohpm.run-install")?;
+            app.wait_for("id:ohpm.notice >> Save oh-package-lock.json5 first.")?;
+            let notice = app.screen().layout("id:ohpm.notice")?.unwrap();
+            assert!(!notice.clipped, "notice must not clip in {scheme:?}");
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            app.press("id:ohpm.update-module")?;
+            app.wait_for("id:ohpm.notice >> Save oh-package-lock.json5 first.")?;
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            // Saving `entry/oh-package-lock.json5` lets Update All run even while `lib/oh-package-lock.json5` is dirty.
+            app.press("Save Lockfile")?;
+            app.wait_for("text:lock=false:entry-clean")?;
+            app.press("id:ohpm.update-module")?;
+            app.wait_for("text:ui-runs=1 busy=false")?;
+            app.wait_for("text:lock=false:lock-refreshed-1")?;
+            app.wait_for("id:ohpm.notice >> ohpm-core completed entry")?;
+            app.wait_for_gone(
+                "id:ohpm.notice >> Save oh-package-lock.json5 first.",
+                std::time::Duration::from_secs(2),
+            )?;
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

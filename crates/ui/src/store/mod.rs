@@ -723,7 +723,9 @@ pub(super) struct OhpmCategoryOutcome {
 
 pub(super) struct OhpmOpOutcome {
     root: PathBuf,
+    dir: PathBuf,
     manifest: PathBuf,
+    project_scope: bool,
     pkg_name: String,
     report: Result<BuildReport, String>,
 }

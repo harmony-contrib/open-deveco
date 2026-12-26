@@ -1931,7 +1931,7 @@ panels:
   profiler_peak: "峰值"
   profiler_no_report: "录制运行中的应用，或导入 CPU、堆快照、HiTrace 文件。"
   ohpm_update_module: "更新依赖"
-  ohpm_dirty: "请先保存 oh-package.json5。"
+  ohpm_dirty: "请先保存 %{file}。"
   ohpm_duplicate_scope: "同名包存在于多个作用域，请在清单中指定要移除的项。"
   profiler_lane_time: "时间"
   profiler_lane_thread: "线程"

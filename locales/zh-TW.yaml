@@ -1931,7 +1931,7 @@ panels:
   profiler_peak: "峰值"
   profiler_no_report: "錄製執行中的應用程式，或匯入 CPU、堆積快照、HiTrace 檔案。"
   ohpm_update_module: "更新相依項目"
-  ohpm_dirty: "請先儲存 oh-package.json5。"
+  ohpm_dirty: "請先儲存 %{file}。"
   ohpm_duplicate_scope: "同名套件存在多個範圍，請在清單移除指定項目。"
   profiler_lane_time: "時間"
   profiler_lane_thread: "執行緒"
