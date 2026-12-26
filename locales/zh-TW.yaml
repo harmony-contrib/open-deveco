@@ -1744,6 +1744,8 @@ panels:
   ohpm_scope_dyn: "dynamicDependencies"
   ohpm_manual_pkg_placeholder: "套件名稱（如 @ohos/axios）"
   ohpm_manual_ver_placeholder: "版本"
+  ohpm_manual_ver_hint: "輸入精確版本（如 1.2.3）、範圍（^1.2.3、~1.2.3），或留空安裝最新版。"
+  ohpm_manual_spec_preview: "將寫入依賴：%{spec}"
   ohpm_add_btn: "新增"
   ohpm_filter_installed: "過濾已安裝依賴..."
   ohpm_open_manifest: "開啟 oh-package.json5"

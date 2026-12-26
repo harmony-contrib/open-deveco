@@ -1744,6 +1744,8 @@ panels:
   ohpm_scope_dyn: "dynamicDependencies"
   ohpm_manual_pkg_placeholder: "Package name (e.g. @ohos/axios)"
   ohpm_manual_ver_placeholder: "Version"
+  ohpm_manual_ver_hint: "Exact (1.2.3), range (^1.2.3, ~1.2.3), or blank for latest."
+  ohpm_manual_spec_preview: "Target dependency: %{spec}"
   ohpm_add_btn: "Add"
   ohpm_filter_installed: "Filter installed dependencies..."
   ohpm_open_manifest: "Open oh-package.json5"

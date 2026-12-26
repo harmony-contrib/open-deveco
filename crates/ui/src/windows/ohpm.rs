@@ -291,6 +291,22 @@ fn manual_add_hint() -> SharedString {
     package_source_action_hint("panels.ohpm_manual_add_source_hint", &source)
 }
 
+fn manual_version_hint_text() -> SharedString {
+    let (pkg, ver) = local_state().with(|st| (st.manual_pkg.clone(), st.manual_ver.clone()));
+    let pkg_trimmed = pkg.trim();
+    if pkg_trimmed.is_empty() {
+        return tr("panels.ohpm_manual_ver_hint")();
+    }
+    let ver_trimmed = ver.trim();
+    let effective = if ver_trimmed.is_empty() {
+        "latest"
+    } else {
+        ver_trimmed
+    };
+    let spec = format!("{pkg_trimmed}@{effective}");
+    nsh_core::t!("panels.ohpm_manual_spec_preview", spec = spec).into()
+}
+
 fn registry_confirmation_modal(pending: store::PendingRegistry) -> impl IntoElement {
     crate::modals::dismiss_on_escape(|| store::confirm_registry(false));
     let custom = !store::is_default_registry(&pending.source);
@@ -2790,6 +2806,7 @@ fn manual_add_form() -> impl IntoElement {
                         .flex_1()
                         .h(px(28.0))
                         .test_id("ohpm.manual-name")
+                        .label(tr("panels.ohpm_manual_pkg_placeholder"))
                         .disabled(store::ohpm_busy)
                         .disabled_style(|s| s.opacity(0.55))
                         .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
@@ -2809,10 +2826,12 @@ fn manual_add_form() -> impl IntoElement {
                 )
                 .child(
                     text_field()
-                        .w(px(76.0))
+                        .w(px(92.0))
                         .flex_shrink_0()
                         .h(px(28.0))
                         .test_id("ohpm.manual-version")
+                        .label(tr("panels.ohpm_manual_ver_placeholder"))
+                        .tooltip(hint_tooltip(tr("panels.ohpm_manual_ver_hint")))
                         .disabled(store::ohpm_busy)
                         .disabled_style(|s| s.opacity(0.55))
                         .hover(|s| s.border_color(move || theme().ring.opacity(0.65)))
@@ -2839,6 +2858,16 @@ fn manual_add_form() -> impl IntoElement {
                                 || local_state().with(|s| s.manual_pkg.trim().is_empty())
                         }),
                 ),
+        )
+        .child(
+            text(manual_version_hint_text)
+                .test_id("ohpm.manual-version-hint")
+                .w_full()
+                .min_w(px(0.0))
+                .whitespace_normal()
+                .text_size(px(10.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground),
         )
         .child(
             view()
@@ -5165,7 +5194,7 @@ mod tests {
                     open_deveco_core::OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "shared-pkg".into(),
-                        version: "^1.0.0".into(),
+                        version: "1.0.0".into(),
                     },
                     Some("https://repo-b.example.test/ohpm/".into()),
                 ),
@@ -5173,7 +5202,7 @@ mod tests {
                     open_deveco_core::OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "manual-only".into(),
-                        version: "^2.0.0".into(),
+                        version: "2.0.0".into(),
                     },
                     Some("https://repo-b.example.test/ohpm/".into()),
                 ),
@@ -5181,7 +5210,7 @@ mod tests {
                     open_deveco_core::OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "shared-pkg".into(),
-                        version: "^1.0.0".into(),
+                        version: "1.0.0".into(),
                     },
                     Some("https://repo-a.example.test/ohpm/".into()),
                 ),
@@ -5189,7 +5218,7 @@ mod tests {
                     open_deveco_core::OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "shared-pkg".into(),
-                        version: "^1.0.0".into(),
+                        version: "1.0.0".into(),
                     },
                     Some(store::DEFAULT_OHPM_REGISTRY.into()),
                 ),
@@ -5197,7 +5226,7 @@ mod tests {
                     open_deveco_core::OhpmOperation::Add {
                         scope: OhpmDepScope::Dependencies,
                         name: "shared-pkg".into(),
-                        version: "^3.0.0".into(),
+                        version: "3.0.0".into(),
                     },
                     Some(store::DEFAULT_OHPM_REGISTRY.into()),
                 ),
@@ -5433,6 +5462,179 @@ mod tests {
             app.wait_for("id:ohpm.stale-source")?;
             assert!(!app.screen().enabled("id:ohpm.previous")?);
             assert!(!app.screen().enabled("id:ohpm.next")?);
+        }
+        Ok(())
+    }
+
+    static MANUAL_VERSION_UI_RUNS: std::sync::OnceLock<
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    > = std::sync::OnceLock::new();
+
+    #[component]
+    fn ManualVersionHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::set_ohpm_search_query(String::new());
+            store::clear_ohpm_results();
+            if store::ohpm_use_custom_host() {
+                store::toggle_ohpm_custom_host();
+            }
+            store::set_ohpm_custom_host(String::new());
+            reset_workspace();
+        });
+        let _poll = set_interval(
+            std::time::Duration::from_millis(15),
+            store::poll_runtime_streams,
+        );
+        let run_count = MANUAL_VERSION_UI_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "ver-ui-runs={} busy={}",
+                    run_count.load(std::sync::atomic::Ordering::SeqCst),
+                    store::ohpm_busy()
+                )
+            }))
+            .child(ohpm_window_content())
+    }
+
+    #[test]
+    fn manual_add_preserves_exact_range_and_empty_versions_across_themes() -> Result<(), String> {
+        let dir = std::env::temp_dir()
+            .join("open-deveco-manual-version-ui")
+            .join("entry");
+        let runs = MANUAL_VERSION_UI_RUNS
+            .get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .clone();
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let original = crate::services::app_services();
+            let _restore = RestoreServices(original.clone());
+            let stub = DetailStub::default();
+            *stub.0.modules.lock().unwrap() = vec![OhpmModuleDeps {
+                module_name: "entry".into(),
+                oh_package_path: dir.join("oh-package.json5"),
+                package_dir: dir.clone(),
+                ..Default::default()
+            }];
+            stub.0
+                .enrolled_registries
+                .lock()
+                .unwrap()
+                .push(store::DEFAULT_OHPM_REGISTRY.to_owned());
+            runs.store(0, std::sync::atomic::Ordering::SeqCst);
+            let builds = InstallBuildStub(Default::default(), runs.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(stub.clone()),
+                build: std::sync::Arc::new(builds.clone()),
+                ..original
+            });
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ManualVersionHarness>());
+            config.viewport = Size::new(Points(1160.), Points(900.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:ohpm.manual-name")?;
+            app.wait_for("id:ohpm.manual-version")?;
+            app.wait_for("id:ohpm.manual-version-hint")?;
+            app.wait_for("Exact (1.2.3), range (^1.2.3, ~1.2.3), or blank for latest.")?;
+
+            // 1. Exact version "1.2.3" displays verbatim preview and submits verbatim.
+            app.type_text("id:ohpm.manual-name", "demo-exact")?;
+            app.type_text("id:ohpm.manual-version", "1.2.3")?;
+            app.wait_for("Target dependency: demo-exact@1.2.3")?;
+            app.press("id:ohpm.manual-add")?;
+            app.wait_for("ver-ui-runs=1 busy=false")?;
+
+            // 2. Caret range "^1.2.3" submitted via Enter inside version field.
+            app.type_text("id:ohpm.manual-name", "demo-caret")?;
+            app.type_text("id:ohpm.manual-version", "^1.2.3")?;
+            app.wait_for("Target dependency: demo-caret@^1.2.3")?;
+            app.press_key("return")?;
+            app.wait_for("ver-ui-runs=2 busy=false")?;
+
+            // 3. Tilde range "~1.2.3".
+            app.type_text("id:ohpm.manual-name", "demo-tilde")?;
+            app.type_text("id:ohpm.manual-version", "~1.2.3")?;
+            app.wait_for("Target dependency: demo-tilde@~1.2.3")?;
+            app.press("id:ohpm.manual-add")?;
+            app.wait_for("ver-ui-runs=3 busy=false")?;
+
+            // 4. Comparator range ">=1.2.0 <2.0.0".
+            app.type_text("id:ohpm.manual-name", "demo-range")?;
+            app.type_text("id:ohpm.manual-version", ">=1.2.0 <2.0.0")?;
+            app.wait_for("Target dependency: demo-range@>=1.2.0 <2.0.0")?;
+            app.press("id:ohpm.manual-add")?;
+            app.wait_for("ver-ui-runs=4 busy=false")?;
+
+            // 5. Empty version shows latest preview and submits empty version spec.
+            app.type_text("id:ohpm.manual-name", "demo-latest")?;
+            app.wait_for("Target dependency: demo-latest@latest")?;
+            app.press("id:ohpm.manual-add")?;
+            app.wait_for("ver-ui-runs=5 busy=false")?;
+            assert!(
+                app.screen()
+                    .layout("id:ohpm.manual-version-hint")?
+                    .is_some()
+            );
+
+            assert_eq!(
+                builds.0.lock().unwrap().clone(),
+                vec![
+                    (
+                        open_deveco_core::OhpmOperation::Add {
+                            scope: OhpmDepScope::Dependencies,
+                            name: "demo-exact".into(),
+                            version: "1.2.3".into(),
+                        },
+                        Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                    ),
+                    (
+                        open_deveco_core::OhpmOperation::Add {
+                            scope: OhpmDepScope::Dependencies,
+                            name: "demo-caret".into(),
+                            version: "^1.2.3".into(),
+                        },
+                        Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                    ),
+                    (
+                        open_deveco_core::OhpmOperation::Add {
+                            scope: OhpmDepScope::Dependencies,
+                            name: "demo-tilde".into(),
+                            version: "~1.2.3".into(),
+                        },
+                        Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                    ),
+                    (
+                        open_deveco_core::OhpmOperation::Add {
+                            scope: OhpmDepScope::Dependencies,
+                            name: "demo-range".into(),
+                            version: ">=1.2.0 <2.0.0".into(),
+                        },
+                        Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                    ),
+                    (
+                        open_deveco_core::OhpmOperation::Add {
+                            scope: OhpmDepScope::Dependencies,
+                            name: "demo-latest".into(),
+                            version: String::new(),
+                        },
+                        Some(store::DEFAULT_OHPM_REGISTRY.into()),
+                    ),
+                ]
+            );
         }
         Ok(())
     }
