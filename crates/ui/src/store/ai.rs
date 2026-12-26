@@ -133,7 +133,7 @@ pub(crate) fn configured(clear: bool, inline: bool) {
         .ai
         .is_some_and(|service| service.settings().enabled);
     dismiss_inline();
-    if clear {
+    if clear || !enabled {
         edit::reset();
     }
     chat().update(|c| {
@@ -211,7 +211,6 @@ pub(crate) fn new_chat(id: Option<i64>) {
         return;
     }
     history::save();
-    edit::reset();
     chat().update(|c| {
         let mut history = std::mem::take(&mut c.history);
         let turns = history.restore(id);

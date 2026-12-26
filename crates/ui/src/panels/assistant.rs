@@ -72,12 +72,10 @@ fn header() -> View {
             .text_color(|| theme().foreground),
     )
     .child(view().flex_1())
-    .child(icon_button(
-        Lucide::Plus,
-        tr("ai.new"),
-        || false,
-        || ai::new_chat(None),
-    ));
+    .child(
+        icon_button(Lucide::Plus, tr("ai.new"), || false, || ai::new_chat(None))
+            .test_id("assistant-new-chat"),
+    );
     for (icon, key, page) in [
         (Lucide::Clock, "ai.history", Page::History),
         (Lucide::Bot, "ai.agent", Page::Agents),
@@ -1680,5 +1678,393 @@ mod tests {
     -> Result<(), String> {
         verify_assistant_fences(nsh_testing::windowed_root::<FenceChatLightHarness>)?;
         verify_assistant_fences(nsh_testing::windowed_root::<FenceChatDarkHarness>)
+    }
+
+    struct ToggleableProvider {
+        inline_release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        inline_started: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        inline_cancelled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl open_deveco_core::ai::AiProvider for ToggleableProvider {
+        fn stream(
+            &self,
+            request: &open_deveco_core::ai::AiRequest,
+            cancel: &std::sync::atomic::AtomicBool,
+            emit: &mut dyn FnMut(&str),
+        ) -> open_deveco_core::CoreResult<()> {
+            use std::sync::atomic::Ordering;
+            if request.prompt.contains("[inline:wait]") {
+                self.inline_started.fetch_add(1, Ordering::AcqRel);
+                let started = std::time::Instant::now();
+                while !self.inline_release.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire) {
+                        self.inline_cancelled.fetch_add(1, Ordering::AcqRel);
+                        return Err(open_deveco_core::CoreError::NotImplemented("cancelled"));
+                    }
+                    if started.elapsed() > Duration::from_secs(5) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if cancel.load(Ordering::Acquire) {
+                    self.inline_cancelled.fetch_add(1, Ordering::AcqRel);
+                    return Err(open_deveco_core::CoreError::NotImplemented("cancelled"));
+                }
+                emit("```ets\nUPDATED_HEADER\nSELECTED_SNIPPET_ONLY\nUPDATED_FOOTER\n```");
+            } else if request.prompt.contains("[inline:two-hunks]") {
+                emit("```ets\nUPDATED_HEADER\nSELECTED_SNIPPET_ONLY\nUPDATED_FOOTER\n```");
+            } else {
+                emit("Sidebar reply OK");
+            }
+            Ok(())
+        }
+        fn tools(
+            &self,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ai::McpTool>> {
+            Ok(Vec::new())
+        }
+        fn call_tool(
+            &self,
+            _: &str,
+            _: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            Err(open_deveco_core::CoreError::NotImplemented("mock"))
+        }
+    }
+
+    struct ToggleableAiService {
+        provider: std::sync::Arc<ToggleableProvider>,
+        enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl open_deveco_core::ai::AiService for ToggleableAiService {
+        fn provider(
+            &self,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::ai::AiProvider>>
+        {
+            Ok(self.provider.clone())
+        }
+        fn settings(&self) -> open_deveco_core::ai::AiSettings {
+            open_deveco_core::ai::AiSettings {
+                enabled: self.enabled.load(std::sync::atomic::Ordering::Acquire),
+                model: "mock".into(),
+                ..Default::default()
+            }
+        }
+        fn configure(
+            &self,
+            settings: open_deveco_core::ai::AiSettings,
+            _: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.enabled
+                .store(settings.enabled, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+    }
+
+    fn setup_inline_isolation_provider() -> (RestoreServices, std::sync::Arc<ToggleableProvider>) {
+        let old = crate::services::default_services();
+        let restore = RestoreServices(old.clone());
+        let provider = std::sync::Arc::new(ToggleableProvider {
+            inline_release: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            inline_started: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            inline_cancelled: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let service = std::sync::Arc::new(ToggleableAiService {
+            provider: provider.clone(),
+            enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(service),
+            ..old
+        });
+        (restore, provider)
+    }
+
+    fn set_mock_ai_enabled(enabled: bool) {
+        if let Some(service) = crate::services::app_services().ai {
+            let mut settings = service.settings();
+            settings.enabled = enabled;
+            let _ = service.configure(settings, String::new());
+        }
+        ai::configured(false, enabled);
+    }
+
+    fn inline_isolation_body(appearance: Appearance) -> impl IntoElement {
+        use nsh_base::editor::{EditorEdit, EditorPosition, EditorRange, EditorSelection};
+        let body = scoped_chat_body();
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        text(move || {
+                            format!("Buf={}", crate::store::active_content().replace('\n', "|"))
+                        })
+                        .test_id("assistant-inline-buffer"),
+                    )
+                    .child(
+                        secondary_button("Select All", || {
+                            if let Some((_, api)) = EditorTarget::Primary.api() {
+                                api.set_selections(vec![EditorSelection::new(
+                                    EditorPosition::new(0, 0),
+                                    EditorPosition::new(2, 18),
+                                )]);
+                                api.focus();
+                            }
+                        })
+                        .test_id("assistant-test-select-all"),
+                    )
+                    .child(
+                        secondary_button("Edit Last", || {
+                            if let Some((_, api)) = EditorTarget::Primary.api() {
+                                api.edit(vec![EditorEdit::new(
+                                    EditorRange::new(
+                                        EditorPosition::new(2, 0),
+                                        EditorPosition::new(2, 18),
+                                    ),
+                                    "LOCAL_CONFLICT".to_owned(),
+                                )]);
+                            }
+                        })
+                        .test_id("assistant-test-edit-last"),
+                    )
+                    .child(
+                        secondary_button("Disable AI", || set_mock_ai_enabled(false))
+                            .test_id("assistant-test-disable-ai"),
+                    )
+                    .child(
+                        secondary_button("Enable AI", || set_mock_ai_enabled(true))
+                            .test_id("assistant-test-enable-ai"),
+                    )
+                    .child(
+                        secondary_button("Reset AI", ai::reset).test_id("assistant-test-reset-ai"),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(body))
+    }
+
+    #[component]
+    fn InlineIsolationLightHarness() -> impl IntoElement {
+        inline_isolation_body(Appearance::Light)
+    }
+
+    #[component]
+    fn InlineIsolationDarkHarness() -> impl IntoElement {
+        inline_isolation_body(Appearance::Dark)
+    }
+
+    fn send_sidebar_message(
+        ui: &mut nsh_testing::Headless,
+        timeout: Duration,
+        prompt: &str,
+    ) -> Result<(), String> {
+        ui.press("id:assistant-context")?;
+        ui.press("id:ai.file")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.clear("id:assistant-prompt")?;
+        ui.type_text("id:assistant-prompt", prompt)?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for(prompt)?;
+        ui.wait_for("Sidebar reply OK")?;
+        ui.wait_for("id:assistant-send")?;
+        Ok(())
+    }
+
+    fn switch_to_history_chat(
+        ui: &mut nsh_testing::Headless,
+        timeout: Duration,
+        title: &str,
+    ) -> Result<(), String> {
+        ui.press("Show Chat History")?;
+        ui.wait_for("id:assistant-close")?;
+        ui.wait_for(title)?;
+        ui.press(title)?;
+        ui.wait_for_gone("id:assistant-close", timeout)?;
+        ui.wait_for("Sidebar reply OK")?;
+        ui.wait_for("id:assistant-send")?;
+        Ok(())
+    }
+
+    fn verify_inline_isolation(root: fn() -> nsh_engine::Root) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let (_restore, provider) = setup_inline_isolation_provider();
+        let mut cfg = nsh_engine::EngineConfig::new(root());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        ui.wait_for("id:assistant-prompt")?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+
+        // Seed two saved sidebar conversations so both New Chat and History switching can be exercised.
+        send_sidebar_message(&mut ui, timeout, "First sidebar chat")?;
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("First sidebar chat", timeout)?;
+        send_sidebar_message(&mut ui, timeout, "Second sidebar chat")?;
+
+        // 1. Unsubmitted inline draft persists across New Chat and History switching.
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "Draft [inline:wait]")?;
+        assert_eq!(
+            ui.screen().input_text("id:ai-instruction")?,
+            Some("Draft [inline:wait]")
+        );
+
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("Second sidebar chat", timeout)?;
+        assert_eq!(
+            ui.screen().input_text("id:ai-instruction")?,
+            Some("Draft [inline:wait]")
+        );
+
+        switch_to_history_chat(&mut ui, timeout, "First sidebar chat")?;
+        assert_eq!(
+            ui.screen().input_text("id:ai-instruction")?,
+            Some("Draft [inline:wait]")
+        );
+
+        // 2. In-flight inline request survives New Chat and History switching without cancellation.
+        ui.press("id:ai-submit")?;
+        ui.wait_until("first inline request started", timeout, |_| {
+            provider.inline_started.load(Ordering::Acquire) == 1
+        })?;
+        ui.wait_for("id:ai-stop")?;
+
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("First sidebar chat", timeout)?;
+        assert_eq!(provider.inline_cancelled.load(Ordering::Acquire), 0);
+        ui.wait_for("id:ai-stop")?;
+
+        switch_to_history_chat(&mut ui, timeout, "First sidebar chat")?;
+        assert_eq!(provider.inline_cancelled.load(Ordering::Acquire), 0);
+        ui.wait_for("id:ai-stop")?;
+
+        provider.inline_release.store(true, Ordering::Release);
+        ui.wait_for("id:ai-review-0")?;
+        ui.wait_for("id:ai-review-1")?;
+
+        // 3. Unreviewed multi-hunk inline diff persists across New Chat and History switch, with per-hunk Accept + Undo intact.
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("First sidebar chat", timeout)?;
+        assert_eq!(ui.screen().count("id:ai-review-0")?, 1);
+        assert_eq!(ui.screen().count("id:ai-review-1")?, 1);
+
+        switch_to_history_chat(&mut ui, timeout, "First sidebar chat")?;
+        assert_eq!(ui.screen().count("id:ai-review-0")?, 1);
+        assert_eq!(ui.screen().count("id:ai-review-1")?, 1);
+
+        ui.press("id:ai-accept-0")?;
+        ui.wait_for("Buf=UPDATED_HEADER|SELECTED_SNIPPET_ONLY|SECRET_FILE_FOOTER")?;
+        ui.wait_for_gone("id:ai-review-1", timeout)?;
+        ui.wait_for("id:ai-accept-0")?;
+
+        ui.press("id:ai-accept-0")?;
+        ui.wait_for("Buf=UPDATED_HEADER|SELECTED_SNIPPET_ONLY|UPDATED_FOOTER")?;
+        ui.wait_for_gone("id:ai-review-0", timeout)?;
+
+        ui.press_key("mod+z")?;
+        ui.wait_for("Buf=UPDATED_HEADER|SELECTED_SNIPPET_ONLY|SECRET_FILE_FOOTER")?;
+        ui.press_key("mod+z")?;
+        ui.wait_for("Buf=SECRET_FILE_HEADER|SELECTED_SNIPPET_ONLY|SECRET_FILE_FOOTER")?;
+
+        // 4. Baseline original-text alignment detects manual buffer edits cleanly after sidebar switches.
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "[inline:two-hunks]")?;
+        ui.press("id:ai-submit")?;
+        ui.wait_for("id:ai-review-0")?;
+        ui.wait_for("id:ai-review-1")?;
+
+        ui.press("id:assistant-new-chat")?;
+        ui.wait_for_gone("First sidebar chat", timeout)?;
+        switch_to_history_chat(&mut ui, timeout, "Second sidebar chat")?;
+
+        ui.press("id:assistant-test-edit-last")?;
+        ui.wait_for("id:ai-review-1 >> text:/The target changed/")?;
+        assert_eq!(
+            ui.screen()
+                .count("id:ai-review-0 >> text:/The target changed/")?,
+            0
+        );
+        ui.press("id:ai-accept-0")?;
+        ui.wait_for("Buf=UPDATED_HEADER|SELECTED_SNIPPET_ONLY|LOCAL_CONFLICT")?;
+        ui.wait_for_gone("id:ai-review-1", timeout)?;
+        ui.wait_for("id:ai-review-0 >> text:/The target changed/")?;
+        ui.press("id:ai-reject-0")?;
+        ui.wait_for_gone("id:ai-review-0", timeout)?;
+
+        // 5. Explicit inline close/Esc, disabling AI, and project reset still cancel pending jobs and clear inline state.
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "esc draft")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:ai-instruction", timeout)?;
+
+        provider.inline_release.store(false, Ordering::Release);
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "[inline:wait]")?;
+        ui.press("id:ai-submit")?;
+        ui.wait_until("second inline request started", timeout, |_| {
+            provider.inline_started.load(Ordering::Acquire) == 2
+        })?;
+        ui.wait_for("id:ai-stop")?;
+        ui.press("id:ai-close")?;
+        ui.wait_for_gone("id:ai-instruction", timeout)?;
+        ui.wait_until("explicit close cancels job", timeout, |_| {
+            provider.inline_cancelled.load(Ordering::Acquire) == 1
+        })?;
+
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "[inline:wait]")?;
+        ui.press("id:ai-submit")?;
+        ui.wait_until("third inline request started", timeout, |_| {
+            provider.inline_started.load(Ordering::Acquire) == 3
+        })?;
+        ui.wait_for("id:ai-stop")?;
+        ui.press("id:assistant-test-disable-ai")?;
+        ui.wait_for_gone("id:ai-inline", timeout)?;
+        ui.wait_until("disabling AI cancels job", timeout, |_| {
+            provider.inline_cancelled.load(Ordering::Acquire) == 2
+        })?;
+
+        ui.press("id:assistant-test-enable-ai")?;
+        ui.press("id:assistant-test-select-all")?;
+        ui.press_key("mod+i")?;
+        ui.wait_for("id:ai-instruction")?;
+        ui.type_text("id:ai-instruction", "[inline:wait]")?;
+        ui.press("id:ai-submit")?;
+        ui.wait_until("fourth inline request started", timeout, |_| {
+            provider.inline_started.load(Ordering::Acquire) == 4
+        })?;
+        ui.wait_for("id:ai-stop")?;
+        ui.press("id:assistant-test-reset-ai")?;
+        ui.wait_for_gone("id:ai-inline", timeout)?;
+        ui.wait_until("project reset cancels job", timeout, |_| {
+            provider.inline_cancelled.load(Ordering::Acquire) == 3
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn inline_ai_survives_sidebar_chat_switch_and_cleans_up_on_close_or_reset_across_themes()
+    -> Result<(), String> {
+        verify_inline_isolation(nsh_testing::windowed_root::<InlineIsolationLightHarness>)?;
+        verify_inline_isolation(nsh_testing::windowed_root::<InlineIsolationDarkHarness>)
     }
 }
