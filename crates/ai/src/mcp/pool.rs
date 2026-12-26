@@ -60,7 +60,7 @@ impl Pool {
         session: &Session,
         name: &str,
         cancel: &AtomicBool,
-        op: impl FnOnce(&mut Client) -> CoreResult<T>,
+        op: impl FnOnce(&mut Client) -> Result<T, CallError>,
     ) -> CoreResult<T> {
         check(cancel)?;
         let slot = self
@@ -72,11 +72,12 @@ impl Pool {
             .clone();
         let mut guard = slot.try_lock().map_err(|_| failed("MCP server busy"))?;
         if guard.is_none() {
+            let secrets = session_secrets(session);
             let client = if name.is_empty() {
                 if session.credentials.state.mcp == CredentialStatus::Unavailable {
                     return Err(invalid("Unlock the MCP credential or enter the key again"));
                 }
-                Client::connect(&session.settings, &session.mcp_key, cancel)?
+                Client::connect(&session.settings, &session.mcp_key, &secrets, cancel)?
             } else {
                 let server = session
                     .settings
@@ -84,15 +85,21 @@ impl Pool {
                     .iter()
                     .find(|s| s.name == name)
                     .ok_or_else(|| invalid("Unknown MCP server"))?;
-                Client::connect(&config(server), "", cancel)?
+                Client::connect(&config(server), "", &secrets, cancel)?
             };
             *guard = Some(client);
         }
-        let result = op(guard.as_mut().expect("connected"));
-        if result.is_err() {
-            guard.take();
+        match op(guard.as_mut().expect("connected")) {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                // Keep healthy connections alive for application/RPC rejections;
+                // drop the connection only on transport or protocol framing errors.
+                if !err.keep_connection {
+                    guard.take();
+                }
+                Err(err.error)
+            }
         }
-        result
     }
 }
 

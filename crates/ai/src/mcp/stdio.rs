@@ -88,12 +88,18 @@ impl Pipe {
                             if packet.limit() == 0 {
                                 return Err(failed("MCP response exceeds 4 MiB"));
                             }
-                            let item: Value = serde_json::from_str(&line).map_err(invalid)?;
+                            let item: Value = serde_json::from_str(&line).map_err(|e| {
+                                invalid(format!(
+                                    "Invalid MCP protocol response: malformed JSON line ({e})"
+                                ))
+                            })?;
                             if item["id"] == id {
                                 return Ok(item);
                             }
                             if !item["method"].is_string() || item.get("id").is_some() {
-                                return Err(invalid("Unexpected MCP response ID"));
+                                return Err(invalid(
+                                    "Invalid MCP protocol response: unexpected response ID",
+                                ));
                             }
                         }
                     })();

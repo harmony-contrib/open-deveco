@@ -918,6 +918,394 @@ fn evaluate_stale_reason(
     None
 }
 
+const MAX_UI_ERROR_CHARS: usize = 280;
+const MAX_UI_ERROR_SCAN_BYTES: usize = 8192;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum McpErrorCategory {
+    ToolExecution,
+    ServerRpc,
+    Protocol,
+    Transport,
+}
+
+impl McpErrorCategory {
+    const fn title_key(self) -> &'static str {
+        match self {
+            Self::ToolExecution => "ai.mcp_error_tool",
+            Self::ServerRpc => "ai.mcp_error_rpc",
+            Self::Protocol => "ai.mcp_error_protocol",
+            Self::Transport => "ai.mcp_error_transport",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct McpToolError {
+    category: McpErrorCategory,
+    detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum ToolStatus {
+    #[default]
+    None,
+    Notice(&'static str),
+    Error(McpToolError),
+}
+
+fn strip_ansi_and_normalize_ws(input: &str) -> String {
+    let bounded = match input
+        .char_indices()
+        .find(|&(idx, _)| idx >= MAX_UI_ERROR_SCAN_BYTES)
+    {
+        Some((idx, _)) => &input[..idx],
+        None => input,
+    };
+    let mut stripped = String::with_capacity(bounded.len().min(512));
+    let mut chars = bounded.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(next) if next.is_control() => {
+                    chars.next();
+                }
+                _ => {}
+            }
+            stripped.push(' ');
+            continue;
+        }
+        if ch.is_control() {
+            stripped.push(' ');
+        } else {
+            stripped.push(ch);
+        }
+    }
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn redact_url_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(scheme_pos) = rest.find("://") {
+        let auth_start = scheme_pos + 3;
+        out.push_str(&rest[..auth_start]);
+        let after_scheme = &rest[auth_start..];
+        let auth_end = after_scheme
+            .find(['/', '?', '#', ' '])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..auth_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            if at_pos > 0 {
+                out.push_str("•••");
+            }
+            out.push_str(&authority[at_pos..]);
+        } else {
+            out.push_str(authority);
+        }
+        rest = &after_scheme[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn scan_unquoted_token_end(bytes: &[u8], start: usize) -> usize {
+    let mut idx = start;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b.is_ascii_whitespace()
+            || matches!(b, b',' | b';' | b'&' | b'"' | b'\'' | b')' | b']' | b'}')
+        {
+            break;
+        }
+        idx += 1;
+    }
+    idx
+}
+
+fn match_scheme_secret(input: &str, start: usize, out: &mut String) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        return None;
+    }
+    let kw = ["bearer ", "basic "].into_iter().find(|kw| {
+        bytes
+            .get(start..start + kw.len())
+            .is_some_and(|slice| slice.eq_ignore_ascii_case(kw.as_bytes()))
+    })?;
+    let mut val_start = start + kw.len();
+    while bytes.get(val_start) == Some(&b' ') {
+        val_start += 1;
+    }
+    let val_end = scan_unquoted_token_end(bytes, val_start);
+    if val_end == val_start {
+        return None;
+    }
+    out.push_str(&input[start..val_start]);
+    out.push_str("•••");
+    Some(val_end)
+}
+
+fn match_keyed_secret(input: &str, start: usize, out: &mut String) -> Option<usize> {
+    const KEYS: &[&str] = &[
+        "client_secret",
+        "refresh_token",
+        "access_token",
+        "authorization",
+        "x-api-key",
+        "x_api_key",
+        "password",
+        "mcp_key",
+        "api_key",
+        "apikey",
+        "id_token",
+        "passwd",
+        "secret",
+        "token",
+    ];
+    let bytes = input.as_bytes();
+    if start > 0
+        && (bytes[start - 1].is_ascii_alphanumeric()
+            || bytes[start - 1] == b'_'
+            || bytes[start - 1] == b'-')
+    {
+        return None;
+    }
+    let open_quote = bytes
+        .get(start)
+        .copied()
+        .filter(|b| matches!(b, b'"' | b'\''));
+    let key_start = start + usize::from(open_quote.is_some());
+    let key = KEYS.iter().copied().find(|k| {
+        bytes
+            .get(key_start..key_start + k.len())
+            .is_some_and(|slice| slice.eq_ignore_ascii_case(k.as_bytes()))
+    })?;
+    let mut pos = key_start + key.len();
+    if let Some(q) = open_quote {
+        if bytes.get(pos).copied() != Some(q) {
+            return None;
+        }
+        pos += 1;
+    } else if bytes
+        .get(pos)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+    {
+        return None;
+    }
+    while bytes.get(pos) == Some(&b' ') {
+        pos += 1;
+    }
+    let sep = *bytes.get(pos)?;
+    let colon_header =
+        open_quote == Some(b'"') || matches!(key, "authorization" | "x-api-key" | "x_api_key");
+    if sep != b'=' && !(sep == b':' && colon_header) {
+        return None;
+    }
+    pos += 1;
+    while bytes.get(pos) == Some(&b' ') {
+        pos += 1;
+    }
+    if sep == b':'
+        && key == "authorization"
+        && (bytes
+            .get(pos..pos + 7)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"bearer "))
+            || bytes
+                .get(pos..pos + 6)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"basic ")))
+    {
+        return None;
+    }
+    let val_quote = bytes
+        .get(pos)
+        .copied()
+        .filter(|b| matches!(b, b'"' | b'\''));
+    if let Some(q) = val_quote {
+        let val_inner_start = pos + 1;
+        let mut val_end = val_inner_start;
+        let mut escaped = false;
+        while val_end < bytes.len() {
+            let b = bytes[val_end];
+            if escaped {
+                escaped = false;
+                val_end += 1;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                val_end += 1;
+                continue;
+            }
+            if b == q {
+                break;
+            }
+            val_end += 1;
+        }
+        if val_end == val_inner_start {
+            return None;
+        }
+        out.push_str(&input[start..val_inner_start]);
+        out.push_str("•••");
+        if bytes.get(val_end).copied() == Some(q) {
+            out.push(q as char);
+            Some(val_end + 1)
+        } else {
+            Some(val_end)
+        }
+    } else {
+        let val_end = scan_unquoted_token_end(bytes, pos);
+        if val_end == pos {
+            return None;
+        }
+        let raw_val = &input[pos..val_end];
+        if sep == b':'
+            && matches!(
+                raw_val.to_ascii_lowercase().as_str(),
+                "null" | "true" | "false"
+            )
+        {
+            return None;
+        }
+        out.push_str(&input[start..pos]);
+        out.push_str("•••");
+        Some(val_end)
+    }
+}
+
+fn redact_credential_patterns(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let bytes = input.as_bytes();
+    while i < bytes.len() {
+        if let Some(next) = match_scheme_secret(input, i, &mut out) {
+            i = next;
+            continue;
+        }
+        if let Some(next) = match_keyed_secret(input, i, &mut out) {
+            i = next;
+            continue;
+        }
+        let ch = input[i..].chars().next().expect("valid utf8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn cap_error_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let cutoff = text
+        .char_indices()
+        .nth(max_chars.saturating_sub(1))
+        .map_or(text.len(), |(idx, _)| idx);
+    let mut clipped = text[..cutoff].trim_end().to_owned();
+    clipped.push('…');
+    clipped
+}
+
+fn sanitize_ui_error_text(raw: &str) -> String {
+    let normalized = strip_ansi_and_normalize_ws(raw);
+    if normalized.is_empty() {
+        return normalized;
+    }
+    let scrubbed = redact_credential_patterns(&redact_url_userinfo(&normalized));
+    cap_error_text(&scrubbed, MAX_UI_ERROR_CHARS)
+}
+
+fn is_mcp_protocol_error_message(raw: &str) -> bool {
+    [
+        "Invalid MCP protocol response",
+        "Unsupported MCP protocol version",
+        "Unexpected MCP response ID",
+        "No matching MCP response",
+        "Missing tool list",
+        "Missing MCP tool result",
+        "Reserved MCP tool name",
+        "Invalid or duplicate MCP tool",
+        "Too many MCP tool",
+    ]
+    .iter()
+    .any(|prefix| raw.starts_with(prefix))
+}
+
+fn classify_tool_error(error: &open_deveco_core::CoreError) -> ToolStatus {
+    use open_deveco_core::CoreError;
+    if matches!(error, CoreError::ProcessFailed(msg) if msg == "Cancelled") {
+        return ToolStatus::Notice("agent.cancelled");
+    }
+    let (is_invalid_input, raw) = match error {
+        CoreError::InvalidInput(msg) => (true, msg.as_str()),
+        CoreError::ProcessFailed(msg) | CoreError::Internal(msg) => (false, msg.as_str()),
+        _ => (false, ""),
+    };
+    if let Some(detail) = raw.strip_prefix("MCP tool error:") {
+        let clean = sanitize_ui_error_text(detail);
+        let detail = if clean == "Tool execution failed" {
+            String::new()
+        } else {
+            clean
+        };
+        return ToolStatus::Error(McpToolError {
+            category: McpErrorCategory::ToolExecution,
+            detail,
+        });
+    }
+    if let Some(detail) = raw.strip_prefix("MCP server error ") {
+        return ToolStatus::Error(McpToolError {
+            category: McpErrorCategory::ServerRpc,
+            detail: sanitize_ui_error_text(detail),
+        });
+    }
+    if is_invalid_input && is_mcp_protocol_error_message(raw) {
+        let stripped = raw
+            .strip_prefix("Invalid MCP protocol response:")
+            .unwrap_or(raw);
+        return ToolStatus::Error(McpToolError {
+            category: McpErrorCategory::Protocol,
+            detail: sanitize_ui_error_text(stripped),
+        });
+    }
+    let fallback = if raw.is_empty() {
+        error.to_string()
+    } else {
+        raw.to_owned()
+    };
+    ToolStatus::Error(McpToolError {
+        category: McpErrorCategory::Transport,
+        detail: sanitize_ui_error_text(&fallback),
+    })
+}
+
+fn classify_blocking_error(error: &impl std::fmt::Display) -> McpToolError {
+    McpToolError {
+        category: McpErrorCategory::Transport,
+        detail: sanitize_ui_error_text(&error.to_string()),
+    }
+}
+
 fn tools_for(settings: AiSettings) -> impl IntoElement {
     let owner = Owner::current();
     let busy = signal(false);
@@ -934,7 +1322,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
     };
     let bound_result = signal(None::<BoundToolResult>);
     let active_call = signal(None::<ToolCallSnapshot>);
-    let status_message = signal(String::new());
+    let tool_status = signal(ToolStatus::None);
     let discarded_stale = signal(false);
     let tools = signal(Vec::<McpTool>::new());
     let selected = signal(None::<McpTool>);
@@ -1030,10 +1418,10 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                             .ai
                             .and_then(|s| s.provider().ok().filter(|_| s.settings().enabled))
                         else {
-                            status_message.set(nsh_core::t!("ai.unavailable"));
+                            tool_status.set(ToolStatus::Notice("ai.unavailable"));
                             return;
                         };
-                        status_message.set(String::new());
+                        tool_status.set(ToolStatus::None);
                         let token = begin();
                         let cancel = token.clone();
                         spawn(async move {
@@ -1047,11 +1435,17 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                             finish();
                             match reply {
                                 Ok(Ok(list)) if list.is_empty() => {
-                                    status_message.set(nsh_core::t!("ai.mcp_empty"))
+                                    tool_status.set(ToolStatus::Notice("ai.mcp_empty"))
                                 }
                                 Ok(Ok(list)) => tools.set(list),
-                                Ok(Err(e)) => status_message.set(e.to_string()),
-                                Err(e) => status_message.set(e.to_string()),
+                                Ok(Err(e)) => {
+                                    bound_result.set(None);
+                                    tool_status.set(classify_tool_error(&e));
+                                }
+                                Err(e) => {
+                                    bound_result.set(None);
+                                    tool_status.set(ToolStatus::Error(classify_blocking_error(&e)));
+                                }
                             }
                         });
                     })
@@ -1067,7 +1461,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                             bound_result.set(None);
                             discarded_stale.set(false);
                             finish();
-                            status_message.set(nsh_core::t!("agent.cancelled"));
+                            tool_status.set(ToolStatus::Notice("agent.cancelled"));
                         })
                         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
                         .test_id("assistant-tool-cancel")
@@ -1094,7 +1488,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                         bound_result.set(None);
                         active_call.set(None);
                         discarded_stale.set(false);
-                        status_message.set(String::new());
+                        tool_status.set(ToolStatus::None);
                         set_args_and_bump("{}");
                     },
                 ));
@@ -1127,7 +1521,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                                 .ai
                                 .and_then(|s| s.provider().ok().filter(|_| s.settings().enabled))
                             else {
-                                status_message.set(nsh_core::t!("ai.unavailable"));
+                                tool_status.set(ToolStatus::Notice("ai.unavailable"));
                                 return;
                             };
                             let params = args.get_untracked();
@@ -1141,7 +1535,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                             active_call.set(Some(snapshot.clone()));
                             let token = begin();
                             let cancel = token.clone();
-                            status_message.set(String::new());
+                            tool_status.set(ToolStatus::None);
                             spawn(async move {
                                 let reply = blocking(move || {
                                     service.call_tool(&tool.name, &params, &cancel)
@@ -1176,8 +1570,15 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                                             output: text,
                                         }));
                                     }
-                                    Ok(Err(e)) => status_message.set(e.to_string()),
-                                    Err(e) => status_message.set(e.to_string()),
+                                    Ok(Err(e)) => {
+                                        bound_result.set(None);
+                                        tool_status.set(classify_tool_error(&e));
+                                    }
+                                    Err(e) => {
+                                        bound_result.set(None);
+                                        tool_status
+                                            .set(ToolStatus::Error(classify_blocking_error(&e)));
+                                    }
                                 }
                             });
                         })
@@ -1223,7 +1624,90 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
             },
         ))
         .child(when(
-            move || !status_message.with(String::is_empty) || bound_result.with(Option::is_some),
+            move || tool_status.with(|s| matches!(s, ToolStatus::Error(_))),
+            move || {
+                view()
+                    .test_id("assistant-tool-error")
+                    .accessible(true)
+                    .label(move || match tool_status.get() {
+                        ToolStatus::Error(err) => {
+                            let detail = if err.detail.is_empty() {
+                                nsh_core::t!("ai.mcp_error_empty_tool_detail")
+                            } else {
+                                err.detail
+                            };
+                            format!("{}: {}", nsh_core::t!(err.category.title_key()), detail)
+                        }
+                        _ => String::new(),
+                    })
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px_2p5()
+                    .py_2()
+                    .rounded(move || theme().radius)
+                    .bg(|| theme().destructive.opacity(0.10))
+                    .border_1()
+                    .border_color(|| theme().destructive.opacity(0.35))
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Lucide::CircleX, 13.5, || {
+                                color(theme().destructive)
+                            }))
+                            .child(
+                                text(move || match tool_status.get() {
+                                    ToolStatus::Error(err) => {
+                                        nsh_core::t!(err.category.title_key())
+                                    }
+                                    _ => String::new(),
+                                })
+                                .test_id("assistant-tool-error-title")
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_normal()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(|| theme().destructive),
+                            ),
+                    )
+                    .child(
+                        text(move || match tool_status.get() {
+                            ToolStatus::Error(err) if err.detail.is_empty() => {
+                                nsh_core::t!("ai.mcp_error_empty_tool_detail")
+                            }
+                            ToolStatus::Error(err) => err.detail,
+                            _ => String::new(),
+                        })
+                        .test_id("assistant-tool-error-detail")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
+                        .text_size(px(12.0))
+                        .line_height(nsh_core::LineHeight::Normal)
+                        .text_color(|| theme().foreground),
+                    )
+            },
+        ))
+        .child(when(
+            move || tool_status.with(|s| matches!(s, ToolStatus::Notice(_))),
+            move || {
+                text(move || match tool_status.get() {
+                    ToolStatus::Notice(key) => nsh_core::t!(key),
+                    _ => String::new(),
+                })
+                .test_id("assistant-tool-notice")
+                .min_w(px(0.0))
+                .whitespace_normal()
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground)
+            },
+        ))
+        .child(when(
+            move || bound_result.with(Option::is_some),
             move || {
                 col()
                     .gap_1()
@@ -1236,10 +1720,6 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                     ))
                     .child(
                         text(move || {
-                            let status = status_message.get();
-                            if !status.is_empty() {
-                                return status;
-                            }
                             bound_result.with(|bound| {
                                 bound.as_ref().map(|r| r.output.clone()).unwrap_or_default()
                             })
@@ -1309,6 +1789,8 @@ mod tests {
         gate: Mutex<Option<CallGate>>,
         cancelled: Mutex<Option<std::sync::mpsc::Sender<bool>>>,
         prompt: Mutex<String>,
+        tools_error: Mutex<Option<open_deveco_core::CoreError>>,
+        call_error: Mutex<Option<open_deveco_core::CoreError>>,
     }
 
     impl AiProvider for MockProvider {
@@ -1324,6 +1806,9 @@ mod tests {
         }
 
         fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            if let Some(err) = self.tools_error.lock().unwrap().take() {
+                return Err(err);
+            }
             if !self.listed.swap(true, Ordering::Relaxed) {
                 return Ok(vec![]);
             }
@@ -1360,6 +1845,8 @@ mod tests {
                 {
                     std::thread::sleep(Duration::from_millis(2));
                 }
+            } else if let Some(err) = self.call_error.lock().unwrap().take() {
+                return Err(err);
             } else if !self.echo_params.load(Ordering::Acquire) {
                 let deadline = Instant::now() + Duration::from_secs(3);
                 while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
@@ -2567,6 +3054,228 @@ mod tests {
             assert!(ui.screen().selected("id:assistant-mcp-off")?);
             assert!(!ui.screen().selected("id:assistant-mcp-http")?);
             assert_eq!(ui.screen().count("id:ai.mcp_url")?, 0);
+            Ok(())
+        }
+
+        run_suite(crate::Appearance::Light)?;
+        run_suite(crate::Appearance::Dark)
+    }
+
+    #[test]
+    fn mcp_error_classifier_sanitizes_redacts_and_categorizes_all_branches() {
+        use open_deveco_core::CoreError;
+
+        let tool_err = classify_tool_error(&CoreError::ProcessFailed(
+            "MCP tool error: Denied Bearer sk-secret-123".into(),
+        ));
+        assert_eq!(
+            tool_err,
+            ToolStatus::Error(McpToolError {
+                category: McpErrorCategory::ToolExecution,
+                detail: "Denied Bearer •••".into(),
+            })
+        );
+
+        let empty_tool_err = classify_tool_error(&CoreError::ProcessFailed(
+            "MCP tool error: Tool execution failed".into(),
+        ));
+        assert_eq!(
+            empty_tool_err,
+            ToolStatus::Error(McpToolError {
+                category: McpErrorCategory::ToolExecution,
+                detail: String::new(),
+            })
+        );
+
+        let rpc_err = classify_tool_error(&CoreError::ProcessFailed(
+            "MCP server error (-32602): Missing arg with https://alice:pass@127.0.0.1/mcp?token=tok1".into(),
+        ));
+        assert_eq!(
+            rpc_err,
+            ToolStatus::Error(McpToolError {
+                category: McpErrorCategory::ServerRpc,
+                detail: "(-32602): Missing arg with https://•••@127.0.0.1/mcp?token=•••".into(),
+            })
+        );
+
+        let proto_err = classify_tool_error(&CoreError::InvalidInput(
+            "Invalid MCP protocol response: mismatched response id".into(),
+        ));
+        assert_eq!(
+            proto_err,
+            ToolStatus::Error(McpToolError {
+                category: McpErrorCategory::Protocol,
+                detail: "mismatched response id".into(),
+            })
+        );
+
+        let transport_err = classify_tool_error(&CoreError::ProcessFailed(format!(
+            "\x1b[31mConnection reset\n\tapi_key=leak99 {}",
+            "X".repeat(400)
+        )));
+        let ToolStatus::Error(transport) = transport_err else {
+            panic!("expected transport error");
+        };
+        assert_eq!(transport.category, McpErrorCategory::Transport);
+        assert!(!transport.detail.contains("leak99"));
+        assert!(!transport.detail.contains('\n'));
+        assert!(!transport.detail.contains('\x1b'));
+        assert!(transport.detail.ends_with('…'));
+        assert!(transport.detail.chars().count() <= MAX_UI_ERROR_CHARS);
+
+        assert_eq!(
+            classify_tool_error(&CoreError::ProcessFailed("Cancelled".into())),
+            ToolStatus::Notice("agent.cancelled")
+        );
+    }
+
+    #[test]
+    fn mcp_tool_failures_render_categorized_errors_and_never_enable_attach() -> Result<(), String> {
+        use open_deveco_core::CoreError;
+
+        fn run_suite(appearance: crate::Appearance) -> Result<(), String> {
+            let old = crate::services::default_services();
+            let _restore = Restore(old.clone());
+            let service = Arc::new(MockService {
+                provider: Arc::new(MockProvider {
+                    listed: AtomicBool::new(true),
+                    echo_params: AtomicBool::new(true),
+                    ..Default::default()
+                }),
+                settings: Mutex::new(AiSettings {
+                    enabled: true,
+                    mcp_endpoint: "https://example.invalid".into(),
+                    ..Default::default()
+                }),
+            });
+            crate::services::set_app_services(AppServices {
+                ai: Some(service.clone()),
+                ..old
+            });
+            let dark = matches!(appearance, crate::Appearance::Dark);
+
+            fn render_tools_harness(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::theme::preview(
+                    open_deveco_core::ThemeSettings {
+                        mode,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                panel()
+            }
+
+            #[component]
+            fn LightToolsHarness() -> impl IntoElement {
+                render_tools_harness(open_deveco_core::ThemeMode::Light)
+            }
+
+            #[component]
+            fn DarkToolsHarness() -> impl IntoElement {
+                render_tools_harness(open_deveco_core::ThemeMode::Dark)
+            }
+
+            let root = if dark {
+                nsh_testing::windowed_root::<DarkToolsHarness>()
+            } else {
+                nsh_testing::windowed_root::<LightToolsHarness>()
+            };
+            let mut cfg = nsh_engine::EngineConfig::new(root);
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.viewport = nsh_engine::Size::new(px(660.), px(1160.));
+            let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+            let timeout = Duration::from_secs(2);
+
+            ui.wait_for("id:assistant-prompt")?;
+            ui.press("MCP")?;
+            ui.wait_for("text:https://example.invalid")?;
+            ui.press("List tools")?;
+            ui.wait_for("Mock tool")?;
+            ui.press("Mock tool")?;
+            ui.wait_for("id:ai.args")?;
+
+            // 1. A prior successful run enables Attach.
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for("text:Mock tool: {}")?;
+            ui.wait_for("id:assistant-tool-attach")?;
+            assert!(ui.screen().enabled("id:assistant-tool-attach")?);
+
+            // 2. Subsequent isError:true failure clears prior bound result, hides Attach, and shows sanitized Tool execution error.
+            *service.provider.call_error.lock().unwrap() = Some(CoreError::ProcessFailed(
+                "MCP tool error: Workspace read failed for Bearer ui-secret-999".into(),
+            ));
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for("id:assistant-tool-error")?;
+            ui.wait_for("id:assistant-tool-error >> text:Tool execution error")?;
+            ui.wait_for("id:assistant-tool-error >> text:Workspace read failed for Bearer •••")?;
+            assert!(!ui.screen().matches("text:ui-secret-999")?);
+            assert!(!ui.screen().matches("text:Mock tool: {}")?);
+            ui.wait_for_gone("id:assistant-tool-attach", timeout)?;
+
+            // 2b. Empty tool error falls back to localized explanation without exposing Attach.
+            *service.provider.call_error.lock().unwrap() = Some(CoreError::ProcessFailed(
+                "MCP tool error: Tool execution failed".into(),
+            ));
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for(
+                "id:assistant-tool-error >> text:Tool reported an execution error without details.",
+            )?;
+            assert_eq!(ui.screen().count("id:assistant-tool-attach")?, 0);
+
+            // 3. JSON-RPC server error renders MCP server error with code and masked URL credentials.
+            *service.provider.call_error.lock().unwrap() = Some(CoreError::ProcessFailed(
+                "MCP server error (-32602): Missing 'path' from https://u:pass@127.0.0.1/mcp?token=abc".into(),
+            ));
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for("id:assistant-tool-error >> text:MCP server error")?;
+            ui.wait_for(
+                "id:assistant-tool-error >> text:(-32602): Missing 'path' from https://•••@127.0.0.1/mcp?token=•••",
+            )?;
+            assert!(!ui.screen().matches("text:u:pass")?);
+            assert_eq!(ui.screen().count("id:assistant-tool-attach")?, 0);
+
+            // 4. Invalid MCP protocol response renders Invalid MCP protocol response (never generic "MCP request failed").
+            *service.provider.call_error.lock().unwrap() = Some(CoreError::InvalidInput(
+                "Invalid MCP protocol response: mismatched response id".into(),
+            ));
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for("id:assistant-tool-error >> text:Invalid MCP protocol response")?;
+            ui.wait_for("id:assistant-tool-error >> text:mismatched response id")?;
+            assert!(!ui.screen().matches("text:MCP request failed")?);
+            assert_eq!(ui.screen().count("id:assistant-tool-attach")?, 0);
+
+            // 5. Transport / connection dump is normalized, redacted, capped, and displays transport heading.
+            let raw_dump = format!(
+                "\x1b[31mConnection closed\napi_key=dumpsecret {}",
+                "Q".repeat(360)
+            );
+            let expected_transport = sanitize_ui_error_text(&raw_dump);
+            assert!(expected_transport.starts_with("Connection closed api_key=•••"));
+            assert!(!expected_transport.contains("dumpsecret"));
+            assert!(expected_transport.ends_with('…'));
+            *service.provider.call_error.lock().unwrap() = Some(CoreError::ProcessFailed(raw_dump));
+            ui.press("id:assistant-tool-call")?;
+            ui.wait_for("id:assistant-tool-error >> text:MCP request failed")?;
+            ui.wait_for(&format!(
+                "id:assistant-tool-error >> text:{expected_transport}"
+            ))?;
+            assert!(ui.screen().shows(&expected_transport));
+            assert!(!ui.screen().matches("text:dumpsecret")?);
+            assert_eq!(ui.screen().count("id:assistant-tool-attach")?, 0);
+
+            // 6. List tools failure shows categorized protocol error without exposing Attach.
+            *service.provider.tools_error.lock().unwrap() = Some(CoreError::InvalidInput(
+                "Invalid MCP protocol response: missing tool list".into(),
+            ));
+            ui.press("List tools")?;
+            ui.wait_for("id:assistant-tool-error >> text:Invalid MCP protocol response")?;
+            ui.wait_for("id:assistant-tool-error >> text:missing tool list")?;
+            assert_eq!(ui.screen().count("id:assistant-tool-attach")?, 0);
+
             Ok(())
         }
 
