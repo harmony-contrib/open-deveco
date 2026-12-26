@@ -16,15 +16,18 @@ pub(super) struct State {
     pub partners: bool,
     pub(super) revision: u64,
     pub(super) preview_revision: u64,
+    pub(super) reset_generation: u64,
 }
 
 impl State {
     pub(super) fn reset(&mut self) {
         let next_catalog = self.revision + 1;
         let next_preview = self.preview_revision + 1;
+        let next_reset = self.reset_generation + 1;
         *self = Self::default();
         self.revision = next_catalog;
         self.preview_revision = next_preview;
+        self.reset_generation = next_reset;
     }
 }
 
@@ -67,6 +70,69 @@ pub(crate) fn set_partners(active: bool) {
 }
 pub(crate) fn open_partners() {
     set_partners(true);
+}
+pub(crate) fn toggle_partners() {
+    set_partners(!partners());
+}
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerQuery(String);
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerCategory(String);
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerInstalled(bool);
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerSelection(String);
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerDetailTab(usize);
+
+#[derive(Default, Clone, PartialEq)]
+struct PartnerCatalogKey(Option<(u64, CatalogSource)>);
+
+fn partner_field<T: Clone + Default + 'static>() -> T {
+    crate::projects::local::<T>().with(Clone::clone)
+}
+
+fn set_partner_field<T: Clone + Default + PartialEq + 'static>(next: T) {
+    let slot = crate::projects::local::<T>();
+    if slot.with_untracked(|current| current != &next) {
+        slot.set(next);
+    }
+}
+
+pub(crate) fn partner_query() -> String {
+    partner_field::<PartnerQuery>().0
+}
+pub(crate) fn set_partner_query(query: &str) {
+    set_partner_field(PartnerQuery(query.to_owned()));
+}
+pub(crate) fn partner_category() -> String {
+    partner_field::<PartnerCategory>().0
+}
+pub(crate) fn set_partner_category(category: &str) {
+    set_partner_field(PartnerCategory(category.to_owned()));
+}
+pub(crate) fn partner_installed() -> bool {
+    partner_field::<PartnerInstalled>().0
+}
+pub(crate) fn set_partner_installed(installed: bool) {
+    set_partner_field(PartnerInstalled(installed));
+}
+pub(crate) fn partner_selection() -> String {
+    partner_field::<PartnerSelection>().0
+}
+pub(crate) fn set_partner_selection(package: &str) {
+    set_partner_field(PartnerSelection(package.to_owned()));
+}
+pub(crate) fn partner_detail_tab() -> usize {
+    partner_field::<PartnerDetailTab>().0
+}
+pub(crate) fn set_partner_detail_tab(tab: usize) {
+    set_partner_field(PartnerDetailTab(tab));
 }
 
 fn begin_catalog(source: &CatalogSource) -> u64 {
@@ -148,6 +214,46 @@ pub(crate) fn watch_catalog(reset: impl Fn() + 'static) {
         let current = source.get();
         untracked(|| {
             reset();
+            if state().with_untracked(|s| s.kit.source.as_ref() != Some(&current)) {
+                crate::plugins::app_owner().run(|| load_catalog(current));
+            }
+        })
+    });
+}
+
+/// Observe catalog inputs for the Partner SDK browser. Unfinished filters,
+/// selection and active tabs persist across close/reopen while the source is
+/// unchanged, and reload/reset only when the project or catalog source changes.
+pub(crate) fn watch_partner_catalog(on_source_change: impl Fn() + 'static) {
+    let source = computed(|| {
+        let reset_gen = state().with(|s| s.kit.reset_generation);
+        (reset_gen, catalog_source())
+    });
+    effect(move || {
+        let (reset_gen, current) = source.get();
+        untracked(|| {
+            let prev = crate::projects::local::<PartnerCatalogKey>().get_untracked();
+            let same_source = prev
+                .0
+                .as_ref()
+                .is_some_and(|(generation, src)| *generation == reset_gen && src == &current);
+            if !same_source {
+                if prev
+                    .0
+                    .as_ref()
+                    .is_some_and(|(generation, _)| *generation != reset_gen)
+                {
+                    set_partner_query("");
+                    set_partner_installed(false);
+                }
+                set_partner_category("");
+                set_partner_selection("");
+                set_partner_detail_tab(0);
+                on_source_change();
+                crate::projects::local::<PartnerCatalogKey>()
+                    .set(PartnerCatalogKey(Some((reset_gen, current.clone()))));
+                super::refresh_ohpm_modules();
+            }
             if state().with_untracked(|s| s.kit.source.as_ref() != Some(&current)) {
                 crate::plugins::app_owner().run(|| load_catalog(current));
             }

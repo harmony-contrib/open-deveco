@@ -17,24 +17,26 @@ const MODES: [(Mode, &str); 3] = [
     (Mode::Window, "dock.window"),
 ];
 
-// Device Manager has its own window. It participates in search and pinning,
-// but never occupies a dock slot. OHPM Index is a dock tool whose detached
-// modes share the same geometry and actions.
+// Device Manager and Partner SDK have their own windows. They participate in
+// search and pinning, but never occupy a dock slot. OHPM Index is a dock tool
+// whose detached modes share the same geometry and actions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Panel(Tool),
     Device,
+    PartnerSdk,
     Survey,
     Feedback,
 }
 
 impl Entry {
-    const WINDOWS: [Self; 1] = [Self::Device];
+    const WINDOWS: [Self; 2] = [Self::Device, Self::PartnerSdk];
 
     fn key(self) -> &'static str {
         match self {
             Self::Panel(tool) => tool.key(),
             Self::Device => "tabs.device",
+            Self::PartnerSdk => "kit.partner",
             Self::Survey => "maintenance.survey",
             Self::Feedback => "maintenance.feedback",
         }
@@ -56,6 +58,7 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.icon(),
             Self::Device => crate::icons::DEVICE_MANAGER_ICON,
+            Self::PartnerSdk => Lucide::Package,
             Self::Survey => Lucide::MessageCircleQuestionMark,
             Self::Feedback => Lucide::MessageSquare,
         }
@@ -65,6 +68,7 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.visible(),
             Self::Device => store::show_device_window(),
+            Self::PartnerSdk => store::kit::partners(),
             Self::Survey => false,
             Self::Feedback => crate::maintenance::feedback_open(),
         }
@@ -74,6 +78,7 @@ impl Entry {
         match self {
             Self::Panel(tool) => tool.toggle(),
             Self::Device => store::toggle_device_window(),
+            Self::PartnerSdk => store::kit::toggle_partners(),
             Self::Survey => crate::maintenance::open_survey(),
             Self::Feedback => crate::maintenance::open_feedback(),
         }
@@ -1140,7 +1145,11 @@ mod tests {
     fn independent_windows_are_available_from_more_and_can_be_pinned() -> Result<(), String> {
         let mut app = workspace(Os::MacOs);
         app.wait_for("id:stripe.more")?;
-        for (key, label) in [("tabs.device", "设备"), ("tabs.ohpm", "OHPM 索引")] {
+        for (key, label) in [
+            ("tabs.device", "设备"),
+            ("tabs.ohpm", "OHPM 索引"),
+            ("kit.partner", "合作伙伴 SDK"),
+        ] {
             let open = format!("id:stripe.open.{key}");
             let icon = format!("id:stripe.tool.{key}");
             let pin = format!("id:stripe.pin.{key}");
@@ -2778,6 +2787,261 @@ mod tests {
             app.wait_for("Remove from Sidebar")?;
             app.press("Remove from Sidebar")?;
             app.wait_for_gone("id:stripe.tool.learn.start", timeout)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn PartnerSdkStripeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let mut catalog = open_deveco_core::kit::KitCatalog::default();
+        catalog.groups.push(open_deveco_core::kit::KitGroup {
+            name: "LocationKit".into(),
+            snippets: vec![open_deveco_core::kit::KitSnippet {
+                kit: "LocationKit".into(),
+                name: "Nearby".into(),
+                code: "let nearby = 1;".into(),
+                permissions: vec!["ohos.permission.LOCATION".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        catalog.partners.push(open_deveco_core::kit::PartnerSdk {
+            name: "Sample Maps SDK".into(),
+            package: "@example/maps".into(),
+            publisher: "Example".into(),
+            version: "1.2.0".into(),
+            category: "Maps".into(),
+            description: "Map rendering partner SDK".into(),
+            guide: "Maps setup guide".into(),
+            permissions: vec!["Maps permission".into()],
+            compatibility: String::new(),
+            api: String::new(),
+            registry: None,
+        });
+        store::kit::seed_catalog(catalog);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru);
+                    })),
+            )
+            .child(workspace_shell())
+            .child(crate::panels::kit::partners_window())
+    }
+
+    #[test]
+    fn more_tools_locates_partner_sdk_across_languages_and_opens_independently()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<PartnerSdkStripeHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("partner sdk more tools harness");
+            app.wait_for("id:stripe.more")?;
+
+            // 1. Searchable across all 4 locales even while Kit Assistant is resident on right stripe.
+            for (button, partner_label, partner_queries) in [
+                (
+                    "Lang En",
+                    "Partner SDK",
+                    ["Partner SDK", "partner sdk", "kit.partner"],
+                ),
+                (
+                    "Lang ZhCn",
+                    "合作伙伴 SDK",
+                    ["合作伙伴 SDK", "Partner SDK", "kit.partner"],
+                ),
+                (
+                    "Lang ZhTw",
+                    "合作夥伴 SDK",
+                    ["合作夥伴 SDK", "Partner SDK", "kit.partner"],
+                ),
+                (
+                    "Lang Ru",
+                    "Партнёрские SDK",
+                    ["Партнёрские SDK", "Partner SDK", "kit.partner"],
+                ),
+            ] {
+                app.press(button)?;
+                app.wait_for(&format!(
+                    "id:stripe.tool.tabs.ohpm_index >> {}",
+                    match button {
+                        "Lang ZhCn" | "Lang ZhTw" => "OHPM 索引",
+                        "Lang Ru" => "Индекс OHPM",
+                        _ => "OHPM Index",
+                    }
+                ))?;
+                for query in partner_queries {
+                    app.press("id:stripe.more")?;
+                    app.wait_for("id:stripe.search")?;
+                    app.type_text("id:stripe.search", query)?;
+                    app.wait_for(&format!("id:stripe.open.kit.partner >> {partner_label}"))?;
+                    assert_eq!(app.screen().count("id:stripe.open.kit.title")?, 0);
+                    escape_more_tools_returns_focus(&mut app)?;
+                    assert_eq!(app.screen().count("id:partner-body")?, 0);
+                }
+            }
+
+            // Remove Kit Assistant from right stripe and verify both remain distinct in search across locales.
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.kit.title >> Kit Assistant")?;
+            app.right_click("id:stripe.tool.kit.title >> Kit Assistant")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.kit.title", timeout)?;
+
+            for (button, partner_label, partner_query, kit_label, kit_query) in [
+                (
+                    "Lang En",
+                    "Partner SDK",
+                    "Partner SDK",
+                    "Kit Assistant",
+                    "Kit Assistant",
+                ),
+                (
+                    "Lang ZhCn",
+                    "合作伙伴 SDK",
+                    "合作伙伴 SDK",
+                    "Kit 助手",
+                    "Kit 助手",
+                ),
+                (
+                    "Lang ZhTw",
+                    "合作夥伴 SDK",
+                    "合作夥伴 SDK",
+                    "Kit 助理",
+                    "Kit 助理",
+                ),
+                (
+                    "Lang Ru",
+                    "Партнёрские SDK",
+                    "Партнёрские SDK",
+                    "Помощник Kit",
+                    "Помощник Kit",
+                ),
+            ] {
+                app.press(button)?;
+                app.wait_for(&format!(
+                    "id:stripe.tool.tabs.ohpm_index >> {}",
+                    match button {
+                        "Lang ZhCn" | "Lang ZhTw" => "OHPM 索引",
+                        "Lang Ru" => "Индекс OHPM",
+                        _ => "OHPM Index",
+                    }
+                ))?;
+                app.press("id:stripe.more")?;
+                app.type_text("id:stripe.search", partner_query)?;
+                app.wait_for(&format!("id:stripe.open.kit.partner >> {partner_label}"))?;
+                assert_eq!(app.screen().count("id:stripe.open.kit.title")?, 0);
+                escape_more_tools_returns_focus(&mut app)?;
+
+                app.press("id:stripe.more")?;
+                app.type_text("id:stripe.search", kit_query)?;
+                app.wait_for(&format!("id:stripe.open.kit.title >> {kit_label}"))?;
+                assert_eq!(app.screen().count("id:stripe.open.kit.partner")?, 0);
+                escape_more_tools_returns_focus(&mut app)?;
+            }
+
+            // 2. Pinning places Partner SDK on the right stripe without duplicates; remove clears it.
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.tabs.ohpm_index >> OHPM Index")?;
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Partner SDK")?;
+            app.wait_for("id:stripe.open.kit.partner >> Partner SDK")?;
+            app.press("id:stripe.pin.kit.partner")?;
+            app.wait_for_gone("id:stripe.open.kit.partner", timeout)?;
+            escape_more_tools_returns_focus(&mut app)?;
+
+            app.wait_for("id:stripe.tool.kit.partner")?;
+            assert_eq!(app.screen().count("id:stripe.tool.kit.partner")?, 1);
+            let right = app
+                .screen()
+                .layout("id:stripe.right")?
+                .ok_or_else(|| "missing right stripe".to_owned())?
+                .bounds;
+            let pinned_icon = app
+                .screen()
+                .layout("id:stripe.tool.kit.partner")?
+                .ok_or_else(|| "missing right stripe partner sdk icon".to_owned())?;
+            assert!(pinned_icon.bounds.origin.x >= right.origin.x);
+            assert!(!pinned_icon.clipped);
+
+            app.right_click("id:stripe.tool.kit.partner >> Partner SDK")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.kit.partner", timeout)?;
+
+            // 3. With Kit Assistant open and filtered, activating Partner SDK via Enter opens
+            // directly to the Partner SDK view without disturbing Kit Assistant, and Escape closes.
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Kit Assistant")?;
+            app.wait_for("id:stripe.open.kit.title >> Kit Assistant")?;
+            app.press_key("enter")?;
+            app.wait_for("id:kit-search")?;
+            app.type_text("id:kit-search", "Nearby")?;
+            assert_eq!(app.screen().input_text("id:kit-search")?, Some("Nearby"));
+
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Partner SDK")?;
+            app.wait_for("id:stripe.open.kit.partner >> Partner SDK")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:partner-body")?;
+            app.wait_for("Sample Maps SDK")?;
+            assert_eq!(app.screen().count("id:partner-body")?, 1);
+            assert_eq!(app.screen().count("id:stripe.tool.kit.partner")?, 1);
+            assert_eq!(app.screen().input_text("id:kit-search")?, Some("Nearby"));
+
+            app.press_key("escape")?;
+            app.wait_for_gone("id:partner-body", timeout)?;
+            assert_eq!(app.screen().input_text("id:kit-search")?, Some("Nearby"));
+
+            // 4. Pin and toggle directly from the right stripe button.
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Partner SDK")?;
+            app.wait_for("id:stripe.pin.kit.partner")?;
+            app.press("id:stripe.pin.kit.partner")?;
+            app.wait_for_gone("id:stripe.open.kit.partner", timeout)?;
+            escape_more_tools_returns_focus(&mut app)?;
+            app.wait_for("id:stripe.tool.kit.partner >> Partner SDK")?;
+            app.press("id:stripe.tool.kit.partner >> Partner SDK")?;
+            app.wait_for("id:partner-body")?;
+            app.press("id:stripe.tool.kit.partner >> Partner SDK")?;
+            app.wait_for_gone("id:partner-body", timeout)?;
+
+            // Clean up stripe pin/Kit Assistant state before next theme pass.
+            app.right_click("id:stripe.tool.kit.partner >> Partner SDK")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.kit.partner", timeout)?;
+            app.press("id:stripe.more")?;
+            app.press("id:stripe.reset")?;
+            escape_more_tools_returns_focus(&mut app)?;
         }
         Ok(())
     }
