@@ -118,6 +118,24 @@ fn disk_sync() -> Option<Signal<DiskSyncState>> {
     Some(crate::projects::local::<DiskSyncState>())
 }
 
+#[derive(Clone, Default)]
+struct SyntaxOverrides(std::collections::HashMap<PathBuf, &'static str>);
+
+fn syntax_overrides() -> Option<Signal<SyntaxOverrides>> {
+    nsh_core::prelude::try_global::<()>()?;
+    Some(crate::projects::local::<SyntaxOverrides>())
+}
+
+fn rename_syntax_override(old_path: &Path, new_path: PathBuf) {
+    if let Some(overrides) = syntax_overrides() {
+        overrides.update(|m| {
+            if let Some(id) = m.0.remove(old_path) {
+                m.0.insert(new_path, id);
+            }
+        });
+    }
+}
+
 pub(crate) fn disk_conflict() -> Option<DiskConflict> {
     disk_sync().and_then(|d| d.with(|d| d.dialog.clone()))
 }
@@ -634,24 +652,44 @@ pub fn active_content() -> SharedString {
 }
 
 fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
+    resolve_editor_mode(s, file).0
+}
+
+fn resolve_editor_mode(s: &IdeState, file: &FileEntry) -> (SharedString, SharedString) {
     if let Some(mode) = s.formats.get(&file.full_path).and_then(|o| o.language) {
-        return match mode {
-            LanguageId::ArkTs => "arkts",
-            LanguageId::TypeScript => "typescript",
-            LanguageId::Hml => "hml",
-            LanguageId::Css => "css",
-            LanguageId::Cpp => "cpp",
-            LanguageId::Rust => "rust",
-            LanguageId::Idl => "idl",
-            LanguageId::CMake => "cmake",
-            LanguageId::Taihe => "taihe",
-            LanguageId::Json5 => "json5",
-            LanguageId::Cangjie => "cangjie",
-            _ => "plaintext",
+        if let Some(syntax_id) = syntax_overrides()
+            .and_then(|overrides| overrides.with(|m| m.0.get(&file.full_path).copied()))
+        {
+            return (syntax_id.into(), syntax_label(syntax_id).into());
         }
-        .into();
+        if mode == LanguageId::Plugin {
+            return resolve_auto_mode(&file.full_path, LanguageId::Plugin);
+        }
+        let (syntax_id, label) = syntax_mode_for_language_id(mode);
+        return (syntax_id.into(), label.into());
     }
-    crate::highlighter::editor_language_name(&file.full_path, file.language).into()
+    if let Some(configured) = configured_language(&file.full_path, &s.preferences) {
+        if configured == LanguageId::Plugin {
+            return resolve_auto_mode(&file.full_path, LanguageId::Plugin);
+        }
+        let (syntax_id, label) = syntax_mode_for_language_id(configured);
+        return (syntax_id.into(), label.into());
+    }
+    resolve_auto_mode(&file.full_path, file.language)
+}
+
+fn resolve_auto_mode(path: &Path, language: LanguageId) -> (SharedString, SharedString) {
+    let syntax_name = crate::highlighter::editor_language_name(path, language);
+    if language == LanguageId::Plugin {
+        let services = app_services();
+        let catalog = services.plugins.catalog();
+        if let Some(item) = catalog.language_for_path(path)
+            && (item.is_highlighted() || services.syntax.language_for_path(path).is_none())
+        {
+            return (syntax_name.into(), item.name.clone().into());
+        }
+    }
+    (syntax_name.into(), syntax_label(syntax_name).into())
 }
 
 /// Resolve a configured file-type association by name.
@@ -742,7 +780,12 @@ pub fn refresh_plugin_languages() {
         s.workspace_symbol_status = lsp::WorkspaceSymbolStatus::Idle;
         let prefs = s.preferences.clone();
         for file in &mut s.files {
-            if matches!(file.language, LanguageId::Plugin | LanguageId::PlainText) {
+            let manual = s
+                .formats
+                .get(&file.full_path)
+                .and_then(|o| o.language)
+                .is_some();
+            if !manual && matches!(file.language, LanguageId::Plugin | LanguageId::PlainText) {
                 file.language = language_for_prefs(&file.full_path, &prefs);
             }
         }
@@ -792,82 +835,169 @@ pub fn rename_error() -> Option<SharedString> {
     state().with(|s| s.rename_error.clone())
 }
 
-pub const LANGUAGES: [(LanguageId, &str); 12] = [
-    (LanguageId::ArkTs, "ArkTS"),
-    (LanguageId::TypeScript, "TypeScript"),
-    (LanguageId::Hml, "HML"),
-    (LanguageId::Css, "CSS"),
-    (LanguageId::Json5, "JSON5"),
-    (LanguageId::Cpp, "C++"),
-    (LanguageId::Cangjie, "Cangjie"),
-    (LanguageId::Rust, "Rust"),
-    (LanguageId::Idl, "IDL"),
-    (LanguageId::Taihe, "Taihe"),
-    (LanguageId::CMake, "CMake"),
-    (LanguageId::PlainText, "Plain"),
+pub(crate) const SYNTAX_LANGUAGES: [(&str, &str); 25] = [
+    ("arkts", "ArkTS"),
+    ("typescript", "TypeScript"),
+    ("javascript", "JavaScript"),
+    ("tsx", "TSX"),
+    ("jsx", "JSX"),
+    ("hml", "HML"),
+    ("css", "CSS"),
+    ("html", "HTML"),
+    ("json5", "JSON5"),
+    ("json", "JSON"),
+    ("c", "C"),
+    ("cpp", "C++"),
+    ("cangjie", "Cangjie"),
+    ("rust", "Rust"),
+    ("idl", "IDL"),
+    ("taihe", "Taihe"),
+    ("cmake", "CMake"),
+    ("python", "Python"),
+    ("go", "Go"),
+    ("java", "Java"),
+    ("bash", "Shell"),
+    ("yaml", "YAML"),
+    ("toml", "TOML"),
+    ("markdown", "Markdown"),
+    ("plaintext", "Plain"),
 ];
+
+pub(crate) fn syntax_label(syntax_id: &str) -> &'static str {
+    SYNTAX_LANGUAGES
+        .iter()
+        .find(|(id, _)| *id == syntax_id)
+        .map(|(_, label)| *label)
+        .unwrap_or("Plain")
+}
+
+fn syntax_mode_for_language_id(language: LanguageId) -> (&'static str, &'static str) {
+    let id = match language {
+        LanguageId::ArkTs => "arkts",
+        LanguageId::TypeScript => "typescript",
+        LanguageId::Hml => "hml",
+        LanguageId::Css => "css",
+        LanguageId::Cpp => "cpp",
+        LanguageId::Rust => "rust",
+        LanguageId::Idl => "idl",
+        LanguageId::CMake => "cmake",
+        LanguageId::Taihe => "taihe",
+        LanguageId::Json5 => "json5",
+        LanguageId::Cangjie => "cangjie",
+        _ => "plaintext",
+    };
+    (id, syntax_label(id))
+}
+
+fn language_id_for_syntax(syntax_id: &str) -> LanguageId {
+    match syntax_id {
+        "arkts" => LanguageId::ArkTs,
+        "typescript" | "tsx" | "javascript" | "jsx" => LanguageId::TypeScript,
+        "hml" => LanguageId::Hml,
+        "css" => LanguageId::Css,
+        "c" | "cpp" => LanguageId::Cpp,
+        "rust" => LanguageId::Rust,
+        "idl" => LanguageId::Idl,
+        "cmake" => LanguageId::CMake,
+        "taihe" => LanguageId::Taihe,
+        "json" | "json5" => LanguageId::Json5,
+        "cangjie" => LanguageId::Cangjie,
+        _ => LanguageId::PlainText,
+    }
+}
+
 pub fn active_language_label() -> SharedString {
     state().with(|s| {
-        let Some(file) = s.active_file_index.and_then(|i| s.files.get(i)) else {
+        let Some(file) = s
+            .pane_index(s.groups.focused)
+            .or(s.active_file_index)
+            .and_then(|i| s.files.get(i))
+        else {
             return "Plain".into();
         };
-        if let Some((_, label)) = LANGUAGES.iter().find(|(id, _)| *id == file.language) {
-            return (*label).into();
-        }
-        app_services()
-            .plugins
-            .catalog()
-            .language_for_path(&file.full_path)
-            .map(|l| l.name.clone().into())
-            .unwrap_or_else(|| "Plain".into())
+        resolve_editor_mode(s, file).1
     })
 }
+
+#[cfg(test)]
 pub fn set_language(language: Option<LanguageId>) {
+    set_language_inner(language, None);
+}
+
+pub(crate) fn set_language_mode(syntax_id: Option<&'static str>) {
+    set_language_inner(syntax_id.map(language_id_for_syntax), syntax_id);
+}
+
+fn set_language_inner(language: Option<LanguageId>, syntax_override: Option<&'static str>) {
     let services = app_services();
-    state().update(|s| {
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
-        let Some(file) = s.files.get_mut(idx) else {
-            return;
-        };
-        if !super::format::is_text(&file.full_path) {
-            return;
-        }
-        let next = language.unwrap_or_else(|| language_for_prefs(&file.full_path, &s.preferences));
-        if file.language != next
-            && let Some(body) = &file.content
-        {
-            if let Err(err) = services.lsp.close_document(&file.full_path) {
-                s.status_message = StatusText::Custom(err.to_string().into());
+    nsh_core::prelude::batch(|| {
+        let mut override_update: Option<(PathBuf, Option<&'static str>, Vec<PathBuf>)> = None;
+        state().update(|s| {
+            let Some(idx) = s.pane_index(s.groups.focused).or(s.active_file_index) else {
+                return;
+            };
+            let Some(file) = s.files.get_mut(idx) else {
+                return;
+            };
+            if !super::format::is_text(&file.full_path) {
                 return;
             }
-            if let Err(err) = services.lsp.open_document(&file.full_path, next, body) {
-                if let Err(restore) =
-                    services
-                        .lsp
-                        .open_document(&file.full_path, file.language, body)
-                {
-                    log::warn!("Restoring editor language after failed change: {restore}");
+            let next =
+                language.unwrap_or_else(|| language_for_prefs(&file.full_path, &s.preferences));
+            if file.language != next
+                && let Some(body) = &file.content
+            {
+                if let Err(err) = services.lsp.close_document(&file.full_path) {
+                    s.status_message = StatusText::Custom(err.to_string().into());
+                    return;
                 }
-                s.status_message = StatusText::Custom(err.to_string().into());
-                return;
+                if let Err(err) = services.lsp.open_document(&file.full_path, next, body) {
+                    if let Err(restore) =
+                        services
+                            .lsp
+                            .open_document(&file.full_path, file.language, body)
+                    {
+                        log::warn!("Restoring editor language after failed change: {restore}");
+                    }
+                    s.status_message = StatusText::Custom(err.to_string().into());
+                    return;
+                }
             }
-        }
-        s.formats
-            .entry(file.full_path.clone())
-            .or_default()
-            .language = language;
-        file.language = next;
-        for n in &mut s.tree_nodes {
-            if n.file_index == Some(idx) {
-                n.language = (next != LanguageId::PlainText).then_some(next);
+            s.formats
+                .entry(file.full_path.clone())
+                .or_default()
+                .language = language;
+            let path = file.full_path.clone();
+            file.language = next;
+            for n in &mut s.tree_nodes {
+                if n.file_index == Some(idx) {
+                    n.language = (next != LanguageId::PlainText).then_some(next);
+                }
             }
+            super::tree_view::changed(s);
+            s.signature_help = None;
+            refresh_active_lsp_analysis(&services, s);
+            let active_override_paths = s
+                .formats
+                .iter()
+                .filter(|(_, o)| o.language.is_some())
+                .map(|(p, _)| p.clone())
+                .collect();
+            override_update = Some((path, syntax_override, active_override_paths));
+        });
+        if let Some((path, next_syntax, active_paths)) = override_update
+            && let Some(overrides) = syntax_overrides()
+        {
+            overrides.update(|m| {
+                m.0.retain(|existing, _| active_paths.contains(existing));
+                if let Some(id) = next_syntax {
+                    m.0.insert(path, id);
+                } else {
+                    m.0.remove(&path);
+                }
+            });
         }
-        super::tree_view::changed(s);
-        s.signature_help = None;
-        refresh_active_lsp_analysis(&services, s);
-    })
+    });
 }
 
 /// Temporary narrow layout. Do not write collapsed panes to the desktop session.
@@ -2495,6 +2625,7 @@ pub fn commit_rename_tab() {
     }
     let services = app_services();
     let mut points = None;
+    let mut renamed_override: Option<(PathBuf, PathBuf)> = None;
     state().update(|s| {
         let Some(idx) = s.rename_target else {
             return;
@@ -2573,6 +2704,9 @@ pub fn commit_rename_tab() {
         if let Some(entry) = s.files.get_mut(idx) {
             s.navigation.rename(&entry.full_path, &new_full_path);
             if let Some(format) = s.formats.remove(&entry.full_path) {
+                if format.language.is_some() {
+                    renamed_override = Some((entry.full_path.clone(), new_full_path.clone()));
+                }
                 s.formats.insert(new_full_path.clone(), format);
             }
             entry.full_path = new_full_path;
@@ -2623,6 +2757,9 @@ pub fn commit_rename_tab() {
     super::navigation::flush();
     if let Some(points) = points {
         super::debug::update_breakpoints(points, None);
+    }
+    if let Some((old_path, new_path)) = renamed_override {
+        rename_syntax_override(&old_path, new_path);
     }
 }
 
@@ -3345,8 +3482,34 @@ pub(crate) fn seed_test_files(entries: &[(&str, &str, bool, bool)]) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_seed_language_files(entries: &[(&str, LanguageId, &str)]) {
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.formats.clear();
+        s.files = entries
+            .iter()
+            .map(|&(name, language, content)| FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.to_owned().into(),
+                display_name: name.to_owned().into(),
+                language,
+                content: Some(content.to_owned().into()),
+                dirty: false,
+                pinned: false,
+            })
+            .collect();
+        s.open_tabs = (0..entries.len()).collect();
+        s.active_file_index = (!entries.is_empty()).then_some(0);
+    });
+    if let Some(overrides) = syntax_overrides() {
+        overrides.update(|m| m.0.clear());
+    }
+}
+
+#[cfg(test)]
 mod tab_tests {
     use super::*;
+    use std::sync::Arc;
 
     #[component]
     fn Rename() -> impl IntoElement {
@@ -4200,6 +4363,236 @@ mod tab_tests {
         app.wait_for("Run Disk Conflict Store Check")?;
         app.press("Run Disk Conflict Store Check")?;
         app.wait_for("disk-store-ok")?;
+        Ok(())
+    }
+
+    struct ServicesRestore(open_deveco_core::AppServices);
+    impl Drop for ServicesRestore {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[test]
+    fn resolve_editor_mode_matches_builtin_syntax_without_plugins() {
+        let original = app_services();
+        let _restore = ServicesRestore(original.clone());
+        let mut services = original.clone();
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
+        crate::services::set_app_services(services);
+
+        let mut s = IdeState::default();
+        let cases = [
+            ("script.py", LanguageId::PlainText, "python", "Python"),
+            ("README.md", LanguageId::PlainText, "markdown", "Markdown"),
+            ("app.js", LanguageId::TypeScript, "javascript", "JavaScript"),
+            ("App.tsx", LanguageId::TypeScript, "tsx", "TSX"),
+            ("App.jsx", LanguageId::TypeScript, "jsx", "JSX"),
+            ("main.c", LanguageId::Cpp, "c", "C"),
+            ("main.cpp", LanguageId::Cpp, "cpp", "C++"),
+            ("package.json", LanguageId::Json5, "json", "JSON"),
+            ("build-profile.json5", LanguageId::Json5, "json5", "JSON5"),
+            ("service.idl", LanguageId::Idl, "idl", "IDL"),
+            ("api.taihe", LanguageId::Taihe, "taihe", "Taihe"),
+            ("Index.ets", LanguageId::ArkTs, "arkts", "ArkTS"),
+            (
+                "index.ts",
+                LanguageId::TypeScript,
+                "typescript",
+                "TypeScript",
+            ),
+            ("lib.rs", LanguageId::Rust, "rust", "Rust"),
+            ("main.cj", LanguageId::Cangjie, "cangjie", "Cangjie"),
+            ("CMakeLists.txt", LanguageId::CMake, "cmake", "CMake"),
+            ("main.go", LanguageId::PlainText, "go", "Go"),
+            ("Main.java", LanguageId::PlainText, "java", "Java"),
+            ("index.html", LanguageId::PlainText, "html", "HTML"),
+            ("run.sh", LanguageId::PlainText, "bash", "Shell"),
+            ("config.yaml", LanguageId::PlainText, "yaml", "YAML"),
+            ("Cargo.toml", LanguageId::PlainText, "toml", "TOML"),
+            ("notes.txt", LanguageId::PlainText, "plaintext", "Plain"),
+        ];
+        for (name, lang, expected_syntax, expected_label) in cases {
+            let entry = FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.into(),
+                display_name: name.into(),
+                language: lang,
+                content: Some(String::new().into()),
+                dirty: false,
+                pinned: false,
+            };
+            let (syntax_id, label) = resolve_editor_mode(&s, &entry);
+            assert_eq!(syntax_id.as_str(), expected_syntax, "syntax for {name}");
+            assert_eq!(label.as_str(), expected_label, "label for {name}");
+            assert_eq!(editor_language(&s, &entry).as_str(), expected_syntax);
+        }
+
+        // File Type setting rules apply before built-in auto-detection.
+        s.preferences
+            .editor_options
+            .file_types
+            .push(open_deveco_core::model::FileTypeRule {
+                extension: "idl".into(),
+                language: "plaintext".into(),
+            });
+        let idl_entry = FileEntry {
+            full_path: PathBuf::from("service.idl"),
+            path: "service.idl".into(),
+            display_name: "service.idl".into(),
+            language: LanguageId::PlainText,
+            content: Some(String::new().into()),
+            dirty: false,
+            pinned: false,
+        };
+        assert_eq!(
+            resolve_editor_mode(&s, &idl_entry),
+            ("plaintext".into(), "Plain".into())
+        );
+
+        // Explicit per-file override takes precedence over File Types and built-ins.
+        s.formats
+            .entry(PathBuf::from("service.idl"))
+            .or_default()
+            .language = Some(LanguageId::Rust);
+        assert_eq!(
+            resolve_editor_mode(&s, &idl_entry),
+            ("rust".into(), "Rust".into())
+        );
+    }
+
+    #[test]
+    fn language_mode_overrides_persist_across_refresh_rename_and_split() -> Result<(), String> {
+        let original = app_services();
+        let _restore = ServicesRestore(original.clone());
+        let mut services = original.clone();
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
+        crate::services::set_app_services(services);
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            let done = signal(false);
+            let dir_guard = std::rc::Rc::new(tempfile::tempdir().unwrap());
+            view()
+                .child(
+                    crate::controls::button()
+                        .child("Run Language Store Check")
+                        .on_press(move || {
+                            let dir = dir_guard.path().to_path_buf();
+                            crate::plugins::initialize();
+                            let files = [
+                                ("script.py", LanguageId::PlainText),
+                                ("README.md", LanguageId::PlainText),
+                                ("app.js", LanguageId::TypeScript),
+                                ("service.idl", LanguageId::Idl),
+                                ("api.taihe", LanguageId::Taihe),
+                                ("notes.txt", LanguageId::PlainText),
+                            ];
+                            let txt_disk = dir.join("notes.txt");
+                            let _ = std::fs::write(&txt_disk, "def greet():\n    return 1\n");
+                            state().update(|s| {
+                                s.screen = AppScreen::Workspace;
+                                s.project.root = dir.clone();
+                                s.files = files
+                                    .iter()
+                                    .map(|(name, lang)| {
+                                        let full_path = if *name == "notes.txt" {
+                                            txt_disk.clone()
+                                        } else {
+                                            dir.join(name)
+                                        };
+                                        FileEntry {
+                                            full_path,
+                                            path: (*name).into(),
+                                            display_name: (*name).into(),
+                                            language: *lang,
+                                            content: Some("content".into()),
+                                            dirty: false,
+                                            pinned: false,
+                                        }
+                                    })
+                                    .collect();
+                                s.open_tabs = (0..files.len()).collect();
+                                s.active_file_index = Some(0);
+                            });
+
+                            assert_eq!(active_language_label().as_str(), "Python");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "python");
+
+                            select_file(1);
+                            assert_eq!(active_language_label().as_str(), "Markdown");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "markdown");
+
+                            select_file(2);
+                            assert_eq!(active_language_label().as_str(), "JavaScript");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "javascript");
+
+                            select_file(3);
+                            assert_eq!(active_language_label().as_str(), "IDL");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "idl");
+
+                            // Explicitly force service.idl to Plain and verify plugin refresh does not revert it.
+                            set_language_mode(Some("plaintext"));
+                            assert_eq!(active_language_label().as_str(), "Plain");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "plaintext");
+                            refresh_plugin_languages();
+                            assert_eq!(active_language_label().as_str(), "Plain");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "plaintext");
+
+                            // Switch to script.py and verify split pane shows independent modes.
+                            state().update(|s| {
+                                let split = s
+                                    .groups
+                                    .split_group(GroupId::PRIMARY, SplitDirection::Right)
+                                    .unwrap();
+                                s.join_group(3, split);
+                                s.set_group_active(split, Some(3));
+                                s.split_mode = Some(SplitDirection::Right);
+                            });
+                            select_file(0);
+                            assert_eq!(active_language_label().as_str(), "Python");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "python");
+                            assert_eq!(pane_language(GroupId::SPLIT).as_str(), "plaintext");
+
+                            // Select Python manually on notes.txt, verify rename preserves override, then clear to Auto.
+                            select_file(5);
+                            assert_eq!(active_language_label().as_str(), "Plain");
+                            set_language_mode(Some("python"));
+                            assert_eq!(active_language_label().as_str(), "Python");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "python");
+
+                            // Calling legacy set_language clears stale SyntaxOverrides entry cleanly.
+                            set_language(Some(LanguageId::Rust));
+                            assert_eq!(active_language_label().as_str(), "Rust");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "rust");
+
+                            set_language_mode(Some("python"));
+                            begin_rename_tab(5);
+                            set_rename_draft("notes2.txt".into());
+                            commit_rename_tab();
+                            assert_eq!(active_language_label().as_str(), "Python");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "python");
+
+                            set_language_mode(None);
+                            assert_eq!(active_language_label().as_str(), "Plain");
+                            assert_eq!(pane_language(GroupId::PRIMARY).as_str(), "plaintext");
+
+                            done.set(true);
+                        }),
+                )
+                .child(when(move || done.get(), || text("language-store-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Language Store Check")?;
+        app.press("Run Language Store Check")?;
+        app.wait_for("language-store-ok")?;
         Ok(())
     }
 }
