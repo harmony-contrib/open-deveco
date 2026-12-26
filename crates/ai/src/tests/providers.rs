@@ -601,3 +601,92 @@ fn images_only_travel_with_the_explicit_chat_request() {
         assert!(messages(&request, &settings).is_err());
     }
 }
+
+#[test]
+fn mixed_dotted_colon_and_long_mcp_tool_names_preserve_original_names_on_list_and_call() {
+    let long_name = format!("{}_end", "very_long_mcp_tool_name_segment".repeat(3));
+    assert!(long_name.len() > 64 && long_name.len() <= 128);
+    let list_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "tools": [
+                {"name": "search_docs", "inputSchema": {}},
+                {"name": "docs.search", "inputSchema": {}},
+                {"name": "docs_search", "inputSchema": {}},
+                {"name": "ns:find", "inputSchema": {}},
+                {"name": long_name, "inputSchema": {}}
+            ]
+        }
+    })
+    .to_string();
+    let (url, server) = mock(vec![
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+        ),
+        ("application/json", ""),
+        ("application/json", Box::leak(list_body.into_boxed_str())),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"dotted"}]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"colon"}]}}"#,
+        ),
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"long"}]}}"#,
+        ),
+    ]);
+    let ai = Assistant::default();
+    ai.configure(
+        AiSettings {
+            mcp_endpoint: url,
+            ..settings("https://example.org/v1".into())
+        },
+        String::new(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let provider = ai.provider().unwrap();
+    let listed: Vec<_> = provider
+        .tools(&cancel)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            "search_docs".to_owned(),
+            "docs.search".to_owned(),
+            "docs_search".to_owned(),
+            "ns:find".to_owned(),
+            long_name.clone(),
+        ]
+    );
+    assert!(
+        provider
+            .call_tool("docs.search", "{}", &cancel)
+            .unwrap()
+            .contains("dotted")
+    );
+    assert!(
+        provider
+            .call_tool("ns:find", "{}", &cancel)
+            .unwrap()
+            .contains("colon")
+    );
+    assert!(
+        provider
+            .call_tool(&long_name, "{}", &cancel)
+            .unwrap()
+            .contains("long")
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests[3].1["params"]["name"], "docs.search");
+    assert_eq!(requests[4].1["params"]["name"], "ns:find");
+    assert_eq!(requests[5].1["params"]["name"], long_name);
+}
