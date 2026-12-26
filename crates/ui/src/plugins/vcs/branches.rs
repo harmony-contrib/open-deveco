@@ -3,8 +3,9 @@
 use super::*;
 use crate::{
     controls::{
-        command_menu_action, field_frame, hint_tooltip, icon_menu_action, inline_input,
-        item_background, lucide_icon, menu_divider, popup, popup_key, popup_menu, popup_tabs,
+        command_menu_action, destructive_button, field_frame, hint_tooltip, icon_menu_action,
+        inline_input, item_background, lucide_icon, menu_divider, popup, popup_key, popup_menu,
+        secondary_button,
     },
     i18n::tr_string,
     icons::{Lucide, Tone},
@@ -338,6 +339,7 @@ fn matches_action(key: &'static str, query: &str) -> bool {
     Choice::Action(key).title().to_lowercase().contains(query)
 }
 
+#[derive(Clone)]
 struct RepoScope {
     multi_roots: bool,
     sync_all: bool,
@@ -411,15 +413,70 @@ impl PartialEq for OpenSubmenu {
     }
 }
 
+#[derive(Clone)]
+struct PendingDelete {
+    branch: GitRef,
+    remote_parts: Option<(String, String)>,
+    anchor: ElementRef,
+}
+
+impl PartialEq for PendingDelete {
+    fn eq(&self, other: &Self) -> bool {
+        self.branch == other.branch && self.remote_parts == other.remote_parts
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CurrentBranchUnavailable {
+    DetachedHead,
+    DivergedRepos,
+    NoCurrentBranch,
+}
+
+impl CurrentBranchUnavailable {
+    fn locale_key(self) -> &'static str {
+        match self {
+            Self::DetachedHead => "vcs.detached_head_reason",
+            Self::DivergedRepos => "vcs.diverged_repos_reason",
+            Self::NoCurrentBranch => "vcs.no_current_branch_reason",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SubmenuContext {
+    current_branch: Result<String, CurrentBranchUnavailable>,
+    has_repo: bool,
+    dirty_worktree: bool,
+    write_locked: bool,
+}
+
+impl SubmenuContext {
+    fn from_store(repo_scope: &RepoScope) -> Self {
+        Self {
+            current_branch: resolve_current_branch(repo_scope),
+            has_repo: store::git::selected().is_some(),
+            dirty_worktree: has_dirty_target_buffers(repo_scope),
+            write_locked: writing(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SubmenuActionKind {
     Checkout,
     NewBranchFrom,
+    CheckoutAndRebase,
+    CompareWithCurrent,
     ShowDiffWithWorkingTree,
+    RebaseCurrentOnto,
+    MergeIntoCurrent,
+    Update,
     NewWorktreeFrom,
     Push,
     Rename,
     Delete,
+    DeleteRemote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,8 +484,67 @@ struct SubmenuItem {
     kind: SubmenuActionKind,
     icon: Lucide,
     label: SharedString,
-    disabled: bool,
+    disabled_reason: Option<SharedString>,
     separator_before: bool,
+}
+
+fn is_detached_name(branch: &str) -> bool {
+    branch == "HEAD" || branch.starts_with("HEAD (")
+}
+
+fn resolve_current_branch(ctx: &RepoScope) -> Result<String, CurrentBranchUnavailable> {
+    if ctx.sync_all && ctx.multi_roots {
+        let mut common: Option<&str> = None;
+        for root in &ctx.roots {
+            let Some(branch) = ctx.effective_branch(root) else {
+                return Err(CurrentBranchUnavailable::NoCurrentBranch);
+            };
+            if is_detached_name(branch) {
+                return Err(CurrentBranchUnavailable::DetachedHead);
+            }
+            match common {
+                None => common = Some(branch),
+                Some(existing) if existing != branch => {
+                    return Err(CurrentBranchUnavailable::DivergedRepos);
+                }
+                _ => (),
+            }
+        }
+        return common
+            .map(str::to_owned)
+            .ok_or(CurrentBranchUnavailable::NoCurrentBranch);
+    }
+    let current = if let Some(selected) = ctx.selected_root.as_deref() {
+        ctx.effective_branch(selected)
+            .or(ctx.selected_branch.as_deref().filter(|s| !s.is_empty()))
+    } else {
+        ctx.roots
+            .first()
+            .and_then(|root| ctx.effective_branch(root))
+            .or(ctx.selected_branch.as_deref().filter(|s| !s.is_empty()))
+    };
+    let Some(branch) = current else {
+        return Err(CurrentBranchUnavailable::NoCurrentBranch);
+    };
+    if is_detached_name(branch) {
+        return Err(CurrentBranchUnavailable::DetachedHead);
+    }
+    Ok(branch.to_owned())
+}
+
+fn has_dirty_target_buffers(ctx: &RepoScope) -> bool {
+    store::open_tabs().into_iter().any(|index| {
+        store::plugin_file(index).is_some_and(|file| {
+            file.dirty
+                && store::git::locate(&file.full_path).is_some_and(|(base, _)| {
+                    if ctx.sync_all && ctx.multi_roots {
+                        ctx.roots.contains(&base)
+                    } else {
+                        ctx.selected_root.as_deref() == Some(base.as_path())
+                    }
+                })
+        })
+    })
 }
 
 fn repo_label(repo: &Path, all: &[PathBuf]) -> String {
@@ -495,19 +611,33 @@ fn branch_scope(branch: &GitRef, ctx: &RepoScope) -> CurrentScope {
 }
 
 fn submenu_kinds(branch: &GitRef, scope: &CurrentScope) -> Vec<SubmenuActionKind> {
+    if branch.kind == RefKind::Local && scope.is_current_target {
+        return vec![
+            SubmenuActionKind::NewBranchFrom,
+            SubmenuActionKind::ShowDiffWithWorkingTree,
+            SubmenuActionKind::NewWorktreeFrom,
+            SubmenuActionKind::Push,
+            SubmenuActionKind::Rename,
+        ];
+    }
     let mut kinds = Vec::new();
     if !scope.fully_checked_out {
         kinds.push(SubmenuActionKind::Checkout);
     }
     kinds.push(SubmenuActionKind::NewBranchFrom);
+    kinds.push(SubmenuActionKind::CheckoutAndRebase);
+    kinds.push(SubmenuActionKind::CompareWithCurrent);
     kinds.push(SubmenuActionKind::ShowDiffWithWorkingTree);
+    kinds.push(SubmenuActionKind::RebaseCurrentOnto);
+    kinds.push(SubmenuActionKind::MergeIntoCurrent);
+    kinds.push(SubmenuActionKind::Update);
     kinds.push(SubmenuActionKind::NewWorktreeFrom);
     if branch.kind == RefKind::Local {
         kinds.push(SubmenuActionKind::Push);
         kinds.push(SubmenuActionKind::Rename);
-        if !scope.blocks_delete {
-            kinds.push(SubmenuActionKind::Delete);
-        }
+        kinds.push(SubmenuActionKind::Delete);
+    } else if branch.kind == RefKind::Remote {
+        kinds.push(SubmenuActionKind::DeleteRemote);
     }
     kinds
 }
@@ -515,8 +645,35 @@ fn submenu_kinds(branch: &GitRef, scope: &CurrentScope) -> Vec<SubmenuActionKind
 fn build_submenu_items(
     branch: &GitRef,
     scope: &CurrentScope,
-    write_locked: bool,
+    ctx: &SubmenuContext,
 ) -> Vec<SubmenuItem> {
+    let busy_guard = || {
+        if ctx.write_locked {
+            Some(tr("vcs.action_busy")())
+        } else {
+            None
+        }
+    };
+    let repo_guard = || {
+        busy_guard().or_else(|| {
+            if !ctx.has_repo {
+                Some(tr("vcs.action_no_repository")())
+            } else {
+                None
+            }
+        })
+    };
+    let worktree_guard = || {
+        busy_guard().or_else(|| {
+            if ctx.dirty_worktree {
+                Some(tr("vcs.save_first")())
+            } else {
+                None
+            }
+        })
+    };
+    let missing_remote = branch.kind == RefKind::Remote && branch.name.split_once('/').is_none();
+
     submenu_kinds(branch, scope)
         .into_iter()
         .map(|kind| match kind {
@@ -524,7 +681,7 @@ fn build_submenu_items(
                 kind,
                 icon: Lucide::ArrowRight,
                 label: tr("vcs.checkout_branch")(),
-                disabled: write_locked,
+                disabled_reason: worktree_guard(),
                 separator_before: false,
             },
             SubmenuActionKind::NewBranchFrom => SubmenuItem {
@@ -534,14 +691,111 @@ fn build_submenu_items(
                     "vcs.new_branch_from",
                     branch = branch.name.clone()
                 )),
-                disabled: write_locked,
+                disabled_reason: repo_guard(),
                 separator_before: false,
+            },
+            SubmenuActionKind::CheckoutAndRebase => match &ctx.current_branch {
+                Ok(onto) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitBranch,
+                    label: SharedString::from(nsh_core::t!(
+                        "vcs.checkout_rebase_onto",
+                        onto = onto.clone()
+                    )),
+                    disabled_reason: worktree_guard(),
+                    separator_before: false,
+                },
+                Err(reason) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitBranch,
+                    label: tr("vcs.checkout_rebase")(),
+                    disabled_reason: worktree_guard().or_else(|| Some(tr(reason.locale_key())())),
+                    separator_before: false,
+                },
+            },
+            SubmenuActionKind::CompareWithCurrent => match &ctx.current_branch {
+                Ok(current) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitCompare,
+                    label: SharedString::from(nsh_core::t!(
+                        "vcs.compare_branch_with",
+                        branch = branch.name.clone(),
+                        current = current.clone()
+                    )),
+                    disabled_reason: repo_guard(),
+                    separator_before: false,
+                },
+                Err(reason) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitCompare,
+                    label: tr("vcs.compare_branches")(),
+                    disabled_reason: repo_guard().or_else(|| Some(tr(reason.locale_key())())),
+                    separator_before: false,
+                },
             },
             SubmenuActionKind::ShowDiffWithWorkingTree => SubmenuItem {
                 kind,
                 icon: Lucide::GitCompare,
                 label: tr("vcs.show_diff_with_working_tree")(),
-                disabled: false,
+                disabled_reason: repo_guard(),
+                separator_before: false,
+            },
+            SubmenuActionKind::RebaseCurrentOnto => match &ctx.current_branch {
+                Ok(current) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitBranch,
+                    label: SharedString::from(nsh_core::t!(
+                        "vcs.rebase_onto",
+                        branch = current.clone(),
+                        onto = branch.name.clone()
+                    )),
+                    disabled_reason: worktree_guard(),
+                    separator_before: false,
+                },
+                Err(reason) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitBranch,
+                    label: SharedString::from(nsh_core::t!(
+                        "vcs.rebase_current_unavailable",
+                        onto = branch.name.clone()
+                    )),
+                    disabled_reason: worktree_guard().or_else(|| Some(tr(reason.locale_key())())),
+                    separator_before: false,
+                },
+            },
+            SubmenuActionKind::MergeIntoCurrent => match &ctx.current_branch {
+                Ok(into) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitMerge,
+                    label: SharedString::from(nsh_core::t!(
+                        "vcs.merge_branch_into",
+                        branch = branch.name.clone(),
+                        into = into.clone()
+                    )),
+                    disabled_reason: worktree_guard(),
+                    separator_before: false,
+                },
+                Err(reason) => SubmenuItem {
+                    kind,
+                    icon: Lucide::GitMerge,
+                    label: tr("vcs.merge_into")(),
+                    disabled_reason: worktree_guard().or_else(|| Some(tr(reason.locale_key())())),
+                    separator_before: false,
+                },
+            },
+            SubmenuActionKind::Update => SubmenuItem {
+                kind,
+                icon: if branch.kind == RefKind::Remote {
+                    Lucide::CloudDownload
+                } else {
+                    Lucide::ArrowDownToLine
+                },
+                label: tr("vcs.update_action")(),
+                disabled_reason: if missing_remote {
+                    busy_guard().or_else(|| Some(tr("vcs.remote_missing_reason")()))
+                } else {
+                    busy_guard()
+                },
                 separator_before: false,
             },
             SubmenuActionKind::NewWorktreeFrom => SubmenuItem {
@@ -551,35 +805,63 @@ fn build_submenu_items(
                     "vcs.new_worktree_from",
                     branch = branch.name.clone()
                 )),
-                disabled: write_locked,
+                disabled_reason: repo_guard(),
                 separator_before: false,
             },
             SubmenuActionKind::Push => SubmenuItem {
                 kind,
                 icon: Lucide::ArrowUpFromLine,
                 label: tr("vcs.push_branch")(),
-                disabled: write_locked,
+                disabled_reason: repo_guard(),
                 separator_before: true,
             },
             SubmenuActionKind::Rename => SubmenuItem {
                 kind,
                 icon: Lucide::Pencil,
                 label: tr("vcs.rename_branch_action")(),
-                disabled: write_locked,
+                disabled_reason: repo_guard(),
                 separator_before: false,
             },
             SubmenuActionKind::Delete => SubmenuItem {
                 kind,
                 icon: Lucide::Trash,
                 label: tr("vcs.delete_branch_action")(),
-                disabled: write_locked,
+                disabled_reason: if scope.blocks_delete {
+                    let reason = if scope.repo_badges.is_empty() {
+                        tr("vcs.checked_out_delete_generic")()
+                    } else {
+                        SharedString::from(nsh_core::t!(
+                            "vcs.checked_out_delete_reason",
+                            repos = scope.repo_badges.join(", ")
+                        ))
+                    };
+                    Some(reason)
+                } else {
+                    busy_guard()
+                },
                 separator_before: false,
+            },
+            SubmenuActionKind::DeleteRemote => SubmenuItem {
+                kind,
+                icon: Lucide::Trash,
+                label: tr("vcs.delete_remote")(),
+                disabled_reason: if missing_remote {
+                    busy_guard().or_else(|| Some(tr("vcs.remote_missing_reason")()))
+                } else {
+                    busy_guard()
+                },
+                separator_before: true,
             },
         })
         .collect()
 }
 
-fn run_submenu_item(kind: SubmenuActionKind, branch: &GitRef, dispatch: impl Fn(Operation)) {
+fn run_submenu_item(
+    kind: SubmenuActionKind,
+    branch: &GitRef,
+    current_branch: Option<String>,
+    dispatch: impl Fn(Operation),
+) {
     let source_ref = match branch.kind {
         RefKind::Local => branch.name.clone(),
         RefKind::Remote => format!("refs/remotes/{}", branch.name),
@@ -604,6 +886,30 @@ fn run_submenu_item(kind: SubmenuActionKind, branch: &GitRef, dispatch: impl Fn(
         SubmenuActionKind::NewBranchFrom => {
             workflows::at(workflows::Dialog::NewBranch, source_ref);
         }
+        SubmenuActionKind::CheckoutAndRebase => {
+            let Some(onto) = current_branch else {
+                return;
+            };
+            if writing() {
+                return;
+            }
+            dispatch(Operation::Workflow(vcs::Workflow::CheckoutRebase {
+                branch: branch.name.clone(),
+                onto,
+            }));
+        }
+        SubmenuActionKind::CompareWithCurrent => {
+            let Some(current) = current_branch else {
+                return;
+            };
+            workflows::compare_branches(
+                branch.clone(),
+                GitRef {
+                    kind: RefKind::Local,
+                    name: current,
+                },
+            );
+        }
         SubmenuActionKind::ShowDiffWithWorkingTree => {
             if writing() {
                 return;
@@ -616,6 +922,50 @@ fn run_submenu_item(kind: SubmenuActionKind, branch: &GitRef, dispatch: impl Fn(
                     },
                     false,
                 );
+            }
+        }
+        SubmenuActionKind::RebaseCurrentOnto => {
+            if current_branch.is_none() || writing() {
+                return;
+            }
+            dispatch(Operation::Workflow(vcs::Workflow::Rebase {
+                base: branch.name.clone(),
+                steps: None,
+            }));
+        }
+        SubmenuActionKind::MergeIntoCurrent => {
+            let Some(current) = current_branch else {
+                return;
+            };
+            if writing() {
+                return;
+            }
+            let op = if branch.kind == RefKind::Remote {
+                Operation::Workflow(vcs::Workflow::MergeRef {
+                    source: branch.name.clone(),
+                    target: current,
+                })
+            } else {
+                Operation::Merge {
+                    name: branch.name.clone(),
+                }
+            };
+            dispatch(op);
+        }
+        SubmenuActionKind::Update => {
+            if writing() {
+                return;
+            }
+            if branch.kind == RefKind::Remote {
+                if let Some((remote, _)) = branch.name.split_once('/') {
+                    dispatch(Operation::Workflow(vcs::Workflow::FetchRemote {
+                        remote: remote.to_owned(),
+                    }));
+                }
+            } else {
+                dispatch(Operation::Workflow(vcs::Workflow::UpdateBranch {
+                    branch: branch.name.clone(),
+                }));
             }
         }
         SubmenuActionKind::NewWorktreeFrom => {
@@ -634,6 +984,17 @@ fn run_submenu_item(kind: SubmenuActionKind, branch: &GitRef, dispatch: impl Fn(
             dispatch(Operation::DeleteBranch {
                 name: branch.name.clone(),
             });
+        }
+        SubmenuActionKind::DeleteRemote => {
+            if writing() {
+                return;
+            }
+            if let Some((remote, target_branch)) = branch.name.split_once('/') {
+                dispatch(Operation::Workflow(vcs::Workflow::DeleteRemoteBranch {
+                    remote: remote.to_owned(),
+                    branch: target_branch.to_owned(),
+                }));
+            }
         }
     }
 }
@@ -777,14 +1138,16 @@ fn list(
     });
     let selected = signal(0usize);
     let submenu: Signal<Option<OpenSubmenu>> = signal(None);
+    let pending_delete: Signal<Option<PendingDelete>> = signal(None);
     let submenu_index = signal(0usize);
     let row_targets: Stored<Vec<Option<OpenSubmenu>>> = stored(Vec::new());
     let submenu_items = computed(move || {
-        if let Some(open) = submenu.get() {
-            build_submenu_items(&open.branch, &open.scope, writing())
-        } else {
-            Vec::new()
-        }
+        let Some(open) = submenu.get() else {
+            return Vec::new();
+        };
+        let repo_scope = RepoScope::from_store();
+        let ctx = SubmenuContext::from_store(&repo_scope);
+        build_submenu_items(&open.branch, &open.scope, &ctx)
     });
     effect(move || {
         let current_rows = rows.get();
@@ -803,6 +1166,13 @@ fn list(
                 .any(|entry| entry.choice == Choice::Branch(open.branch.clone()))
         {
             submenu.set(None);
+        }
+        if let Some(pending) = pending_delete.get_untracked()
+            && !current_rows
+                .iter()
+                .any(|entry| entry.choice == Choice::Branch(pending.branch.clone()))
+        {
+            pending_delete.set(None);
         }
     });
     effect(move || {
@@ -825,12 +1195,39 @@ fn list(
     let field = element_ref();
     crate::controls::viewport::reveal_field(field);
     let (folder, sync, settings) = (element_ref(), element_ref(), element_ref());
-    if repositories::multi_roots() {
-        popup_tabs(vec![field, folder, sync, settings]);
+    let (delete_cancel, delete_confirm) = (element_ref(), element_ref());
+    let delete_cancel_focused = signal(true);
+    let tab_order = if repositories::multi_roots() {
+        vec![field, folder, sync, settings]
     } else {
-        popup_tabs(vec![field, settings]);
+        vec![field, settings]
+    };
+    let tab_index = signal(0usize);
+    for (i, target) in tab_order.iter().enumerate() {
+        target.on_focus_in(move || tab_index.set(i));
+    }
+    delete_cancel.on_focus_in(move || delete_cancel_focused.set(true));
+    delete_confirm.on_focus_in(move || delete_cancel_focused.set(false));
+    for (key, forward) in [("tab", true), ("shift+tab", false)] {
+        let tab_order = tab_order.clone();
+        popup_key(key, move || {
+            if pending_delete.with_untracked(Option::is_some) {
+                let next_cancel = !delete_cancel_focused.get_untracked();
+                delete_cancel_focused.set(next_cancel);
+                if next_cancel {
+                    delete_cancel.focus();
+                } else {
+                    delete_confirm.focus();
+                }
+                return;
+            }
+            let len = tab_order.len();
+            tab_index.update(|i| *i = (*i + if forward { 1 } else { len - 1 }) % len);
+            tab_order[tab_index.get_untracked()].focus();
+        });
     }
     let open_submenu = move |target: OpenSubmenu| {
+        pending_delete.set(None);
         submenu_index.set(0);
         submenu.set(Some(target));
         field.focus();
@@ -842,16 +1239,40 @@ fn list(
         let Some(item) = submenu_items.with_untracked(|items| items.get(index).cloned()) else {
             return;
         };
-        if item.disabled {
+        if item.disabled_reason.is_some() {
             return;
         }
-        submenu.set(None);
-        shown.set(false);
-        run_submenu_item(item.kind, &open.branch, dispatch);
+        match item.kind {
+            SubmenuActionKind::Delete => {
+                submenu.set(None);
+                pending_delete.set(Some(PendingDelete {
+                    branch: open.branch,
+                    remote_parts: None,
+                    anchor: open.anchor,
+                }));
+            }
+            SubmenuActionKind::DeleteRemote => {
+                let Some((remote, target_branch)) = open.branch.name.split_once('/') else {
+                    return;
+                };
+                submenu.set(None);
+                pending_delete.set(Some(PendingDelete {
+                    branch: open.branch.clone(),
+                    remote_parts: Some((remote.to_owned(), target_branch.to_owned())),
+                    anchor: open.anchor,
+                }));
+            }
+            other => {
+                let current_branch = resolve_current_branch(&RepoScope::from_store()).ok();
+                submenu.set(None);
+                shown.set(false);
+                run_submenu_item(other, &open.branch, current_branch, dispatch);
+            }
+        }
     };
     for (key, forward) in [("up", false), ("down", true)] {
         popup_key(key, move || {
-            if creating.get_untracked() {
+            if creating.get_untracked() || pending_delete.with_untracked(Option::is_some) {
                 return;
             }
             if submenu.with_untracked(Option::is_some) {
@@ -870,7 +1291,10 @@ fn list(
         });
     }
     popup_key("right", move || {
-        if creating.get_untracked() || submenu.with_untracked(Option::is_some) {
+        if creating.get_untracked()
+            || pending_delete.with_untracked(Option::is_some)
+            || submenu.with_untracked(Option::is_some)
+        {
             return;
         }
         let index = selected.get_untracked();
@@ -880,7 +1304,10 @@ fn list(
         }
     });
     popup_key("left", move || {
-        if creating.get_untracked() || submenu.with_untracked(Option::is_none) {
+        if creating.get_untracked()
+            || pending_delete.with_untracked(Option::is_some)
+            || submenu.with_untracked(Option::is_none)
+        {
             return;
         }
         submenu.set(None);
@@ -893,6 +1320,7 @@ fn list(
         if entry.choice == Choice::Action("vcs.create") {
             creating.set(true);
             submenu.set(None);
+            pending_delete.set(None);
             field.focus();
         } else if matches!(entry.choice, Choice::Branch(_))
             && entry.scope.as_ref().is_some_and(|s| s.fully_checked_out)
@@ -904,6 +1332,7 @@ fn list(
             }
         } else {
             submenu.set(None);
+            pending_delete.set(None);
             shown.set(false);
             entry.choice.run(dispatch);
         }
@@ -1104,6 +1533,7 @@ fn list(
                         .on_change(move |s: &str| {
                             if query.get_untracked() != s {
                                 submenu.set(None);
+                                pending_delete.set(None);
                             }
                             query.set(s.to_owned());
                             selected.set(0)
@@ -1116,6 +1546,7 @@ fn list(
                                         name: value.trim().to_owned(),
                                     })
                                 }
+                            } else if pending_delete.with_untracked(Option::is_some) {
                             } else if submenu.with_untracked(Option::is_some) {
                                 activate_submenu(submenu_index.get_untracked())
                             } else {
@@ -1326,7 +1757,13 @@ fn list(
                                                                     branch_title.clone()
                                                                 },
                                                             ))
-                                                            .on_press(move || choose(i))
+                                                            .on_press({
+                                                                let target = target.clone();
+                                                                move || {
+                                                                    selected.set(i);
+                                                                    open_submenu(target.clone());
+                                                                }
+                                                            })
                                                             .child(lucide_icon(
                                                                 row_icon,
                                                                 13.5,
@@ -1435,6 +1872,7 @@ fn list(
                                                                 })
                                                             })
                                                             .on_press(move || {
+                                                                selected.set(i);
                                                                 open_submenu(target.clone())
                                                             })
                                                             .child(lucide_icon(
@@ -1510,8 +1948,8 @@ fn list(
                 .child(
                     view()
                         .test_id("branch-submenu")
-                        .min_w(px(210.))
-                        .max_w(px(300.))
+                        .min_w(px(240.))
+                        .max_w(px(340.))
                         .flex_col()
                         .p_1()
                         .rounded(|| theme().radius)
@@ -1532,68 +1970,211 @@ fn list(
                                             .into_element(),
                                     );
                                 }
-                                let disabled = item.disabled;
                                 let kind = item.kind;
                                 let label = item.label;
-                                children.push(
-                                    crate::controls::button()
-                                        .test_id(&format!("branch-submenu-item-{j}"))
-                                        .accessibility_label(label.clone())
-                                        .disabled(move || disabled)
-                                        .h(px(27.))
-                                        .w_full()
-                                        .px_2()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_start()
-                                        .gap_2()
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .bg(move || {
-                                            item_background(submenu_index.get() == j, false)
-                                        })
-                                        .hover(move |s| {
-                                            s.bg(move || {
-                                                item_background(submenu_index.get() == j, true)
-                                            })
-                                        })
-                                        .on_press(move || activate_submenu(j))
-                                        .child(lucide_icon(item.icon, 13.5, move || {
-                                            color(if disabled {
-                                                theme().muted_foreground
-                                            } else if submenu_index.get() == j {
-                                                theme().sidebar_primary_foreground
-                                            } else if kind == SubmenuActionKind::Delete {
-                                                theme().destructive
-                                            } else {
-                                                theme().popover_foreground
-                                            })
-                                        }))
+                                let reason = item.disabled_reason;
+                                let disabled = reason.is_some();
+                                let accessible_label = if let Some(ref why) = reason {
+                                    SharedString::from(format!("{label} ({why})"))
+                                } else {
+                                    label.clone()
+                                };
+                                let destructive = matches!(
+                                    kind,
+                                    SubmenuActionKind::Delete | SubmenuActionKind::DeleteRemote
+                                );
+                                let text_col = if let Some(why) = reason.clone() {
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex_col()
+                                        .gap(px(1.))
                                         .child(
                                             text(label)
-                                                .min_w(px(0.))
-                                                .flex_1()
+                                                .w_full()
                                                 .truncate()
                                                 .text_size(px(12.5))
-                                                .text_color(move || {
-                                                    if disabled {
-                                                        theme().muted_foreground
-                                                    } else if submenu_index.get() == j {
-                                                        theme().sidebar_primary_foreground
-                                                    } else if kind == SubmenuActionKind::Delete {
-                                                        theme().destructive
-                                                    } else {
-                                                        theme().popover_foreground
-                                                    }
-                                                }),
+                                                .text_color(|| theme().muted_foreground),
                                         )
-                                        .into_element(),
-                                );
+                                        .child(
+                                            text(why)
+                                                .test_id(&format!("branch-submenu-reason-{j}"))
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(px(10.5))
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                } else {
+                                    view().flex_1().min_w(px(0.)).child(
+                                        text(label)
+                                            .w_full()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .text_color(move || {
+                                                if submenu_index.get() == j {
+                                                    theme().sidebar_primary_foreground
+                                                } else if destructive {
+                                                    theme().destructive
+                                                } else {
+                                                    theme().popover_foreground
+                                                }
+                                            }),
+                                    )
+                                };
+                                let button_row = crate::controls::button()
+                                    .test_id(&format!("branch-submenu-item-{j}"))
+                                    .accessibility_label(accessible_label)
+                                    .disabled(move || disabled)
+                                    .min_h(px(27.))
+                                    .w_full()
+                                    .px_2()
+                                    .py(px(if disabled { 4. } else { 0. }))
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_start()
+                                    .gap_2()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .bg(move || {
+                                        if disabled {
+                                            if submenu_index.get() == j {
+                                                theme().muted
+                                            } else {
+                                                AdaptiveColor::TRANSPARENT
+                                            }
+                                        } else {
+                                            item_background(submenu_index.get() == j, false)
+                                        }
+                                    })
+                                    .hover(move |s| {
+                                        s.bg(move || {
+                                            if disabled {
+                                                theme().muted
+                                            } else {
+                                                item_background(submenu_index.get() == j, true)
+                                            }
+                                        })
+                                    })
+                                    .on_press(move || activate_submenu(j))
+                                    .child(lucide_icon(item.icon, 13.5, move || {
+                                        color(if disabled {
+                                            theme().muted_foreground
+                                        } else if submenu_index.get() == j {
+                                            theme().sidebar_primary_foreground
+                                        } else if destructive {
+                                            theme().destructive
+                                        } else {
+                                            theme().popover_foreground
+                                        })
+                                    }))
+                                    .child(text_col);
+                                if let Some(why) = reason {
+                                    children.push(
+                                        view()
+                                            .w_full()
+                                            .tooltip(hint_tooltip(why))
+                                            .child(button_row)
+                                            .into_element(),
+                                    );
+                                } else {
+                                    children.push(button_row.into_element());
+                                }
                             }
                             children
                         })),
                 );
             vec![menu.into_element()]
+        }))
+        .child(dynamic(move || {
+            let Some(pending) = pending_delete.get() else {
+                return Vec::new();
+            };
+            let prompt = if pending.remote_parts.is_some() {
+                SharedString::from(nsh_core::t!(
+                    "vcs.confirm_delete_remote_branch",
+                    branch = pending.branch.name.clone()
+                ))
+            } else {
+                SharedString::from(nsh_core::t!(
+                    "vcs.confirm_delete_branch",
+                    branch = pending.branch.name.clone()
+                ))
+            };
+            let delete_op = match pending.remote_parts {
+                Some((remote, target_branch)) => Operation::Workflow(
+                    vcs::Workflow::DeleteRemoteBranch {
+                        remote,
+                        branch: target_branch,
+                    },
+                ),
+                None => Operation::DeleteBranch {
+                    name: pending.branch.name,
+                },
+            };
+            let cancel = move || {
+                pending_delete.set(None);
+                field.focus();
+            };
+            let confirm = move || {
+                if writing() {
+                    return;
+                }
+                pending_delete.set(None);
+                shown.set(false);
+                dispatch(delete_op.clone());
+            };
+            delete_cancel_focused.set(true);
+            nsh_core::element::after_render(move || delete_cancel.focus());
+            let body = view()
+                .test_id("branch-delete-confirm")
+                .w(px(308.))
+                .flex_col()
+                .p_3()
+                .gap_2()
+                .rounded_md()
+                .shadow_md()
+                .bg(|| theme().popover)
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(tr("modals.delete_title"))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().popover_foreground),
+                )
+                .child(
+                    text(prompt)
+                        .w_full()
+                        .text_size(px(13.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            secondary_button(tr("modals.cancel"), cancel)
+                                .element_ref(&delete_cancel)
+                                .test_id("branch-delete-cancel"),
+                        )
+                        .child(
+                            destructive_button(tr("modals.delete"), confirm)
+                                .element_ref(&delete_confirm)
+                                .test_id("branch-delete-confirm-btn"),
+                        ),
+                );
+            let confirm_overlay = nsh_core::element::overlay()
+                .anchor(&pending.anchor)
+                .placement(Placement::Right)
+                .align(Align::Start)
+                .offset(px(2.))
+                .margin(px(6.))
+                .on_cancel(cancel)
+                .on_press_outside(move |_: &Point<Points>| cancel())
+                .child(body);
+            vec![confirm_overlay.into_element()]
         }))
         .child(width_handle)
         .child(height_handle)
@@ -2326,8 +2907,23 @@ mod tests {
         assert!(!single_dev.fully_checked_out);
         assert!(!single_dev.blocks_delete);
         let dev_kinds = submenu_kinds(&dev_ref, &single_dev);
-        assert!(dev_kinds.contains(&SubmenuActionKind::Checkout));
-        assert!(dev_kinds.contains(&SubmenuActionKind::Delete));
+        assert_eq!(
+            dev_kinds,
+            vec![
+                SubmenuActionKind::Checkout,
+                SubmenuActionKind::NewBranchFrom,
+                SubmenuActionKind::CheckoutAndRebase,
+                SubmenuActionKind::CompareWithCurrent,
+                SubmenuActionKind::ShowDiffWithWorkingTree,
+                SubmenuActionKind::RebaseCurrentOnto,
+                SubmenuActionKind::MergeIntoCurrent,
+                SubmenuActionKind::Update,
+                SubmenuActionKind::NewWorktreeFrom,
+                SubmenuActionKind::Push,
+                SubmenuActionKind::Rename,
+                SubmenuActionKind::Delete,
+            ]
+        );
 
         let remote_scope = branch_scope(&remote_ref, &single_ctx);
         let remote_kinds = submenu_kinds(&remote_ref, &remote_scope);
@@ -2336,9 +2932,26 @@ mod tests {
             vec![
                 SubmenuActionKind::Checkout,
                 SubmenuActionKind::NewBranchFrom,
+                SubmenuActionKind::CheckoutAndRebase,
+                SubmenuActionKind::CompareWithCurrent,
                 SubmenuActionKind::ShowDiffWithWorkingTree,
+                SubmenuActionKind::RebaseCurrentOnto,
+                SubmenuActionKind::MergeIntoCurrent,
+                SubmenuActionKind::Update,
                 SubmenuActionKind::NewWorktreeFrom,
+                SubmenuActionKind::DeleteRemote,
             ]
+        );
+
+        assert_eq!(resolve_current_branch(&single_ctx), Ok("main".to_owned()));
+        let detached_ctx = RepoScope {
+            selected_branch: Some("HEAD (1234567)".into()),
+            status: BTreeMap::from([(app_root.clone(), ("HEAD (1234567)".into(), 0))]),
+            ..single_ctx.clone()
+        };
+        assert_eq!(
+            resolve_current_branch(&detached_ctx),
+            Err(CurrentBranchUnavailable::DetachedHead)
         );
 
         // Multi-repo sync OFF: current marker & Checkout omission apply only to selected repo.
@@ -2680,6 +3293,365 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
         assert!(app.screen().layout("id:branch.popup")?.is_some());
+        Ok(())
+    }
+
+    #[component]
+    fn DirtyBranchWorkspaceHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::theme::apply_ide_theme();
+            crate::plugins::initialize();
+            let folders = crate::services::app_services()
+                .project
+                .git_roots(&[])
+                .unwrap_or_default();
+            crate::store::open_here(folders);
+            store::git::watch();
+            store::git::refresh();
+            crate::store::seed_dirty_project_file("entry/src/main/ets/Index.ets");
+        });
+        let room = computed(|| 1000.0_f32);
+        view().size_full().flex_col().child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .child(branch_menu(room)),
+        )
+    }
+
+    #[test]
+    fn non_current_branch_submenu_browse_directional_actions_delete_cancel_and_escape_preserve_head()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-304-noncurrent-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "main".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs,
+                    branches_by_root,
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "feature/ui".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/feature/ui".into(),
+                            kind: RefKind::Remote,
+                        },
+                    ],
+                    vcs_ops: ops.clone(),
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("non-current branch submenu");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+
+            // Filter non-current local branch and expand its submenu via Right without touching HEAD.
+            app.type_text("id:branch-search", "feature/ui")?;
+            app.wait_for("origin/feature/ui")?;
+            assert!(ops.lock().unwrap().is_empty());
+
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("Checkout")?;
+            app.wait_for("New Branch from 'feature/ui'…")?;
+            app.wait_for("Checkout and Rebase onto 'main'")?;
+            app.wait_for("Compare 'feature/ui' with 'main'")?;
+            app.wait_for("Show Diff with Working Tree")?;
+            app.wait_for("Rebase 'main' onto 'feature/ui'")?;
+            app.wait_for("Merge 'feature/ui' into 'main'")?;
+            app.wait_for("Update")?;
+            app.wait_for("New Worktree from 'feature/ui'…")?;
+            app.wait_for("Push…")?;
+            app.wait_for("Rename…")?;
+            app.wait_for("Delete")?;
+            assert!(app.screen().enabled("id:branch-submenu-item-0")?);
+            assert!(app.screen().enabled("id:branch-submenu-item-3")?);
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Browse submenu and press Escape: closes only submenu, leaving popup & HEAD intact.
+            app.press_key("down")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Mouse-clicking the non-current local row opens submenu instead of immediate Checkout.
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Delete opens explicit confirmation; Escape cancels without deleting.
+            app.press_key("up")?;
+            app.press_key("enter")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.wait_for("Delete local branch 'feature/ui'? Unmerged commits will no longer be reachable by name.")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-delete-confirm", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Reopen submenu, open Delete again, cancel via Cancel button without deleting.
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press("id:branch-submenu-item-11")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.press("id:branch-delete-cancel")?;
+            app.wait_for_gone("id:branch-delete-confirm", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Directional Compare dispatches CompareBranches without modifying HEAD.
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press("id:branch-submenu-item-3")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("Compare Branches")?;
+            assert!(
+                ops.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.contains("CompareBranches"))
+            );
+            assert!(
+                !ops.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.contains("SwitchBranch"))
+            );
+            app.press_key("escape")?;
+            app.wait_for_gone("Compare Branches", Duration::from_secs(1))?;
+            ops.lock().unwrap().clear();
+
+            // Reopen, open Delete confirmation, Tab to destructive Delete button, and confirm.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "feature/ui")?;
+            app.wait_for("origin/feature/ui")?;
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press("id:branch-submenu-item-11")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.press_key("tab")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            assert!(
+                ops.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op.contains("DeleteBranch"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_current_branch_submenu_shows_disabled_reasons_for_detached_dirty_and_diverged_states()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        // 1. Detached HEAD disables current-branch-dependent actions with localized explanation.
+        {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-304-detached-{}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "HEAD (abc1234)".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs,
+                    branches_by_root,
+                    refs: vec![GitRef {
+                        name: "main".into(),
+                        kind: RefKind::Local,
+                    }],
+                    vcs_ops: ops.clone(),
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = ColorScheme::Dark;
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("detached branch submenu");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "main")?;
+            app.wait_for("id:branch-item-0")?;
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("Compare Branches")?;
+            app.wait_for("Unavailable while HEAD is detached. Check out a branch first.")?;
+            assert!(app.screen().enabled("id:branch-submenu-item-0")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-2")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-3")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-5")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-6")?);
+
+            // Pressing Enter on disabled CompareBranches does not close or dispatch.
+            for _ in 0..3 {
+                app.press_key("down")?;
+            }
+            app.press_key("enter")?;
+            assert!(app.screen().layout("id:branch-submenu")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+        }
+
+        // 2. Unsaved dirty open editor buffer disables worktree-modifying actions cleanly.
+        {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-304-dirty-{}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "main".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs,
+                    branches_by_root,
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "dev".into(),
+                            kind: RefKind::Local,
+                        },
+                    ],
+                    vcs_ops: ops,
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                DirtyBranchWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = ColorScheme::Light;
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("dirty branch submenu");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "dev")?;
+            app.wait_for("id:branch-item-0")?;
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("Save the affected files before continuing.")?;
+            assert!(!app.screen().enabled("id:branch-submenu-item-0")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-6")?);
+            assert!(app.screen().enabled("id:branch-submenu-item-3")?);
+        }
+
+        // 3. Multi-repo diverged sync disables global Compare/Merge/Rebase and Delete on lib's checked-out branch.
+        {
+            let base = std::env::temp_dir().join(format!(
+                "open-deveco-branch-304-diverged-{}",
+                std::process::id()
+            ));
+            let app_root = base.join("app");
+            let lib_root = base.join("lib");
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(app_root.clone(), "main".to_owned());
+            branches_by_root.insert(lib_root.clone(), "dev".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs,
+                    branches_by_root,
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "dev".into(),
+                            kind: RefKind::Local,
+                        },
+                    ],
+                    vcs_ops: ops,
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.viewport = nsh_engine::Size::new(px(900.), px(700.));
+            let mut app = nsh_testing::Headless::start(config).expect("diverged submenu");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:sync-repositories")?;
+            app.press("id:sync-repositories")?;
+            app.type_text("id:branch-search", "dev")?;
+            app.wait_for("id:branch-item-0")?;
+            app.press("id:branch-item-0")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("Unavailable while synced repositories are on different branches.")?;
+            app.wait_for("Cannot delete while checked out in lib.")?;
+            assert!(app.screen().enabled("id:branch-submenu-item-0")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-3")?);
+            assert!(!app.screen().enabled("id:branch-submenu-item-11")?);
+        }
+
         Ok(())
     }
 }
