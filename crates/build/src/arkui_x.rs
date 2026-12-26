@@ -254,22 +254,12 @@ fn execute(
         .unwrap_or_default()
         .to_string_lossy();
     report.success = result.success();
-    report.append_timings(
-        vec![BuildTaskTiming {
-            task: format!("{tool} {}", spec.args.first().map_or("", String::as_str)),
-            module: req.module_name.clone(),
-            elapsed_ms: result.elapsed_ms,
-            start_ms: Some(0),
-            thread: "Main Thread".into(),
-            ..Default::default()
-        }],
-        result.elapsed_ms,
-    );
     report.diagnostics.extend(diagnostics::parse(
         &req.workspace_root,
         target,
         &result.lines,
     ));
+    let log_base = report.logs.len();
     report.logs.extend(result.lines);
     if !report.success {
         let reason = if result.timed_out {
@@ -284,6 +274,18 @@ fn execute(
         runner::push_stream_line(&runner.stream_output, reason.clone());
         report.logs.push(reason);
     }
+    report.append_timings(
+        vec![BuildTaskTiming {
+            task: format!("{tool} {}", spec.args.first().map_or("", String::as_str)),
+            module: req.module_name.clone(),
+            elapsed_ms: result.elapsed_ms,
+            start_ms: Some(0),
+            thread: "Main Thread".into(),
+            log_indices: (log_base..report.logs.len()).collect(),
+            ..Default::default()
+        }],
+        result.elapsed_ms,
+    );
     Ok(())
 }
 

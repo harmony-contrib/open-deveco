@@ -26,24 +26,52 @@ pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTimin
     static TASK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(Finished|UP-TO-DATE|FROM-CACHE|CACHED|EXECUTED|FAILED|SKIPPED)\s+(:[^\s]+?)(?:\.{3})?(?:\s+after\s+(.+))?\s*$").unwrap()
     });
+    static STAGE_START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\[(\d+/\d+)\]\s+(.+?)(?:\.\.\.|…)?\s*$").unwrap());
     static STAGE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^✓ \[\d+/\d+\] (.+) \((\d+(?:\.\d+)?)(ms|s)\)$").unwrap());
+        LazyLock::new(|| Regex::new(r"^✓ \[(\d+/\d+)\] (.+) \((\d+(?:\.\d+)?)(ms|s)\)$").unwrap());
     static TIME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(\d+(?:\.\d+)?)\s*(ms|min|h|m|s)\b").unwrap());
-    lines
+    let clean_lines: Vec<String> = lines
         .iter()
-        .filter_map(|line| {
-            let line = ANSI.replace_all(line, "");
-            if let Some(stage) = STAGE.captures(&line) {
-                let scale = if &stage[3] == "s" { 1000. } else { 1. };
-                return Some(BuildTaskTiming {
-                    module: module.to_owned(),
-                    task: stage[1].to_owned(),
-                    elapsed_ms: (stage[2].parse::<f64>().ok()? * scale).round() as u64,
-                    ..Default::default()
-                });
+        .map(|line| ANSI.replace_all(line, "").trim().to_owned())
+        .collect();
+    let mut tasks = Vec::new();
+    let mut claimed = vec![false; clean_lines.len()];
+    let mut active_stage: Option<(String, String, usize)> = None;
+    for (idx, line) in clean_lines.iter().enumerate() {
+        if let Some(stage) = STAGE.captures(line) {
+            let Ok(value) = stage[3].parse::<f64>() else {
+                continue;
+            };
+            let scale = if &stage[4] == "s" { 1000. } else { 1. };
+            let step = &stage[1];
+            let task_name = stage[2].trim();
+            let mut log_indices = Vec::new();
+            if let Some((ref start_step, ref start_task, start_idx)) = active_stage
+                && start_step == step
+                && start_task == task_name
+            {
+                for (i, is_claimed) in claimed.iter().enumerate().take(idx + 1).skip(start_idx) {
+                    if !*is_claimed {
+                        log_indices.push(i);
+                    }
+                }
+            } else {
+                log_indices.push(idx);
             }
-            let captures = TASK.captures(&line)?;
+            active_stage = None;
+            claimed[idx] = true;
+            tasks.push(BuildTaskTiming {
+                module: module.to_owned(),
+                task: task_name.to_owned(),
+                elapsed_ms: (value * scale).round() as u64,
+                log_indices,
+                ..Default::default()
+            });
+            continue;
+        }
+        if let Some(captures) = TASK.captures(line) {
             let mut item = task(&captures[2]);
             item.state = match captures[1].to_ascii_uppercase().as_str() {
                 "UP-TO-DATE" => BuildTaskStatus::UpToDate,
@@ -55,12 +83,20 @@ pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTimin
             item.cached = item.state.is_cached();
             let mut rest = captures.get(3).map(|m| m.as_str()).unwrap_or("").trim();
             if rest.is_empty() && !item.cached && item.state != BuildTaskStatus::Failed {
-                return None;
+                continue;
             }
             let mut ms = 0.;
+            let mut valid_time = true;
             while !rest.is_empty() {
-                let t = TIME.captures(rest)?;
-                ms += t[1].parse::<f64>().ok()?
+                let Some(t) = TIME.captures(rest) else {
+                    valid_time = false;
+                    break;
+                };
+                let Ok(value) = t[1].parse::<f64>() else {
+                    valid_time = false;
+                    break;
+                };
+                ms += value
                     * match &t[2] {
                         "h" => 3600000.,
                         "m" | "min" => 60000.,
@@ -69,10 +105,35 @@ pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTimin
                     };
                 rest = rest[t[0].len()..].trim();
             }
+            if !valid_time {
+                continue;
+            }
             item.elapsed_ms = ms.round() as u64;
-            Some(item)
-        })
-        .collect()
+            item.log_indices = vec![idx];
+            claimed[idx] = true;
+            active_stage = None;
+            tasks.push(item);
+            continue;
+        }
+        if let Some(start) = STAGE_START.captures(line) {
+            active_stage = Some((start[1].to_owned(), start[2].trim().to_owned(), idx));
+        }
+    }
+    for (idx, line) in clean_lines.iter().enumerate() {
+        if claimed[idx] {
+            continue;
+        }
+        for item in &mut tasks {
+            if item.matches_qualified_log(line) {
+                item.log_indices.push(idx);
+            }
+        }
+    }
+    for item in &mut tasks {
+        item.log_indices.sort_unstable();
+        item.log_indices.dedup();
+    }
+    tasks
 }
 
 fn invalid(err: impl std::fmt::Display) -> CoreError {
@@ -206,6 +267,8 @@ fn string(v: &Value) -> String {
 
 fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
     let mut cached = HashMap::new();
+    let mut duration_logs: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut claimed_logs = std::collections::HashSet::new();
     for e in events {
         let a = &e["additional"];
         let head = &e["head"];
@@ -222,9 +285,17 @@ fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
                 }
             }
             if report.logs.len() < 5000 {
+                let log_idx = report.logs.len();
                 report
                     .logs
                     .push((string(&a["logType"]), name.chars().take(1024).collect()));
+                if let Some(id) = a["durationId"].as_str().filter(|id| !id.is_empty()) {
+                    duration_logs
+                        .entry(id.to_owned())
+                        .or_default()
+                        .push(log_idx);
+                    claimed_logs.insert(log_idx);
+                }
             }
         } else if a["markType"] == "history" {
             if let Some(state) = a["state"]
@@ -311,9 +382,28 @@ fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
             );
         }
         t.always_run = always_run_value(a);
+        if let Some(id) = e["head"]["id"].as_str()
+            && let Some(indices) = duration_logs.get(id)
+        {
+            t.log_indices = indices.clone();
+        }
         t.start_ms = Some(start);
         t.elapsed_ms = elapsed_ms;
         report.tasks.push(t);
+    }
+    for (log_idx, (_, line)) in report.logs.iter().enumerate() {
+        if claimed_logs.contains(&log_idx) {
+            continue;
+        }
+        for t in &mut report.tasks {
+            if !t.nested && t.matches_qualified_log(line) {
+                t.log_indices.push(log_idx);
+            }
+        }
+    }
+    for t in &mut report.tasks {
+        t.log_indices.sort_unstable();
+        t.log_indices.dedup();
     }
 }
 
@@ -472,7 +562,40 @@ mod tests {
         );
         assert_eq!(times[1].task, "Bundling");
         assert_eq!(times[1].module, "demo");
+        assert_eq!(times[0].log_indices, vec![0, 1]);
+        assert_eq!(times[1].log_indices, vec![2]);
+        assert_eq!(times[2].log_indices, vec![3]);
         assert!(times.iter().all(|t| t.start_ms.is_none()));
+    }
+
+    #[test]
+    fn arkdown_multi_line_and_multi_module_hvigor_logs_attribute_without_leaking() {
+        let arkdown_lines = vec![
+            "[1/3] Preparing project...".into(),
+            "✓ [1/3] Preparing project (370ms)".into(),
+            "[2/3] Bundling...".into(),
+            "[arkdown:warn] Deprecated asset reference".into(),
+            "✓ [2/3] Bundling (1.15s)".into(),
+            "✓ built in 1.52s".into(),
+        ];
+        let arkdown_tasks = task_timings(&arkdown_lines, "demo");
+        assert_eq!(arkdown_tasks[0].log_indices, vec![0, 1]);
+        assert_eq!(arkdown_tasks[1].log_indices, vec![2, 3, 4]);
+
+        let hvigor_lines = vec![
+            "> hvigor Starting :entry:default@CompileArkTS...".into(),
+            "> hvigor WARN: :entry:default@CompileArkTS deprecated hook".into(),
+            "> hvigor Finished :entry:default@CompileArkTS... after 1 s 200 ms".into(),
+            "> hvigor Starting :feature:default@CompileArkTS...".into(),
+            "> hvigor ERROR: :feature:default@CompileArkTS failed".into(),
+            "> hvigor FAILED :feature:default@CompileArkTS after 300 ms".into(),
+        ];
+        let hvigor_tasks = task_timings(&hvigor_lines, "");
+        assert_eq!(hvigor_tasks.len(), 2);
+        assert_eq!(hvigor_tasks[0].module, "entry");
+        assert_eq!(hvigor_tasks[0].log_indices, vec![0, 1, 2]);
+        assert_eq!(hvigor_tasks[1].module, "feature");
+        assert_eq!(hvigor_tasks[1].log_indices, vec![3, 4, 5]);
     }
     #[test]
     fn history_links_cache_logs_and_separates_worker_spans() {
@@ -490,6 +613,7 @@ mod tests {
         assert_eq!(h[0].elapsed_ms, 8);
         assert_eq!(h[0].tasks[0].elapsed_ms, 4);
         assert!(h[0].tasks[0].cached);
+        assert_eq!(h[0].tasks[0].log_indices, vec![0]);
         assert!(h[0].tasks[1].nested);
         assert_eq!(h[0].tasks[1].start_ms, Some(1));
     }
