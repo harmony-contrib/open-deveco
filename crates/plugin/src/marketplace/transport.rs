@@ -3,7 +3,7 @@
 use super::*;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::time::{Duration, Instant};
 use ureq::{Agent, http::Uri};
 
@@ -242,39 +242,5 @@ impl Client {
 }
 
 fn unpack(bytes: Vec<u8>, root: &Path) -> Result<(), String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    if zip.len() > 512 {
-        return Err("Too many marketplace package members".into());
-    }
-    let mut remaining = (32u64 << 20) + 256;
-    for i in 0..zip.len() {
-        let mut item = zip.by_index(i).map_err(|e| e.to_string())?;
-        let path = item.enclosed_name().ok_or("Invalid ZIP member")?;
-        let name = item.name().map_err(|e| e.to_string())?;
-        if item.is_symlink()
-            || item.encrypted()
-            || name.contains([':', '\\'])
-            || name
-                .split('/')
-                .any(|s| matches!(s, "." | "..") || s.ends_with([' ', '.']))
-        {
-            return Err("Invalid marketplace ZIP path or file type".into());
-        }
-        if item.is_dir() {
-            continue;
-        }
-        if !item.is_file() || item.size() > remaining {
-            return Err("Marketplace package size or type rejected".into());
-        }
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("Invalid ZIP target")?)
-            .map_err(|e| e.to_string())?;
-        let mut out = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
-        let n = std::io::copy(&mut item.by_ref().take(remaining + 1), &mut out)
-            .map_err(|e| e.to_string())?;
-        remaining = remaining
-            .checked_sub(n)
-            .ok_or("Unpacked marketplace package exceeds its size limit")?;
-    }
-    Ok(())
+    crate::package::unpack_zip(bytes, root, 256)
 }
