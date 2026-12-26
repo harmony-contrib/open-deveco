@@ -407,7 +407,9 @@ impl Assistant {
             .write_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.reload_locked(true)?;
+        // Keep this session's credentials across out-of-band file edits, while still
+        // syncing updates published by other live Assistant instances via `PathSlot`.
+        self.reload_locked(false)?;
         self.apply_settings_locked(settings, key, mcp_key)
     }
 

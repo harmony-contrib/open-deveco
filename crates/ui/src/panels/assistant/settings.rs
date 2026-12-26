@@ -119,6 +119,10 @@ fn rounds_text(config: &AiSettings) -> String {
     .to_string()
 }
 
+fn signal_eq(field: Signal<String>, expected: &str) -> bool {
+    field.with_untracked(|value| value == expected)
+}
+
 #[derive(Clone, Copy)]
 struct FormSignals {
     rules_only: bool,
@@ -196,7 +200,7 @@ impl FormSignals {
         if self.rules_only {
             return self
                 .saved
-                .with_untracked(|s| self.rules.get_untracked() == s.instructions);
+                .with_untracked(|s| signal_eq(self.rules, &s.instructions));
         }
         if !self.key.get_untracked().is_empty()
             || !self.mcp_key.get_untracked().is_empty()
@@ -209,26 +213,32 @@ impl FormSignals {
             let active = self.servers.get_untracked();
             let servers_match = active.len() == count
                 && active.iter().enumerate().all(|(idx, &slot_idx)| {
-                    self.slots[slot_idx].get_untracked()
-                        == serde_json::json!(s.mcp_servers[idx]).to_string()
+                    signal_eq(
+                        self.slots[slot_idx],
+                        &serde_json::json!(s.mcp_servers[idx]).to_string(),
+                    )
                 });
             servers_match
                 && self.enabled.get_untracked() == s.enabled
                 && self.provider.get_untracked() == s.provider
-                && self.endpoint.get_untracked() == s.endpoint
-                && self.model.get_untracked() == s.model
-                && self.completion.get_untracked() == s.completion_model
+                && signal_eq(self.endpoint, &s.endpoint)
+                && signal_eq(self.model, &s.model)
+                && signal_eq(self.completion, &s.completion_model)
                 && self.imports.get_untracked() == s.completion_imports
-                && self.rounds.get_untracked() == rounds_text(s)
-                && self.rules.get_untracked() == s.instructions
+                && signal_eq(self.rounds, &rounds_text(s))
+                && signal_eq(self.rules, &s.instructions)
                 && self.transport.get_untracked() == transport_of(s)
-                && self.mcp.get_untracked() == s.mcp_endpoint
-                && self.header.get_untracked() == s.mcp_header
-                && self.command.get_untracked() == s.mcp_command
-                && self.arguments.get_untracked()
-                    == serde_json::Value::from(s.mcp_args.clone()).to_string()
-                && self.environment.get_untracked()
-                    == serde_json::Value::from(s.mcp_env.clone()).to_string()
+                && signal_eq(self.mcp, &s.mcp_endpoint)
+                && signal_eq(self.header, &s.mcp_header)
+                && signal_eq(self.command, &s.mcp_command)
+                && signal_eq(
+                    self.arguments,
+                    &serde_json::Value::from(s.mcp_args.clone()).to_string(),
+                )
+                && signal_eq(
+                    self.environment,
+                    &serde_json::Value::from(s.mcp_env.clone()).to_string(),
+                )
         })
     }
 
@@ -252,8 +262,8 @@ impl FormSignals {
             .set(serde_json::Value::from(config.mcp_env.clone()).to_string());
         self.servers
             .set((0..config.mcp_servers.len().min(8)).collect());
-        for i in 0..8 {
-            self.slots[i].set(
+        for (i, slot) in self.slots.iter().enumerate() {
+            slot.set(
                 config
                     .mcp_servers
                     .get(i)
