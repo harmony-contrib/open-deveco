@@ -90,6 +90,7 @@ pub(super) fn actions() -> impl IntoElement {
         ))
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Model {
     disk: Signal<Vec<Arc<BuildAnalysis>>>,
@@ -98,12 +99,356 @@ struct Model {
     error: Signal<String>,
     busy: Signal<bool>,
 }
-impl Model {
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct LocalViewSignals {
+    history_open: Signal<bool>,
+    mode: Signal<usize>,
+    group: Signal<usize>,
+    query: Signal<String>,
+    chosen_task: Signal<Option<usize>>,
+    log_level: Signal<usize>,
+    log_filter: Signal<String>,
+    compare_baseline: Signal<Option<usize>>,
+}
+
+#[cfg(test)]
+impl LocalViewSignals {
+    fn new(history_open: Signal<bool>) -> Self {
+        Self {
+            history_open,
+            mode: signal(0usize),
+            group: signal(0usize),
+            query: signal(String::new()),
+            chosen_task: signal(None::<usize>),
+            log_level: signal(0usize),
+            log_filter: signal(String::new()),
+            compare_baseline: signal(None::<usize>),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AnalyzerStore {
+    persistent: bool,
+    #[cfg(test)]
+    model: Option<Model>,
+    #[cfg(test)]
+    view: Option<LocalViewSignals>,
+}
+
+impl AnalyzerStore {
+    fn persistent() -> Self {
+        Self {
+            persistent: true,
+            #[cfg(test)]
+            model: None,
+            #[cfg(test)]
+            view: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_local(model: Model) -> Self {
+        Self {
+            persistent: false,
+            model: Some(model),
+            view: Some(LocalViewSignals::new(signal(true))),
+        }
+    }
+
+    #[cfg(test)]
+    fn ephemeral(history: Signal<bool>) -> Self {
+        Self {
+            persistent: false,
+            model: None,
+            view: Some(LocalViewSignals::new(history)),
+        }
+    }
+
+    fn all_reports(self) -> Vec<Arc<BuildAnalysis>> {
+        if self.persistent {
+            return analysis::all_reports();
+        }
+        #[cfg(test)]
+        if let Some(model) = self.model {
+            let mut history = model.imported.get();
+            history.extend(analysis::history());
+            history.extend(model.disk.get());
+            return history;
+        }
+        Vec::new()
+    }
+
+    fn active_index(self, reports: &[Arc<BuildAnalysis>]) -> usize {
+        if self.persistent {
+            return analysis::selected_index(reports);
+        }
+        #[cfg(test)]
+        if let Some(model) = self.model {
+            return model.index.get();
+        }
+        0
+    }
+
+    fn select_report(self, index: usize, report: &Arc<BuildAnalysis>) {
+        if self.persistent {
+            analysis::select_report(report);
+            return;
+        }
+        #[cfg(test)]
+        {
+            if let Some(model) = self.model {
+                model.index.set(index);
+            }
+            if let Some(view) = self.view {
+                view.chosen_task.set(None);
+                view.compare_baseline.set(None);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = index;
+    }
+
+    fn error(self) -> String {
+        if self.persistent {
+            return analysis::load_error();
+        }
+        #[cfg(test)]
+        if let Some(model) = self.model {
+            return model.error.get();
+        }
+        String::new()
+    }
+
+    fn busy(self) -> bool {
+        if self.persistent {
+            return analysis::load_busy();
+        }
+        #[cfg(test)]
+        if let Some(model) = self.model {
+            return model.busy.get();
+        }
+        false
+    }
+
+    fn history_open(self) -> bool {
+        if self.persistent {
+            return analysis::view_state().history_open;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.history_open.get();
+        }
+        true
+    }
+
+    fn set_history_open(self, open: bool) {
+        if self.persistent {
+            analysis::set_history_open(open);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.history_open.set(open);
+        }
+    }
+
+    fn toggle_history(self) {
+        if self.persistent {
+            analysis::toggle_history_open();
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.history_open.update(|v| *v = !*v);
+        }
+    }
+
+    fn mode(self) -> usize {
+        if self.persistent {
+            return analysis::view_state().mode;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.mode.get();
+        }
+        0
+    }
+
+    fn set_mode(self, mode: usize) {
+        if self.persistent {
+            analysis::set_mode(mode);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.mode.set(mode);
+        }
+    }
+
+    fn group(self) -> usize {
+        if self.persistent {
+            return analysis::view_state().group;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.group.get();
+        }
+        0
+    }
+
+    fn set_group(self, group: usize) {
+        if self.persistent {
+            analysis::set_group(group);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.group.set(group);
+        }
+    }
+
+    fn query(self) -> String {
+        if self.persistent {
+            return analysis::view_state().query;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.query.get();
+        }
+        String::new()
+    }
+
+    fn set_query(self, query: String) {
+        if self.persistent {
+            analysis::set_query(query);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.query.set(query);
+        }
+    }
+
+    fn chosen_task(self) -> Option<usize> {
+        if self.persistent {
+            return analysis::view_state().chosen_task;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.chosen_task.get();
+        }
+        None
+    }
+
+    fn set_chosen_task(self, chosen: Option<usize>) {
+        if self.persistent {
+            analysis::set_chosen_task(chosen);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.chosen_task.set(chosen);
+        }
+    }
+
+    fn toggle_chosen_task(self, index: usize) {
+        if self.persistent {
+            analysis::toggle_chosen_task(index);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.chosen_task
+                .update(|current| *current = (*current != Some(index)).then_some(index));
+        }
+        #[cfg(not(test))]
+        let _ = index;
+    }
+
+    fn log_level(self) -> usize {
+        if self.persistent {
+            return analysis::view_state().log_level;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.log_level.get();
+        }
+        0
+    }
+
+    fn set_log_level(self, level: usize) {
+        if self.persistent {
+            analysis::set_log_level(level);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.log_level.set(level);
+        }
+    }
+
+    fn log_filter(self) -> String {
+        if self.persistent {
+            return analysis::view_state().log_filter;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.log_filter.get();
+        }
+        String::new()
+    }
+
+    fn set_log_filter(self, filter: String) {
+        if self.persistent {
+            analysis::set_log_filter(filter);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.log_filter.set(filter);
+        }
+    }
+
+    fn compare_baseline(self) -> Option<usize> {
+        if self.persistent {
+            return analysis::view_state().compare_baseline;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            return view.compare_baseline.get();
+        }
+        None
+    }
+
+    fn set_compare_baseline(self, baseline: Option<usize>) {
+        if self.persistent {
+            analysis::set_compare_baseline(baseline);
+            return;
+        }
+        #[cfg(test)]
+        if let Some(view) = self.view {
+            view.compare_baseline.set(baseline);
+        }
+    }
+
     fn load(self, import: bool) {
-        let root = store::current_project_root();
+        let ticket = if self.persistent {
+            Some(analysis::begin_load())
+        } else {
+            #[cfg(test)]
+            if let Some(model) = self.model {
+                model.error.set(String::new());
+                model.busy.set(true);
+            }
+            None
+        };
+        let root = ticket
+            .as_ref()
+            .map_or_else(store::current_project_root, |t| t.root.clone());
         let build = app_services().build;
-        self.error.set(String::new());
-        self.busy.set(true);
         spawn(async move {
             let path = if import {
                 let dialog = OpenDialog::files()
@@ -112,40 +457,78 @@ impl Model {
                 match pick_paths(dialog).await {
                     Ok(Some(paths)) => paths.into_iter().next(),
                     Ok(None) => {
-                        self.busy.set(false);
+                        if let Some(t) = ticket.as_ref() {
+                            analysis::finish_load_cancelled(t);
+                        } else {
+                            #[cfg(test)]
+                            if let Some(model) = self.model {
+                                model.busy.set(false);
+                            }
+                        }
                         return;
                     }
                     Err(e) => {
-                        self.error.set(e.to_string());
-                        self.busy.set(false);
+                        if let Some(t) = ticket.as_ref() {
+                            analysis::fail_load(t, e.to_string());
+                        } else {
+                            #[cfg(test)]
+                            if let Some(model) = self.model {
+                                model.error.set(e.to_string());
+                                model.busy.set(false);
+                            }
+                        }
                         return;
                     }
                 }
             } else {
                 None
             };
+            let load_root = root.clone();
             let result = blocking(move || match path {
                 Some(p) => build.analyze_trace(&p).map(|r| vec![r]),
-                None => build.build_history(&root),
+                None => build.build_history(&load_root),
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string()));
-            self.busy.set(false);
-            match result {
-                Ok(data) => {
-                    let items = data.into_iter().map(Arc::new);
-                    if import {
-                        self.imported.update(|v| {
-                            v.splice(0..0, items);
-                            v.truncate(20);
-                        });
-                    } else {
-                        self.disk.set(items.collect());
+            if let Some(t) = ticket.as_ref() {
+                match result {
+                    Ok(data) => {
+                        if import {
+                            let _ = analysis::commit_imported(t, data);
+                        } else {
+                            let _ = analysis::commit_disk(t, data);
+                        }
                     }
-                    self.index.set(0);
+                    Err(e) => analysis::fail_load(t, e),
                 }
-                Err(e) => self.error.set(e),
+                return;
+            }
+            #[cfg(test)]
+            if let Some(model) = self.model {
+                model.busy.set(false);
+                if root != store::current_project_root() {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let items = data.into_iter().map(Arc::new);
+                        if import {
+                            model.imported.update(|v| {
+                                v.splice(0..0, items);
+                                v.truncate(20);
+                            });
+                        } else {
+                            model.disk.set(items.collect());
+                        }
+                        model.index.set(0);
+                        if let Some(view) = self.view {
+                            view.chosen_task.set(None);
+                            view.compare_baseline.set(None);
+                        }
+                    }
+                    Err(e) => model.error.set(e),
+                }
             }
         });
     }
@@ -235,26 +618,23 @@ fn status_badge(outcome: BuildOutcome) -> impl IntoElement {
         )
 }
 pub(super) fn panel() -> impl IntoElement {
-    let model = Model {
-        disk: signal(vec![]),
-        imported: signal(vec![]),
-        index: signal(0),
-        error: signal(String::new()),
-        busy: signal(false),
-    };
-    model.load(false);
-    analyzer(model)
+    let should_load = analysis::ensure_session();
+    let store = AnalyzerStore::persistent();
+    if should_load {
+        store.load(false);
+    }
+    analyzer_with(store)
 }
 
+#[cfg(test)]
 fn analyzer(model: Model) -> impl IntoElement {
-    let history = signal(true);
+    analyzer_with(AnalyzerStore::from_local(model))
+}
+
+fn analyzer_with(store: AnalyzerStore) -> impl IntoElement {
     let narrow = signal(false);
-    let all = computed(move || {
-        let mut history = model.imported.get();
-        history.extend(analysis::history());
-        history.extend(model.disk.get());
-        history
-    });
+    let all = computed(move || store.all_reports());
+    let active_index = computed(move || store.active_index(&all.get()));
     let left = column()
         .flex_1()
         .child(
@@ -274,32 +654,32 @@ fn analyzer(model: Model) -> impl IntoElement {
                         Lucide::FolderOpen,
                         tr("analysis.import"),
                         || false,
-                        move || model.load(true),
+                        move || store.load(true),
                     )
                     .test_id("analysis.import")
-                    .disabled(move || model.busy.get()),
+                    .disabled(move || store.busy()),
                 )
                 .child(
                     icon_button(
                         Lucide::RefreshCw,
                         tr("explorer.refresh"),
                         || false,
-                        move || model.load(false),
+                        move || store.load(false),
                     )
                     .test_id("analysis.refresh")
-                    .disabled(move || model.busy.get()),
+                    .disabled(move || store.busy()),
                 ),
         )
         .child(when(
-            move || narrow.get() && model.error.with(|e| !e.is_empty()),
-            move || super::error_banner(move || model.error.get().into()),
+            move || narrow.get() && !store.error().is_empty(),
+            move || super::error_banner(move || store.error().into()),
         ))
         .child(when(
-            move || narrow.get() && model.busy.get(),
+            move || narrow.get() && store.busy(),
             || label(tr("analysis.loading")),
         ))
         .child(when(
-            move || all.with(|v| v.is_empty()) && !model.busy.get(),
+            move || all.with(Vec::is_empty) && !store.busy(),
             empty,
         ))
         .child(
@@ -313,13 +693,14 @@ fn analyzer(model: Model) -> impl IntoElement {
                     |(i, report)| (*i, Arc::as_ptr(report) as usize),
                     move |item, _| {
                         let (index, r) = item.get_untracked();
-                        let selected = move || model.index.get() == index;
+                        let selected = move || active_index.get() == index;
                         let spec = outcome_style(r.outcome);
                         let title = if r.finished.is_empty() {
                             format!("{} · {} ms", tr(spec.label_key)(), r.elapsed_ms)
                         } else {
                             format!("{} · {}", r.finished, tr(spec.label_key)())
                         };
+                        let report_ref = r.clone();
                         button()
                             .w_full()
                             .h(px(46.))
@@ -339,9 +720,9 @@ fn analyzer(model: Model) -> impl IntoElement {
                             .test_id("analysis.history-entry")
                             .selected(selected)
                             .on_press(move || {
-                                model.index.set(index);
+                                store.select_report(index, &report_ref);
                                 if narrow.get_untracked() {
-                                    history.set(false);
+                                    store.set_history_open(false);
                                 }
                             })
                             .child(lucide_icon(Lucide::Hammer, 15., || {
@@ -372,12 +753,14 @@ fn analyzer(model: Model) -> impl IntoElement {
     let right = column()
         .flex_1()
         .child(when(
-            move || !narrow.get() && model.error.with(|e| !e.is_empty()),
-            move || super::error_banner(move || model.error.get().into()),
+            move || !narrow.get() && !store.error().is_empty(),
+            move || super::error_banner(move || store.error().into()),
         ))
         .child(dynamic(move || {
-            let Some(report) = all.with(|v| v.get(model.index.get()).cloned()) else {
-                return if model.busy.get() {
+            let reports = all.get();
+            let index = store.active_index(&reports);
+            let Some(report) = reports.get(index).cloned() else {
+                return if store.busy() {
                     label(tr("analysis.loading")).into_element()
                 } else {
                     column()
@@ -392,7 +775,7 @@ fn analyzer(model: Model) -> impl IntoElement {
                         .into_element()
                 };
             };
-            detail(report, history, all).into_element()
+            detail_with(report, all, store).into_element()
         }));
     view()
         .test_id("build-analysis")
@@ -407,7 +790,7 @@ fn analyzer(model: Model) -> impl IntoElement {
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
                     resizable_panel()
-                        .visible(move || history.get() || all.with(|v| v.is_empty()))
+                        .visible(move || store.history_open() || all.with(Vec::is_empty))
                         .size(Some(px(258.)))
                         .min_size(px(173.))
                         .child(left),
@@ -415,7 +798,7 @@ fn analyzer(model: Model) -> impl IntoElement {
                 .child(
                     resizable_panel()
                         .visible(move || {
-                            !narrow.get() || (!history.get() && !all.with(Vec::is_empty))
+                            !narrow.get() || (!store.history_open() && !all.with(Vec::is_empty))
                         })
                         .min_size(px(175.))
                         .child(right),
@@ -425,7 +808,8 @@ fn analyzer(model: Model) -> impl IntoElement {
 
 fn choices(
     options: &'static [&'static str],
-    selected: Signal<usize>,
+    selected: impl Fn() -> usize + Copy + 'static,
+    on_select: impl Fn(usize) + Copy + 'static,
     test_id: &'static str,
 ) -> impl IntoElement {
     let mut menu = popup_menu().trigger(
@@ -446,16 +830,16 @@ fn choices(
                     .border_color(|| theme().ring.opacity(0.65))
             })
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .child(label(move || tr(options[selected.get()])()))
+            .child(label(move || tr(options[selected()])()))
             .child(lucide_icon(Lucide::ChevronDown, 14., || {
                 color(theme().muted_foreground)
             })),
     );
     for (i, &key) in options.iter().enumerate() {
         menu = menu.child(icon_menu_radio_action(
-            move || selected.get() == i,
+            move || selected() == i,
             tr(key),
-            move || selected.set(i),
+            move || on_select(i),
         ));
     }
     menu
@@ -469,23 +853,30 @@ const MODES: [&str; 5] = [
     "analysis.compare",
 ];
 
+#[cfg(test)]
 fn detail(
     report: Arc<BuildAnalysis>,
     history: Signal<bool>,
     all: Memo<Vec<Arc<BuildAnalysis>>>,
 ) -> impl IntoElement {
-    let mode = signal(0usize);
-    let group = signal(0usize);
-    let query = signal(String::new());
+    detail_with(report, all, AnalyzerStore::ephemeral(history))
+}
+
+fn detail_with(
+    report: Arc<BuildAnalysis>,
+    all: Memo<Vec<Arc<BuildAnalysis>>>,
+    store: AnalyzerStore,
+) -> impl IntoElement {
     let data = signal(report.clone());
     let mut head = row()
+        .test_id("analysis.detail-head")
         .flex_wrap()
         .px_2()
         .py_1()
         .border_b_1()
         .border_color(|| theme().border)
         .child(dynamic(move || {
-            let icon = if history.get() {
+            let icon = if store.history_open() {
                 Lucide::ChevronLeft
             } else {
                 Lucide::ChevronRight
@@ -494,13 +885,14 @@ fn detail(
                 icon,
                 tr("analysis.history"),
                 || false,
-                move || history.update(|v| *v = !*v),
+                move || store.toggle_history(),
             )
             .test_id("toggle-build-history")
             .into_element()
         }))
         .child(
             text(report.name.clone())
+                .test_id("analysis.detail-title")
                 .max_w(relative(0.8))
                 .truncate()
                 .tooltip(crate::controls::hint_tooltip(SharedString::from(
@@ -518,9 +910,14 @@ fn detail(
                 .text_color(|| theme().muted_foreground)
         }))
         .child(status_badge(report.outcome))
-        .child(choices(&MODES, mode, "analysis.mode"))
+        .child(choices(
+            &MODES,
+            move || store.mode(),
+            move |v| store.set_mode(v),
+            "analysis.mode",
+        ))
         .child(when(
-            move || mode.get() == 1,
+            move || store.mode() == 1,
             move || {
                 view()
                     .flex_row()
@@ -532,7 +929,8 @@ fn detail(
                     .child(label(tr("analysis.group")))
                     .child(choices(
                         &["analysis.ungrouped", "analysis.module", "analysis.category"],
-                        group,
+                        move || store.group(),
+                        move |v| store.set_group(v),
                         "analysis.group-mode",
                     ))
                     .child(
@@ -540,8 +938,13 @@ fn detail(
                             .test_id("analysis.task-filter")
                             .w(px(132.))
                             .placeholder(tr_string("analysis.search"))
-                            .value(move || query.get())
-                            .on_change(move |s: &str| query.set(s.to_owned())),
+                            .value(move || store.query())
+                            .on_change(move |s: &str| {
+                                if s != store.query() {
+                                    store.set_query(s.to_owned());
+                                    store.set_chosen_task(None);
+                                }
+                            }),
                     )
             },
         ));
@@ -567,28 +970,25 @@ fn detail(
         .flex_1()
         .child(head)
         .child(when(
-            move || mode.get() == 0,
-            move || overview(data.get_untracked(), mode),
+            move || store.mode() == 0,
+            move || overview(data.get_untracked(), store),
         ))
+        .child(when(move || store.mode() == 1, move || tasks(data, store)))
         .child(when(
-            move || mode.get() == 1,
-            move || tasks(data, group, query),
-        ))
-        .child(when(
-            move || mode.get() == 2,
+            move || store.mode() == 2,
             move || insights_view(data.get_untracked()),
         ))
         .child(when(
-            move || mode.get() == 3,
+            move || store.mode() == 3,
             move || plugins_view(data.get_untracked()),
         ))
         .child(when(
-            move || mode.get() == 4,
-            move || compare_view(data.get_untracked(), all),
+            move || store.mode() == 4,
+            move || compare_view(data.get_untracked(), all, store),
         ))
 }
 
-fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement {
+fn overview(report: Arc<BuildAnalysis>, store: AnalyzerStore) -> impl IntoElement {
     let mut meta = column().gap_1();
     if !report.command.is_empty() {
         let command = report.command.clone();
@@ -671,7 +1071,7 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                             .rounded(px(4.))
                             .hover(|s| s.bg(|| theme().accent))
                             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                            .on_press(move || mode.set(1))
+                            .on_press(move || store.set_mode(1))
                             .child(
                                 text(tr("analysis.tasks"))
                                     .text_color(crate::theme::link)
@@ -1247,8 +1647,8 @@ fn plugins_view(report: Arc<BuildAnalysis>) -> impl IntoElement {
 fn compare_view(
     report: Arc<BuildAnalysis>,
     all: Memo<Vec<Arc<BuildAnalysis>>>,
+    store: AnalyzerStore,
 ) -> impl IntoElement {
-    let baseline = signal(None::<usize>);
     let picker_report = report.clone();
     let table_report = report.clone();
     let picker = dynamic(move || {
@@ -1268,8 +1668,8 @@ fn compare_view(
             .iter()
             .position(|item| !Arc::ptr_eq(item, &picker_report))
             .unwrap_or(0);
-        let selected = baseline
-            .get()
+        let selected = store
+            .compare_baseline()
             .filter(|index| *index < items.len() && !Arc::ptr_eq(&items[*index], &picker_report))
             .unwrap_or(default_index);
         let selected_label = {
@@ -1315,7 +1715,7 @@ fn compare_view(
             menu = menu.child(icon_menu_radio_action(
                 move || selected == index,
                 SharedString::from(name),
-                move || baseline.set(Some(index)),
+                move || store.set_compare_baseline(Some(index)),
             ));
         }
         row()
@@ -1338,8 +1738,8 @@ fn compare_view(
             .iter()
             .position(|item| !Arc::ptr_eq(item, &table_report))
             .unwrap_or(0);
-        let selected = baseline
-            .get()
+        let selected = store
+            .compare_baseline()
             .filter(|index| *index < items.len() && !Arc::ptr_eq(&items[*index], &table_report))
             .unwrap_or(default_index);
         let comparison = BuildComparison::between(&items[selected], &table_report);
@@ -1535,19 +1935,10 @@ fn state_label(status: BuildTaskStatus) -> String {
 
 const GANTT_LABEL_WIDTH: f32 = 115.;
 
-fn tasks(
-    data: Signal<Arc<BuildAnalysis>>,
-    group: Signal<usize>,
-    query: Signal<String>,
-) -> impl IntoElement {
-    let chosen = signal(None::<usize>);
+fn tasks(data: Signal<Arc<BuildAnalysis>>, store: AnalyzerStore) -> impl IntoElement {
     let window = signal(GanttWindow::default());
     let drag = signal(None::<(f32, f32)>);
     let width = signal(0f32);
-    effect(move || {
-        let _ = query.get();
-        chosen.set(None);
-    });
     let top = column()
         .flex_1()
         .child(
@@ -1557,7 +1948,7 @@ fn tasks(
                 .min_h(px(0.))
                 .child(dynamic(move || {
                     let report = data.get();
-                    let query = query.get().to_lowercase();
+                    let query = store.query().to_lowercase();
                     let critical = report.critical_path();
                     let critical_set = critical
                         .iter()
@@ -1755,7 +2146,7 @@ fn tasks(
                                         .min_w(px(3.))
                                         .overflow_hidden()
                                         .bg(move || {
-                                            if chosen.get() == Some(i) {
+                                            if store.chosen_task() == Some(i) {
                                                 theme().ring.opacity(0.62)
                                             } else if on_critical {
                                                 crate::theme::warning().opacity(0.72)
@@ -1766,12 +2157,8 @@ fn tasks(
                                             }
                                         })
                                         .hover(|s| s.opacity(0.84))
-                                        .selected(move || chosen.get() == Some(i))
-                                        .on_press(move || {
-                                            chosen.update(|current| {
-                                                *current = (*current != Some(i)).then_some(i)
-                                            })
-                                        })
+                                        .selected(move || store.chosen_task() == Some(i))
+                                        .on_press(move || store.toggle_chosen_task(i))
                                         .tooltip(crate::controls::hint_tooltip(SharedString::from(
                                             hint,
                                         )))
@@ -1844,13 +2231,9 @@ fn tasks(
                                                         s.outline(px(2.))
                                                             .outline_color(|| theme().ring)
                                                     })
-                                                    .on_press(move || {
-                                                        chosen.update(|v| {
-                                                            *v = (*v != Some(i)).then_some(i)
-                                                        })
-                                                    })
+                                                    .on_press(move || store.toggle_chosen_task(i))
                                                     .bg(move || {
-                                                        if chosen.get() == Some(i) {
+                                                        if store.chosen_task() == Some(i) {
                                                             theme().ring.opacity(0.17)
                                                         } else {
                                                             AdaptiveColor::TRANSPARENT
@@ -1981,7 +2364,7 @@ fn tasks(
                                 )),
                         );
                     }
-                    if let Some(index) = chosen.get()
+                    if let Some(index) = store.chosen_task()
                         && let Some(t) = report.tasks.get(index)
                     {
                         let (upstream, downstream) = report.task_links(index);
@@ -2070,7 +2453,7 @@ fn tasks(
                                         .rounded(px(4.))
                                         .bg(|| theme().muted)
                                         .hover(|s| s.bg(|| theme().accent))
-                                        .on_press(move || chosen.set(Some(id)))
+                                        .on_press(move || store.set_chosen_task(Some(id)))
                                         .child(
                                             text(name)
                                                 .text_size(px(11.))
@@ -2097,7 +2480,7 @@ fn tasks(
                             .child(label(tr("analysis.rank"))),
                     );
                     let mut last = None;
-                    for i in ranked(&report, &query, group.get()) {
+                    for i in ranked(&report, &query, store.group()) {
                         let t = &report.tasks[i];
                         if !w.is_full()
                             && t.start_ms
@@ -2106,7 +2489,7 @@ fn tasks(
                             continue;
                         }
                         let on_critical = critical_set.contains(&i);
-                        let key = match group.get() {
+                        let key = match store.group() {
                             1 => Some(&t.module),
                             2 => Some(&t.category),
                             _ => None,
@@ -2135,13 +2518,9 @@ fn tasks(
                             button()
                                 .test_id(&format!("analysis.task-{i}"))
                                 .w_full()
-                                .on_press(move || {
-                                    chosen.update(|current| {
-                                        *current = (*current != Some(i)).then_some(i)
-                                    })
-                                })
+                                .on_press(move || store.toggle_chosen_task(i))
                                 .bg(move || {
-                                    if chosen.get() == Some(i) {
+                                    if store.chosen_task() == Some(i) {
                                         theme().ring.opacity(0.17)
                                     } else if on_critical {
                                         crate::theme::warning().opacity(0.08)
@@ -2159,8 +2538,6 @@ fn tasks(
                     rows.into_element()
                 })),
         );
-    let level = signal(0usize);
-    let filter = signal(String::new());
     let mut toolbar = row()
         .flex_wrap()
         .px_2()
@@ -2177,9 +2554,13 @@ fn tasks(
     .enumerate()
     {
         toolbar = toolbar.child(
-            scope_chip(tr(key), move || level.get() == i, move || level.set(i))
-                .test_id(test_id)
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
+            scope_chip(
+                tr(key),
+                move || store.log_level() == i,
+                move || store.set_log_level(i),
+            )
+            .test_id(test_id)
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
         );
     }
     let toolbar = toolbar.child(view().flex_1()).child(
@@ -2187,18 +2568,26 @@ fn tasks(
             .test_id("analysis.log-filter")
             .w(px(156.))
             .placeholder(tr_string("analysis.search"))
-            .value(move || filter.get())
-            .on_change(move |v: &str| filter.set(v.to_owned())),
+            .value(move || store.log_filter())
+            .on_change(move |v: &str| {
+                if v != store.log_filter() {
+                    store.set_log_filter(v.to_owned());
+                }
+            }),
     );
     let logs = column().flex_1().child(toolbar).child(dynamic(move || {
         let report = data.get();
-        let query = filter.get().to_lowercase();
-        let target = chosen.get().map(|i| task_name(&report.tasks[i]));
+        let query = store.log_filter().to_lowercase();
+        let target = store
+            .chosen_task()
+            .and_then(|i| report.tasks.get(i))
+            .map(task_name);
+        let current_level = levels[store.log_level().min(levels.len() - 1)];
         let lines = report
             .logs
             .iter()
             .filter(|(kind, line)| {
-                analysis::effective_log_level(kind, line) == levels[level.get()]
+                analysis::effective_log_level(kind, line) == current_level
                     && line.to_lowercase().contains(&query)
                     && target.as_ref().is_none_or(|name| line.contains(name))
             })
@@ -2979,5 +3368,226 @@ mod tests {
         cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
         let app = nsh_testing::Headless::start(cfg).unwrap();
         check_log_classification_ui(app)
+    }
+
+    struct SessionRestoreServices(open_deveco_core::AppServices);
+    impl Drop for SessionRestoreServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct TraceSessionBuildStub;
+
+    impl open_deveco_core::BuildService for TraceSessionBuildStub {
+        fn name(&self) -> &'static str {
+            "analyzer-trace-session-stub"
+        }
+        fn sync_project(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn build_history(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<BuildAnalysis>> {
+            Ok(Vec::new())
+        }
+        fn analyze_trace(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<BuildAnalysis> {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("trace")
+                .to_owned();
+            if stem == "trace-a" {
+                Ok(BuildAnalysis {
+                    name: "Imported Trace A".into(),
+                    finished: "2026-01-01 | 09:00".into(),
+                    elapsed_ms: 320,
+                    outcome: BuildOutcome::Succeeded,
+                    tasks: vec![BuildTaskTiming {
+                        module: "entry".into(),
+                        task: "CompileTraceA".into(),
+                        elapsed_ms: 320,
+                        start_ms: Some(0),
+                        thread: "Main Thread".into(),
+                        ..Default::default()
+                    }],
+                    logs: vec![("warn".into(), "Warn from Trace A".into())],
+                    ..Default::default()
+                })
+            } else {
+                Ok(BuildAnalysis {
+                    name: "Imported Trace B".into(),
+                    finished: "2026-01-01 | 09:05".into(),
+                    elapsed_ms: 510,
+                    outcome: BuildOutcome::Failed,
+                    tasks: vec![BuildTaskTiming {
+                        module: "lib".into(),
+                        task: "CompileTraceB".into(),
+                        elapsed_ms: 510,
+                        start_ms: Some(0),
+                        thread: "Main Thread".into(),
+                        ..Default::default()
+                    }],
+                    logs: vec![("error".into(), "Error from Trace B".into())],
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    static TRACE_ROOT_A: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static TRACE_ROOT_B: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    #[component]
+    fn TraceSessionTabsHarness() -> impl IntoElement {
+        let root_a = TRACE_ROOT_A.get().unwrap().clone();
+        let root_b = TRACE_ROOT_B.get().unwrap().clone();
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            analysis::hide(true);
+            analysis::set_project_root_for_test(root_a);
+            analysis::seed_build_and_sync_tabs_for_test();
+            analysis::show();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .child(
+                        button()
+                            .test_id("switch-project-b")
+                            .child(text("Switch Project B"))
+                            .on_press(move || analysis::set_project_root_for_test(root_b.clone())),
+                    )
+                    .child(
+                        button()
+                            .test_id("reopen-analyzer")
+                            .child(text("Reopen Analyzer"))
+                            .on_press(analysis::show),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(crate::panels::build_logs::logs_panel()),
+            )
+    }
+
+    fn run_trace_session_persistence_check(
+        scheme: nsh_core::platform::ColorScheme,
+        trace_a: &std::path::Path,
+        trace_b: &std::path::Path,
+    ) -> Result<(), String> {
+        let gone = Duration::from_secs(2);
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TraceSessionTabsHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1120.), px(720.));
+        cfg.environment.color_scheme = scheme;
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+
+        app.wait_for("id:build-analysis")?;
+        app.wait_for("id:analysis.import")?;
+
+        // Import 2 external trace files outside .hvigor/report.
+        app.on_pick_paths(vec![trace_a.to_path_buf()])?;
+        app.press("id:analysis.import")?;
+        app.wait_for("id:analysis.detail-head >> Imported Trace A")?;
+
+        app.on_pick_paths(vec![trace_b.to_path_buf()])?;
+        app.press("id:analysis.import")?;
+        app.wait_for("id:analysis.detail-head >> Imported Trace B")?;
+
+        // Select first imported report (`Imported Trace A`), switch to `Tasks`, and select its task.
+        app.press("text:Imported Trace A")?;
+        app.wait_for("id:analysis.detail-head >> Imported Trace A")?;
+        app.press("Tasks")?;
+        app.wait_for("id:analysis.task-0")?;
+        app.press("id:analysis.task-0")?;
+        app.wait_for("id:analysis.task-details >> text:entry:CompileTraceA")?;
+
+        // Switch to Build Output and Sync Output without closing Build Analyzer.
+        app.press("id:build-tab-analysis.output")?;
+        app.wait_for_gone("id:build-analysis", gone)?;
+        app.press("id:build-tab-toolbar.sync")?;
+        app.wait_for_gone("id:build-analysis", gone)?;
+
+        // Return to Build Analyzer and confirm both imported reports, active selection, mode, and task remain.
+        app.press("id:build-tab-analysis.build")?;
+        app.wait_for("id:build-analysis")?;
+        app.wait_for("text:Imported Trace B")?;
+        app.wait_for("id:analysis.detail-head >> Imported Trace A")?;
+        app.wait_for("id:analysis.task-details >> text:entry:CompileTraceA")?;
+
+        // Closing the Build Analyzer tab explicitly clears imported reports and selection.
+        app.press("id:close-analysis.build")?;
+        app.wait_for_gone("id:build-analysis", gone)?;
+        app.press("id:reopen-analyzer")?;
+        app.wait_for("id:build-analysis")?;
+        assert_eq!(app.screen().count("text:Imported Trace A")?, 0);
+        assert_eq!(app.screen().count("text:Imported Trace B")?, 0);
+
+        // Import in Project A, switch project to Project B, and verify old imported reports disappear.
+        app.on_pick_paths(vec![trace_a.to_path_buf()])?;
+        app.press("id:analysis.import")?;
+        app.wait_for("id:analysis.detail-head >> Imported Trace A")?;
+        app.press("id:switch-project-b")?;
+        app.wait_for_gone("id:build-analysis", gone)?;
+        app.press("id:reopen-analyzer")?;
+        app.wait_for("id:build-analysis")?;
+        assert_eq!(app.screen().count("text:Imported Trace A")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn imported_reports_and_selection_survive_output_tab_switches_until_close_or_project_change_across_themes()
+    -> Result<(), String> {
+        let base = std::env::temp_dir().join("open-deveco-analyzer-tab-session");
+        let _ = std::fs::remove_dir_all(&base);
+        let root_a = base.join("project-a");
+        let root_b = base.join("project-b");
+        let external = base.join("external");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let trace_a = external.join("trace-a.json");
+        let trace_b = external.join("trace-b.json");
+        std::fs::write(&trace_a, "{}").unwrap();
+        std::fs::write(&trace_b, "{}").unwrap();
+
+        let _ = TRACE_ROOT_A.set(root_a.clone());
+        let _ = TRACE_ROOT_B.set(root_b.clone());
+
+        let original = crate::services::app_services();
+        let _restore = SessionRestoreServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            build: std::sync::Arc::new(TraceSessionBuildStub),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            run_trace_session_persistence_check(scheme, &trace_a, &trace_b)?;
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }
