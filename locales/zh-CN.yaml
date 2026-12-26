@@ -3007,6 +3007,8 @@ signing:
   team: "团队"
   managed: "描述文件 · DevEco 托管"
   agc: "请在「构建、执行、部署」中配置可信的 AGC 适配器以连接 AppGallery Connect。"
+  auto_debug_source: "来源：AGC 自动生成的调试签名（agcDebug）"
+  remote_source: "远端签名（agc: 外部密钥别名）"
   hint_team: "请先填写团队 ID 再分发。"
   hint_app_only: "请选择用于分发的正式 .app 包。"
   hint_verify_first: "请先校验包签名再分发。"

@@ -3007,6 +3007,8 @@ signing:
   team: "Team"
   managed: "Provisioning Profile · DevEco Managed Profile"
   agc: "Configure a trusted AGC adapter in Build, Execution, Deployment to connect to AppGallery Connect."
+  auto_debug_source: "Source: AGC auto-generated debug signing (agcDebug)"
+  remote_source: "Remote signing (agc: external key alias)"
   hint_team: "Enter a Team ID before distributing."
   hint_app_only: "Select a release .app package to distribute."
   hint_verify_first: "Verify the package signature before distributing."
