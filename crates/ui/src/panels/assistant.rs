@@ -2067,4 +2067,304 @@ mod tests {
         verify_inline_isolation(nsh_testing::windowed_root::<InlineIsolationLightHarness>)?;
         verify_inline_isolation(nsh_testing::windowed_root::<InlineIsolationDarkHarness>)
     }
+
+    struct SymbolFixtureMeta {
+        source: String,
+        symbols: Vec<open_deveco_core::OutlineSymbol>,
+        short_label: String,
+        long_label: String,
+        build_label: String,
+        fallback_label: String,
+        giant_label: String,
+    }
+
+    fn symbol_mention_fixture() -> SymbolFixtureMeta {
+        use open_deveco_core::OutlineSymbol;
+
+        let mut lines = vec![
+            "export function shortHelper(): number {".to_owned(),
+            "  return 1;".to_owned(),
+            "}".to_owned(),
+        ];
+        let short_end = lines.len() as u32;
+
+        lines.extend([
+            "export function SIBLING_MARKER_372(): number {".to_owned(),
+            "  return 2;".to_owned(),
+            "}".to_owned(),
+        ]);
+
+        let build_start = lines.len() as u32 + 3;
+        lines.extend([
+            "@Component".to_owned(),
+            "struct NestedBox {".to_owned(),
+            "  build() {".to_owned(),
+            "    NESTED_BUILD_MARKER_372".to_owned(),
+            "  }".to_owned(),
+        ]);
+        let build_end = lines.len() as u32;
+        lines.push("}".to_owned());
+
+        let long_start = lines.len() as u32 + 1;
+        lines.push("export function longProcessor(): number {".to_owned());
+        for i in 1..=25 {
+            lines.push(format!("  let step{i} = {i};"));
+        }
+        lines.push("  return LONG_TAIL_MARKER_372;".to_owned());
+        lines.push("}".to_owned());
+        let long_end = lines.len() as u32;
+
+        let giant_start = lines.len() as u32 + 1;
+        lines.push("export function oversizedFunc(): number {".to_owned());
+        for i in 1..=215 {
+            lines.push(format!("  let row{i} = {i};"));
+        }
+        lines.push("  return OVERSIZED_DROPPED_372;".to_owned());
+        lines.push("}".to_owned());
+        let giant_end = lines.len() as u32;
+        let giant_capped_end = giant_start + ai::mentions::SYMBOL_MAX_LINES as u32 - 1;
+
+        let fallback_start = lines.len() as u32 + 1;
+        lines.extend([
+            "export function fallbackTail() {".to_owned(),
+            "  return FALLBACK_EOF_MARKER_372;".to_owned(),
+        ]);
+        let fallback_end = lines.len() as u32;
+
+        let symbols = vec![
+            OutlineSymbol {
+                name: "shortHelper".into(),
+                kind: "function".into(),
+                line: 1,
+                depth: 0,
+                start_line: Some(1),
+                end_line: Some(short_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "SIBLING_MARKER_372".into(),
+                kind: "function".into(),
+                line: short_end + 1,
+                depth: 0,
+                start_line: Some(short_end + 1),
+                end_line: Some(short_end + 3),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "build".into(),
+                kind: "method".into(),
+                line: build_start,
+                depth: 1,
+                start_line: Some(build_start),
+                end_line: Some(build_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "longProcessor".into(),
+                kind: "function".into(),
+                line: long_start,
+                depth: 0,
+                start_line: Some(long_start),
+                end_line: Some(long_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "oversizedFunc".into(),
+                kind: "function".into(),
+                line: giant_start,
+                depth: 0,
+                start_line: Some(giant_start),
+                end_line: Some(giant_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "fallbackTail".into(),
+                kind: "function".into(),
+                line: fallback_start,
+                depth: 0,
+                start_line: Some(fallback_start),
+                end_line: None,
+                range_exact: false,
+            },
+        ];
+
+        SymbolFixtureMeta {
+            source: lines.join("\n"),
+            symbols,
+            short_label: format!("@symbol shortHelper · active.ets:1-{short_end}"),
+            long_label: format!("@symbol longProcessor · active.ets:{long_start}-{long_end}"),
+            build_label: format!("@symbol build · active.ets:{build_start}-{build_end}"),
+            fallback_label: format!(
+                "@symbol fallbackTail · active.ets:{fallback_start}-{fallback_end}"
+            ),
+            giant_label: format!(
+                "@symbol oversizedFunc · active.ets:{giant_start}-{giant_capped_end}"
+            ),
+        }
+    }
+
+    fn symbol_mention_body(appearance: Appearance) -> impl IntoElement {
+        let fixture = symbol_mention_fixture();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor_arkts(&fixture.source);
+        crate::store::seed_outline_symbols(fixture.symbols);
+        nsh_core::element::set_color_scheme(appearance);
+        view().size_full().flex_col().child(panel())
+    }
+
+    #[component]
+    fn SymbolMentionsLightHarness() -> impl IntoElement {
+        symbol_mention_body(Appearance::Light)
+    }
+
+    #[component]
+    fn SymbolMentionsDarkHarness() -> impl IntoElement {
+        symbol_mention_body(Appearance::Dark)
+    }
+
+    fn attach_symbol_query(
+        ui: &mut nsh_testing::Headless,
+        timeout: Duration,
+        query: &str,
+        expected_label: &str,
+        expected_warning: Option<&str>,
+    ) -> Result<(), String> {
+        let field = "id:assistant-prompt";
+        ui.type_text(field, query)?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for(expected_label)?;
+        if let Some(badge) = expected_warning {
+            ui.wait_for("id:assistant-choice-warning-0")?;
+            ui.wait_for(badge)?;
+        } else {
+            assert_eq!(ui.screen().count("id:assistant-choice-warning-0")?, 0);
+        }
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.wait_for(expected_label)?;
+        Ok(())
+    }
+
+    fn verify_symbol_mentions(root: fn() -> nsh_engine::Root) -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider();
+        let meta = symbol_mention_fixture();
+        let mut cfg = nsh_engine::EngineConfig::new(root());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(640.), px(900.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+
+        // 1. Short function includes exact range and zero sibling leakage when inspected.
+        attach_symbol_query(
+            &mut ui,
+            timeout,
+            "@symbol shortHelper",
+            &meta.short_label,
+            None,
+        )?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-warning-0")?, 0);
+        ui.press("id:assistant-attachment-inspect-0")?;
+        ui.wait_for("id:assistant-attachment-preview-0")?;
+        ui.wait_for("id:assistant-attachment-preview-0 >> text:/return 1;/")?;
+        assert_eq!(
+            ui.screen()
+                .count("id:assistant-attachment-preview-warning-0")?,
+            0
+        );
+        assert!(
+            !ui.screen()
+                .texts()
+                .iter()
+                .any(|t| t.contains("SIBLING_MARKER_372"))
+        );
+        ui.press("id:assistant-attachment-preview-close-0")?;
+        ui.wait_for_gone("id:assistant-attachment-preview-0", timeout)?;
+
+        // 2. Long (>20 lines) function retains full body and tail marker when inspected.
+        attach_symbol_query(
+            &mut ui,
+            timeout,
+            "@symbol longProcessor",
+            &meta.long_label,
+            None,
+        )?;
+        ui.press("id:assistant-attachment-inspect-1")?;
+        ui.wait_for("id:assistant-attachment-preview-1")?;
+        ui.wait_for("id:assistant-attachment-preview-1 >> text:/return LONG_TAIL_MARKER_372;/")?;
+        ui.press("id:assistant-attachment-preview-close-1")?;
+        ui.wait_for_gone("id:assistant-attachment-preview-1", timeout)?;
+
+        // 3. Nested method attaches exact internal method span.
+        attach_symbol_query(&mut ui, timeout, "@symbol build", &meta.build_label, None)?;
+
+        // 4. Fallback symbol surfaces heuristic warning badge in picker, chip, and preview.
+        attach_symbol_query(
+            &mut ui,
+            timeout,
+            "@symbol fallbackTail",
+            &meta.fallback_label,
+            Some("Approx. range"),
+        )?;
+        ui.wait_for("id:assistant-attachment-warning-3")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-attachment-inspect-3")?
+                .unwrap()
+                .clipped
+        );
+        ui.press("id:assistant-attachment-inspect-3")?;
+        ui.wait_for("id:assistant-attachment-preview-warning-3")?;
+        ui.wait_for("Exact symbol end could not be resolved; showing a bounded heuristic range.")?;
+        ui.wait_for("id:assistant-attachment-preview-3 >> text:/return FALLBACK_EOF_MARKER_372;/")?;
+        ui.press("id:assistant-attachment-preview-close-3")?;
+        ui.wait_for_gone("id:assistant-attachment-preview-3", timeout)?;
+
+        // 5. Oversized symbol (>200 lines) surfaces truncation warning badge and hint before send.
+        attach_symbol_query(
+            &mut ui,
+            timeout,
+            "@symbol oversizedFunc",
+            &meta.giant_label,
+            Some("Truncated"),
+        )?;
+        ui.wait_for("id:assistant-attachment-warning-4")?;
+        ui.press("id:assistant-attachment-inspect-4")?;
+        ui.wait_for("id:assistant-attachment-preview-warning-4")?;
+        ui.wait_for(
+            "Symbol exceeded the attachment limit (200 lines / 32 KiB) and was truncated.",
+        )?;
+        ui.press("id:assistant-attachment-preview-close-4")?;
+        ui.wait_for_gone("id:assistant-attachment-preview-4", timeout)?;
+
+        // 6. Send prompt and verify model request sees exact spans without sibling/tail leaks.
+        ui.type_text(field, "Inspect symbols")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("symbol request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        let reqs = provider.requests.lock().unwrap();
+        let attached = &reqs[0].context.tool_result;
+        assert!(attached.contains(&meta.short_label));
+        assert!(!attached.contains("SIBLING_MARKER_372"));
+        assert!(attached.contains(&meta.long_label));
+        assert!(attached.contains("LONG_TAIL_MARKER_372"));
+        assert!(attached.contains(&meta.build_label));
+        assert!(attached.contains("NESTED_BUILD_MARKER_372"));
+        assert!(attached.contains(&meta.fallback_label));
+        assert!(attached.contains("FALLBACK_EOF_MARKER_372"));
+        assert!(attached.contains(&meta.giant_label));
+        assert!(!attached.contains("OVERSIZED_DROPPED_372"));
+        Ok(())
+    }
+
+    #[test]
+    fn symbol_mentions_preserve_exact_spans_surface_warnings_and_preview_before_send_across_themes()
+    -> Result<(), String> {
+        verify_symbol_mentions(nsh_testing::windowed_root::<SymbolMentionsLightHarness>)?;
+        verify_symbol_mentions(nsh_testing::windowed_root::<SymbolMentionsDarkHarness>)
+    }
 }

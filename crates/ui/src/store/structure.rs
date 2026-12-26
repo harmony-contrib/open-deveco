@@ -328,6 +328,7 @@ mod tests {
                 kind: kind.to_owned(),
                 depth,
                 line: i as u32 + 1,
+                ..Default::default()
             })
             .collect(),
             "struct Page {\n @State private title\n z(){\n  function inner(){} }\n a(){} }\nclass Another {}",

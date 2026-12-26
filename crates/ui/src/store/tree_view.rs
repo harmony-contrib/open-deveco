@@ -2137,6 +2137,7 @@ mod tests {
                 kind: "@Component struct".into(),
                 line: 3,
                 depth: 0,
+                ..Default::default()
             }],
         );
         let rows = project(&s, false);

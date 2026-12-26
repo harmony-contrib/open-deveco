@@ -2429,6 +2429,7 @@ mod tests {
                 kind: "class".into(),
                 line: 1,
                 depth: 0,
+                ..Default::default()
             }],
             folding_ranges: vec![FoldingRange {
                 start_line: 0,

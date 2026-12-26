@@ -326,6 +326,7 @@ mod tests {
             kind: "method".into(),
             line: 24,
             depth: 0,
+            ..Default::default()
         }]);
         view()
             .w_full()
@@ -362,6 +363,7 @@ mod tests {
             kind: "method".into(),
             line: 12,
             depth: 0,
+            ..Default::default()
         }]);
         view()
             .w_full()
@@ -424,6 +426,7 @@ mod tests {
                     kind: kind.into(),
                     line,
                     depth,
+                    ..Default::default()
                 },
             )
             .collect(),
