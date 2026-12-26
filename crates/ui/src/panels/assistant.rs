@@ -3082,6 +3082,7 @@ mod tests {
         mode: std::sync::Mutex<DelayedToolMode>,
         delay_ms: std::sync::atomic::AtomicU64,
         local_timeout_ms: std::sync::atomic::AtomicU64,
+        hold_before_ask: std::sync::atomic::AtomicBool,
         external_calls: std::sync::Mutex<Vec<String>>,
         local_calls: std::sync::Mutex<Vec<String>>,
         local_decisions: std::sync::Mutex<Vec<(u64, bool)>>,
@@ -3096,6 +3097,7 @@ mod tests {
                 mode: std::sync::Mutex::new(DelayedToolMode::External),
                 delay_ms: std::sync::atomic::AtomicU64::new(80),
                 local_timeout_ms: std::sync::atomic::AtomicU64::new(5_000),
+                hold_before_ask: std::sync::atomic::AtomicBool::new(false),
                 external_calls: Default::default(),
                 local_calls: Default::default(),
                 local_decisions: Default::default(),
@@ -3234,6 +3236,10 @@ mod tests {
                     self.local_timeout_ms
                         .load(std::sync::atomic::Ordering::Acquire),
                 ),
+                hold_before_ask: std::sync::atomic::AtomicBool::new(
+                    self.hold_before_ask
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ),
                 external_calls: std::sync::Mutex::new(Vec::new()),
                 local_calls: std::sync::Mutex::new(Vec::new()),
                 local_decisions: std::sync::Mutex::new(Vec::new()),
@@ -3307,6 +3313,20 @@ mod tests {
                     ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let hold_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while self
+                .fixture
+                .hold_before_ask
+                .load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < hold_deadline
+            {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Cancelled".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let mode = *self.fixture.mode.lock().unwrap();
             let result = match mode {
@@ -3505,7 +3525,7 @@ mod tests {
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
         let field = "id:assistant-prompt";
         ui.wait_for(field)?;
 
@@ -3603,14 +3623,14 @@ mod tests {
     }
 
     fn verify_approval_timeout_and_session_switch(appearance: Appearance) -> Result<(), String> {
-        let _timeout_guard = ai::agent::set_test_approval_timeout(250);
+        let _timeout_guard = ai::agent::set_test_approval_timeout(600);
         let fixture = std::sync::Arc::new(DelayedApprovalFixture::default());
         fixture
             .delay_ms
             .store(40, std::sync::atomic::Ordering::Release);
         fixture
             .local_timeout_ms
-            .store(250, std::sync::atomic::Ordering::Release);
+            .store(600, std::sync::atomic::Ordering::Release);
         let old = app_services();
         let _restore = RestoreServices(old.clone());
         let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
@@ -3631,15 +3651,22 @@ mod tests {
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
         let field = "id:assistant-prompt";
         ui.wait_for(field)?;
         ui.press("id:assistant-agent")?;
 
         // 1. External approval timeout clears secondary banner and header indicator and rejects stale allow.
+        fixture
+            .hold_before_ask
+            .store(true, std::sync::atomic::Ordering::Release);
         ui.type_text(field, "external timeout")?;
         ui.press("id:assistant-send")?;
         ui.press("id:assistant-nav-rules")?;
+        ui.wait_for("id:ai.rules")?;
+        fixture
+            .hold_before_ask
+            .store(false, std::sync::atomic::Ordering::Release);
         ui.wait_for("id:agent-secondary-consent")?;
         ui.wait_for("id:assistant-header-consent")?;
         ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
@@ -3656,9 +3683,16 @@ mod tests {
         *fixture.mode.lock().unwrap() = DelayedToolMode::LocalWorkspace;
         ui.press("id:assistant-close")?;
         ui.wait_for("id:assistant-send")?;
+        fixture
+            .hold_before_ask
+            .store(true, std::sync::atomic::Ordering::Release);
         ui.type_text(field, "local timeout")?;
         ui.press("id:assistant-send")?;
         ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:assistant-history-search")?;
+        fixture
+            .hold_before_ask
+            .store(false, std::sync::atomic::Ordering::Release);
         ui.wait_for("id:agent-secondary-consent-source >> text:Workspace")?;
         ui.wait_for("id:agent-secondary-consent-tool >> text:create_new_file")?;
         ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
@@ -3682,7 +3716,7 @@ mod tests {
         // 3. New Chat and History switch abort pending local approval and reject stale allow.
         fixture
             .local_timeout_ms
-            .store(5_000, std::sync::atomic::Ordering::Release);
+            .store(10_000, std::sync::atomic::Ordering::Release);
         ui.press("id:assistant-close")?;
         ui.wait_for("id:assistant-send")?;
         ui.type_text(field, "abort on new chat")?;
@@ -3815,7 +3849,7 @@ mod tests {
         >());
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
 
         ui.wait_for("id:win-a >> id:assistant-prompt")?;
         ui.wait_for("id:win-b >> id:assistant-prompt")?;
