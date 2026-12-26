@@ -377,3 +377,49 @@ pub(super) fn call(
     }
     Ok(result["content"].to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_checks_http_endpoint_rules_and_allows_off_mode() {
+        assert!(validate(&AiSettings::default(), "").is_ok());
+
+        let with_header_only = AiSettings {
+            mcp_header: "X-Auth".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate(&with_header_only, "").unwrap_err().to_string(),
+            "invalid input: Missing MCP command or endpoint"
+        );
+
+        let malformed = AiSettings {
+            mcp_endpoint: "not a url".into(),
+            ..Default::default()
+        };
+        assert!(validate(&malformed, "").is_err());
+
+        let non_local_http = AiSettings {
+            mcp_endpoint: "http://example.com/mcp".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate(&non_local_http, "").unwrap_err().to_string(),
+            "invalid input: Use HTTPS or a loopback endpoint"
+        );
+
+        let loopback_http = AiSettings {
+            mcp_endpoint: "http://127.0.0.1:8080/mcp".into(),
+            ..Default::default()
+        };
+        assert!(validate(&loopback_http, "").is_ok());
+
+        let remote_https = AiSettings {
+            mcp_endpoint: "https://mcp.example.com/v1".into(),
+            ..Default::default()
+        };
+        assert!(validate(&remote_https, "").is_ok());
+    }
+}

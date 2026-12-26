@@ -90,7 +90,7 @@ fn credential_notice(state: CredentialState) -> Option<String> {
     (!warnings.is_empty()).then(|| warnings.join(" · "))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transport {
     Off,
     Http,
@@ -108,6 +108,22 @@ fn transport_of(config: &AiSettings) -> Transport {
     } else {
         Transport::Off
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HttpEndpointError {
+    MissingUrl,
+}
+
+fn http_endpoint_value(transport: Transport, raw: &str) -> Result<String, HttpEndpointError> {
+    if transport != Transport::Http {
+        return Ok(String::new());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HttpEndpointError::MissingUrl);
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn rounds_text(config: &AiSettings) -> String {
@@ -242,16 +258,8 @@ impl FormSignals {
         })
     }
 
-    fn apply_remote(&self, config: &AiSettings, creds: CredentialState, rev: u64) {
-        self.saved.set(config.clone());
-        self.credentials.set(creds);
-        self.base_rev.set(rev);
-        self.synced_rev.set(rev);
-        self.conflict.set(false);
+    fn sync_config_fields(&self, config: &AiSettings) {
         self.enabled.set(config.enabled);
-        let inline_now = chat().with_untracked(|c| c.inline) && config.enabled;
-        self.inline.set(inline_now);
-        self.inline_saved.set(inline_now);
         self.provider.set(config.provider);
         self.endpoint.set(config.endpoint.clone());
         self.model.set(config.model.clone());
@@ -280,6 +288,18 @@ impl FormSignals {
         self.command.set(config.mcp_command.clone());
         self.arguments
             .set(serde_json::Value::from(config.mcp_args.clone()).to_string());
+    }
+
+    fn apply_remote(&self, config: &AiSettings, creds: CredentialState, rev: u64) {
+        self.saved.set(config.clone());
+        self.credentials.set(creds);
+        self.base_rev.set(rev);
+        self.synced_rev.set(rev);
+        self.conflict.set(false);
+        let inline_now = chat().with_untracked(|c| c.inline) && config.enabled;
+        self.inline.set(inline_now);
+        self.inline_saved.set(inline_now);
+        self.sync_config_fields(config);
         self.status.set(String::new());
     }
 
@@ -467,33 +487,43 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                     .child(
                         row()
                             .flex_wrap()
-                            .child(scope_chip(
-                                tr("ai.mcp_off"),
-                                move || transport.get() == Transport::Off,
-                                move || {
-                                    transport.set(Transport::Off);
-                                    mcp_key.set(String::new());
-                                },
-                            ))
-                            .child(scope_chip(
-                                tr("ai.mcp_http"),
-                                move || transport.get() == Transport::Http,
-                                move || transport.set(Transport::Http),
-                            ))
-                            .child(scope_chip(
-                                tr("ai.mcp_stdio"),
-                                move || transport.get() == Transport::Stdio,
-                                move || {
-                                    transport.set(Transport::Stdio);
-                                    mcp_key.set(String::new());
-                                },
-                            )),
+                            .child(
+                                scope_chip(
+                                    tr("ai.mcp_off"),
+                                    move || transport.get() == Transport::Off,
+                                    move || {
+                                        transport.set(Transport::Off);
+                                        mcp_key.set(String::new());
+                                    },
+                                )
+                                .test_id("assistant-mcp-off"),
+                            )
+                            .child(
+                                scope_chip(
+                                    tr("ai.mcp_http"),
+                                    move || transport.get() == Transport::Http,
+                                    move || transport.set(Transport::Http),
+                                )
+                                .test_id("assistant-mcp-http"),
+                            )
+                            .child(
+                                scope_chip(
+                                    tr("ai.mcp_stdio"),
+                                    move || transport.get() == Transport::Stdio,
+                                    move || {
+                                        transport.set(Transport::Stdio);
+                                        mcp_key.set(String::new());
+                                    },
+                                )
+                                .test_id("assistant-mcp-stdio"),
+                            ),
                     )
                     .child(dynamic(move || match transport.get() {
                         Transport::Off => col(),
                         Transport::Http => col()
                             .gap_2()
                             .child(field("ai.mcp_url", mcp))
+                            .child(muted(tr("ai.mcp_url_hint")))
                             .child(field("ai.mcp_header", header))
                             .child(muted(tr("ai.mcp_header_hint")))
                             .child(field("ai.mcp_key", mcp_key))
@@ -627,8 +657,16 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                         );
                         return;
                     }
-                    let http = transport.get_untracked() == Transport::Http;
-                    let stdio = transport.get_untracked() == Transport::Stdio;
+                    let mode = transport.get_untracked();
+                    let http = mode == Transport::Http;
+                    let stdio = mode == Transport::Stdio;
+                    let mcp_endpoint = match http_endpoint_value(mode, &mcp.get_untracked()) {
+                        Ok(value) => value,
+                        Err(HttpEndpointError::MissingUrl) => {
+                            status.set(nsh_core::t!("ai.mcp_url_required"));
+                            return;
+                        }
+                    };
                     let mut mcp_args = Vec::new();
                     if stdio {
                         if command.get_untracked().trim().is_empty() {
@@ -677,13 +715,9 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                         provider: provider.get_untracked(),
                         endpoint: endpoint.get_untracked(),
                         model: model.get_untracked(),
-                        mcp_endpoint: if http {
-                            mcp.get_untracked()
-                        } else {
-                            String::new()
-                        },
+                        mcp_endpoint,
                         mcp_header: if http {
-                            header.get_untracked()
+                            header.get_untracked().trim().to_owned()
                         } else {
                             String::new()
                         },
@@ -744,14 +778,13 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                                             != config.endpoint.trim().trim_end_matches('/');
                                     let effective_inline = config.enabled && suggestions;
                                     if owner.is_live() {
+                                        signals.sync_config_fields(&config);
                                         signals.saved.set(config);
                                         signals.credentials.set(state);
                                         signals.base_rev.set(revision);
                                         signals.synced_rev.set(revision);
                                         signals.conflict.set(false);
                                         signals.inline_saved.set(effective_inline);
-                                        key.set(String::new());
-                                        mcp_key.set(String::new());
                                     }
                                     if reset {
                                         ai::history::save();
@@ -792,7 +825,11 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                 .test_id("assistant-save"),
             ),
         )
-        .child(label(move || status.get()))
+        .child(
+            view()
+                .test_id("assistant-status")
+                .child(label(move || status.get())),
+        )
 }
 
 pub(super) fn tools() -> impl IntoElement {
@@ -2261,5 +2298,288 @@ mod tests {
     -> Result<(), String> {
         run_cross_window_assistant_suite(crate::Appearance::Light)?;
         run_cross_window_assistant_suite(crate::Appearance::Dark)
+    }
+
+    #[test]
+    fn http_transport_endpoint_validation_and_transport_inference() {
+        assert_eq!(
+            http_endpoint_value(Transport::Http, ""),
+            Err(HttpEndpointError::MissingUrl)
+        );
+        assert_eq!(
+            http_endpoint_value(Transport::Http, "   \t\n  "),
+            Err(HttpEndpointError::MissingUrl)
+        );
+        assert_eq!(
+            http_endpoint_value(Transport::Http, "  http://127.0.0.1:8080/mcp  "),
+            Ok("http://127.0.0.1:8080/mcp".into())
+        );
+        assert_eq!(http_endpoint_value(Transport::Off, "  "), Ok(String::new()));
+        assert_eq!(http_endpoint_value(Transport::Stdio, ""), Ok(String::new()));
+
+        assert_eq!(transport_of(&AiSettings::default()), Transport::Off);
+        assert_eq!(
+            transport_of(&AiSettings {
+                mcp_endpoint: "http://127.0.0.1:8080/mcp".into(),
+                ..Default::default()
+            }),
+            Transport::Http
+        );
+        assert_eq!(
+            transport_of(&AiSettings {
+                mcp_command: "/usr/local/bin/mcp".into(),
+                ..Default::default()
+            }),
+            Transport::Stdio
+        );
+    }
+
+    #[test]
+    fn http_transport_validation_persistence_and_off_reset_across_themes() -> Result<(), String> {
+        struct StrictHttpMcpService {
+            store: Arc<SharedFileStore>,
+            save_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        fn validate_http_url(url: &str) -> CoreResult<()> {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            let Some((scheme, rest)) = trimmed.split_once("://") else {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "Invalid endpoint URL".into(),
+                ));
+            };
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            if authority.is_empty() || authority.contains('@') || trimmed.contains(['?', '#', '\\'])
+            {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "Invalid endpoint URL".into(),
+                ));
+            }
+            let host = authority
+                .strip_prefix('[')
+                .and_then(|s| s.split(']').next())
+                .unwrap_or_else(|| authority.split(':').next().unwrap_or_default());
+            let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
+            if scheme != "https" && !(scheme == "http" && loopback) {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "Use HTTPS or a loopback endpoint".into(),
+                ));
+            }
+            Ok(())
+        }
+
+        impl AiService for StrictHttpMcpService {
+            fn provider(&self) -> CoreResult<Arc<dyn AiProvider>> {
+                SharedFileAiService {
+                    store: self.store.clone(),
+                }
+                .provider()
+            }
+
+            fn settings(&self) -> AiSettings {
+                self.store.read_profile().settings
+            }
+
+            fn revision(&self) -> u64 {
+                self.store.revision.load(Ordering::Acquire)
+            }
+
+            fn credential_state(&self) -> CredentialState {
+                SharedFileAiService {
+                    store: self.store.clone(),
+                }
+                .credential_state()
+            }
+
+            fn configure(&self, settings: AiSettings, key: String) -> CoreResult<()> {
+                self.configure_with_mcp(settings, key, String::new())
+            }
+
+            fn configure_with_mcp(
+                &self,
+                settings: AiSettings,
+                key: String,
+                mcp_key: String,
+            ) -> CoreResult<()> {
+                self.save_calls.fetch_add(1, Ordering::AcqRel);
+                validate_http_url(&settings.mcp_endpoint)?;
+                let _guard = self.store.lock.lock().unwrap();
+                self.store.write_profile(settings, key, mcp_key);
+                Ok(())
+            }
+        }
+
+        fn run_suite(appearance: crate::Appearance) -> Result<(), String> {
+            let old = crate::services::default_services();
+            let _restore = Restore(old.clone());
+            let initial = AiSettings {
+                enabled: true,
+                provider: Provider::Ollama,
+                endpoint: "http://127.0.0.1:11434".into(),
+                model: "qwen2.5-coder".into(),
+                ..Default::default()
+            };
+            let store = Arc::new(SharedFileStore::new(initial, "api-key-1"));
+            let service = Arc::new(StrictHttpMcpService {
+                store: store.clone(),
+                save_calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            crate::services::set_app_services(AppServices {
+                ai: Some(service.clone()),
+                ..old
+            });
+            let dark = matches!(appearance, crate::Appearance::Dark);
+
+            fn render_http_harness(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::theme::preview(
+                    open_deveco_core::ThemeSettings {
+                        mode,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                panel()
+            }
+
+            #[component]
+            fn LightHarness() -> impl IntoElement {
+                render_http_harness(open_deveco_core::ThemeMode::Light)
+            }
+
+            #[component]
+            fn DarkHarness() -> impl IntoElement {
+                render_http_harness(open_deveco_core::ThemeMode::Dark)
+            }
+
+            let root = if dark {
+                nsh_testing::windowed_root::<DarkHarness>()
+            } else {
+                nsh_testing::windowed_root::<LightHarness>()
+            };
+            let mut cfg = nsh_engine::EngineConfig::new(root);
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.viewport = nsh_engine::Size::new(px(660.), px(1160.));
+            let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+            let timeout = Duration::from_secs(2);
+
+            ui.wait_for("id:assistant-model-button")?;
+            ui.press("id:assistant-model-button")?;
+            ui.wait_for("id:assistant-mcp-http")?;
+            assert!(ui.screen().selected("id:assistant-mcp-off")?);
+
+            // Switch to HTTP mode: URL label drops `(optional)` and shows required hint.
+            ui.press("id:assistant-mcp-http")?;
+            ui.wait_for("id:ai.mcp_url")?;
+            ui.wait_for("Required in HTTP mode. Use HTTPS or a loopback HTTP URL.")?;
+            assert_eq!(ui.screen().count("text:MCP endpoint (optional)")?, 0);
+
+            // Edit draft fields, keep endpoint blank, and verify Save blocks cleanly.
+            ui.clear("id:ai.model")?;
+            ui.type_text("id:ai.model", "draft-model")?;
+            ui.type_text("id:ai.mcp_header", "X-Draft")?;
+            ui.type_text("id:ai.mcp_key", "secret-draft")?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for("id:assistant-status >> text:Enter an MCP HTTP endpoint URL.")?;
+            assert_eq!(service.save_calls.load(Ordering::Acquire), 0);
+            assert!(store.read_profile().settings.mcp_endpoint.is_empty());
+            assert!(ui.screen().selected("id:assistant-mcp-http")?);
+            assert_eq!(
+                ui.screen().input_text("id:ai.mcp_header")?,
+                Some("X-Draft".into())
+            );
+            assert_eq!(
+                ui.screen().input_text("id:ai.model")?,
+                Some("draft-model".into())
+            );
+
+            // Whitespace-only endpoint must also be blocked before touching persistence.
+            ui.type_text("id:ai.mcp_url", "   ")?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for("id:assistant-status >> text:Enter an MCP HTTP endpoint URL.")?;
+            assert_eq!(service.save_calls.load(Ordering::Acquire), 0);
+            assert!(ui.screen().selected("id:assistant-mcp-http")?);
+
+            // Malformed URL rejected cleanly by service validator while preserving drafts.
+            ui.clear("id:ai.mcp_url")?;
+            ui.type_text("id:ai.mcp_url", "not a url")?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for("id:assistant-status >> text:invalid input: Invalid endpoint URL")?;
+            assert!(store.read_profile().settings.mcp_endpoint.is_empty());
+            assert!(ui.screen().selected("id:assistant-mcp-http")?);
+            assert_eq!(
+                ui.screen().input_text("id:ai.mcp_header")?,
+                Some("X-Draft".into())
+            );
+
+            // Non-loopback HTTP URL rejected while preserving drafts.
+            ui.clear("id:ai.mcp_url")?;
+            ui.type_text("id:ai.mcp_url", "http://example.com/mcp")?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for(
+                "id:assistant-status >> text:invalid input: Use HTTPS or a loopback endpoint",
+            )?;
+            assert!(store.read_profile().settings.mcp_endpoint.is_empty());
+            assert!(ui.screen().selected("id:assistant-mcp-http")?);
+
+            // Acceptable loopback HTTP URL with outer whitespace trims, saves, and restores on reopen.
+            ui.clear("id:ai.mcp_url")?;
+            ui.type_text("id:ai.mcp_url", "  http://127.0.0.1:8080/mcp  ")?;
+            ui.clear("id:ai.mcp_header")?;
+            ui.type_text("id:ai.mcp_header", "  X-Mcp-Auth  ")?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for("id:assistant-status >> text:Settings saved")?;
+            let saved = store.read_profile();
+            assert_eq!(saved.settings.mcp_endpoint, "http://127.0.0.1:8080/mcp");
+            assert_eq!(saved.settings.mcp_header, "X-Mcp-Auth");
+            assert_eq!(saved.settings.model, "draft-model");
+            assert_eq!(
+                store.vault.lock().unwrap().1.as_deref(),
+                Some("secret-draft")
+            );
+
+            ui.press("id:assistant-close")?;
+            ui.wait_for("id:assistant-model-button")?;
+            ui.press("id:assistant-model-button")?;
+            ui.wait_for("id:ai.mcp_url")?;
+            assert!(ui.screen().selected("id:assistant-mcp-http")?);
+            assert_eq!(
+                ui.screen().input_text("id:ai.mcp_url")?,
+                Some("http://127.0.0.1:8080/mcp".into())
+            );
+            assert_eq!(
+                ui.screen().input_text("id:ai.mcp_header")?,
+                Some("X-Mcp-Auth".into())
+            );
+
+            // Explicit switch to Off clears persisted MCP transport and restores Off on reopen.
+            ui.press("id:assistant-mcp-off")?;
+            ui.wait_for_gone("id:ai.mcp_url", timeout)?;
+            ui.press("id:assistant-save")?;
+            ui.wait_for("id:assistant-status >> text:Settings saved")?;
+            let off = store.read_profile();
+            assert!(off.settings.mcp_endpoint.is_empty());
+            assert!(off.settings.mcp_header.is_empty());
+            assert!(off.settings.mcp_command.is_empty());
+            assert_eq!(store.vault.lock().unwrap().1, None);
+
+            ui.press("id:assistant-close")?;
+            ui.wait_for("id:assistant-model-button")?;
+            ui.press("id:assistant-model-button")?;
+            ui.wait_for("id:assistant-mcp-off")?;
+            assert!(ui.screen().selected("id:assistant-mcp-off")?);
+            assert!(!ui.screen().selected("id:assistant-mcp-http")?);
+            assert_eq!(ui.screen().count("id:ai.mcp_url")?, 0);
+            Ok(())
+        }
+
+        run_suite(crate::Appearance::Light)?;
+        run_suite(crate::Appearance::Dark)
     }
 }
