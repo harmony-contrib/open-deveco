@@ -131,7 +131,17 @@ impl Connection {
             .timeout_global(Some(Duration::from_secs(timeout)))
             .build()
             .send(request.as_slice())
-            .map_err(|_| failed("The development node rejected the request or is unreachable"))?;
+            .map_err(|err| match err {
+                ureq::Error::StatusCode(401 | 403) if method == "pair" => {
+                    invalid("Pairing code was rejected or expired")
+                }
+                ureq::Error::StatusCode(401 | 403) => {
+                    failed("Development node session unauthorized")
+                }
+                ureq::Error::Timeout(_) => failed("Connection to the development node timed out"),
+                ureq::Error::StatusCode(_) => failed("Unexpected development node response"),
+                _ => failed("The development node rejected the request or is unreachable"),
+            })?;
         if response.status().as_u16() != 200 {
             return Err(failed("Unexpected development node response"));
         }
@@ -344,5 +354,181 @@ mod tests {
             relative(dir.path(), &dir.path().join("sub/new")).unwrap(),
             "sub/new"
         );
+    }
+
+    struct StubLsp;
+    impl LspService for StubLsp {
+        fn name(&self) -> &'static str {
+            "stub-lsp"
+        }
+        fn open_document(
+            &self,
+            _: &Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn close_document(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn lint_document(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.to_owned())
+        }
+        fn hover(
+            &self,
+            _: &Path,
+            _: &str,
+            _: open_deveco_core::TextPosition,
+        ) -> CoreResult<Option<open_deveco_core::HoverInfo>> {
+            Ok(None)
+        }
+        fn goto_definition(
+            &self,
+            _: &Path,
+            _: &str,
+            _: open_deveco_core::TextPosition,
+        ) -> CoreResult<Option<open_deveco_core::LocationLink>> {
+            Ok(None)
+        }
+        fn rename(
+            &self,
+            _: &Path,
+            _: &str,
+            _: open_deveco_core::TextPosition,
+            _: &str,
+        ) -> CoreResult<Option<open_deveco_core::WorkspaceEdit>> {
+            Ok(None)
+        }
+        fn workspace_symbols(&self, _: &str) -> CoreResult<Vec<open_deveco_core::WorkspaceSymbol>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn pairing_errors_preserve_categories_without_echoing_secrets() {
+        let client = Client::new(Arc::new(StubLsp), None);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let secret_key = "SecretOneTimeCode_0123456789ABCDEFGHJKLMNPQ";
+        assert_eq!(secret_key.len(), 43);
+
+        let project_err = client
+            .connect(
+                Path::new("relative/project"),
+                "http://127.0.0.1:8831",
+                secret_key,
+            )
+            .unwrap_err();
+        assert!(matches!(project_err, CoreError::InvalidInput(ref msg) if msg.contains("project")));
+        assert!(!project_err.to_string().contains(secret_key));
+
+        let secret_endpoint =
+            "https://user:top-secret-pass@node.example.test/?token=secret123#frag";
+        let endpoint_err = client
+            .connect(&root, secret_endpoint, secret_key)
+            .unwrap_err();
+        assert!(matches!(
+            endpoint_err,
+            CoreError::InvalidInput(ref msg)
+                if msg.contains("HTTPS") || msg.contains("endpoint")
+        ));
+        for secret in [
+            "top-secret-pass",
+            "secret123",
+            "node.example.test",
+            secret_key,
+        ] {
+            assert!(!endpoint_err.to_string().contains(secret));
+        }
+
+        let short_secret = "short-secret-token";
+        let code_err = client
+            .connect(&root, "http://127.0.0.1:8831", short_secret)
+            .unwrap_err();
+        assert!(
+            matches!(code_err, CoreError::InvalidInput(ref msg) if msg.contains("pairing code"))
+        );
+        assert!(!code_err.to_string().contains(short_secret));
+
+        // Simulate a reachable node rejecting a syntactically valid one-time pairing code (HTTP 401).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 512];
+                let mut body_start = None;
+                let mut expected_len = None;
+                loop {
+                    let reached_end = body_start
+                        .zip(expected_len)
+                        .is_some_and(|(start, len)| raw.len() >= start + len);
+                    if reached_end {
+                        break;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if body_start.is_none()
+                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let start = pos + 4;
+                                body_start = Some(start);
+                                let headers = String::from_utf8_lossy(&raw[..pos]);
+                                let content_length = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        if name.trim().eq_ignore_ascii_case("content-length") {
+                                            value.trim().parse::<usize>().ok()
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .unwrap_or(0);
+                                expected_len = Some(content_length);
+                            }
+                        }
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+            }
+        });
+        let rejected = client
+            .connect(&root, &format!("http://{addr}"), secret_key)
+            .unwrap_err();
+        let _ = handle.join();
+        assert!(matches!(
+            rejected,
+            CoreError::InvalidInput(ref msg) if msg.contains("Pairing code was rejected")
+        ));
+        assert!(!rejected.to_string().contains(secret_key));
+
+        // Connect to a closed port -> unreachable connection error, never echoing secrets.
+        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let unreachable = client
+            .connect(&root, &format!("http://{closed_addr}"), secret_key)
+            .unwrap_err();
+        assert!(matches!(unreachable, CoreError::ProcessFailed(_)));
+        assert!(!unreachable.to_string().contains(secret_key));
     }
 }
