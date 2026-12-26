@@ -210,6 +210,7 @@ pub struct RunConfiguration {
     pub kind: RunConfigurationKind,
     pub build_backend: Option<BuildBackend>,
     pub auto_apply: bool,
+    pub pinned: bool,
     pub name: String,
     pub module_name: String,
     pub product_name: String,
@@ -275,6 +276,7 @@ impl Default for RunConfiguration {
             kind: RunConfigurationKind::App,
             build_backend: None,
             auto_apply: false,
+            pinned: false,
             name: "entry".into(),
             module_name: "entry".into(),
             product_name: "default".into(),
@@ -370,10 +372,12 @@ mod run_config_tests {
         let parsed: RunConfiguration = serde_json::from_str(legacy).expect("legacy json");
         assert_eq!(parsed.kind, RunConfigurationKind::App);
         assert!(parsed.before_launch.is_empty());
+        assert!(!parsed.pinned);
 
         let mut cfg = RunConfiguration {
             name: "compound".into(),
             kind: RunConfigurationKind::Compound,
+            pinned: true,
             compound_targets: vec!["entry".into(), "feature".into()],
             before_launch: vec![
                 BeforeLaunchStep::SyncProject,
@@ -393,6 +397,7 @@ mod run_config_tests {
         let encoded = serde_json::to_string(&cfg).expect("serialize");
         let decoded: RunConfiguration = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, cfg);
+        assert!(decoded.pinned);
         cfg.name.clear();
         assert!(
             RunConfigurations {

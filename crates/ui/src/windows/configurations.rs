@@ -409,10 +409,11 @@ fn sidebar() -> impl IntoElement {
                         move || {
                             if expanded.get() { rows.get().1 } else { vec![] }
                         },
-                        |(i, _, _)| *i,
+                        |row| row.index,
                         move |item, _| {
-                            let i = item.get_untracked().0;
-                            let kind = item.get_untracked().2;
+                            let row = item.get_untracked();
+                            let i = row.index;
+                            let kind = row.kind;
                             let selected = move || rows.get().0 == i;
                             let anchor = element_ref();
                             effect(move || {
@@ -477,7 +478,7 @@ fn sidebar() -> impl IntoElement {
                                     move || color(theme().ring),
                                 ))
                                 .child(
-                                    text(move || item.get().1)
+                                    text(move || item.get().name)
                                         .flex_1()
                                         .min_w(px(0.))
                                         .truncate()
@@ -485,11 +486,28 @@ fn sidebar() -> impl IntoElement {
                                         .text_color(move || theme().foreground),
                                 )
                                 .child(when(
+                                    move || item.get().pinned,
                                     move || {
-                                        item.get().2 != open_deveco_core::RunConfigurationKind::App
+                                        view()
+                                            .test_id(&format!("run-config-row-pinned.{i}"))
+                                            .accessible(true)
+                                            .label(tr("run_config.pinned"))
+                                            .flex_shrink_0()
+                                            .tooltip(crate::controls::hint_tooltip(tr(
+                                                "run_config.pinned",
+                                            )))
+                                            .child(lucide_icon(Lucide::Pin, 11., || {
+                                                color(theme().ring)
+                                            }))
+                                    },
+                                ))
+                                .child(when(
+                                    move || {
+                                        item.get().kind
+                                            != open_deveco_core::RunConfigurationKind::App
                                     },
                                     move || {
-                                        text(tr(item.get().2.label_key()))
+                                        text(tr(item.get().kind.label_key()))
                                             .text_size(px(10.5))
                                             .text_color(|| theme().muted_foreground)
                                     },
@@ -1610,6 +1628,100 @@ mod tests {
             app.press_key("escape")?;
             app.wait_for_gone("Installation Options", gone)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rename_duplicate_sort_and_remove_preserve_and_isolate_pinned_state() -> Result<(), String> {
+        let (_guard, saved) = install_memory_project();
+        let gone = Duration::from_secs(1);
+
+        #[component]
+        fn PinnedEditorHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                let project = open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root: std::env::temp_dir().join("open-deveco-test-pinned-editor"),
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![open_deveco_core::ModuleInfo {
+                        name: "entry".into(),
+                        kind: open_deveco_core::ModuleKind::Entry,
+                        root: std::env::temp_dir()
+                            .join("open-deveco-test-pinned-editor")
+                            .join("entry"),
+                        targets: vec![open_deveco_core::ModuleTargetInfo {
+                            name: "default".into(),
+                            apply_to_products: vec!["default".into()],
+                        }],
+                        abilities: vec!["EntryAbility".into()],
+                        device_types: vec![],
+                    }],
+                    products: vec![open_deveco_core::ProductInfo {
+                        name: "default".into(),
+                        ..Default::default()
+                    }],
+                    build_modes: vec!["debug".into(), "release".into()],
+                };
+                let cfg = |name: &str, pinned: bool| open_deveco_core::RunConfiguration {
+                    name: name.into(),
+                    pinned,
+                    ..Default::default()
+                };
+                profiles::seed_profiles_for_test(
+                    project,
+                    open_deveco_core::RunConfigurations {
+                        items: vec![cfg("Alpha", true), cfg("Beta", false), cfg("Gamma", false)],
+                        active: 1,
+                    },
+                );
+                profiles::open();
+            });
+            view().size_full().child(when(profiles::is_open, content))
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PinnedEditorHarness>());
+        config.viewport = Size::new(px(960.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:configuration-name")?;
+        app.wait_for("id:run-config-row-pinned.0")?;
+        assert!(app.screen().layout("id:run-config-row-pinned.1")?.is_none());
+        assert!(app.screen().layout("id:run-config-row-pinned.2")?.is_none());
+
+        // Select pinned Alpha, rename it, duplicate it (copy clears pinned), sort rows,
+        // and remove unpinned Beta cleanly without leaking pinned state to neighbors.
+        app.press("Alpha")?;
+        assert_eq!(
+            app.screen().input_text("id:configuration-name")?,
+            Some("Alpha")
+        );
+        app.clear("id:configuration-name")?;
+        app.type_text("id:configuration-name", "Zeta")?;
+        app.press("Copy Configuration")?;
+        app.wait_for("Zeta (2)")?;
+        app.press("Sort by Name")?;
+        app.wait_for("id:run-config-row-pinned.2")?;
+        assert!(app.screen().layout("id:run-config-row-pinned.0")?.is_none());
+        app.press("Beta")?;
+        app.press("Remove Configuration")?;
+        app.wait_for_gone("Beta", gone)?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:configuration-name", gone)?;
+
+        let persisted = saved.lock().unwrap();
+        let last = persisted.last().expect("saved profiles");
+        let summary: Vec<_> = last
+            .items
+            .iter()
+            .map(|c| (c.name.as_str(), c.pinned))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("Gamma", false), ("Zeta", true), ("Zeta (2)", false)]
+        );
         Ok(())
     }
 }

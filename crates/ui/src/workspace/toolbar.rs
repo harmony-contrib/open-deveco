@@ -507,6 +507,20 @@ pub(super) fn config_menu_edit_action(
     .disabled(disabled)
 }
 
+pub(super) fn config_menu_pin_action(
+    id: impl Into<SharedString>,
+    pinned: bool,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let id: SharedString = id.into();
+    let (icon, label) = if pinned {
+        (Lucide::PinOff, "run_config.unpin")
+    } else {
+        (Lucide::Pin, "run_config.pin")
+    };
+    crate::controls::icon_menu_action(Some(icon), tr(label), None, on_select).test_id(id.as_ref())
+}
+
 fn config_delete_detail_for(
     reason: &std::sync::Arc<dyn Fn() -> Option<&'static str>>,
 ) -> SharedString {
@@ -1746,6 +1760,8 @@ mod tests {
             app.wait_for("Configuration")?;
             app.wait_for("id:toolbar.config-more.edit")?;
             app.wait_for("id:toolbar.config-more.delete")?;
+            assert!(!app.screen().shows("Pin"));
+            assert!(!app.screen().shows("Unpin"));
             app.press_key("escape")?;
             app.wait_for_gone("id:toolbar.config-more.edit", gone)?;
 
