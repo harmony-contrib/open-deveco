@@ -990,6 +990,7 @@ pub(super) fn select(index: usize, record: bool) {
                 s.join_group(index, group);
                 s.active_file_index = Some(index);
                 enforce_tab_limit(s, group);
+                s.diagnostics.clear();
                 s.outline.clear();
                 s.folding_ranges.clear();
                 s.pending_jump = None;
@@ -3473,6 +3474,74 @@ mod tab_tests {
         };
         assert!(!can_split_index(&s, 0));
         assert!(can_split_index(&s, 1));
+    }
+
+    #[test]
+    fn selecting_package_tab_clears_active_file_diagnostics_and_counts() -> Result<(), String> {
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PackageDiagnosticsHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::i18n::init_i18n(crate::LanguageOption::En);
+                state().update(|s| {
+                    s.files = vec![
+                        FileEntry {
+                            full_path: PathBuf::from("/workspace/demo/Index.ets"),
+                            path: "Index.ets".into(),
+                            display_name: "Index.ets".into(),
+                            language: LanguageId::ArkTs,
+                            content: Some("export const a = 1;\n".into()),
+                            dirty: false,
+                            pinned: false,
+                        },
+                        FileEntry {
+                            full_path: PathBuf::from("/workspace/demo/entry.hap"),
+                            path: "entry.hap".into(),
+                            display_name: "entry.hap".into(),
+                            language: LanguageId::PlainText,
+                            content: None,
+                            dirty: false,
+                            pinned: false,
+                        },
+                    ];
+                    s.open_tabs = vec![0, 1];
+                    s.active_file_index = Some(0);
+                    s.diagnostics = vec![open_deveco_core::Diagnostic {
+                        file: PathBuf::from("/workspace/demo/Index.ets"),
+                        line: 1,
+                        column: 1,
+                        severity: open_deveco_core::DiagnosticSeverity::Error,
+                        code: None,
+                        message: "boom".into(),
+                        range: None,
+                    }];
+                });
+            });
+            let status = signal(String::from("ready"));
+            view().child(text(move || status.get())).child(
+                nsh_base::button()
+                    .test_id("verify")
+                    .on_press(move || {
+                        assert_eq!(super::build::diagnostics_counts(), (1, 0));
+                        select_file(1);
+                        assert_eq!(super::build::diagnostics_counts(), (0, 0));
+                        assert!(super::build::diagnostics().is_empty());
+                        status.set("ok".into());
+                    })
+                    .child(text("Verify")),
+            )
+        }
+
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PackageDiagnosticsHarness,
+        >()))
+        .unwrap();
+        app.wait_for("text:ready")?;
+        app.press("id:verify")?;
+        app.wait_for("text:ok")?;
+        Ok(())
     }
 
     #[test]
