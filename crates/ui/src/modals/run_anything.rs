@@ -616,7 +616,16 @@ pub(crate) fn dialog() -> impl IntoElement {
                 .auto_focus(true)
                 .submit_behavior(SubmitBehavior::Submit)
                 .hover(|s| s.border_color(|| theme().ring.opacity(0.65)))
-                .on_submit(move |_: &str| confirm_selected())
+                .on_submit(move |value: &str| {
+                    if modal_state().with_untracked(|d| d.query != value) {
+                        modal_state().update(|d| {
+                            d.query = value.to_owned();
+                            d.selected = 0;
+                            d.error = None;
+                        });
+                    }
+                    confirm_selected();
+                })
                 .w_full()
                 .h(px(34.0))
                 .value(move || modal_state().with(|d| d.query.clone()))
@@ -1059,5 +1068,36 @@ mod tests {
         let mut app = Headless::start(config).map_err(|e| format!("{e:?}"))?;
         app.wait_for("probe-ok")?;
         Ok(())
+    }
+
+    #[test]
+    fn run_anything_ohpm_rejects_empty_module_name_instead_of_silent_noop() -> Result<(), String> {
+        #[component]
+        fn Probe() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::LanguageOption::En);
+            let root = std::env::temp_dir().join("open-deveco-run-anything-empty-mod");
+            store::seed_project_and_open_files_for_test(
+                root.clone(),
+                vec![open_deveco_core::OhpmModuleDeps {
+                    module_name: String::new(),
+                    oh_package_path: root.join("oh-package.json5"),
+                    package_dir: root.clone(),
+                    local_dependency_roots: Vec::new(),
+                    dependencies: Vec::new(),
+                    dev_dependencies: Vec::new(),
+                    dynamic_dependencies: Vec::new(),
+                }],
+                0,
+                Vec::new(),
+            );
+            assert!(store::run_anything_ohpm("ohpm install").is_err());
+            text("empty-module-checked")
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Probe>());
+        config.viewport = Size::new(px(640.), px(480.));
+        let mut app = Headless::start(config).map_err(|e| format!("{e:?}"))?;
+        app.wait_for("empty-module-checked")
     }
 }
