@@ -215,6 +215,7 @@ toolbar:
   debug: "Отладка"
   profile: "Профилирование"
   lint: "Проверить код"
+  account: "Аккаунт проекта"
 
   vcs_update: "Обновить проект"
   vcs_commit: "Зафиксировать изменения"
@@ -4864,6 +4865,17 @@ cloud:
   time_range: "Период"
   function_busy: "Выполняется облачная операция. Переключение функции недоступно до завершения."
   app_busy: "Выполняется облачная операция. Переключение приложения недоступно до завершения."
+  account_unconfigured: "Не настроено"
+  account_disconnected: "Вход не выполнен"
+  account_connected: "Подключено"
+  account_attention: "Сессия истекла или недействительна"
+  account_disconnected_hint: "Войдите через настроенный адаптер AGC для доступа к службам CloudDev."
+  account_connected_hint: "Сессия активна и готова к работе с CloudDev и публикацией приложений."
+  account_expired: "Сессия аккаунта истекла или изменилась. Выполните вход повторно."
+  open_cloud: "Открыть CloudDev"
+  reconnect: "Повторно подключиться к AGC"
+  check_connection: "Проверить подключение"
+  account_endpoint: "Адаптер"
 
 cpp:
   close_hierarchy: "Закрыть иерархию включений"

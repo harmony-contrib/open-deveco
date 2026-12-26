@@ -262,6 +262,18 @@ fn account() -> View {
                     )
             },
         ))
+        .child(when(
+            || get(|s| s.account_error.is_some()),
+            || {
+                text(|| get(|s| SharedString::from(s.account_error.clone().unwrap_or_default())))
+                    .test_id("cloud.account-error")
+                    .w_full()
+                    .min_w(px(0.))
+                    .text_size(px(11.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| theme().destructive)
+            },
+        ))
 }
 fn apps_disabled() -> bool {
     get(|s| !s.can_choose_app())
