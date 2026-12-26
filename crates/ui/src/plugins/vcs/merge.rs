@@ -38,6 +38,7 @@ struct Session {
     whitespace: bool,
     lines_only: bool,
     collapsed: bool,
+    side_lines: [Vec<u32>; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,7 +104,18 @@ impl Session {
         s.text.push_str(&working[prev..]);
         s.initial_spans.clone_from(&s.spans);
         s.initial_text = Some(s.text.clone());
+        s.side_lines = [side_target_lines(doc, true), side_target_lines(doc, false)];
         s
+    }
+
+    fn pane_line(&self, id: usize, idx: usize) -> Option<u32> {
+        let center = self.spans.get(idx).map(|span| line(&self.text, span.start));
+        match id {
+            0 => self.side_lines[0].get(idx).copied().or(center),
+            1 => center,
+            2 => self.side_lines[1].get(idx).copied().or(center),
+            _ => center,
+        }
     }
 
     fn reset_result(&mut self, doc: &MergeDocument) {
@@ -419,6 +431,16 @@ fn line(text: &str, offset: usize) -> u32 {
     text[..offset].bytes().filter(|&b| b == b'\n').count() as u32
 }
 
+fn side_target_lines(doc: &MergeDocument, left: bool) -> Vec<u32> {
+    let text = if left { &doc.ours } else { &doc.theirs }
+        .as_deref()
+        .unwrap_or_default();
+    anchors(doc, left)
+        .into_iter()
+        .map(|range| line(text, range.start))
+        .collect()
+}
+
 fn anchors(doc: &MergeDocument, left: bool) -> Vec<Range<usize>> {
     let text = if left { &doc.ours } else { &doc.theirs }
         .as_deref()
@@ -481,7 +503,55 @@ fn mark(first: u32, end: u32, done: bool) -> EditorDecoration {
 
 type Handles = [ComponentRef<Editor>; 3];
 
-fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedString) -> AnyElement {
+#[derive(Clone, Copy)]
+struct ScrollTargets(Stored<[Option<Points>; 3]>);
+
+impl ScrollTargets {
+    fn new() -> Self {
+        Self(stored([None; 3]))
+    }
+
+    fn record(self, id: usize, offset: Points) {
+        self.0.try_with(|slots| slots[id] = Some(offset));
+    }
+
+    fn clear(self, id: usize) {
+        self.0.try_with(|slots| slots[id] = None);
+    }
+
+    fn absorb_programmatic(self, id: usize, y: Points, max_y: Points) -> bool {
+        self.0
+            .try_with(|slots| {
+                let Some(expected) = slots[id] else {
+                    return false;
+                };
+                let clamped = expected.min(max_y);
+                if (y.0 - expected.0).abs() <= 0.5 {
+                    slots[id] = if expected.0 > max_y.0 + 0.5 {
+                        Some(max_y)
+                    } else {
+                        None
+                    };
+                    true
+                } else if (y.0 - clamped.0).abs() <= 0.5 {
+                    slots[id] = None;
+                    true
+                } else {
+                    slots[id] = None;
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn pane(
+    doc: Arc<MergeDocument>,
+    id: usize,
+    refs: Handles,
+    targets: ScrollTargets,
+    language: SharedString,
+) -> AnyElement {
     let title = match id {
         0 => format!(
             "{} · {}",
@@ -573,19 +643,26 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
                 }
             })
             .on_scroll(move |event: &nsh_base::editor::EditorEvent| {
-                let nsh_base::editor::EditorEvent::Scroll(pt, _, _) = event else {
+                let nsh_base::editor::EditorEvent::Scroll(pt, content, viewport) = event else {
                     return;
                 };
-                if session.with_untracked(|s| s.sync) {
-                    for (i, handle) in refs.iter().enumerate() {
-                        if i != id
-                            && let Some(api) = handle.api::<EditorApi>()
-                        {
-                            let mut offset = api.scroll_offset();
-                            if offset.y != pt.y {
-                                offset.y = pt.y;
-                                api.set_scroll_offset(offset);
-                            }
+                let max_y = (content.height - viewport.height).max(px(0.0));
+                if !session.with_untracked(|s| s.sync) {
+                    targets.clear(id);
+                    return;
+                }
+                if targets.absorb_programmatic(id, pt.y, max_y) {
+                    return;
+                }
+                for (i, handle) in refs.iter().enumerate() {
+                    if i != id
+                        && let Some(api) = handle.api::<EditorApi>()
+                    {
+                        let mut offset = api.scroll_offset();
+                        if offset.y != pt.y {
+                            targets.clear(i);
+                            offset.y = pt.y;
+                            api.set_scroll_offset(offset);
                         }
                     }
                 }
@@ -599,7 +676,26 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
         .into_element()
 }
 
-fn navigate(refs: Handles, forward: bool) {
+fn reveal_current(refs: Handles, targets: ScrollTargets) {
+    let session = crate::projects::local::<Session>();
+    let idx = session.with_untracked(|s| s.at);
+    for (id, handle) in refs.into_iter().enumerate() {
+        let Some(target) = session.with_untracked(|s| s.pane_line(id, idx)) else {
+            continue;
+        };
+        let Some(api) = handle.api::<EditorApi>() else {
+            continue;
+        };
+        let before = api.scroll_offset().y;
+        api.reveal_position(EditorPosition::new(target, 0), true);
+        let after = api.scroll_offset().y;
+        if (after.0 - before.0).abs() > 0.5 {
+            targets.record(id, after);
+        }
+    }
+}
+
+fn navigate(refs: Handles, targets: ScrollTargets, forward: bool) {
     let session = crate::projects::local::<Session>();
     if session.with_untracked(|s| s.prompt.is_some() || s.spans.len() < 2) {
         return;
@@ -608,15 +704,10 @@ fn navigate(refs: Handles, forward: bool) {
         let n = s.spans.len();
         s.at = (s.at + if forward { 1 } else { n - 1 }) % n;
     });
-    let line = session.with_untracked(|s| line(&s.text, s.spans[s.at].start));
-    for handle in refs {
-        if let Some(api) = handle.api::<EditorApi>() {
-            api.scroll_to_line(line);
-        }
-    }
+    reveal_current(refs, targets);
 }
 
-fn navigation_keys(refs: Handles) {
+fn navigation_keys(refs: Handles, targets: ScrollTargets) {
     for (key, forward) in [("f7", true), ("shift+f7", false)] {
         nsh_core::element::on_key_with(
             key,
@@ -624,7 +715,7 @@ fn navigation_keys(refs: Handles) {
                 when: nsh_core::keymap::When::Always,
                 ..Default::default()
             },
-            move |_| navigate(refs, forward),
+            move |_| navigate(refs, targets, forward),
         );
     }
 }
@@ -676,9 +767,14 @@ fn confirmation(doc: Arc<MergeDocument>) -> AnyElement {
 }
 
 fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
-    let session = crate::projects::local::<Session>();
     let refs = std::array::from_fn(|_| component_ref::<Editor>());
-    navigation_keys(refs);
+    editor_view_with(path, doc, refs)
+}
+
+fn editor_view_with(path: String, doc: Arc<MergeDocument>, refs: Handles) -> AnyElement {
+    let session = crate::projects::local::<Session>();
+    let targets = ScrollTargets::new();
+    navigation_keys(refs, targets);
     let target = std::path::Path::new(&path);
     let lang = crate::highlighter::editor_language_name(
         target,
@@ -697,8 +793,13 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
                 "vcs.prev_hunk"
             }),
             || false,
-            move || navigate(refs, forward),
+            move || navigate(refs, targets, forward),
         )
+        .test_id(if forward {
+            "git.merge.next"
+        } else {
+            "git.merge.prev"
+        })
         .disabled(move || session.with(|s| s.spans.len() < 2))
     };
     let title = SharedString::from(path.clone());
@@ -768,18 +869,27 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
             move || session.with(|s| !s.lines_only),
             move || session.update(|s| s.lines_only = !s.lines_only),
         ))
-        .child(icon_button(
-            Lucide::ChevronsDownUp,
-            tr("merge_view.collapse"),
-            move || session.with(|s| s.collapsed),
-            move || session.update(|s| s.collapsed = !s.collapsed),
-        ))
-        .child(icon_button(
-            Lucide::Link,
-            tr("vcs.sync_scroll"),
-            move || session.with(|s| s.sync),
-            move || session.update(|s| s.sync = !s.sync),
-        ))
+        .child(
+            icon_button(
+                Lucide::ChevronsDownUp,
+                tr("merge_view.collapse"),
+                move || session.with(|s| s.collapsed),
+                move || {
+                    session.update(|s| s.collapsed = !s.collapsed);
+                    crate::projects::after_render(move || reveal_current(refs, targets));
+                },
+            )
+            .test_id("git.merge.collapse"),
+        )
+        .child(
+            icon_button(
+                Lucide::Link,
+                tr("vcs.sync_scroll"),
+                move || session.with(|s| s.sync),
+                move || session.update(|s| s.sync = !s.sync),
+            )
+            .test_id("git.merge.sync"),
+        )
         .child(
             icon_button(
                 Lucide::RotateCcw,
@@ -816,7 +926,9 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
     let body = if let Some(b) = &doc.binary {
         binary::panes(b)
     } else {
-        crate::controls::merge::panes((0..3).map(|id| pane(doc.clone(), id, refs, lang.into())))
+        crate::controls::merge::panes(
+            (0..3).map(|id| pane(doc.clone(), id, refs, targets, lang.into())),
+        )
     };
     let all = |side: FileSide| {
         let source = doc.clone();
@@ -977,7 +1089,10 @@ mod tests {
             text: "a\nb\nc\n".into(),
             ..Default::default()
         });
-        navigation_keys(std::array::from_fn(|_| component_ref::<Editor>()));
+        navigation_keys(
+            std::array::from_fn(|_| component_ref::<Editor>()),
+            ScrollTargets::new(),
+        );
         view()
             .size_full()
             .flex_col()
@@ -1187,5 +1302,270 @@ mod tests {
         app.wait_for_gone("id:merge-accept-0-0", std::time::Duration::from_secs(1))?;
         assert!(app.screen().enabled("id:git.merge.save")?);
         Ok(())
+    }
+
+    fn asymmetric_merge_doc() -> vcs::MergeDocument {
+        let mut ours_hunk_0 = String::new();
+        for i in 0..42 {
+            ours_hunk_0.push_str(&format!("left_hunk_0_{i:02}\n"));
+        }
+        let mut theirs_hunk_0 = String::new();
+        for i in 0..10 {
+            theirs_hunk_0.push_str(&format!("right_hunk_0_{i:02}\n"));
+        }
+        let base_hunk_0 = "base_hunk_0_a\nbase_hunk_0_b\n";
+        let ours_hunk_1 = "LEFT_HUNK_2\n";
+        let theirs_hunk_1 = "RIGHT_HUNK_2\n";
+        let base_hunk_1 = "BASE_HUNK_2\n";
+
+        let header = "hdr_0\nhdr_1\n";
+        let mut middle = String::new();
+        for i in 0..40 {
+            middle.push_str(&format!("ctx_{i:02}\n"));
+        }
+        let mut tail = String::new();
+        for i in 0..25 {
+            tail.push_str(&format!("tail_{i:02}\n"));
+        }
+
+        let marker_0 =
+            format!("<<<<<<< main\n{ours_hunk_0}=======\n{theirs_hunk_0}>>>>>>> topic\n");
+        let marker_1 =
+            format!("<<<<<<< main\n{ours_hunk_1}=======\n{theirs_hunk_1}>>>>>>> topic\n");
+        let r0_start = header.len();
+        let r0_end = r0_start + marker_0.len();
+        let r1_start = r0_end + middle.len();
+        let r1_end = r1_start + marker_1.len();
+
+        vcs::MergeDocument {
+            binary: None,
+            current: "main".into(),
+            incoming: "topic".into(),
+            ours: Some(format!("{header}{ours_hunk_0}{middle}{ours_hunk_1}{tail}")),
+            theirs: Some(format!(
+                "{header}{theirs_hunk_0}{middle}{theirs_hunk_1}{tail}"
+            )),
+            base: Some(format!("{header}{base_hunk_0}{middle}{base_hunk_1}{tail}")),
+            working: Some(format!("{header}{marker_0}{middle}{marker_1}{tail}")),
+            regions: vec![
+                vcs::ConflictRegion {
+                    edits: Default::default(),
+                    range: r0_start..r0_end,
+                    ours: ours_hunk_0,
+                    theirs: theirs_hunk_0,
+                    base: Some(base_hunk_0.into()),
+                },
+                vcs::ConflictRegion {
+                    edits: Default::default(),
+                    range: r1_start..r1_end,
+                    ours: ours_hunk_1.into(),
+                    theirs: theirs_hunk_1.into(),
+                    base: Some(base_hunk_1.into()),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn asymmetric_conflicts_resolve_distinct_per_pane_target_lines_and_follow_edits() {
+        let doc = asymmetric_merge_doc();
+        let mut s = Session::new(&doc);
+        assert_eq!(s.pane_line(0, 0), Some(2));
+        assert_eq!(s.pane_line(1, 0), Some(2));
+        assert_eq!(s.pane_line(2, 0), Some(2));
+        assert_eq!(s.pane_line(0, 1), Some(84));
+        assert_eq!(s.pane_line(1, 1), Some(44));
+        assert_eq!(s.pane_line(2, 1), Some(52));
+
+        let edited = s.text.replacen(
+            "base_hunk_0_a\n",
+            "base_hunk_0_a\nextra_1\nextra_2\nextra_3\nextra_4\n",
+            1,
+        );
+        s.edit(&edited);
+        assert_eq!(s.pane_line(0, 1), Some(84));
+        assert_eq!(s.pane_line(1, 1), Some(48));
+        assert_eq!(s.pane_line(2, 1), Some(52));
+
+        s.reset_result(&doc);
+        assert_eq!(s.pane_line(1, 1), Some(44));
+
+        let mut absent_left = doc;
+        absent_left.ours = None;
+        let absent = Session::new(&absent_left);
+        assert_eq!(absent.pane_line(0, 1), Some(0));
+        assert_eq!(absent.pane_line(1, 1), Some(44));
+        assert_eq!(absent.pane_line(2, 1), Some(52));
+    }
+
+    #[component]
+    fn AsymmetricMergeHarness() -> impl IntoElement {
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = std::env::temp_dir().join("open-deveco-merge-nav");
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root],
+            ready: true,
+            ..Default::default()
+        });
+        let doc = Arc::new(asymmetric_merge_doc());
+        load(&doc);
+        let refs = std::array::from_fn(|_| component_ref::<Editor>());
+        let probe = signal(String::new());
+        let coords = signal(String::new());
+        let seq = stored(0usize);
+        let snapshot = move || {
+            let Some(l) = refs[0].api::<EditorApi>() else {
+                return;
+            };
+            let Some(c) = refs[1].api::<EditorApi>() else {
+                return;
+            };
+            let Some(r) = refs[2].api::<EditorApi>() else {
+                return;
+            };
+            let (lv, cv, rv) = (l.visible_range(), c.visible_range(), r.visible_range());
+            let (ly, cy, ry) = (
+                l.scroll_offset().y.0.round() as i32,
+                c.scroll_offset().y.0.round() as i32,
+                r.scroll_offset().y.0.round() as i32,
+            );
+            let session = crate::projects::local::<Session>();
+            let (at, sync, collapsed, lt, ct, rt) = session.with_untracked(|s| {
+                (
+                    s.at,
+                    s.sync,
+                    s.collapsed,
+                    s.pane_line(0, s.at).unwrap_or_default(),
+                    s.pane_line(1, s.at).unwrap_or_default(),
+                    s.pane_line(2, s.at).unwrap_or_default(),
+                )
+            });
+            let l_in = (lv.start.line..=lv.end.line).contains(&lt);
+            let c_in = (cv.start.line..=cv.end.line).contains(&ct);
+            let r_in = (rv.start.line..=rv.end.line).contains(&rt);
+            let h2_off = !(lv.start.line..=lv.end.line).contains(&84)
+                && !(cv.start.line..=cv.end.line).contains(&44)
+                && !(rv.start.line..=rv.end.line).contains(&52);
+            let distinct = ly != cy && cy != ry && ly != ry;
+            let n = seq.with(|v| {
+                *v += 1;
+                *v
+            });
+            coords.set(format!(
+                "l={}..{} c={}..{} r={}..{} y={ly}/{cy}/{ry}",
+                lv.start.line, lv.end.line, cv.start.line, cv.end.line, rv.start.line, rv.end.line
+            ));
+            probe.set(format!(
+                "#{n} at={at} sync={sync} collapsed={collapsed} targets={lt}/{ct}/{rt} in={l_in}/{c_in}/{r_in} distinct={distinct} h2off={h2_off}"
+            ));
+        };
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        crate::controls::secondary_button("Snapshot Scroll", snapshot)
+                            .test_id("git.merge.test.snapshot"),
+                    )
+                    .child(text(move || probe.get()).test_id("git.merge.test.probe"))
+                    .child(text(move || coords.get())),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(editor_view_with(
+                "conflict.txt".into(),
+                doc,
+                refs,
+            )))
+    }
+
+    fn verify_asymmetric_merge_navigation(
+        scheme: nsh_core::platform::ColorScheme,
+    ) -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<AsymmetricMergeHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.color_scheme = scheme;
+        config.viewport = Size::new(px(1120.), px(420.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("1 / 2")?;
+        app.wait_for("id:git.merge.editor.0 >> left_hunk_0_00")?;
+        app.wait_for("id:git.merge.editor.1 >> base_hunk_0_a")?;
+        app.wait_for("id:git.merge.editor.2 >> right_hunk_0_00")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#1 at=0 sync=true collapsed=false targets=2/2/2 in=true/true/true distinct=false h2off=true")?;
+
+        // Even with synchronized scrolling enabled (default), jumping to hunk 2 centers each pane
+        // at its own conflict line without cross-pane scroll feedback clobbering Left.
+        app.press_key("f7")?;
+        app.wait_for("2 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for(
+            "#2 at=1 sync=true collapsed=false targets=84/44/52 in=true/true/true distinct=true h2off=false",
+        )?;
+
+        // Turn synchronized scrolling OFF to isolate each pane and verify Shift+F7 and Next/Prev.
+        app.press("id:git.merge.sync")?;
+        app.press_key("shift+f7")?;
+        app.wait_for("1 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#3 at=0 sync=false collapsed=false targets=2/2/2 in=true/true/true distinct=false h2off=true")?;
+
+        app.press("id:git.merge.next")?;
+        app.wait_for("2 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for(
+            "#4 at=1 sync=false collapsed=false targets=84/44/52 in=true/true/true distinct=true h2off=false",
+        )?;
+
+        app.press("id:git.merge.prev")?;
+        app.wait_for("1 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#5 at=0 sync=false collapsed=false targets=2/2/2 in=true/true/true distinct=false h2off=true")?;
+
+        // Insert 12 extra lines inside Center hunk 0 manually (44 -> 56, distinct from Right 52 and Left 84),
+        // then verify navigation updates Center's target while Left and Right still hit lines 84 and 52.
+        app.type_text("id:git.merge.editor.1", "")?;
+        app.press_key("cmd+up")?;
+        app.press_key("down")?;
+        app.press_key("down")?;
+        for _ in 0..12 {
+            app.press_key("enter")?;
+        }
+        app.wait_for("1 / 2 resolved")?;
+        app.press("id:git.merge.next")?;
+        app.wait_for("2 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for(
+            "#6 at=1 sync=false collapsed=false targets=84/56/52 in=true/true/true distinct=true h2off=false",
+        )?;
+
+        // Toggle context collapse on and verify both conflicts stay revealed across all three panes.
+        app.press("id:git.merge.collapse")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#7 at=1 sync=false collapsed=true targets=84/56/52 in=true/true/true distinct=true h2off=false")?;
+
+        app.press_key("shift+f7")?;
+        app.wait_for("1 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#8 at=0 sync=false collapsed=true targets=2/2/2 in=true/true/true distinct=false h2off=true")?;
+
+        app.press_key("f7")?;
+        app.wait_for("2 / 2")?;
+        app.press("id:git.merge.test.snapshot")?;
+        app.wait_for("#9 at=1 sync=false collapsed=true targets=84/56/52 in=true/true/true distinct=true h2off=false")?;
+        Ok(())
+    }
+
+    #[test]
+    fn asymmetric_f7_and_toolbar_navigation_scrolls_each_pane_to_its_conflict_line_across_themes()
+    -> Result<(), String> {
+        verify_asymmetric_merge_navigation(nsh_core::platform::ColorScheme::Light)?;
+        verify_asymmetric_merge_navigation(nsh_core::platform::ColorScheme::Dark)
     }
 }
