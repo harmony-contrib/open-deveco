@@ -12,6 +12,13 @@ use std::{
     rc::Rc,
 };
 
+fn cmp_match(a: &TodoMatch, b: &TodoMatch) -> std::cmp::Ordering {
+    a.path
+        .cmp(&b.path)
+        .then(a.line.cmp(&b.line))
+        .then(a.column.cmp(&b.column))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Index {
     pub root: Option<PathBuf>,
@@ -69,7 +76,7 @@ impl Index {
                     let existing = Rc::make_mut(&mut self.items);
                     existing.retain(|item| !paths.contains(&item.path));
                     existing.extend(items);
-                    existing.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+                    existing.sort_by(cmp_match);
                 }
                 self.error = None;
             }
@@ -359,7 +366,7 @@ fn scan(root: PathBuf) {
                 items.extend(scanned.map_err(|e| e.to_string())?);
             }
             if !overlays.is_empty() {
-                items.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+                items.sort_by(cmp_match);
             }
             Ok(items)
         },
@@ -624,6 +631,25 @@ mod tests {
         s.scan = Some(incremental.clone());
         assert!(!s.finish(root, &incremental, &files, Ok(vec![marker("demo/B")])));
         assert_eq!(*s.items, [marker("demo/B"), marker("demo/C")]);
+
+        // Incremental updates with multiple markers on the same line sort by column ascending.
+        let mut todo_later = marker("demo/A");
+        todo_later.column = 17;
+        todo_later.text = "TODO second".into();
+        let mut fixme_first = marker("demo/A");
+        fixme_first.column = 4;
+        fixme_first.name = "FIXME".into();
+        fixme_first.text = "FIXME first;".into();
+        let col_ticket = Rc::new(());
+        s.scan = Some(col_ticket.clone());
+        let file_a = BTreeSet::from([PathBuf::from("demo/A")]);
+        assert!(!s.finish(
+            root,
+            &col_ticket,
+            &file_a,
+            Ok(vec![todo_later.clone(), fixme_first.clone()]),
+        ));
+        assert_eq!(&s.items[0..2], &[fixme_first, todo_later]);
     }
 
     #[test]

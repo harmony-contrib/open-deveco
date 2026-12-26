@@ -572,6 +572,13 @@ fn compile_todos(patterns: &[TodoPattern]) -> CoreResult<Vec<CompiledTodo>> {
         .collect()
 }
 
+fn cmp_todo_match(a: &TodoMatch, b: &TodoMatch) -> std::cmp::Ordering {
+    a.path
+        .cmp(&b.path)
+        .then(a.line.cmp(&b.line))
+        .then(a.column.cmp(&b.column))
+}
+
 fn scan_text(
     path: &Path,
     content: &str,
@@ -579,42 +586,70 @@ fn scan_text(
     multiline: bool,
     out: &mut Vec<TodoMatch>,
 ) {
-    let mut continuation = None;
+    let mut continuation: Vec<(usize, u32)> = Vec::new();
     for (line_idx, line) in content.lines().enumerate() {
-        let previous = continuation.take();
-        for pat in compiled {
-            if let Some(m) = pat.regex.find(line) {
-                let col = line[..m.start()].encode_utf16().count() as u32 + 1;
-                continuation = multiline.then_some((out.len(), col));
-                out.push(TodoMatch {
-                    path: path.to_path_buf(),
-                    line: line_idx as u32 + 1,
-                    column: col,
-                    name: pat.name.clone(),
-                    text: line[m.start()..].trim().chars().take(160).collect(),
-                });
-                break;
+        let previous = std::mem::take(&mut continuation);
+        let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+        for (rule_idx, pat) in compiled.iter().enumerate() {
+            for m in pat.regex.find_iter(line) {
+                if m.start() == m.end() {
+                    continue;
+                }
+                candidates.push((m.start(), m.end(), rule_idx));
             }
+        }
+        candidates.sort_by_key(|&(start, end, rule_idx)| (start, rule_idx, end));
+        let mut deduped: Vec<(usize, usize, usize)> = Vec::with_capacity(candidates.len());
+        for span in candidates {
+            let dominated = deduped.iter().any(|&(prev_start, prev_end, _)| {
+                (prev_start == span.0 && prev_end == span.1)
+                    || (prev_start <= span.0
+                        && span.1 <= prev_end
+                        && !line[prev_start..span.0].chars().any(char::is_whitespace))
+            });
+            if !dominated {
+                deduped.push(span);
+            }
+        }
+        for (i, &(start, _, rule_idx)) in deduped.iter().enumerate() {
+            let next_start = deduped[i + 1..]
+                .iter()
+                .find(|&&(other_start, _, _)| other_start > start)
+                .map_or(line.len(), |&(other_start, _, _)| other_start);
+            let col = line[..start].encode_utf16().count() as u32 + 1;
+            if multiline {
+                continuation.push((out.len(), col));
+            }
+            out.push(TodoMatch {
+                path: path.to_path_buf(),
+                line: line_idx as u32 + 1,
+                column: col,
+                name: compiled[rule_idx].name.clone(),
+                text: line[start..next_start].trim().chars().take(160).collect(),
+            });
         }
         // Another marker always starts a new item. Continuations must be
         // indented further than the original marker, including comment prefixes.
-        if continuation.is_none()
-            && let Some((index, col)) = previous
-        {
+        if continuation.is_empty() && !previous.is_empty() {
             let body = line.trim_start();
             let body = ["//", "*", "#", "--"]
                 .iter()
                 .find_map(|prefix| body.strip_prefix(prefix))
                 .unwrap_or(body)
                 .trim_start();
-            let start = &line[..line.len() - body.len()];
-            if !body.is_empty() && start.encode_utf16().count() >= col as usize {
-                let item = &mut out[index].text;
-                let left = 1024usize.saturating_sub(item.chars().count());
-                if left > 1 {
-                    item.push('\n');
-                    item.extend(body.trim_end().chars().take(left - 1));
-                    continuation = previous;
+            if !body.is_empty() {
+                let indent_units = line[..line.len() - body.len()].encode_utf16().count();
+                if let Some(&(index, col)) = previous
+                    .iter()
+                    .rfind(|&&(_, col)| indent_units >= col as usize)
+                {
+                    let item = &mut out[index].text;
+                    let left = 1024usize.saturating_sub(item.chars().count());
+                    if left > 1 {
+                        item.push('\n');
+                        item.extend(body.trim_end().chars().take(left - 1));
+                        continuation.push((index, col));
+                    }
                 }
             }
         }
@@ -712,7 +747,7 @@ pub(crate) fn scan_todo_patterns(
             scan_todo_file(entry.path(), &compiled, multiline, &mut matches)?;
         }
     }
-    matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    matches.sort_by(cmp_todo_match);
     Ok(matches)
 }
 
@@ -1107,6 +1142,132 @@ mod tests {
                 (6, 10, "TODO", "TODO chars"),
                 (7, 7, "TODO", "TODO wrapped\nsame_col"),
             ]
+        );
+    }
+
+    #[test]
+    fn same_line_multi_markers_collect_sort_dedup_and_attach_continuations() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("MultiMarker.ets");
+        let content = concat!(
+            "// FIXME first; TODO second\n",
+            "// TODO alpha; TODO beta\n",
+            "// 🚀 TODO emoji; 😀 FIXME tail\n",
+            "// FIXME base; TODO inner\n",
+            "//                  sub_todo\n",
+            "//     sub_ignored\n",
+        );
+        fs::write(&path, content.as_bytes()).unwrap();
+
+        let defaults = TodoPattern::defaults();
+        let items = scan_todos_in_file(&path, &defaults).unwrap();
+        assert_eq!(
+            items,
+            scan_todo_buffer(&path, content, &defaults, false).unwrap()
+        );
+        let rows: Vec<(u32, u32, &str, &str)> = items
+            .iter()
+            .map(|m| (m.line, m.column, m.name.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (1, 4, "FIXME", "FIXME first;"),
+                (1, 17, "TODO", "TODO second"),
+                (2, 4, "TODO", "TODO alpha;"),
+                (2, 16, "TODO", "TODO beta"),
+                (3, 7, "TODO", "TODO emoji; 😀"),
+                (3, 22, "FIXME", "FIXME tail"),
+                (4, 4, "FIXME", "FIXME base;"),
+                (4, 16, "TODO", "TODO inner"),
+            ]
+        );
+
+        // Greedy `TodoRule`-style patterns on the same line also split summaries cleanly.
+        let greedy = vec![
+            TodoPattern {
+                name: "TODO".into(),
+                pattern: r"(?i:\btodo\b.*)".into(),
+                regex: true,
+            },
+            TodoPattern {
+                name: "FIXME".into(),
+                pattern: r"(?i:\bfixme\b.*)".into(),
+                regex: true,
+            },
+        ];
+        let greedy_items =
+            scan_todo_buffer(&path, "// FIXME first; TODO second", &greedy, false).unwrap();
+        assert_eq!(
+            greedy_items
+                .iter()
+                .map(|m| (m.column, m.name.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "FIXME", "FIXME first;"), (17, "TODO", "TODO second")]
+        );
+
+        // Multiline continuations attach deterministically to the last satisfying marker on the line.
+        let multi = scan_todo_buffer(&path, content, &defaults, true).unwrap();
+        assert_eq!(multi[6].text, "FIXME base;");
+        assert_eq!(multi[7].text, "TODO inner\nsub_todo");
+        let early_cont = scan_todo_buffer(
+            &path,
+            "// FIXME base; TODO inner\n//    only_fixme",
+            &defaults,
+            true,
+        )
+        .unwrap();
+        assert_eq!(early_cont[0].text, "FIXME base;\nonly_fixme");
+        assert_eq!(early_cont[1].text, "TODO inner");
+
+        // Identical (start, end) spans keep rule priority order, overlapping token-contained
+        // matches (e.g. `TODO!` vs `TODO`, `#TODO` vs `TODO`) do not duplicate, distinct
+        // spans preserve order, and zero-length regex matches never duplicate or loop.
+        let overlap_rules = vec![
+            TodoPattern {
+                name: "URGENT".into(),
+                pattern: "TODO!".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "PRIMARY".into(),
+                pattern: "TODO".into(),
+                regex: false,
+            },
+            TodoPattern {
+                name: "DUPLICATE".into(),
+                pattern: r"(?i)\btodo\b".into(),
+                regex: true,
+            },
+            TodoPattern {
+                name: "EMPTY".into(),
+                pattern: "(?:)".into(),
+                regex: true,
+            },
+        ];
+        let overlap =
+            scan_todo_buffer(&path, "// TODO same; TODO! bang", &overlap_rules, false).unwrap();
+        assert_eq!(
+            overlap
+                .iter()
+                .map(|m| (m.column, m.name.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "PRIMARY", "TODO same;"), (15, "URGENT", "TODO! bang")]
+        );
+        let mut with_hash_rule = overlap_rules;
+        with_hash_rule.push(TodoPattern {
+            name: "HASH_TAG".into(),
+            pattern: "#TODO".into(),
+            regex: false,
+        });
+        let subsumed =
+            scan_todo_buffer(&path, "// TODO same; #TODO tag", &with_hash_rule, false).unwrap();
+        assert_eq!(
+            subsumed
+                .iter()
+                .map(|m| (m.column, m.name.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "PRIMARY", "TODO same;"), (15, "HASH_TAG", "#TODO tag")]
         );
     }
 }

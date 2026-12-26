@@ -496,5 +496,33 @@ mod tests {
         let mut s = source();
         s.filter = "todo 1".into();
         assert_eq!(s.project(Tab::Project, sample()).nodes[0].count, 1);
+
+        let multi = Rc::new(vec![
+            TodoMatch {
+                path: PathBuf::from("root/entry/src/app/Markers.ets"),
+                line: 1,
+                column: 4,
+                name: "FIXME".into(),
+                text: "FIXME first;".into(),
+            },
+            TodoMatch {
+                path: PathBuf::from("root/entry/src/app/Markers.ets"),
+                line: 1,
+                column: 17,
+                name: "TODO".into(),
+                text: "TODO second".into(),
+            },
+        ]);
+        let mut fixme_filter = source();
+        fixme_filter.filter = "fixme".into();
+        let fixme_tree = fixme_filter.project(Tab::Project, Rc::clone(&multi));
+        assert_eq!(fixme_tree.nodes[0].count, 1);
+        assert_eq!(fixme_tree.nodes.last().unwrap().hit, Some(0));
+
+        let mut todo_filter = source();
+        todo_filter.filter = "todo".into();
+        let todo_tree = todo_filter.project(Tab::Project, multi);
+        assert_eq!(todo_tree.nodes[0].count, 1);
+        assert_eq!(todo_tree.nodes.last().unwrap().hit, Some(1));
     }
 }
