@@ -1959,6 +1959,7 @@ panels:
   ohpm_dirty: "请先保存 %{file}。"
   ohpm_duplicate_scope: "同名包存在于多个作用域，请在清单中指定要移除的项。"
   ohpm_deps_changed: "其他直接依赖被异常修改或移除（%{deps}）。已保留当前编辑器内容，请核对 oh-package.json5 后重试。"
+  ohpm_scope_conflict: "%{package} 已在 %{from}（%{version}）中声明，已阻止静默迁移到 %{to}。请先在 oh-package.json5 中修改或移除原声明。"
   profiler_lane_time: "时间"
   profiler_lane_thread: "线程"
   profiler_lane_frame: "帧"

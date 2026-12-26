@@ -1018,17 +1018,57 @@ pub(crate) fn ohpm_install_result(
     let host = resolve_result_install_source(requested_source, resolved_source);
     install_package(scope, pkg_name, version_input, host);
 }
+fn find_other_scope<'a>(
+    module: &'a OhpmModuleDeps,
+    target_scope: OhpmDepScope,
+    pkg_name: &str,
+) -> Option<(OhpmDepScope, &'a str)> {
+    [
+        (OhpmDepScope::Dependencies, &module.dependencies),
+        (OhpmDepScope::DevDependencies, &module.dev_dependencies),
+        (
+            OhpmDepScope::DynamicDependencies,
+            &module.dynamic_dependencies,
+        ),
+    ]
+    .into_iter()
+    .filter(|(scope, _)| *scope != target_scope)
+    .find_map(|(scope, deps)| {
+        deps.iter()
+            .find(|(name, _)| name == pkg_name)
+            .map(|(_, version)| (scope, version.as_str()))
+    })
+}
+
 fn install_package(
     scope: OhpmDepScope,
     pkg_name: String,
     version_input: String,
     host: Option<String>,
 ) {
+    let name = pkg_name.trim().to_owned();
+    if let Some(module) = ohpm_active_module()
+        && let Some((existing_scope, existing_version)) = find_other_scope(&module, scope, &name)
+    {
+        state().update(|s| {
+            s.ohpm_notice = Some(
+                nsh_core::t!(
+                    "panels.ohpm_scope_conflict",
+                    package = name,
+                    from = existing_scope.json_key(),
+                    version = existing_version,
+                    to = scope.json_key()
+                )
+                .into(),
+            )
+        });
+        return;
+    }
     let version = version_input.trim().to_owned();
     install_from(
         OhpmOperation::Add {
             scope,
-            name: pkg_name.trim().to_owned(),
+            name,
             version,
         },
         host,
@@ -1038,23 +1078,12 @@ fn install_package(
 
 pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
     // ohpm-core removes a package across all maps. Never remove another scope silently.
-    if let Some(module) = ohpm_active_module() {
-        let other_scope = [
-            (OhpmDepScope::Dependencies, &module.dependencies),
-            (OhpmDepScope::DevDependencies, &module.dev_dependencies),
-            (
-                OhpmDepScope::DynamicDependencies,
-                &module.dynamic_dependencies,
-            ),
-        ]
-        .iter()
-        .any(|(k, deps)| *k != scope && deps.iter().any(|(name, _)| name == &pkg_name));
-        if other_scope {
-            state().update(|s| {
-                s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_duplicate_scope").into())
-            });
-            return;
-        }
+    if let Some(module) = ohpm_active_module()
+        && find_other_scope(&module, scope, &pkg_name).is_some()
+    {
+        state()
+            .update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_duplicate_scope").into()));
+        return;
     }
     package_operation(OhpmOperation::Remove { name: pkg_name });
 }
@@ -4150,6 +4179,38 @@ mod tests {
                 "devDependencies:@ohos/hypium",
                 "dynamicDependencies:dyn-mod",
             ]
+        );
+    }
+
+    #[test]
+    fn find_other_scope_detects_cross_scope_declarations_across_all_scopes() {
+        let module = OhpmModuleDeps {
+            module_name: "entry".into(),
+            dependencies: vec![("prod-pkg".into(), "^1.0.0".into())],
+            dev_dependencies: vec![("dev-pkg".into(), "2.0.0".into())],
+            dynamic_dependencies: vec![("dyn-pkg".into(), "~3.0.0".into())],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            find_other_scope(&module, OhpmDepScope::Dependencies, "prod-pkg"),
+            None
+        );
+        assert_eq!(
+            find_other_scope(&module, OhpmDepScope::DevDependencies, "prod-pkg"),
+            Some((OhpmDepScope::Dependencies, "^1.0.0"))
+        );
+        assert_eq!(
+            find_other_scope(&module, OhpmDepScope::DynamicDependencies, "dev-pkg"),
+            Some((OhpmDepScope::DevDependencies, "2.0.0"))
+        );
+        assert_eq!(
+            find_other_scope(&module, OhpmDepScope::Dependencies, "dyn-pkg"),
+            Some((OhpmDepScope::DynamicDependencies, "~3.0.0"))
+        );
+        assert_eq!(
+            find_other_scope(&module, OhpmDepScope::Dependencies, "brand-new"),
+            None
         );
     }
 }
