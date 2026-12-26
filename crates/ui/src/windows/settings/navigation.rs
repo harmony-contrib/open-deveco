@@ -203,8 +203,9 @@ fn tags(page: SettingsPage) -> &'static str {
         Inspections => {
             "inspections linter rules code-linter arkts c++ i18n security performance 代码检查 检查 规则 程式碼檢查 檢查 規則 инспекции проверки"
         }
-        Plugins | PluginConfig => {
-            "plugins plugin settings configure configurable section workspace global install permissions 插件 插件设置 插件設定 配置 权限 權限 外掛程式 плагины"
+        Plugins => "plugins wasm install permissions 插件 权限 權限 外掛程式 плагины",
+        PluginConfig => {
+            "plugin settings configure configurable section workspace global 插件设置 插件設定 配置 工作区 全局 外掛程式 настройки плагинов"
         }
         Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio 助手 智能 ассистент",
         Git => "git version control pull merge rebase 版本控制 拉取 合并 变基 гит",
