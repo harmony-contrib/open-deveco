@@ -22,6 +22,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
     let available = signal(0.);
     let mac = nsh_core::element::apple_keys();
     let plugin_width = signal(0.);
+    let toolbar_visible = computed(store::toolbar_visible);
     // Reserve the full toolbar before expanding the system menu. Keep its
     // measured width across collapses so the smaller hamburger cannot trigger
     // another expansion at the same window width.
@@ -36,7 +37,14 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
             _ if language == LanguageOption::Ru => 940.,
             _ => 640.,
         };
-        if available.get() - plugin_width.get() >= FULL_WIDTH + width {
+        let show_toolbar = toolbar_visible.get();
+        let used_plugins = if show_toolbar { plugin_width.get() } else { 0. };
+        let min_room = if show_toolbar {
+            FULL_WIDTH + width
+        } else {
+            width + 24.
+        };
+        if available.get() - used_plugins >= min_room {
             width
         } else {
             MENU_BUTTON_WIDTH
@@ -64,114 +72,153 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                     0.
                 }
     });
-    crate::controls::viewport::title_bar(40.)
+    let system_menu = move || {
+        when(
+            move || !mac,
+            move || {
+                view().flex_shrink_0().child(
+                    when(
+                        move || menu_width.get() > MENU_BUTTON_WIDTH,
+                        move || {
+                            view()
+                                .on_layout(move |bounds: &Bounds<Points>| {
+                                    measured_menu
+                                        .set(Some((store::ui_language(), bounds.size.width.0)))
+                                })
+                                .child(expanded_menu())
+                        },
+                    )
+                    .otherwise(|| main_menu(Lucide::Menu)),
+                )
+            },
+        )
+    };
+    crate::controls::viewport::title_bar(34.)
+        .h(move || {
+            nsh_core::element::desktop::title_bar()
+                .top
+                .max(px(if toolbar_visible.get() { 40. } else { 34. }))
+        })
         .bg(|| theme().sidebar)
         .border_b_1()
         .border_color(|| theme().border)
         .child(
-            view()
-                .test_id("workspace-toolbar")
-                .on_layout(move |bounds: &Bounds<Points>| available.set(bounds.size.width.0))
-                .flex_1()
-                .min_w(px(0.))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(when(
-                    move || !mac,
-                    move || {
-                        view().flex_shrink_0().child(
-                            when(
-                                move || menu_width.get() > MENU_BUTTON_WIDTH,
-                                move || {
-                                    view()
-                                        .on_layout(move |bounds: &Bounds<Points>| {
-                                            measured_menu.set(Some((
-                                                store::ui_language(),
-                                                bounds.size.width.0,
-                                            )))
-                                        })
-                                        .child(expanded_menu())
-                                },
-                            )
-                            .otherwise(|| main_menu(Lucide::Menu)),
-                        )
-                    },
-                ))
-                .child(
+            when(
+                move || toolbar_visible.get(),
+                move || {
                     view()
+                        .test_id("workspace-toolbar")
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            available.set(bounds.size.width.0)
+                        })
                         .flex_1()
                         .min_w(px(0.))
+                        .px_2()
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(project_menu(room))
+                        .child(system_menu())
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(project_menu(room))
+                                .child(when(
+                                    move || !compact.get(),
+                                    move || {
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .child(crate::plugins::vcs::branch_menu(room))
+                                            .child(when(
+                                                || store::git_branch().is_some(),
+                                                vcs_quick_actions,
+                                            ))
+                                    },
+                                )),
+                        )
                         .child(when(
-                            move || !compact.get(),
+                            move || plugins.get(),
                             move || {
                                 view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_0p5()
-                                    .child(crate::plugins::vcs::branch_menu(room))
-                                    .child(when(
-                                        || store::git_branch().is_some(),
-                                        vcs_quick_actions,
-                                    ))
+                                    .flex_shrink_0()
+                                    .on_layout(move |bounds: &Bounds<Points>| {
+                                        plugin_width.set(bounds.size.width.0)
+                                    })
+                                    .child(crate::plugins::command_menu("toolbar"))
                             },
-                        )),
-                )
-                .child(when(
-                    move || plugins.get(),
-                    move || {
-                        view()
-                            .flex_shrink_0()
-                            .on_layout(move |bounds: &Bounds<Points>| {
-                                plugin_width.set(bounds.size.width.0)
-                            })
-                            .child(crate::plugins::command_menu("toolbar"))
-                    },
-                ))
-                .child(
-                    when(
-                        move || compact.get(),
-                        move || {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(device_menu(
-                                    move || px((room.get() - 265.).clamp(60., 190.)),
-                                ))
-                                .child(run_actions())
-                        },
-                    )
-                    .otherwise(move || run_toolbar(room)),
-                )
-                .child(
-                    when(
-                        move || room.get() >= FULL_WIDTH,
+                        ))
+                        .child(
+                            when(
+                                move || compact.get(),
+                                move || {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(device_menu(move || {
+                                            px((room.get() - 265.).clamp(60., 190.))
+                                        }))
+                                        .child(run_actions())
+                                },
+                            )
+                            .otherwise(move || run_toolbar(room)),
+                        )
+                        .child(
+                            when(
+                                move || room.get() >= FULL_WIDTH,
+                                || {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(separator())
+                                        .children(
+                                            LEADING_UTILITIES.map(|(icon, key, run)| {
+                                                toolbar_action(icon, key, run)
+                                            }),
+                                        )
+                                        .child(account_menu())
+                                        .children(
+                                            TRAILING_UTILITIES.map(|(icon, key, run)| {
+                                                toolbar_action(icon, key, run)
+                                            }),
+                                        )
+                                        .child(settings_menu())
+                                },
+                            )
+                            .otherwise(move || overflow(compact, plugins)),
+                        )
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .test_id("workspace-titlebar")
+                    .on_layout(move |bounds: &Bounds<Points>| available.set(bounds.size.width.0))
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.))
+                    .px_2()
+                    .flex_row()
+                    .items_center()
+                    .child(system_menu())
+                    .child(when(
+                        move || mac,
                         || {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(separator())
-                                .children(
-                                    LEADING_UTILITIES
-                                        .map(|(icon, key, run)| toolbar_action(icon, key, run)),
-                                )
-                                .child(account_menu())
-                                .children(
-                                    TRAILING_UTILITIES
-                                        .map(|(icon, key, run)| toolbar_action(icon, key, run)),
-                                )
-                                .child(settings_menu())
+                            crate::controls::viewport::centered_title().child(
+                                text(store::project_name)
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().muted_foreground)
+                                    .truncate(),
+                            )
                         },
-                    )
-                    .otherwise(move || overflow(compact, plugins)),
-                ),
+                    ))
+            }),
         )
 }
 
