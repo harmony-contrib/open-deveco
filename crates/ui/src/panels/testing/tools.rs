@@ -10,53 +10,84 @@ pub(super) fn cases<'a>(
     filter: &str,
     failed: bool,
 ) -> Vec<(&'a TestCase, TestId)> {
-    let key = suite.id(None);
+    let suite_name = suite.qualified_name();
+    let matching_in_group = t
+        .suites
+        .iter()
+        .filter(|s| {
+            s.module == suite.module && s.kind == suite.kind && s.qualified_name() == suite_name
+        })
+        .count();
+    let matching_in_file = t
+        .suites
+        .iter()
+        .filter(|s| {
+            s.module == suite.module
+                && s.kind == suite.kind
+                && s.file == suite.file
+                && s.qualified_name() == suite_name
+        })
+        .count();
     let mut rows = Vec::new();
     let mut found = BTreeSet::new();
-    let mut order = std::collections::BTreeMap::new();
-    for (index, c) in suite.cases.iter().enumerate() {
-        order.insert(c.name.as_str(), (index, c));
-    }
-    for (id, r) in t.results.range(key.clone()..) {
-        if id.suite != key.suite || id.kind != key.kind || id.module != key.module {
-            break;
+
+    for (id, r) in &t.results {
+        if id.module != suite.module || id.kind != suite.kind || id.suite != suite_name {
+            continue;
+        }
+        let file_matches = if id.file.as_os_str().is_empty() {
+            matching_in_group == 1
+        } else {
+            id.file == suite.file
+        };
+        if !file_matches {
+            continue;
         }
         let Some(name) = id.case.as_deref() else {
             continue;
         };
-        let source = order.get(name).or_else(|| {
-            let split = name.rfind(['_', '[', '('])?;
-            order
-                .get(&name[..split])
-                .filter(|(_, c)| c.matches_name(name))
+        let exact_line_match = id.line.and_then(|line| {
+            suite
+                .cases
+                .iter()
+                .position(|c| c.line == line && (c.name == name || c.matches_name(name)))
         });
-        if let Some((_, c)) = source {
-            found.insert(c.name.as_str());
+        let matched_index = if let Some(index) = exact_line_match {
+            Some(index)
+        } else if matching_in_file > 1 && id.line.is_some() {
+            None
+        } else {
+            suite
+                .cases
+                .iter()
+                .position(|c| c.name == name)
+                .or_else(|| suite.cases.iter().position(|c| c.matches_name(name)))
+        };
+        if let Some(index) = matched_index {
+            found.insert(index);
             if (matched || name.to_lowercase().contains(filter))
                 && (!failed || r.status == TestStatus::Failed)
             {
-                rows.push((*c, id.clone()));
+                rows.push((index, &suite.cases[index], id.clone()));
             }
         }
     }
     if !failed {
-        for c in &suite.cases {
-            if !found.contains(c.name.as_str())
-                && (matched || c.name.to_lowercase().contains(filter))
-            {
-                rows.push((c, suite.id(Some(c))));
+        for (index, c) in suite.cases.iter().enumerate() {
+            if !found.contains(&index) && (matched || c.name.to_lowercase().contains(filter)) {
+                rows.push((index, c, suite.id(Some(c))));
             }
         }
     }
-    rows.sort_by_key(|(case, id)| {
+    rows.sort_by_key(|(index, _, id)| {
         let duration = if t.by_duration {
             t.results.get(id).and_then(|r| r.duration_ms)
         } else {
             None
         };
-        (std::cmp::Reverse(duration), order[case.name.as_str()].0)
+        (std::cmp::Reverse(duration), *index)
     });
-    rows
+    rows.into_iter().map(|(_, case, id)| (case, id)).collect()
 }
 
 pub(super) fn recording() -> impl IntoElement {

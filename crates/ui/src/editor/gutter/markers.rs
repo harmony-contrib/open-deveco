@@ -778,6 +778,7 @@ mod tests {
             kind: TestKind::LocalTest,
             suite: "Math".into(),
             case: case.map(str::to_owned),
+            ..Default::default()
         };
         store::testing::tree().update(|t| {
             t.suites = vec![TestSuite {

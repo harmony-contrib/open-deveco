@@ -5,9 +5,19 @@ use std::path::PathBuf;
 pub use crate::plugin::CoverageFile as FileCoverage;
 
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
 )]
 pub enum TestKind {
+    #[default]
     LocalTest,
     OhosInstrumentTest,
 }
@@ -55,13 +65,31 @@ pub struct TestSuite {
     pub cases: Vec<TestCase>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct TestId {
     pub module: String,
     pub kind: TestKind,
+    /// Workspace-relative path of the file declaring the suite/case when known.
+    #[serde(default)]
+    pub file: PathBuf,
     pub suite: String,
     /// None selects all tests in this suite.
     pub case: Option<String>,
+    /// One-based declaration line when known (suite line if `case` is None, else case line).
+    #[serde(default)]
+    pub line: Option<u32>,
+}
+
+impl TestId {
+    /// Returns the Hypium filter string displayed in diagnostics and ambiguity warnings.
+    pub fn filter_label(&self) -> String {
+        match self.case.as_deref() {
+            Some(case) => format!("{}#{case}", self.suite),
+            None => self.suite.clone(),
+        }
+    }
 }
 
 impl TestSuite {
@@ -78,9 +106,162 @@ impl TestSuite {
         TestId {
             module: self.module.clone(),
             kind: self.kind,
+            file: self.file.clone(),
             suite: self.qualified_name(),
             case: case.map(|c| c.name.clone()),
+            line: Some(case.map_or(self.line, |c| c.line)),
         }
+    }
+
+    /// Returns whether this suite matches `id`'s module, kind, qualified suite name,
+    /// and source file (when known on `id`).
+    pub fn same_target_scope(&self, id: &TestId) -> bool {
+        self.kind == id.kind
+            && self.module == id.module
+            && self.qualified_name() == id.suite
+            && (id.file.as_os_str().is_empty() || self.file == id.file)
+    }
+
+    /// Returns the declared test case matching `id` inside `self`, preferring an exact
+    /// declaration line and literal name before parameterized suffix matches.
+    pub fn case_for_id(&self, id: &TestId) -> Option<&TestCase> {
+        let name = id.case.as_deref()?;
+        if let Some(line) = id.line
+            && let Some(found) = self
+                .cases
+                .iter()
+                .find(|c| c.line == line && c.name == name)
+                .or_else(|| {
+                    self.cases
+                        .iter()
+                        .find(|c| c.line == line && c.matches_name(name))
+                })
+        {
+            return Some(found);
+        }
+        self.cases
+            .iter()
+            .find(|c| c.name == name)
+            .or_else(|| self.cases.iter().find(|c| c.matches_name(name)))
+    }
+
+    /// Resolves `id` to its declaring suite (and optional case) without crossing files
+    /// when `id.file` is specified.
+    pub fn resolve_id<'a>(
+        suites: &'a [TestSuite],
+        id: &TestId,
+    ) -> Option<(&'a TestSuite, Option<&'a TestCase>)> {
+        let candidates = suites
+            .iter()
+            .filter(|s| s.same_target_scope(id))
+            .collect::<Vec<_>>();
+        if let Some(name) = id.case.as_deref() {
+            if let Some(line) = id.line
+                && let Some(&suite) = candidates.iter().find(|s| {
+                    s.cases
+                        .iter()
+                        .any(|c| c.line == line && c.matches_name(name))
+                })
+            {
+                return Some((suite, suite.case_for_id(id)));
+            }
+            for suite in &candidates {
+                if let Some(case) = suite.case_for_id(id) {
+                    return Some((suite, Some(case)));
+                }
+            }
+            return None;
+        }
+        if let Some(line) = id.line
+            && let Some(&suite) = candidates.iter().find(|s| s.line == line)
+        {
+            return Some((suite, None));
+        }
+        candidates.into_iter().next().map(|s| (s, None))
+    }
+
+    /// Returns whether `self` is a nested suite declared lexically inside `outer` in the same file.
+    pub fn is_descendant_of(&self, outer: &TestSuite) -> bool {
+        self.file == outer.file
+            && self.line >= outer.line
+            && self.parents.starts_with(&outer.parents)
+            && self.parents.get(outer.parents.len()) == Some(&outer.name)
+    }
+
+    /// Returns all `(suite, optional case)` declarations sharing the same Hypium CLI filter
+    /// as `target` within `suites` when more than one declaration exists.
+    pub fn filter_conflicts<'a>(
+        suites: &'a [TestSuite],
+        target: &TestId,
+    ) -> Vec<(&'a TestSuite, Option<&'a TestCase>)> {
+        if target.suite.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for suite in suites {
+            if suite.module != target.module
+                || suite.kind != target.kind
+                || suite.qualified_name() != target.suite
+            {
+                continue;
+            }
+            if let Some(name) = target.case.as_deref() {
+                let exact = suite.cases.iter().any(|c| c.name == name);
+                for case in &suite.cases {
+                    let case_matches = if exact {
+                        case.name == name
+                    } else {
+                        case.matches_name(name)
+                    };
+                    if case_matches {
+                        matches.push((suite, Some(case)));
+                    }
+                }
+            } else {
+                matches.push((suite, None));
+            }
+        }
+        if matches.len() > 1 {
+            matches
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Returns conflicting declarations for `target` that are not already covered by
+    /// `selected_targets`, or an empty list if all matching declarations were requested.
+    pub fn uncovered_filter_conflicts<'a>(
+        suites: &'a [TestSuite],
+        target: &TestId,
+        selected_targets: &[(&TestSuite, Option<&TestCase>)],
+    ) -> Vec<(&'a TestSuite, Option<&'a TestCase>)> {
+        let conflicts = Self::filter_conflicts(suites, target);
+        let has_uncovered = conflicts.iter().any(|(other_suite, other_case)| {
+            !selected_targets
+                .iter()
+                .any(|&(req_suite, req_case)| match req_case {
+                    Some(rc) => {
+                        std::ptr::eq(req_suite, *other_suite)
+                            && other_case.is_some_and(|oc| std::ptr::eq(rc, oc))
+                    }
+                    None => {
+                        std::ptr::eq(req_suite, *other_suite)
+                            || other_suite.is_descendant_of(req_suite)
+                    }
+                })
+        });
+        if has_uncovered { conflicts } else { Vec::new() }
+    }
+
+    /// Formats unique sorted `file:line` labels for conflict lists returned by `filter_conflicts`.
+    pub fn conflict_locations(conflicts: &[(&TestSuite, Option<&TestCase>)]) -> String {
+        conflicts
+            .iter()
+            .map(|(suite, _)| format!("{}:{}", suite.file.display(), suite.line))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
