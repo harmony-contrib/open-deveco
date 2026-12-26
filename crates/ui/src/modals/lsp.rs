@@ -981,8 +981,9 @@ mod tests {
         app.wait_until("filtered query", gone, |screen| {
             screen.input_field_text("id:workspace-symbol-query") == Ok(Some("Beta"))
         })?;
-        app.wait_for("Beta01")?;
         app.wait_for_gone("Alpha00", gone)?;
+        app.wait_for("Beta01")?;
+        app.wait_for("id:workspace-symbol-row-1")?;
 
         // 2. Select non-first item ("Beta03", index 1) via Down + Enter.
         app.press_key("down")?;
@@ -1002,6 +1003,8 @@ mod tests {
         // Typing narrows the list and resets cleanly to row 0.
         app.press_keys(&["shift+a", "l", "p", "h", "a"])?;
         app.wait_for_gone("Beta01", gone)?;
+        app.wait_for("Alpha00")?;
+        app.wait_for("id:workspace-symbol-row-0")?;
         assert!(app.screen().selected("id:workspace-symbol-row-0")?);
 
         // Move to row 5 ("Alpha10"), then shrink results from 8 down to 2 without editing input -> clamps to row 1 ("Alpha02").
@@ -1012,6 +1015,8 @@ mod tests {
         limit.store(2, Ordering::Relaxed);
         app.press_key("f5")?;
         app.wait_for_gone("id:workspace-symbol-row-2", gone)?;
+        app.wait_for("Alpha02")?;
+        app.wait_for("id:workspace-symbol-row-1")?;
         assert!(app.screen().selected("id:workspace-symbol-row-1")?);
         app.press_key("enter")?;
         app.wait_for_gone("id:workspace-symbol-modal", gone)?;
