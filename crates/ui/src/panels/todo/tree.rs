@@ -290,3 +290,125 @@ pub(super) fn panel(tree: Results) -> impl IntoElement {
                 )),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+    use nsh_testing::Headless;
+    use open_deveco_core::model::TodoRules;
+    use std::path::PathBuf;
+
+    const UTF16_SOURCE: &str =
+        "// 😀 TODO demo\n// 🚀🔥🧪 FIXME check\n// 中文说明 TODO demo\n// TODO demo\n";
+
+    static TREE_TEST_ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn TreeUtf16Harness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        let root = TREE_TEST_ROOT.lock().unwrap().clone().unwrap();
+        let file = root.join("Markers.ets");
+        let file_str = file.to_string_lossy().into_owned();
+        store::seed_project_context(root.clone(), "tree-utf16", Vec::new());
+        store::seed_test_files(&[(&file_str, UTF16_SOURCE, false, false)]);
+        todo::index().update(|s| {
+            s.root = Some(root);
+            s.patterns = Some(open_deveco_core::TodoPattern::defaults());
+            s.rules = Some(TodoRules::default());
+            s.items = std::rc::Rc::new(vec![
+                TodoMatch {
+                    path: file.clone(),
+                    line: 1,
+                    column: 7,
+                    name: "TODO".into(),
+                    text: "TODO demo".into(),
+                },
+                TodoMatch {
+                    path: file.clone(),
+                    line: 2,
+                    column: 11,
+                    name: "FIXME".into(),
+                    text: "FIXME check".into(),
+                },
+                TodoMatch {
+                    path: file.clone(),
+                    line: 3,
+                    column: 9,
+                    name: "TODO".into(),
+                    text: "TODO demo".into(),
+                },
+                TodoMatch {
+                    path: file,
+                    line: 4,
+                    column: 4,
+                    name: "TODO".into(),
+                    text: "TODO demo".into(),
+                },
+            ]);
+        });
+        model::options().update(|o| o.single_click = true);
+        let results = model::results();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                let (line, col) = store::editor_cursor_pos();
+                format!("TargetCursor {line}:{col}")
+            }))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex_row()
+                    .child(view().w(px(450.)).h_full().child(panel(results)))
+                    .child(
+                        view()
+                            .w(px(450.))
+                            .h_full()
+                            .child(super::super::preview::panel(results)),
+                    ),
+            )
+    }
+
+    #[test]
+    fn todo_tree_renders_and_navigates_one_based_utf16_columns() -> Result<(), String> {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                *TREE_TEST_ROOT.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        *TREE_TEST_ROOT.lock().unwrap() = Some(root);
+        let _reset = Reset;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TreeUtf16Harness>());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(600.));
+            let mut app = Headless::start(config).unwrap();
+
+            for (label, line, col) in [
+                ("1:7 TODO demo", 1, 7),
+                ("2:11 FIXME check", 2, 11),
+                ("3:9 TODO demo", 3, 9),
+                ("4:4 TODO demo", 4, 4),
+            ] {
+                app.wait_for(label)?;
+                app.press(label)?;
+                app.wait_for(&format!("TargetCursor {line}:{col}"))?;
+            }
+        }
+        Ok(())
+    }
+}

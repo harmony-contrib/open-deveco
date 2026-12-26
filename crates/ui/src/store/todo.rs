@@ -106,17 +106,23 @@ fn current_root() -> PathBuf {
     untracked(super::current_project_root)
 }
 
-/// Scanner columns are Unicode scalar offsets. The embedded editor addresses
-/// columns in UTF-16 code units, including surrogate pairs before a marker.
+/// Scanner columns are 1-based UTF-16 code-unit offsets matching the embedded editor.
+/// Clamp stale or mid-surrogate positions cleanly to valid UTF-16 character boundaries.
 pub(crate) fn column(source: &str, item: &TodoMatch) -> u32 {
+    let target = item.column.saturating_sub(1);
     source
         .lines()
         .nth(item.line.saturating_sub(1) as usize)
-        .map_or(item.column.saturating_sub(1), |line| {
-            line.chars()
-                .take(item.column.saturating_sub(1) as usize)
-                .map(char::len_utf16)
-                .sum::<usize>() as u32
+        .map_or(target, |line| {
+            let mut units = 0u32;
+            for ch in line.chars() {
+                let next = units + ch.len_utf16() as u32;
+                if next > target {
+                    break;
+                }
+                units = next;
+            }
+            units
         })
 }
 
@@ -130,11 +136,14 @@ pub(crate) fn navigate(item: &TodoMatch) {
         else {
             return;
         };
+        let target = (item.line.saturating_sub(1), item.column.saturating_sub(1));
         if let Some(content) = file.content.as_deref()
-            && s.pending_jump == Some((item.line.saturating_sub(1), item.column.saturating_sub(1)))
+            && s.pending_jump == Some(target)
         {
-            let column = column(content, item) + 1;
-            super::navigation::request(s, item.line, column);
+            let clamped = column(content, item) + 1;
+            if clamped != item.column {
+                super::navigation::request(s, item.line, clamped);
+            }
         }
     });
 }
@@ -631,8 +640,22 @@ mod tests {
             vec![PathBuf::from("first/B"), PathBuf::from("first/C")]
         );
         let mut entry = marker("first/A");
-        entry.column = 6;
+        entry.column = 7;
         assert_eq!(column("😃 // TODO", &entry), 6);
+
+        let multi_source =
+            "// 😀 TODO demo\n// 🚀🔥🧪 FIXME check\n// 中文说明 TODO demo\n// TODO demo\n";
+        for (line, col, expected_zero_based) in [(1, 7, 6), (2, 11, 10), (3, 9, 8), (4, 4, 3)] {
+            let mut item = marker("first/A");
+            item.line = line;
+            item.column = col;
+            assert_eq!(column(multi_source, &item), expected_zero_based);
+        }
+        // Mid-surrogate snaps back to the character start; past-EOL clamps to line UTF-16 length.
+        entry.column = 2;
+        assert_eq!(column("😃 // TODO", &entry), 0);
+        entry.column = 99;
+        assert_eq!(column("😃 // TODO", &entry), 10);
     }
 
     #[component]
