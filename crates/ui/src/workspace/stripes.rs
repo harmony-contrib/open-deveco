@@ -140,6 +140,10 @@ impl Entry {
         let aliases: &[&str] = match self {
             Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports", "coverage.title"],
             Self::Panel(Tool::Bottom(BottomTab::Git)) => &["vcs.open", "vcs.git"],
+            Self::Panel(Tool::Bottom(BottomTab::ApiChange)) => &["migration.sdk"],
+            Self::Panel(Tool::Bottom(BottomTab::MigrateAssistant)) => {
+                &["migration.model_title", "transfer.migrate", "build.migrate"]
+            }
             Self::Panel(Tool::Right(RightPanelTab::QuickStart)) => &["learn.arkts"],
             Self::Panel(Tool::Right(RightPanelTab::Hierarchy)) => &["source.calls", "source.types"],
             Self::Panel(Tool::Left(LeftToolTab::OhpmIndex)) => {
@@ -2842,6 +2846,13 @@ mod tests {
                     }))
                     .child(crate::controls::secondary_button("Lang Ru", || {
                         store::set_ui_language(LanguageOption::Ru);
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "MigVis {} ApiVis {}",
+                            store::migration::migrate_visible(),
+                            store::migration::visible()
+                        )
                     })),
             )
             .child(workspace_shell())
@@ -3042,6 +3053,165 @@ mod tests {
             app.press("id:stripe.more")?;
             app.press("id:stripe.reset")?;
             escape_more_tools_returns_focus(&mut app)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn MigrateAssistantStripeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru);
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "MigVis {} ApiVis {}",
+                            store::migration::migrate_visible(),
+                            store::migration::visible()
+                        )
+                    })),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn more_tools_separates_migrate_assistant_from_api_change_across_locales() -> Result<(), String>
+    {
+        let timeout = Duration::from_secs(2);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<MigrateAssistantStripeHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("migrate assistant stripe harness");
+            app.wait_for("id:stripe.more")?;
+
+            // 1. Migrate Assistant and API Change Assistant appear separately across all 4 locales.
+            for (button, migrate_label, api_label, queries) in [
+                (
+                    "Lang En",
+                    "Migrate Assistant",
+                    "API Change Assistant",
+                    ["Migrate Assistant", "OHPM"],
+                ),
+                (
+                    "Lang ZhCn",
+                    "迁移助手",
+                    "API 变更助手",
+                    ["迁移助手", "Migrate Assistant"],
+                ),
+                (
+                    "Lang ZhTw",
+                    "遷移助手",
+                    "API 變更助手",
+                    ["遷移助手", "Migrate Assistant"],
+                ),
+                (
+                    "Lang Ru",
+                    "Помощник миграции",
+                    "Помощник по изменениям API",
+                    ["Помощник миграции", "Migrate Assistant"],
+                ),
+            ] {
+                app.press(button)?;
+                app.wait_for(&format!(
+                    "id:stripe.tool.tabs.terminal >> {}",
+                    match button {
+                        "Lang ZhCn" => "终端",
+                        "Lang ZhTw" => "終端機",
+                        "Lang Ru" => "Терминал",
+                        _ => "Terminal",
+                    }
+                ))?;
+                for query in queries {
+                    app.press("id:stripe.more")?;
+                    app.wait_for("id:stripe.search")?;
+                    app.type_text("id:stripe.search", query)?;
+                    app.wait_for(&format!(
+                        "id:stripe.open.migration.migrate_title >> {migrate_label}"
+                    ))?;
+                    assert_eq!(app.screen().count("id:stripe.open.migration.title")?, 0);
+                    escape_more_tools_returns_focus(&mut app)?;
+                }
+                app.press("id:stripe.more")?;
+                app.wait_for("id:stripe.search")?;
+                app.type_text("id:stripe.search", api_label)?;
+                app.wait_for(&format!("id:stripe.open.migration.title >> {api_label}"))?;
+                assert_eq!(
+                    app.screen()
+                        .count("id:stripe.open.migration.migrate_title")?,
+                    0
+                );
+                escape_more_tools_returns_focus(&mut app)?;
+            }
+
+            // 2. Activating Migrate Assistant via keyboard opens it independently without activating API Change Assistant,
+            // and Escape closes it cleanly while preserving editor state.
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.tabs.terminal >> Terminal")?;
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Migrate Assistant")?;
+            app.wait_for("id:stripe.open.migration.migrate_title >> Migrate Assistant")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:migration.migrate.panel")?;
+            app.wait_for("id:migration.ops.overview")?;
+            app.wait_for("MigVis true ApiVis false")?;
+            assert_eq!(app.screen().count("id:migration.panel")?, 0);
+            assert_eq!(
+                app.screen()
+                    .count("id:stripe.tool.migration.migrate_title")?,
+                1
+            );
+            assert_eq!(app.screen().count("id:stripe.tool.migration.title")?, 0);
+
+            app.press_key("escape")?;
+            app.wait_for_gone("id:migration.migrate.panel", timeout)?;
+            app.wait_for("MigVis false ApiVis false")?;
+
+            // 3. Reopen via bottom stripe toggle, remove via context menu, then verify API Change Assistant opens cleanly.
+            app.press("id:stripe.tool.migration.migrate_title >> Migrate Assistant")?;
+            app.wait_for("id:migration.migrate.panel")?;
+            app.wait_for("MigVis true ApiVis false")?;
+
+            app.right_click("id:stripe.tool.migration.migrate_title >> Migrate Assistant")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.migration.migrate_title", timeout)?;
+            app.wait_for_gone("id:migration.migrate.panel", timeout)?;
+            app.wait_for("MigVis false ApiVis false")?;
+
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "API Change Assistant")?;
+            app.wait_for("id:stripe.open.migration.title >> API Change Assistant")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:migration.panel")?;
+            app.wait_for("MigVis false ApiVis true")?;
         }
         Ok(())
     }
