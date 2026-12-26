@@ -24,6 +24,7 @@ impl Change {
         if !path.symlink_metadata().map_err(io)?.is_file() {
             return Err(changed());
         }
+        let before = fs::read_to_string(&path).map_err(io)?;
         let (scope, name, version) = match op {
             OhpmOperation::Add {
                 scope,
@@ -39,9 +40,15 @@ impl Change {
                 }),
             ),
             OhpmOperation::Remove { name } => (None, name, None),
-            _ => return Ok(None),
+            OhpmOperation::Install | OhpmOperation::Update => {
+                return Ok(Some(Self {
+                    path,
+                    after: before.clone(),
+                    before,
+                }));
+            }
+            OhpmOperation::InstallAll => return Ok(None),
         };
-        let before = fs::read_to_string(&path).map_err(io)?;
         let document: serde_json::Value = json5::from_str(&before)
             .map_err(|_| CoreError::InvalidInput("Invalid oh-package.json5".into()))?;
         let mut target = scope;
@@ -59,7 +66,7 @@ impl Change {
         let after =
             open_deveco_json5_edit::patch_dependency(&before, group.json_key(), name, version)
                 .map_err(|e| CoreError::InvalidInput(e.to_owned()))?;
-        Ok((after != before).then_some(Self {
+        Ok(Some(Self {
             path,
             before,
             after,
@@ -80,19 +87,58 @@ impl Change {
         Ok(())
     }
     pub fn apply(&self) -> CoreResult<()> {
+        if self.after == self.before {
+            return Ok(());
+        }
         self.write(&self.before, &self.after)
     }
     pub fn rollback(&self) -> CoreResult<()> {
+        if self.after == self.before {
+            return Ok(());
+        }
         self.write(&self.after, &self.before)
     }
     pub fn verify(&self) -> CoreResult<()> {
-        if !self.path.symlink_metadata().map_err(io)?.is_file()
-            || fs::read_to_string(&self.path).map_err(io)? != self.after
-        {
+        if !self.path.symlink_metadata().map_err(io)?.is_file() {
             return Err(changed());
         }
-        Ok(())
+        let actual = fs::read_to_string(&self.path).map_err(io)?;
+        if actual == self.after {
+            return Ok(());
+        }
+        let lost = find_changed_deps(&self.after, &actual);
+        if lost.is_empty() {
+            Err(changed())
+        } else {
+            Err(CoreError::InvalidInput(format!(
+                "OHPM manifest changed on disk; affected dependencies: {}",
+                lost.join(", ")
+            )))
+        }
     }
+}
+
+fn find_changed_deps(expected_raw: &str, actual_raw: &str) -> Vec<String> {
+    let Ok(expected) = json5::from_str::<serde_json::Value>(expected_raw) else {
+        return Vec::new();
+    };
+    let Ok(actual) = json5::from_str::<serde_json::Value>(actual_raw) else {
+        return Vec::new();
+    };
+    let mut changed = Vec::new();
+    for scope in OhpmDepScope::ALL {
+        let key = scope.json_key();
+        let Some(exp_map) = expected.get(key).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let act_map = actual.get(key).and_then(|v| v.as_object());
+        for (name, exp_val) in exp_map {
+            if act_map.and_then(|m| m.get(name)) != Some(exp_val) {
+                changed.push(format!("{key}:{name}"));
+            }
+        }
+    }
+    changed
 }
 #[cfg(test)]
 mod tests {
@@ -147,5 +193,31 @@ mod tests {
                 json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(doc["dependencies"][name].as_str(), Some(expected));
         }
+    }
+
+    #[test]
+    fn verifies_noop_add_and_reports_lost_dependencies_across_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oh-package.json5");
+        let raw = r#"{
+  dependencies: { "@ohos/axios": "^2.2.0" },
+  devDependencies: { "@ohos/hypium": "1.0.19" },
+  dynamicDependencies: { "dyn-mod": ">=1.0.0 <2.0.0" }
+}"#;
+        fs::write(&path, raw).unwrap();
+        let noop_add = OhpmOperation::Add {
+            scope: OhpmDepScope::Dependencies,
+            name: "@ohos/axios".into(),
+            version: "^2.2.0".into(),
+        };
+        let change = Change::prepare(dir.path(), &noop_add).unwrap().unwrap();
+        change.apply().unwrap();
+        change.verify().unwrap();
+
+        // Simulate lossy rewrite that drops unrelated scopes.
+        fs::write(&path, r#"{ dependencies: { "@ohos/axios": "^2.2.0" } }"#).unwrap();
+        let err = change.verify().unwrap_err().to_string();
+        assert!(err.contains("devDependencies:@ohos/hypium"), "{err}");
+        assert!(err.contains("dynamicDependencies:dyn-mod"), "{err}");
     }
 }

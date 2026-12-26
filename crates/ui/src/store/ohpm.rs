@@ -1059,7 +1059,7 @@ pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
     package_operation(OhpmOperation::Remove { name: pkg_name });
 }
 
-fn same_package_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_package_path(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (
@@ -1595,6 +1595,59 @@ fn add_partner_dependency(
     }
 }
 
+pub(super) fn verify_preserved_dependencies(
+    before: &OhpmModuleDeps,
+    after: &OhpmModuleDeps,
+    op: &OhpmOperation,
+) -> Result<(), Vec<String>> {
+    let mut changed = Vec::new();
+    let scopes = [
+        (
+            OhpmDepScope::Dependencies,
+            &before.dependencies,
+            &after.dependencies,
+        ),
+        (
+            OhpmDepScope::DevDependencies,
+            &before.dev_dependencies,
+            &after.dev_dependencies,
+        ),
+        (
+            OhpmDepScope::DynamicDependencies,
+            &before.dynamic_dependencies,
+            &after.dynamic_dependencies,
+        ),
+    ];
+    for (scope, before_list, after_list) in scopes {
+        for (name, before_ver) in before_list {
+            let is_target = match op {
+                OhpmOperation::Add {
+                    scope: target_scope,
+                    name: target_name,
+                    ..
+                } => *target_scope == scope && target_name == name,
+                OhpmOperation::Remove { name: target_name } => target_name == name,
+                OhpmOperation::Install | OhpmOperation::Update | OhpmOperation::InstallAll => false,
+            };
+            if is_target {
+                continue;
+            }
+            let preserved = after_list
+                .iter()
+                .find(|(after_name, _)| after_name == name)
+                .is_some_and(|(_, after_ver)| after_ver == before_ver);
+            if !preserved {
+                changed.push(format!("{}:{name}", scope.json_key()));
+            }
+        }
+    }
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(changed)
+    }
+}
+
 fn package_operation(op: OhpmOperation) {
     let host = state().with(registry);
     install_from(op, host, false)
@@ -1629,6 +1682,7 @@ fn run_package(
         return;
     }
     let project_scope = pin.is_some() || matches!(op, OhpmOperation::InstallAll);
+    let active_module = (!project_scope).then(ohpm_active_module).flatten();
     let (dir, manifest, label) = if let Some((conflict, _)) = &pin {
         let dir = current_project_root();
         (
@@ -1645,7 +1699,7 @@ fn run_package(
             .unwrap_or("root")
             .to_owned();
         (dir.clone(), dir.join("oh-package.json5"), label)
-    } else if let Some(m) = ohpm_active_module() {
+    } else if let Some(m) = active_module.clone() {
         (m.package_dir, m.oh_package_path, m.module_name)
     } else {
         state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into()));
@@ -1720,6 +1774,8 @@ fn run_package(
     });
     let services = app_services();
     let outcome_dir = dir.clone();
+    let outcome_op = op.clone();
+    let before_deps = active_module;
     std::thread::spawn(move || {
         let report = (|| {
             cancel.check()?;
@@ -1743,6 +1799,8 @@ fn run_package(
             manifest,
             project_scope,
             pkg_name,
+            op: outcome_op,
+            before_deps,
             report,
         });
     });
@@ -4029,5 +4087,69 @@ mod tests {
         app.press("Verify Failure Recovery")?;
         app.wait_for("text:verified-330")?;
         Ok(())
+    }
+
+    #[test]
+    fn verify_preserved_dependencies_checks_all_scopes_and_version_expressions() {
+        let base = OhpmModuleDeps {
+            module_name: "entry".into(),
+            package_dir: PathBuf::from("/workspace/demo/entry"),
+            oh_package_path: PathBuf::from("/workspace/demo/entry/oh-package.json5"),
+            local_dependency_roots: Vec::new(),
+            dependencies: vec![
+                ("@ohos/axios".into(), "^2.2.0".into()),
+                ("local-a".into(), "file:../lib_a".into()),
+            ],
+            dev_dependencies: vec![("@ohos/hypium".into(), "1.0.19".into())],
+            dynamic_dependencies: vec![("dyn-mod".into(), ">=1.0.0 <2.0.0".into())],
+        };
+
+        for scope in OhpmDepScope::ALL {
+            let mut after = base.clone();
+            match scope {
+                OhpmDepScope::Dependencies => {
+                    after.dependencies.push(("added".into(), "1.0.0".into()))
+                }
+                OhpmDepScope::DevDependencies => after
+                    .dev_dependencies
+                    .push(("added".into(), "1.0.0".into())),
+                OhpmDepScope::DynamicDependencies => after
+                    .dynamic_dependencies
+                    .push(("added".into(), "1.0.0".into())),
+            }
+            let op = OhpmOperation::Add {
+                scope,
+                name: "added".into(),
+                version: "1.0.0".into(),
+            };
+            assert_eq!(verify_preserved_dependencies(&base, &after, &op), Ok(()));
+        }
+
+        // Lossy return: drops unrelated deps in devDependencies and dynamicDependencies
+        // and mutates version expression in dependencies.
+        let lossy = OhpmModuleDeps {
+            dependencies: vec![
+                ("@ohos/axios".into(), "2.2.0".into()),
+                ("added".into(), "1.0.0".into()),
+            ],
+            dev_dependencies: Vec::new(),
+            dynamic_dependencies: Vec::new(),
+            ..base.clone()
+        };
+        let op = OhpmOperation::Add {
+            scope: OhpmDepScope::Dependencies,
+            name: "added".into(),
+            version: "1.0.0".into(),
+        };
+        let err = verify_preserved_dependencies(&base, &lossy, &op).unwrap_err();
+        assert_eq!(
+            err,
+            vec![
+                "dependencies:@ohos/axios",
+                "dependencies:local-a",
+                "devDependencies:@ohos/hypium",
+                "dynamicDependencies:dyn-mod",
+            ]
+        );
     }
 }

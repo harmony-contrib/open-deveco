@@ -479,22 +479,63 @@ pub fn poll_runtime_streams() {
     if disconnected && running {
         run_output::finish(Some(&nsh_core::t!("status.task_lost")));
     }
-    if let Some(op) = &ohpm_op_done {
-        super::ohpm::sync_open_package_files(&op.dir, &op.manifest, op.project_scope);
-        let root = current_project_root();
-        if op.report.as_ref().is_ok_and(|r| r.success)
-            && let Ok(project) = app_services().project.detect_project(&root)
-        {
-            super::project::refresh_structure(project);
+    let ohpm_op_result = ohpm_op_done.map(|mut op| {
+        let mut refreshed_mods = None;
+        if op.report.as_ref().is_ok_and(|r| r.success) {
+            let root = current_project_root();
+            let mods_result = services
+                .project
+                .list_ohpm_modules(&root)
+                .map_err(|e| e.to_string());
+            if let Some(before) = &op.before_deps {
+                match mods_result {
+                    Ok(mods) => {
+                        match mods.iter().find(|m| {
+                            super::ohpm::same_package_path(&m.oh_package_path, &op.manifest)
+                        }) {
+                            Some(after) => match super::ohpm::verify_preserved_dependencies(
+                                before, after, &op.op,
+                            ) {
+                                Ok(()) => refreshed_mods = Some(mods),
+                                Err(deps) => {
+                                    op.report = Err(nsh_core::t!(
+                                        "panels.ohpm_deps_changed",
+                                        deps = deps.join(", ")
+                                    ));
+                                }
+                            },
+                            None => {
+                                op.report = Err(nsh_core::t!(
+                                    "panels.ohpm_deps_changed",
+                                    deps = op.manifest.display().to_string()
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        op.report = Err(e);
+                    }
+                }
+            } else if let Ok(mods) = mods_result {
+                refreshed_mods = Some(mods);
+            }
         }
-    }
+        if op.report.as_ref().is_ok_and(|r| r.success) {
+            super::ohpm::sync_open_package_files(&op.dir, &op.manifest, op.project_scope);
+            let root = current_project_root();
+            if let Ok(project) = app_services().project.detect_project(&root) {
+                super::project::refresh_structure(project);
+            }
+        }
+        (op, refreshed_mods)
+    });
     let debug_changed =
         active_debug_sid.is_some() && state().with(|s| s.debug_snapshot != live_debug_snap);
 
     if streamed.is_empty()
         && hilogs.is_empty()
         && finished.is_none()
-        && ohpm_op_done.is_none()
+        && ohpm_op_result.is_none()
         && !debug_changed
     {
         return;
@@ -553,10 +594,10 @@ pub fn poll_runtime_streams() {
             s.status_message = StatusText::Key("status.debug_stopped");
             s.clear_debug_session();
         }
-        if let Some(op_out) = ohpm_op_done {
+        if let Some((op_out, refreshed_mods)) = ohpm_op_result {
             s.job = None;
             s.ohpm_busy = false;
-            if let Ok(mods) = services.project.list_ohpm_modules(&s.project.root) {
+            if let Some(mods) = refreshed_mods {
                 s.ohpm_modules = mods;
                 if s.ohpm_selected_module >= s.ohpm_modules.len() {
                     s.ohpm_selected_module = 0;
