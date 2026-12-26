@@ -157,11 +157,31 @@ impl Connection {
     }
 }
 
+#[derive(Default)]
+struct PairingSlot {
+    next_seq: u64,
+    in_flight: Option<u64>,
+}
+
+struct PairingGuard {
+    slot: Arc<Mutex<PairingSlot>>,
+    token: u64,
+}
+
+impl Drop for PairingGuard {
+    fn drop(&mut self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.in_flight == Some(self.token) {
+            slot.in_flight = None;
+        }
+    }
+}
+
 /// Reuse this one instance for build, devices, debug, LSP and terminal services.
 #[derive(Clone)]
 pub struct Client {
     active: Arc<RwLock<Option<Arc<Connection>>>>,
-    pairing: Arc<Mutex<()>>,
+    pairing: Arc<Mutex<PairingSlot>>,
     terminals: Arc<terminal::Terminals>,
     devices: Arc<device::Devices>,
     debug: Arc<debug::DebugSessions>,
@@ -198,7 +218,26 @@ impl Client {
             .ok_or_else(|| failed("Connect a remote development node for this project"))
     }
 
+    fn pairing_cancelled(&self, token: u64) -> bool {
+        self.pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight
+            != Some(token)
+    }
+
+    fn cleanup_stale_connection(connection: Connection) {
+        std::thread::spawn(move || {
+            let _ = connection.call::<()>("disconnect", &());
+        });
+    }
+
     fn clear(&self) {
+        {
+            let mut slot = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+            slot.in_flight = None;
+            slot.next_seq = slot.next_seq.wrapping_add(1);
+        }
         let old = self
             .active
             .write()
@@ -218,10 +257,6 @@ impl Client {
 
 impl CompanionService for Client {
     fn connect(&self, root: &Path, endpoint_url: &str, key: &str) -> CoreResult<()> {
-        let _guard = self
-            .pairing
-            .try_lock()
-            .map_err(|_| invalid("Pairing already in progress"))?;
         if self.connected_root().is_some() {
             return Err(invalid("Disconnect the previous development node first"));
         }
@@ -237,6 +272,19 @@ impl CompanionService for Client {
         {
             return Err(invalid("Invalid pairing code"));
         }
+        let token = {
+            let mut slot = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.in_flight.is_some() {
+                return Err(invalid("Pairing already in progress"));
+            }
+            slot.next_seq = slot.next_seq.wrapping_add(1).max(1);
+            slot.in_flight = Some(slot.next_seq);
+            slot.next_seq
+        };
+        let _guard = PairingGuard {
+            slot: self.pairing.clone(),
+            token,
+        };
         let mut conn = Connection {
             root: root.to_owned(),
             url,
@@ -250,6 +298,10 @@ impl CompanionService for Client {
                 .into(),
         };
         conn.token = conn.call("pair", &())?;
+        if self.pairing_cancelled(token) {
+            Self::cleanup_stale_connection(conn);
+            return Err(failed("Development node pairing was cancelled"));
+        }
         if let Err(err) = conn
             .synchronize()
             .and_then(|_| self.terminals.discover(&conn))
@@ -258,7 +310,17 @@ impl CompanionService for Client {
             return Err(err);
         }
         let connection = Arc::new(conn);
-        *self.active.write().unwrap_or_else(|e| e.into_inner()) = Some(connection.clone());
+        {
+            let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
+            if self.pairing_cancelled(token) || active.is_some() {
+                drop(active);
+                std::thread::spawn(move || {
+                    let _ = connection.call::<()>("disconnect", &());
+                });
+                return Err(failed("Development node pairing was cancelled"));
+            }
+            *active = Some(connection.clone());
+        }
         let active = Arc::downgrade(&self.active);
         let workers = (
             self.terminals.clone(),
@@ -412,6 +474,61 @@ mod tests {
         }
     }
 
+    fn respond_http(mut stream: std::net::TcpStream, status: &str, body: &[u8]) -> String {
+        use std::io::{Read, Write};
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 512];
+        let mut body_start = None;
+        let mut expected_len = None;
+        loop {
+            let reached_end = body_start
+                .zip(expected_len)
+                .is_some_and(|(start, len)| raw.len() >= start + len);
+            if reached_end {
+                break;
+            }
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if body_start.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let start = pos + 4;
+                        body_start = Some(start);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                if name.trim().eq_ignore_ascii_case("content-length") {
+                                    value.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        expected_len = Some(content_length);
+                    }
+                }
+            }
+        }
+        let header = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        if !body.is_empty() {
+            let _ = stream.write_all(body);
+        }
+        let _ = stream.flush();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
     #[test]
     fn pairing_errors_preserve_categories_without_echoing_secrets() {
         let client = Client::new(Arc::new(StubLsp), None);
@@ -462,53 +579,8 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                use std::io::{Read, Write};
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 512];
-                let mut body_start = None;
-                let mut expected_len = None;
-                loop {
-                    let reached_end = body_start
-                        .zip(expected_len)
-                        .is_some_and(|(start, len)| raw.len() >= start + len);
-                    if reached_end {
-                        break;
-                    }
-                    match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            raw.extend_from_slice(&buf[..n]);
-                            if body_start.is_none()
-                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-                            {
-                                let start = pos + 4;
-                                body_start = Some(start);
-                                let headers = String::from_utf8_lossy(&raw[..pos]);
-                                let content_length = headers
-                                    .lines()
-                                    .find_map(|line| {
-                                        let (name, value) = line.split_once(':')?;
-                                        if name.trim().eq_ignore_ascii_case("content-length") {
-                                            value.trim().parse::<usize>().ok()
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .unwrap_or(0);
-                                expected_len = Some(content_length);
-                            }
-                        }
-                    }
-                }
-                let _ = stream.write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-                let _ = stream.flush();
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = respond_http(stream, "401 Unauthorized", b"");
             }
         });
         let rejected = client
@@ -530,5 +602,86 @@ mod tests {
             .unwrap_err();
         assert!(matches!(unreachable, CoreError::ProcessFailed(_)));
         assert!(!unreachable.to_string().contains(secret_key));
+    }
+
+    #[test]
+    fn cancelled_in_flight_pairing_cleans_up_late_session_and_allows_immediate_retry() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let client = Arc::new(Client::new(Arc::new(StubLsp), None));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let secret_key = "SecretOneTimeCode_0123456789ABCDEFGHJKLMNPQ";
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pair_entered = Arc::new(AtomicBool::new(false));
+        let release_pair = Arc::new(AtomicBool::new(false));
+        let disconnect_seen = Arc::new(AtomicBool::new(false));
+        let pair_entered_srv = pair_entered.clone();
+        let release_pair_srv = release_pair.clone();
+        let disconnect_seen_srv = disconnect_seen.clone();
+
+        let server = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                pair_entered_srv.store(true, Ordering::Release);
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                while !release_pair_srv.load(Ordering::Acquire)
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let body: &[u8] = if idx == 0 {
+                    br#"{"Ok":"rotated-token"}"#
+                } else {
+                    br#"{"Ok":null}"#
+                };
+                let req = respond_http(stream, "200 OK", body);
+                if req.contains("/disconnect") {
+                    disconnect_seen_srv.store(true, Ordering::Release);
+                }
+            }
+        });
+
+        let client_worker = client.clone();
+        let root_worker = root.clone();
+        let url = format!("http://{addr}");
+        let pairing =
+            std::thread::spawn(move || client_worker.connect(&root_worker, &url, secret_key));
+
+        let wait_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !pair_entered.load(Ordering::Acquire) && std::time::Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(pair_entered.load(Ordering::Acquire));
+
+        // Cancel/disconnect while pairing is in flight, then verify immediate re-pair attempt does
+        // not fail with "Pairing already in progress".
+        client.disconnect();
+        let retry_closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let retry_addr = retry_closed.local_addr().unwrap();
+        drop(retry_closed);
+        let retry_err = client
+            .connect(&root, &format!("http://{retry_addr}"), secret_key)
+            .unwrap_err();
+        assert!(matches!(retry_err, CoreError::ProcessFailed(_)));
+
+        // Allow delayed pair request to complete: late session must be disconnected, not activated.
+        release_pair.store(true, Ordering::Release);
+        let late_err = pairing.join().unwrap().unwrap_err();
+        assert!(matches!(late_err, CoreError::ProcessFailed(_)));
+        assert!(client.connected_root().is_none());
+
+        let cleanup_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !disconnect_seen.load(Ordering::Acquire)
+            && std::time::Instant::now() < cleanup_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(disconnect_seen.load(Ordering::Acquire));
+        let _ = server.join();
     }
 }
