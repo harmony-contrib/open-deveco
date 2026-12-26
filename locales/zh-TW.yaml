@@ -141,6 +141,7 @@ menu:
   nav_bottom: "底端"
   nav_hidden: "隱藏"
   nav_members: "顯示成員"
+  status_bar: "狀態列"
   active_editor: "目前編輯器"
   distraction_free: "進入免打擾模式"
   exit_distraction_free: "結束免打擾模式"
