@@ -1777,4 +1777,536 @@ mod debug_gutter_tests {
         app.press("id:debugger.done")?;
         app.wait_for(r#"Stored Some((false, true, Some("count > 5"), Some(false)))"#)
     }
+
+    #[derive(Default)]
+    struct MockMigrationProject {
+        saved: std::sync::Mutex<
+            std::collections::HashMap<std::path::PathBuf, open_deveco_core::DebugBreakpoints>,
+        >,
+    }
+
+    impl open_deveco_core::ProjectService for MockMigrationProject {
+        fn name(&self) -> &'static str {
+            "mock-migration-project"
+        }
+
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                root: root.to_path_buf(),
+                name: root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("proj")
+                    .into(),
+                bundle_name: Some("com.example.demo".into()),
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn list_project_files(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            std::fs::write(path, content)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+
+        fn rename_project_file(
+            &self,
+            old: &std::path::Path,
+            new: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            std::fs::rename(old, new)
+                .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+        }
+
+        fn create_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn delete_project_entry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn index_resources(
+            &self,
+            _: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn extract_outline(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+
+        fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+
+        fn resolve_resource(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+
+        fn load_breakpoints(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugBreakpoints> {
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            Ok(self
+                .saved
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn save_breakpoints(
+            &self,
+            root: &std::path::Path,
+            state: &open_deveco_core::DebugBreakpoints,
+        ) -> open_deveco_core::CoreResult<()> {
+            let key = open_deveco_core::path::normalize_workspace_path(root);
+            self.saved.lock().unwrap().insert(key, state.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockMigrationDap {
+        rev: std::sync::atomic::AtomicU64,
+        started: std::sync::Mutex<Vec<Vec<open_deveco_core::SourceBreakpoint>>>,
+        updates:
+            std::sync::Mutex<Vec<(std::path::PathBuf, Vec<open_deveco_core::SourceBreakpoint>)>>,
+    }
+
+    impl open_deveco_core::DapService for MockMigrationDap {
+        fn name(&self) -> &'static str {
+            "mock-dap-259"
+        }
+
+        fn start_session(
+            &self,
+            config: open_deveco_core::DebugSessionConfig,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugSessionHandle> {
+            self.started
+                .lock()
+                .unwrap()
+                .push(config.initial_breakpoints);
+            Ok(open_deveco_core::DebugSessionHandle {
+                session_id: "s-259-next".into(),
+            })
+        }
+
+        fn stop_session(
+            &self,
+            _: &open_deveco_core::DebugSessionHandle,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn set_source_breakpoints(
+            &self,
+            _: &str,
+            file: &std::path::Path,
+            points: &[open_deveco_core::SourceBreakpoint],
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::SourceBreakpoint>> {
+            self.updates
+                .lock()
+                .unwrap()
+                .push((file.to_path_buf(), points.to_vec()));
+            self.rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(points.to_vec())
+        }
+
+        fn snapshot(&self, session_id: &str) -> Option<open_deveco_core::DebugSessionSnapshot> {
+            Some(open_deveco_core::DebugSessionSnapshot {
+                session_id: session_id.into(),
+                revision: self.rev.load(std::sync::atomic::Ordering::SeqCst),
+                status: open_deveco_core::DebugSessionStatus::Running,
+                ..Default::default()
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct MigrationCtx {
+        root: std::path::PathBuf,
+        index_path: std::path::PathBuf,
+        other_path: std::path::PathBuf,
+        dap: std::sync::Arc<MockMigrationDap>,
+    }
+
+    static MIGRATION_CTX: std::sync::Mutex<Option<MigrationCtx>> = std::sync::Mutex::new(None);
+
+    #[component]
+    fn EditorMigrationHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        let ctx = MIGRATION_CTX.lock().unwrap().clone().unwrap();
+        let points = vec![
+            open_deveco_core::SourceBreakpoint {
+                file: ctx.index_path.clone(),
+                line: 3,
+                condition: Some("n > 0".into()),
+                log_message: Some("t={n}".into()),
+                enabled: true,
+                verified: true,
+                ..Default::default()
+            },
+            open_deveco_core::SourceBreakpoint {
+                file: ctx.other_path.clone(),
+                line: 2,
+                enabled: true,
+                verified: true,
+                ..Default::default()
+            },
+        ];
+        store::seed_breakpoint_migration_fixture(
+            ctx.root.clone(),
+            vec![
+                (ctx.index_path.clone(), "alpha\nbeta\ntarget()\nomega\n"),
+                (ctx.other_path.clone(), "x\ny\n"),
+            ],
+            points,
+            Some(open_deveco_core::DebugSessionSnapshot {
+                session_id: "s-259".into(),
+                revision: 0,
+                status: open_deveco_core::DebugSessionStatus::Running,
+                ..Default::default()
+            }),
+        );
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        let index_match = ctx.index_path.clone();
+        let other_match = ctx.other_path.clone();
+        let launch_dap = std::sync::Arc::clone(&ctx.dap);
+        let saved_count = signal(0usize);
+        let started_count = signal(0usize);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(crate::controls::secondary_button("Focus Editor", || {
+                        if let Some((_, api)) = EditorTarget::Primary.api() {
+                            api.focus();
+                        }
+                    }))
+                    .child(crate::controls::secondary_button("Focus Start", || {
+                        if let Some((_, api)) = EditorTarget::Primary.api() {
+                            api.focus();
+                            let pos = EditorPosition::new(0, 0);
+                            api.set_selections(vec![EditorSelection::new(pos, pos)]);
+                        }
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Select Target Line",
+                        || {
+                            if let Some((_, api)) = EditorTarget::Primary.api() {
+                                let target_line = store::active_content()
+                                    .split('\n')
+                                    .position(|line| line.trim() == "target()")
+                                    .unwrap_or(0)
+                                    as u32;
+                                api.focus();
+                                api.set_selections(vec![EditorSelection::new(
+                                    EditorPosition::new(target_line, 0),
+                                    EditorPosition::new(target_line + 1, 0),
+                                )]);
+                            }
+                        },
+                    ))
+                    .child(crate::controls::secondary_button("Save File", move || {
+                        store::save_active_file();
+                        saved_count.update(|n| *n += 1);
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "View Breakpoints",
+                        crate::windows::breakpoints::open,
+                    ))
+                    .child(crate::controls::secondary_button(
+                        "Launch Mock Session",
+                        move || {
+                            use open_deveco_core::DapService;
+                            let _ = launch_dap.start_session(store::test_session_config());
+                            started_count.update(|n| *n += 1);
+                        },
+                    )),
+            )
+            .child(text(move || {
+                format!(
+                    "SavedCount {} StartedCount {}",
+                    saved_count.get(),
+                    started_count.get()
+                )
+            }))
+            .child(text(move || {
+                let all = store::all_breakpoints();
+                let entry: Vec<u32> = all
+                    .iter()
+                    .filter(|p| p.file == index_match)
+                    .map(|p| p.line)
+                    .collect();
+                let other: Vec<u32> = all
+                    .iter()
+                    .filter(|p| p.file == other_match)
+                    .map(|p| p.line)
+                    .collect();
+                format!("BP lines {entry:?} other {other:?}")
+            }))
+            .child(text(|| {
+                let lines: Vec<u32> = to_editor_decorations(store::active_points(), None)
+                    .into_iter()
+                    .map(|d| d.range.start.line)
+                    .collect();
+                format!("Decos {lines:?}")
+            }))
+            .child(text(|| {
+                format!(
+                    "DapRev {}",
+                    store::read_debug(|s| s.revision).unwrap_or_default()
+                )
+            }))
+            .child(text(|| {
+                format!(
+                    "LastLog {}",
+                    store::debug_console_logs()
+                        .last()
+                        .map(|s| s.as_str())
+                        .unwrap_or("")
+                )
+            }))
+            .child(crate::editor::editor_pane())
+            .child(crate::windows::breakpoints::window())
+    }
+
+    #[test]
+    fn editor_typing_undo_redo_and_deleted_line_migrate_breakpoints_gutter_dialog_and_dap()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, ProjectService};
+        use std::sync::Arc;
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+                *MIGRATION_CTX.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let index_path = root.join("Index.ets");
+        let other_path = root.join("Other.ets");
+        std::fs::write(&index_path, "alpha\nbeta\ntarget()\nomega\n").unwrap();
+        std::fs::write(&other_path, "x\ny\n").unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MockMigrationProject::default());
+        let dap = Arc::new(MockMigrationDap::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            dap: dap.clone(),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            project.saved.lock().unwrap().clear();
+            dap.started.lock().unwrap().clear();
+            dap.updates.lock().unwrap().clear();
+            dap.rev.store(0, std::sync::atomic::Ordering::SeqCst);
+            std::fs::write(&index_path, "alpha\nbeta\ntarget()\nomega\n").unwrap();
+
+            *MIGRATION_CTX.lock().unwrap() = Some(MigrationCtx {
+                root: root.clone(),
+                index_path: index_path.clone(),
+                other_path: other_path.clone(),
+                dap: Arc::clone(&dap),
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                EditorMigrationHarness,
+            >());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(1200.), px(780.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+            let gone = Duration::from_secs(1);
+
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("BP lines [3] other [2]")?;
+            app.wait_for("Decos [2]")?;
+
+            // Insert a line above line 3 via real keyboard input.
+            app.press("Focus Start")?;
+            app.press_key("enter")?;
+            app.wait_for("BP lines [4] other [2]")?;
+            app.wait_for("Decos [3]")?;
+            app.wait_for("DapRev 1")?;
+
+            // Save file and verify Breakpoints window & persisted snapshot show line 4.
+            app.press("Save File")?;
+            app.wait_for("SavedCount 1 StartedCount 0")?;
+            app.press("View Breakpoints")?;
+            app.wait_for("id:debugger.point-0")?;
+            app.wait_for("Index.ets:4")?;
+            app.press("id:debugger.done")?;
+            app.wait_for_gone("id:debugger.done", gone)?;
+            assert_eq!(
+                project.load_breakpoints(&root).unwrap().breakpoints[0].line,
+                4
+            );
+
+            // Real editor Undo shifts breakpoint, gutter marker, and DAP back to line 3.
+            app.press("Focus Editor")?;
+            app.press_key("ctrl+z")?;
+            app.wait_for("BP lines [3] other [2]")?;
+            app.wait_for("Decos [2]")?;
+            app.wait_for("DapRev 2")?;
+
+            // Real editor Redo shifts breakpoint, gutter marker, and DAP forward to line 4.
+            app.press_key("ctrl+shift+z")?;
+            app.wait_for("BP lines [4] other [2]")?;
+            app.wait_for("Decos [3]")?;
+            app.wait_for("DapRev 3")?;
+
+            // Next debug session launch config carries migrated breakpoints.
+            app.press("Launch Mock Session")?;
+            app.wait_for("SavedCount 1 StartedCount 1")?;
+            {
+                let started = dap.started.lock().unwrap();
+                assert_eq!(started.len(), 1);
+                assert_eq!(started[0][0].line, 4);
+                assert_eq!(started[0][0].condition.as_deref(), Some("n > 0"));
+                assert_eq!(started[0][1].line, 2);
+            }
+
+            // Delete target line via real keyboard input: removes breakpoint and logs notice.
+            app.press("Select Target Line")?;
+            app.press_key("backspace")?;
+            app.wait_for("BP lines [] other [2]")?;
+            app.wait_for("Decos []")?;
+            app.wait_for("LastLog [dap] Removed 1 breakpoint(s) on deleted line(s) in Index.ets")?;
+            app.wait_for("DapRev 4")?;
+
+            // Undo deleted target line: restores breakpoint + condition + log expression at line 4.
+            app.press_key("ctrl+z")?;
+            app.wait_for("BP lines [4] other [2]")?;
+            app.wait_for("Decos [3]")?;
+            app.wait_for("DapRev 5")?;
+
+            let updates = dap.updates.lock().unwrap();
+            let last = updates.last().unwrap();
+            assert_eq!(last.0, index_path);
+            assert_eq!(last.1.len(), 1);
+            assert_eq!(last.1[0].line, 4);
+            assert_eq!(last.1[0].condition.as_deref(), Some("n > 0"));
+            assert_eq!(last.1[0].log_message.as_deref(), Some("t={n}"));
+        }
+        Ok(())
+    }
 }

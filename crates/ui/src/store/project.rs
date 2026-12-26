@@ -544,6 +544,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.presentation_mode = None;
         }
         s.breakpoints = debug_breakpoints.breakpoints.clone();
+        s.removed_line_breakpoints.clear();
         s.exceptions = debug_breakpoints.exceptions;
         s.native_exceptions = debug_breakpoints.native_exceptions;
         s.maximized_tool = None;
@@ -1274,6 +1275,7 @@ pub fn back_to_welcome() {
     state().update(|s| {
         s.screen = AppScreen::Welcome;
         s.breakpoints.clear();
+        s.removed_line_breakpoints.clear();
         s.exceptions = Default::default();
         s.native_exceptions = (false, false);
         s.watches.clear();
@@ -1548,18 +1550,28 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
         }
     }
     if !contents.is_empty() {
+        let mut bp_syncs = Vec::new();
         state().update(|s| {
             for (path, value) in contents {
+                let mut migrated = None;
                 if let Some(file) = s.files.iter_mut().find(|f| f.full_path == path && !f.dirty) {
                     if let Err(err) = services.lsp.change_document(&path, file.language, &value) {
                         log::warn!("LSP refresh after edit: {err}");
                     }
+                    migrated = Some((file.content.clone(), value.clone()));
                     file.content = Some(value.into());
+                }
+                if let Some((Some(old), next)) = migrated
+                    && let Some(sync) =
+                        super::debug::migrate_breakpoints_on_edit(s, &path, &old, &next, false)
+                {
+                    bp_syncs.push(sync);
                 }
             }
             s.plugin_undo = None;
             refresh_active_lsp_analysis(&services, s);
         });
+        super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     }
     refresh_workspace_tree();
 }
@@ -1586,35 +1598,50 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
     }
     let previous = configurations::active_product();
     let old = super::migration::active_levels();
+    let mut bp_syncs = Vec::new();
     state().update(|s| {
         if s.profiles == configurations::defaults(&s.project) {
             s.profiles = configurations::defaults(&project);
         }
         s.project = project;
-        for f in &mut s.files {
-            if f.dirty
-                || f.content.is_none()
-                || !f.full_path.starts_with(&s.project.root)
-                || !structure_file(&f.full_path)
+        for i in 0..s.files.len() {
+            let (dirty, has_content, full_path, language, old_content) = {
+                let f = &s.files[i];
+                (
+                    f.dirty,
+                    f.content.is_some(),
+                    f.full_path.clone(),
+                    f.language,
+                    f.content.clone(),
+                )
+            };
+            if dirty
+                || !has_content
+                || !full_path.starts_with(&s.project.root)
+                || !structure_file(&full_path)
             {
                 continue;
             }
-            match services.project.read_project_file(&f.full_path) {
+            match services.project.read_project_file(&full_path) {
                 Ok(content) => {
-                    if let Err(err) =
-                        services
-                            .lsp
-                            .change_document(&f.full_path, f.language, &content)
-                    {
+                    if let Err(err) = services.lsp.change_document(&full_path, language, &content) {
                         log::warn!("Project Structure refresh: {err}");
                     }
-                    f.content = Some(content.into());
+                    if let Some(old) = old_content
+                        && let Some(sync) = super::debug::migrate_breakpoints_on_edit(
+                            s, &full_path, &old, &content, false,
+                        )
+                    {
+                        bp_syncs.push(sync);
+                    }
+                    s.files[i].content = Some(content.into());
                 }
                 Err(err) => log::warn!("Project Structure reload: {err}"),
             }
         }
         refresh_active_lsp_analysis(&services, s);
     });
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     super::migration::structure_saved(&previous, old);
     refresh_ohpm_modules();
 }
@@ -1673,8 +1700,10 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                     return;
                 }
             };
+            let mut bp_syncs = Vec::new();
             state().update(|s| {
                 for (path, text) in loaded {
+                    let mut migrated = None;
                     if let Some((idx, file)) = s
                         .files
                         .iter_mut()
@@ -1687,12 +1716,20 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                         {
                             log::warn!("LSP checkout refresh failed: {err}");
                         }
+                        migrated = Some((file.content.clone(), text.clone()));
                         file.content = Some(text.into());
+                    }
+                    if let Some((Some(old), next)) = migrated
+                        && let Some(sync) =
+                            super::debug::migrate_breakpoints_on_edit(s, &path, &old, &next, false)
+                    {
+                        bp_syncs.push(sync);
                     }
                 }
                 s.plugin_undo = None;
                 refresh_active_lsp_analysis(&services, s);
             });
+            super::debug::apply_breakpoint_edit_syncs(bp_syncs);
         },
     );
 }

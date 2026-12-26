@@ -465,6 +465,13 @@ pub(super) fn format_err_detail(err: &dyn std::fmt::Display) -> String {
 }
 
 #[derive(Clone)]
+pub(super) struct RemovedBreakpointSnapshot {
+    pub(super) path: PathBuf,
+    pub(super) restores_to: SharedString,
+    pub(super) points: Vec<SourceBreakpoint>,
+}
+
+#[derive(Clone)]
 pub(super) struct IdeState {
     ui_language: LanguageOption,
     log_level: LogRecordLevel,
@@ -565,6 +572,7 @@ pub(super) struct IdeState {
     exceptions: open_deveco_core::ExceptionBreakpoints,
     native_exceptions: (bool, bool),
     breakpoints: Vec<SourceBreakpoint>,
+    removed_line_breakpoints: Vec<RemovedBreakpointSnapshot>,
     cloud: cloud::State,
     debug_tabs: debug_sessions::Sessions,
     debug_view: debug::ViewState,
@@ -938,6 +946,7 @@ impl Default for IdeState {
             exceptions: Default::default(),
             native_exceptions: (false, false),
             breakpoints: Vec::new(),
+            removed_line_breakpoints: Vec::new(),
             cloud: cloud::State::default(),
             debug_tabs: Default::default(),
             debug_view: Default::default(),

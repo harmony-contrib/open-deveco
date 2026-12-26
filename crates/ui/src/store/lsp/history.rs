@@ -350,8 +350,9 @@ pub fn undo_plugin_workspace_edit_with_report() -> UndoReport {
         ..batch.clone()
     };
     let all_undone = conflicts.is_empty();
+    let mut batch_syncs = Vec::new();
     state().update(|s| {
-        undone_batch.commit(s, true);
+        batch_syncs = undone_batch.commit(s, true);
         undone_batch.notify(&services, s);
         if let Some(history) = s.plugin_undo.as_mut() {
             if all_undone {
@@ -364,6 +365,7 @@ pub fn undo_plugin_workspace_edit_with_report() -> UndoReport {
             }
         }
     });
+    crate::store::debug::apply_breakpoint_edit_syncs(batch_syncs);
     if !conflicts.is_empty() {
         conflict_status(&conflicts);
     }
@@ -469,6 +471,7 @@ pub fn redo_plugin_workspace_edit() -> bool {
         }
         written.push((change.path.clone(), original));
     }
+    let mut bp_syncs = Vec::new();
     state().update(|s| {
         let Some(batch) = ({
             let Some(history) = s.plugin_undo.as_mut() else {
@@ -478,12 +481,13 @@ pub fn redo_plugin_workspace_edit() -> bool {
         }) else {
             return;
         };
-        batch.commit(s, false);
+        bp_syncs = batch.commit(s, false);
         batch.notify(&services, s);
         if let Some(history) = s.plugin_undo.as_mut() {
             history.past.push_back(batch);
         }
     });
+    crate::store::debug::apply_breakpoint_edit_syncs(bp_syncs);
     crate::store::inspection::changed();
     true
 }
@@ -573,5 +577,95 @@ mod tests {
             dirty: false,
             pinned: false,
         }]));
+    }
+
+    #[test]
+    fn plugin_undo_and_redo_migrate_source_breakpoints_in_open_and_closed_files() {
+        let open_before = SharedString::from("a\nb\nlet target = 1;\nc\n");
+        let open_after = SharedString::from("import x;\n\na\nb\nlet target = 1;\nc\n");
+        let closed_before = SharedString::from("c1\nc2\nc3\n");
+        let closed_after = SharedString::from("header\nc1\nc2\nc3\n");
+        let open_path = PathBuf::from("src/Index.ets");
+        let closed_path = PathBuf::from("src/Lib.ets");
+        let mut s = IdeState {
+            screen: AppScreen::Workspace,
+            files: vec![
+                FileEntry {
+                    path: "src/Index.ets".into(),
+                    full_path: open_path.clone(),
+                    display_name: "Index.ets".into(),
+                    content: Some(open_before.clone()),
+                    language: LanguageId::ArkTs,
+                    dirty: false,
+                    pinned: false,
+                },
+                FileEntry {
+                    path: "src/Lib.ets".into(),
+                    full_path: closed_path.clone(),
+                    display_name: "Lib.ets".into(),
+                    content: None,
+                    language: LanguageId::ArkTs,
+                    dirty: false,
+                    pinned: false,
+                },
+            ],
+            open_tabs: vec![0],
+            active_file_index: Some(0),
+            breakpoints: vec![
+                SourceBreakpoint {
+                    file: open_path.clone(),
+                    line: 3,
+                    condition: Some("target > 0".into()),
+                    ..Default::default()
+                },
+                SourceBreakpoint {
+                    file: closed_path.clone(),
+                    line: 2,
+                    log_message: Some("lib".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let batch = PluginUndo {
+            origin: EditOrigin::Workspace,
+            generation: 1,
+            root: PathBuf::new(),
+            inventory: None,
+            label: "Refactor".into(),
+            changes: vec![
+                PluginBuffer {
+                    index: 0,
+                    path: open_path,
+                    before: open_before,
+                    after: open_after,
+                    was_dirty: false,
+                    after_dirty: true,
+                    was_open: true,
+                    disk: false,
+                },
+                PluginBuffer {
+                    index: 1,
+                    path: closed_path,
+                    before: closed_before,
+                    after: closed_after,
+                    was_dirty: false,
+                    after_dirty: true,
+                    was_open: false,
+                    disk: true,
+                },
+            ],
+        };
+        assert_eq!(batch.commit(&mut s, false).len(), 2);
+        assert_eq!(s.breakpoints[0].line, 5);
+        assert_eq!(s.breakpoints[1].line, 3);
+        assert_eq!(batch.commit(&mut s, true).len(), 2);
+        assert_eq!(s.breakpoints[0].line, 3);
+        assert_eq!(s.breakpoints[0].condition.as_deref(), Some("target > 0"));
+        assert_eq!(s.breakpoints[1].line, 2);
+        assert_eq!(s.breakpoints[1].log_message.as_deref(), Some("lib"));
+        assert_eq!(batch.commit(&mut s, false).len(), 2);
+        assert_eq!(s.breakpoints[0].line, 5);
+        assert_eq!(s.breakpoints[1].line, 3);
     }
 }

@@ -1820,18 +1820,30 @@ pub fn commit_rename_tab() {
         if let Some(view) = s.groups.presentation.remove(&file.full_path) {
             s.groups.presentation.insert(new_full_path.clone(), view);
         }
-        if s.breakpoints
-            .iter()
-            .any(|point| point.file == file.full_path)
-        {
+        if s.breakpoints.iter().any(|point| {
+            super::debug::same_source_path(&point.file, &file.full_path)
+                || point.after.as_ref().is_some_and(|(dep_file, _)| {
+                    super::debug::same_source_path(dep_file, &file.full_path)
+                })
+        }) {
             let mut moved = s.breakpoints.clone();
             for point in &mut moved {
-                if point.file == file.full_path {
+                if super::debug::same_source_path(&point.file, &file.full_path) {
                     point.file = new_full_path.clone();
                     point.verified = false;
                 }
+                if let Some((dep_file, _)) = point.after.as_mut()
+                    && super::debug::same_source_path(dep_file, &file.full_path)
+                {
+                    *dep_file = new_full_path.clone();
+                }
             }
             points = Some(moved);
+        }
+        for snap in &mut s.removed_line_breakpoints {
+            if super::debug::same_source_path(&snap.path, &file.full_path) {
+                snap.path = new_full_path.clone();
+            }
         }
         if let Some(entry) = s.files.get_mut(idx) {
             s.navigation.rename(&entry.full_path, &new_full_path);
@@ -1897,6 +1909,7 @@ pub fn update_active_content(next: SharedString) {
 
 pub(crate) fn update_file_content(idx: usize, next: SharedString) {
     let services = app_services();
+    let mut bp_sync = None;
     state().update(|s| {
         if s.files
             .get(idx)
@@ -1904,7 +1917,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
         {
             return;
         }
-        let (full_path, language, next, media) = {
+        let (full_path, language, prev_content, next, media) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
@@ -1917,17 +1930,31 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
             if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
                 return;
             }
+            let prev_content = file.content.clone();
             super::navigation::edited(
                 &mut s.navigation,
                 &file.full_path,
-                file.content.as_deref().unwrap_or(""),
+                prev_content.as_deref().unwrap_or(""),
                 &next,
             );
             file.content = Some(next.clone());
             file.dirty = true;
             let media = open_deveco_core::MediaKind::from_path(&file.full_path).is_some();
-            (file.full_path.clone(), file.language, next, media)
+            (
+                file.full_path.clone(),
+                file.language,
+                prev_content,
+                next,
+                media,
+            )
         };
+        bp_sync = super::debug::migrate_breakpoints_on_edit(
+            s,
+            &full_path,
+            prev_content.as_deref().unwrap_or(""),
+            &next,
+            true,
+        );
         s.promote(idx);
         super::banners::note_edit(s, &full_path);
         if !media {
@@ -1939,6 +1966,7 @@ pub(crate) fn update_file_content(idx: usize, next: SharedString) {
             }
         }
     });
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
     super::navigation::flush();
     if active_file_index() == Some(idx) {
         refresh_signature_help();
@@ -2445,17 +2473,30 @@ pub fn reload_all_from_disk() {
                 .collect()
         });
     let mut reloaded = 0usize;
+    let mut bp_syncs = Vec::new();
     for (idx, path, encoding) in paths {
         if let Ok(bytes) = std::fs::read(&path) {
             let decoded = super::format::decode_bytes(&bytes, encoding);
+            let mut sync = None;
             state().update(|s| {
-                if let Some(file) = s.files.get_mut(idx) {
-                    file.content = Some(decoded.into());
-                }
+                let prev = if let Some(file) = s.files.get_mut(idx) {
+                    let prev = file.content.clone();
+                    file.content = Some(decoded.clone().into());
+                    prev
+                } else {
+                    None
+                };
+                sync = prev.and_then(|old| {
+                    super::debug::migrate_breakpoints_on_edit(s, &path, &old, &decoded, false)
+                });
             });
+            if let Some(sync) = sync {
+                bp_syncs.push(sync);
+            }
             reloaded += 1;
         }
     }
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     state().update(|s| {
         s.status_message = StatusText::DebugNotice(
             format!("{} ({reloaded})", nsh_core::t!("menu.reload_all")).into(),
