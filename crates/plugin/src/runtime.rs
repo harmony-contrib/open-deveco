@@ -38,7 +38,7 @@ const TASK_CONCURRENCY: usize = 4;
 /// last sender disappearing shuts it down, even if the runtime is dropped
 /// before its last compiled component.
 #[derive(Clone)]
-struct Clock {
+pub(crate) struct Clock {
     active: Arc<AtomicUsize>,
     wake: SyncSender<()>,
 }
@@ -62,9 +62,9 @@ impl Clock {
         Ok(Self { active, wake })
     }
 
-    fn start(&self) -> Result<Running<'_>, String> {
+    pub(crate) fn start(&self) -> Result<Running<'_>, String> {
         let was_idle = self.active.fetch_add(1, Ordering::AcqRel) == 0;
-        let guard = Running(&self.active);
+        let guard = Running(self.active.as_ref());
         // A full queue already contains a notification for the shared clock.
         if was_idle && let Err(TrySendError::Disconnected(())) = self.wake.try_send(()) {
             return Err("Plugin clock stopped".into());
@@ -73,7 +73,7 @@ impl Clock {
     }
 }
 
-struct Running<'a>(&'a AtomicUsize);
+pub(crate) struct Running<'a>(&'a AtomicUsize);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
@@ -138,13 +138,30 @@ impl Runtime {
         entry
             .typecheck::<(&str,), Reply>(&pre.instance_type())
             .map_err(|e| format!("Invalid {ENTRY} signature: {e:#}"))?;
-        Ok(Compiled {
+        Ok(Compiled::Native(Box::new(NativeCompiled {
             pre,
             clock: self.clock.clone(),
             cached: Mutex::new(None),
             cancelled: Arc::new(AtomicBool::new(false)),
             gate: Gate::default(),
-        })
+        })))
+    }
+
+    pub(crate) fn compile_zed(
+        &self,
+        plugin_dir: &std::path::Path,
+        extension_id: &str,
+        bytes: &[u8],
+        callbacks: crate::zed_runtime::ZedHostCallbacks,
+    ) -> Result<Arc<crate::zed_runtime::ZedExtensionInstance>, String> {
+        Ok(Arc::new(crate::zed_runtime::ZedExtensionInstance::compile(
+            self.engine.clone(),
+            self.clock.clone(),
+            plugin_dir,
+            extension_id,
+            bytes,
+            callbacks,
+        )?))
     }
 }
 
@@ -247,7 +264,12 @@ impl Gate {
     }
 }
 
-pub(crate) struct Compiled {
+pub(crate) enum Compiled {
+    Native(Box<NativeCompiled>),
+    Zed(Arc<crate::zed_runtime::ZedExtensionInstance>),
+}
+
+pub(crate) struct NativeCompiled {
     pre: InstancePre<State>,
     cached: Mutex<Option<Session>>,
     clock: Clock,
@@ -259,18 +281,25 @@ impl Compiled {
     /// Revoke this generation on disable or hot reload. Sibling components
     /// share the engine but have independent deadlines and cancellation flags.
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.pre.engine().increment_epoch();
-        // Never wait for a guest (or its synchronous import) on revocation.
-        // An in-flight invocation also observes cancelled before publication.
-        if let Ok(mut cached) = self.cached.try_lock() {
-            cached.take();
+        match self {
+            Self::Native(native) => native.cancel(),
+            Self::Zed(zed) => zed.cancel(),
+        }
+    }
+
+    pub(crate) fn zed(&self) -> Result<&Arc<crate::zed_runtime::ZedExtensionInstance>, String> {
+        match self {
+            Self::Zed(zed) => Ok(zed),
+            Self::Native(_) => Err("Native Open-DevEco plugin does not use Zed ABI".into()),
         }
     }
 
     /// Fresh instance with no host access for retired lifecycle notifications.
     pub(crate) fn invoke(&self, request: &str) -> Result<String, String> {
-        self.run(request, None, None, |_| {})
+        match self {
+            Self::Native(native) => native.run(request, None, None, |_| {}),
+            Self::Zed(_) => Err("Zed extensions use typed zed_runtime calls".into()),
+        }
     }
 
     pub(crate) fn invoke_with_host_mode(
@@ -280,13 +309,30 @@ impl Compiled {
         notify: impl FnOnce(RuntimeFailure),
         background: bool,
     ) -> Result<String, String> {
-        let generation = host.persistent_generation();
-        let mode = if background {
-            Mode::Background
-        } else {
-            Mode::Quick
-        };
-        self.run_mode(request, Some(host), generation, notify, mode)
+        match self {
+            Self::Native(native) => {
+                let generation = host.persistent_generation();
+                let mode = if background {
+                    Mode::Background
+                } else {
+                    Mode::Quick
+                };
+                native.run_mode(request, Some(host), generation, notify, mode)
+            }
+            Self::Zed(_) => Err("Zed extensions use typed zed_runtime calls".into()),
+        }
+    }
+}
+
+impl NativeCompiled {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.pre.engine().increment_epoch();
+        // Never wait for a guest (or its synchronous import) on revocation.
+        // An in-flight invocation also observes cancelled before publication.
+        if let Ok(mut cached) = self.cached.try_lock() {
+            cached.take();
+        }
     }
 
     fn run(
@@ -513,7 +559,7 @@ impl Session {
 
     fn execute(
         &mut self,
-        compiled: &Compiled,
+        compiled: &NativeCompiled,
         request: &str,
         host: Option<HostContext>,
         deadline: Deadline,
@@ -551,6 +597,22 @@ impl Session {
         store.data_mut().host = host;
         let (reply,) = invoke.call(store, (request,))?;
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+impl Compiled {
+    fn run(
+        &self,
+        request: &str,
+        host: Option<HostContext>,
+        generation: Option<u64>,
+        notify: impl FnOnce(RuntimeFailure),
+    ) -> Result<String, String> {
+        match self {
+            Self::Native(native) => native.run(request, host, generation, notify),
+            Self::Zed(_) => Err("Zed extensions use typed zed_runtime calls".into()),
+        }
     }
 }
 
@@ -656,6 +718,7 @@ mod tests {
         assert_eq!(once.invoke("{}").unwrap_err(), "Plugin cancelled");
         assert_eq!(other.invoke("{}").unwrap(), "{}");
     }
+
     #[test]
     fn persistent_instances_are_exclusive_and_retired_after_errors() {
         let runtime = Runtime::new().unwrap();
@@ -669,11 +732,14 @@ mod tests {
         assert!(invoke(1).is_err(), "the second call must see prior memory");
         assert_eq!(invoke(1).unwrap(), "{}", "a trap discards the instance");
         assert_eq!(invoke(2).unwrap(), "{}", "new generation, new memory");
-        let lock = once.cached.lock().unwrap();
+        let Compiled::Native(native) = &once else {
+            unreachable!();
+        };
+        let lock = native.cached.lock().unwrap();
         assert!(invoke(2).unwrap_err().contains("busy"));
         drop(lock);
         once.cancel();
-        assert!(once.cached.lock().unwrap().is_none());
+        assert!(native.cached.lock().unwrap().is_none());
         assert!(invoke(2).unwrap_err().contains("cancelled"));
     }
 }
