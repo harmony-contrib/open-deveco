@@ -479,16 +479,25 @@ fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecorati
             let Some(text) = item.text.lines().next() else {
                 continue;
             };
-            let Some((byte, _)) = line
-                .char_indices()
-                .nth(item.column.saturating_sub(1) as usize)
-            else {
+            let start = item.column.saturating_sub(1);
+            let mut units = 0u32;
+            let mut byte = None;
+            for (at, ch) in line.char_indices() {
+                if units == start {
+                    byte = Some(at);
+                    break;
+                }
+                units += ch.len_utf16() as u32;
+                if units > start {
+                    break;
+                }
+            }
+            let Some(byte) = byte else {
                 continue;
             };
             if !line[byte..].starts_with(text) {
                 continue;
             }
-            let start = line[..byte].encode_utf16().count() as u32;
             let span = EditorRange::new(
                 EditorPosition::new(i as u32, start),
                 EditorPosition::new(i as u32, start + text.encode_utf16().count() as u32),
@@ -1935,6 +1944,44 @@ mod debug_gutter_tests {
         saved: std::sync::Mutex<
             std::collections::HashMap<std::path::PathBuf, open_deveco_core::DebugBreakpoints>,
         >,
+        todo_files: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    }
+
+    impl MockMigrationProject {
+        fn scan_todo_matches(
+            path: &std::path::Path,
+            content: &str,
+            patterns: &[open_deveco_core::TodoPattern],
+        ) -> Vec<open_deveco_core::TodoMatch> {
+            let compiled = patterns
+                .iter()
+                .filter_map(|pat| {
+                    let expr = if pat.regex {
+                        pat.pattern.clone()
+                    } else {
+                        regex::escape(&pat.pattern)
+                    };
+                    regex::Regex::new(&expr).ok().map(|re| (&pat.name, re))
+                })
+                .collect::<Vec<_>>();
+            let mut out = Vec::new();
+            for (line_idx, line) in content.lines().enumerate() {
+                for (name, re) in &compiled {
+                    if let Some(m) = re.find(line) {
+                        let col = line[..m.start()].encode_utf16().count() as u32 + 1;
+                        out.push(open_deveco_core::TodoMatch {
+                            path: path.to_path_buf(),
+                            line: line_idx as u32 + 1,
+                            column: col,
+                            name: (*name).clone(),
+                            text: line[m.start()..].trim().to_owned(),
+                        });
+                        break;
+                    }
+                }
+            }
+            out
+        }
     }
 
     impl open_deveco_core::ProjectService for MockMigrationProject {
@@ -2115,6 +2162,44 @@ mod debug_gutter_tests {
             let key = open_deveco_core::path::normalize_workspace_path(root);
             self.saved.lock().unwrap().insert(key, state.clone());
             Ok(())
+        }
+
+        fn save_preferences(
+            &self,
+            _: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn scan_todo_patterns(
+            &self,
+            path: &std::path::Path,
+            is_file: bool,
+            patterns: &[open_deveco_core::TodoPattern],
+            _: bool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::TodoMatch>> {
+            let files = if is_file {
+                vec![path.to_path_buf()]
+            } else {
+                self.todo_files.lock().unwrap().clone()
+            };
+            let mut matches = Vec::new();
+            for file in files {
+                let text = std::fs::read_to_string(&file)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+                matches.extend(Self::scan_todo_matches(&file, &text, patterns));
+            }
+            Ok(matches)
+        }
+
+        fn scan_todo_buffer(
+            &self,
+            path: &std::path::Path,
+            text: &str,
+            patterns: &[open_deveco_core::TodoPattern],
+            _: bool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::TodoMatch>> {
+            Ok(Self::scan_todo_matches(path, text, patterns))
         }
     }
 
@@ -2459,6 +2544,223 @@ mod debug_gutter_tests {
             assert_eq!(last.1[0].condition.as_deref(), Some("n > 0"));
             assert_eq!(last.1[0].log_message.as_deref(), Some("t={n}"));
         }
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct TodoUtf16Ctx {
+        root: std::path::PathBuf,
+        file_path: std::path::PathBuf,
+    }
+
+    static TODO_UTF16_CTX: std::sync::Mutex<Option<TodoUtf16Ctx>> = std::sync::Mutex::new(None);
+
+    fn utf16_char_at(source: &str, pos: EditorPosition) -> Option<char> {
+        let line = source.lines().nth(pos.line as usize)?;
+        let mut units = 0u32;
+        for ch in line.chars() {
+            if units == pos.column {
+                return Some(ch);
+            }
+            units += ch.len_utf16() as u32;
+            if units > pos.column {
+                return None;
+            }
+        }
+        None
+    }
+
+    #[component]
+    fn TodoUtf16Harness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        let ctx = TODO_UTF16_CTX.lock().unwrap().clone().unwrap();
+        store::seed_test_files(&[]);
+        store::seed_project_context(ctx.root.clone(), "todo-utf16-demo", Vec::new());
+        store::quick_preference(|p| {
+            p.customization.todo = Some(open_deveco_core::model::TodoRules::default());
+        });
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        let target_path = ctx.file_path;
+        let stale_path = target_path.clone();
+        let snapshot = signal(String::new());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || {
+                        let (line, col) = store::editor_cursor_pos();
+                        format!("CursorPos {line}:{col}")
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Inspect Editor",
+                        move || {
+                            let (line, col) = store::editor_cursor_pos();
+                            let caret = EditorTarget::Primary
+                                .api()
+                                .and_then(|(_, api)| api.selections().last().map(|s| s.head))
+                                .unwrap_or_default();
+                            let content = store::active_content();
+                            let ch = utf16_char_at(&content, caret).unwrap_or('?');
+                            let ranges = todo_decorations(&target_path, &content)
+                                .into_iter()
+                                .map(|d| {
+                                    format!(
+                                        "{}:{}-{}",
+                                        d.range.start.line,
+                                        d.range.start.column,
+                                        d.range.end.column
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            snapshot.set(format!(
+                                "Jump {line}:{col} Caret {}:{}:{ch} Decos [{ranges}]",
+                                caret.line, caret.column
+                            ));
+                        },
+                    ))
+                    .child(crate::controls::secondary_button(
+                        "Check Stale Mid-Surrogate Deco",
+                        move || {
+                            let todo_rule = open_deveco_core::model::TodoRules::default().rules[0]
+                                .pattern
+                                .clone();
+                            store::todo::index().update(|s| {
+                                s.items = std::rc::Rc::new(vec![
+                                    open_deveco_core::TodoMatch {
+                                        path: stale_path.clone(),
+                                        line: 1,
+                                        // 1-based col 5 (0-based UTF-16 unit 4) lies inside the surrogate pair of '😀'.
+                                        column: 5,
+                                        name: todo_rule.clone(),
+                                        text: "TODO demo".into(),
+                                    },
+                                    open_deveco_core::TodoMatch {
+                                        path: stale_path.clone(),
+                                        line: 2,
+                                        // Valid boundary on '🚀', but marker text starts later on the line.
+                                        column: 4,
+                                        name: todo_rule,
+                                        text: "TODO demo".into(),
+                                    },
+                                ]);
+                            });
+                            let count =
+                                todo_decorations(&stale_path, &store::active_content()).len();
+                            store::quick_preference(|p| p.customization.todo = None);
+                            snapshot.set(format!("StaleDecos {count}"));
+                        },
+                    ))
+                    .child(text(move || snapshot.get())),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex_row()
+                    .child(
+                        view()
+                            .w(px(480.))
+                            .h_full()
+                            .child(crate::panels::todo::todo_panel()),
+                    )
+                    .child(view().flex_1().h_full().child(editor_pane())),
+            )
+    }
+
+    #[test]
+    fn todo_panel_and_editor_decorations_align_on_utf16_columns_across_themes() -> Result<(), String>
+    {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::AppServices;
+        use std::sync::Arc;
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+                *TODO_UTF16_CTX.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file_path = root.join("EmojiTodo.ets");
+        let content =
+            "// 😀 TODO demo\n// 🚀🔥🧪 FIXME check\n// 中文说明 TODO demo\n// TODO demo\n";
+        // UTF-8 without BOM.
+        std::fs::write(&file_path, content.as_bytes()).unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MockMigrationProject::default());
+        project.todo_files.lock().unwrap().push(file_path.clone());
+        set_app_services(AppServices {
+            project,
+            ..original
+        });
+        *TODO_UTF16_CTX.lock().unwrap() = Some(TodoUtf16Ctx {
+            root: root.clone(),
+            file_path: file_path.clone(),
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TodoUtf16Harness>());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(1200.), px(780.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+
+            for label in [
+                "1:7 TODO demo",
+                "2:11 FIXME check",
+                "3:9 TODO demo",
+                "4:4 TODO demo",
+            ] {
+                app.wait_for(label)?;
+            }
+
+            // Clicking + activating each hit opens/focuses the file on the exact marker start.
+            for (row_label, line, col, expected_char) in [
+                ("1:7 TODO demo", 1, 7, 'T'),
+                ("2:11 FIXME check", 2, 11, 'F'),
+                ("3:9 TODO demo", 3, 9, 'T'),
+                ("4:4 TODO demo", 4, 4, 'T'),
+            ] {
+                app.press(row_label)?;
+                app.press_key("enter")?;
+                app.wait_for(&format!("CursorPos {line}:{col}"))?;
+                app.press("Inspect Editor")?;
+                app.wait_for(&format!(
+                    "Jump {line}:{col} Caret {}:{}:{expected_char} Decos [0:6-15,1:10-21,2:8-17,3:3-12]",
+                    line - 1,
+                    col - 1
+                ))?;
+            }
+
+            // Single-click navigation mode must also land on the first character of the marker.
+            app.press("id:todo.autoscroll")?;
+            app.press("2:11 FIXME check")?;
+            app.wait_for("CursorPos 2:11")?;
+            app.press("Inspect Editor")?;
+            app.wait_for("Jump 2:11 Caret 1:10:F Decos [0:6-15,1:10-21,2:8-17,3:3-12]")?;
+
+            // Stale or mid-surrogate columns are safely skipped instead of panicking or drifting.
+            app.press("Check Stale Mid-Surrogate Deco")?;
+            app.wait_for("StaleDecos 0")?;
+        }
+
         Ok(())
     }
 }

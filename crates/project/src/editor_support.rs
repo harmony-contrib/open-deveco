@@ -584,7 +584,7 @@ fn scan_text(
         let previous = continuation.take();
         for pat in compiled {
             if let Some(m) = pat.regex.find(line) {
-                let col = line[..m.start()].chars().count() as u32 + 1;
+                let col = line[..m.start()].encode_utf16().count() as u32 + 1;
                 continuation = multiline.then_some((out.len(), col));
                 out.push(TodoMatch {
                     path: path.to_path_buf(),
@@ -608,7 +608,7 @@ fn scan_text(
                 .unwrap_or(body)
                 .trim_start();
             let start = &line[..line.len() - body.len()];
-            if !body.is_empty() && start.chars().count() >= col as usize {
+            if !body.is_empty() && start.encode_utf16().count() >= col as usize {
                 let item = &mut out[index].text;
                 let left = 1024usize.saturating_sub(item.chars().count());
                 if left > 1 {
@@ -820,7 +820,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results.len(), 2);
-        assert_eq!(results[0].column, 6);
+        assert_eq!(results[0].column, 7);
         assert_eq!(results[0].text, "TODO text\nmore");
         assert!(!path.exists());
         assert!(
@@ -1067,6 +1067,47 @@ mod tests {
         assert!(diff.contains("--- a.txt"));
         assert!(diff.contains("-world"));
         assert!(diff.contains("+arkui"));
+    }
+
+    #[test]
+    fn todo_columns_and_continuations_use_utf16_code_units() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("emoji_todo.ets");
+        let content = concat!(
+            "// 😀 TODO demo\n",
+            "// 🚀🔥🧪 FIXME check\n",
+            "// 中文说明 TODO demo\n",
+            "// TODO demo\n",
+            "/* 😀 TODO block */\n",
+            "𝄞 𐍈 😀 TODO chars\n",
+            "😃 // TODO wrapped\n",
+            "       same_col\n",
+            "      shorter\n",
+        );
+        // UTF-8 without BOM.
+        fs::write(&path, content.as_bytes()).unwrap();
+        let patterns = TodoPattern::defaults();
+
+        let disk = scan_todo_patterns(&path, true, &patterns, true).unwrap();
+        let buffer = scan_todo_buffer(&path, content, &patterns, true).unwrap();
+        assert_eq!(disk, buffer);
+
+        let cols: Vec<(u32, u32, &str, &str)> = disk
+            .iter()
+            .map(|m| (m.line, m.column, m.name.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            cols,
+            vec![
+                (1, 7, "TODO", "TODO demo"),
+                (2, 11, "FIXME", "FIXME check"),
+                (3, 9, "TODO", "TODO demo"),
+                (4, 4, "TODO", "TODO demo"),
+                (5, 7, "TODO", "TODO block */"),
+                (6, 10, "TODO", "TODO chars"),
+                (7, 7, "TODO", "TODO wrapped\nsame_col"),
+            ]
+        );
     }
 }
 
