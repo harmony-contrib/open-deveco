@@ -110,6 +110,8 @@ impl Consent {
 }
 
 pub(super) enum Event {
+    Ready,
+    PreFlightFailed(mentions::ResolveFailure),
     Usage(AiUsage),
     Text(String),
     Start {
@@ -506,7 +508,7 @@ pub(super) fn poll() {
     for _ in 0..512 {
         match request.rx.try_recv() {
             Ok(event) => {
-                let done = matches!(event, Event::Done(_));
+                let done = matches!(event, Event::Done(_) | Event::PreFlightFailed(_));
                 events.push(event);
                 if done {
                     break;
@@ -514,7 +516,21 @@ pub(super) fn poll() {
             }
             Err(mpsc::TryRecvError::Empty) => break,
             Err(mpsc::TryRecvError::Disconnected) => {
-                events.push(Event::Done(Err(nsh_core::t!("ai.stopped"))));
+                let preflight = chat().with_untracked(|c| {
+                    c.staged
+                        .as_ref()
+                        .is_some_and(|s| s.request_id == request.request_id)
+                });
+                if preflight {
+                    events.push(Event::PreFlightFailed(mentions::ResolveFailure {
+                        item_id: None,
+                        item_title: None,
+                        message: nsh_core::t!("ai.stopped"),
+                        cancelled: false,
+                    }));
+                } else {
+                    events.push(Event::Done(Err(nsh_core::t!("ai.stopped"))));
+                }
                 break;
             }
         }
@@ -524,10 +540,16 @@ pub(super) fn poll() {
     }
     let mut save = false;
     chat().update(|c| {
-        let Some(turn) = c.turns.last_mut() else {
+        if !c
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.request_id == request.request_id)
+        {
             return;
-        };
-        if let Some(a) = fresh {
+        }
+        if let Some(a) = fresh
+            && (c.staged.is_none() || events.iter().any(|e| matches!(e, Event::Ready)))
+        {
             if let Some(old) = c.consent.take() {
                 old.invalidate();
             }
@@ -540,8 +562,32 @@ pub(super) fn poll() {
         }
         for event in events {
             match event {
-                Event::Text(s) => turn.reply.push_str(&s),
+                Event::Ready => {
+                    if let Some(staged) = c.staged.take() {
+                        c.turns.push(staged.turn);
+                        save = true;
+                    }
+                }
+                Event::PreFlightFailed(failure) => {
+                    if let Some(old) = c.consent.take() {
+                        old.invalidate();
+                    }
+                    c.pending = None;
+                    if let Some(staged) = c.staged.take() {
+                        super::handle_preflight_failure(c, staged.draft, failure);
+                    } else {
+                        c.error = failure.display_message();
+                    }
+                }
+                Event::Text(s) => {
+                    if let Some(turn) = c.turns.last_mut() {
+                        turn.reply.push_str(&s);
+                    }
+                }
                 Event::Usage(usage) => {
+                    let Some(turn) = c.turns.last_mut() else {
+                        continue;
+                    };
                     let sum = |total: Option<u64>, value: Option<u64>| {
                         value
                             .map(|n| total.unwrap_or(0).saturating_add(n))
@@ -553,16 +599,24 @@ pub(super) fn poll() {
                         turn.usage.summary = usage.summary;
                     }
                 }
-                Event::Start { name, source } => turn.calls.push(Card {
-                    name,
-                    status: "agent.running",
-                    source,
-                }),
-                Event::Skipped { name, source } => turn.calls.push(Card {
-                    name,
-                    status: "agent.skipped",
-                    source,
-                }),
+                Event::Start { name, source } => {
+                    if let Some(turn) = c.turns.last_mut() {
+                        turn.calls.push(Card {
+                            name,
+                            status: "agent.running",
+                            source,
+                        });
+                    }
+                }
+                Event::Skipped { name, source } => {
+                    if let Some(turn) = c.turns.last_mut() {
+                        turn.calls.push(Card {
+                            name,
+                            status: "agent.skipped",
+                            source,
+                        });
+                    }
+                }
                 Event::Ask(item) => {
                     if let Some(old) = c.consent.take() {
                         old.invalidate();
@@ -580,14 +634,17 @@ pub(super) fn poll() {
                     if let Some(old) = c.consent.take() {
                         old.invalidate();
                     }
-                    if let Some(last) = turn.calls.last_mut()
+                    if let Some(last) = c.turns.last_mut().and_then(|t| t.calls.last_mut())
                         && last.status == "agent.running"
                     {
                         last.status = if ok { "agent.done" } else { "agent.failed" };
                     }
                 }
                 Event::Done(result) => {
-                    turn.complete = result.is_ok();
+                    if let Some(turn) = c.turns.last_mut() {
+                        turn.complete = result.is_ok();
+                        save = true;
+                    }
                     if let Err(e) = result {
                         c.error = e;
                     }
@@ -595,7 +652,6 @@ pub(super) fn poll() {
                         old.invalidate();
                     }
                     c.pending = None;
-                    save = true;
                 }
             }
         }

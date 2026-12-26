@@ -596,6 +596,9 @@ pub(crate) fn context_items(docs: bool, query: &str) -> Vec<Item> {
 }
 
 pub(crate) fn attach(c: &mut Chat, item: Item) {
+    if c.failed_attachment_id.as_deref() == Some(item.id.as_str()) {
+        c.failed_attachment_id = None;
+    }
     if let Some(existing) = c.attachments.iter_mut().find(|m| m.id == item.id) {
         *existing = item;
     } else {
@@ -656,6 +659,43 @@ pub(crate) fn pick(choice: &Choice) {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ResolveFailure {
+    pub item_id: Option<String>,
+    pub item_title: Option<String>,
+    pub message: String,
+    pub cancelled: bool,
+}
+
+impl ResolveFailure {
+    pub(super) fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            item_id: None,
+            item_title: None,
+            message: message.into(),
+            cancelled: true,
+        }
+    }
+
+    fn item(item: &Item, header: &str, message: impl Into<String>) -> Self {
+        Self {
+            item_id: Some(item.id.clone()),
+            item_title: Some(header.to_owned()),
+            message: message.into(),
+            cancelled: false,
+        }
+    }
+
+    pub(super) fn display_message(&self) -> String {
+        match &self.item_title {
+            Some(title) if !title.is_empty() && !self.message.contains(title.as_str()) => {
+                format!("{} · {title}", self.message)
+            }
+            _ => self.message.clone(),
+        }
+    }
+}
+
 pub(super) struct ResolveEnv<'a> {
     pub local: Option<&'a agent::Local>,
     pub live_buffers: &'a HashMap<String, LiveBuffer>,
@@ -665,12 +705,13 @@ pub(super) struct ResolveEnv<'a> {
     pub unavailable: &'a str,
 }
 
-pub(super) fn resolve(
+fn resolve_item(
     request: &mut AiRequest,
-    items: Vec<Item>,
+    data: &str,
+    item: &Item,
+    header: &str,
     env: &ResolveEnv<'_>,
-) -> Result<(), String> {
-    use std::fmt::Write;
+) -> Result<Option<String>, String> {
     let ResolveEnv {
         local,
         live_buffers,
@@ -679,94 +720,123 @@ pub(super) fn resolve(
         too_large,
         unavailable,
     } = *env;
+    let value = match &item.source {
+        Source::Text(text) => text.clone(),
+        Source::Screenshot(device) => {
+            use base64::Engine as _;
+            if request.context.screenshot.is_some() {
+                return Err(too_large.to_owned());
+            }
+            let screen = services
+                .device
+                .take_screenshot(device)
+                .map_err(|e| e.to_string())?;
+            if screen.png.len() > 768 * 1024 {
+                return Err(too_large.to_owned());
+            }
+            request.context.screenshot =
+                Some(base64::engine::general_purpose::STANDARD.encode(&screen.png));
+            return Ok(None);
+        }
+        Source::File(path) => {
+            if !allowed_file_or_module_profile(path) {
+                return Err(format!("{unavailable} · {header}"));
+            }
+            let params = serde_json::json!({"path": path}).to_string();
+            let disk = local
+                .ok_or_else(|| unavailable.to_owned())?
+                .call("read_file", &params, cancel)
+                .map_err(|e| e.to_string())?;
+            match live_buffers.get(path) {
+                Some(LiveBuffer::Ready(text)) if allowed_workspace_path(path) => text.clone(),
+                Some(LiveBuffer::TooLarge) => return Err(too_large.to_owned()),
+                Some(LiveBuffer::Invalid) | Some(LiveBuffer::Ready(_)) => {
+                    return Err(format!("{unavailable} · {header}"));
+                }
+                None => unwrap_read_file_text(disk),
+            }
+        }
+        Source::Folder(path) => {
+            if !allowed_workspace_path(path) {
+                return Err(format!("{unavailable} · {header}"));
+            }
+            let params = serde_json::json!({"path": path}).to_string();
+            local
+                .ok_or_else(|| unavailable.to_owned())?
+                .call("list_directory_tree", &params, cancel)
+                .map_err(|e| e.to_string())?
+        }
+        Source::Patch(root, rel) => services
+            .project
+            .git_diff_file(root, rel, None)
+            .map_err(|e| e.to_string())?,
+        Source::Docs(query) => services
+            .lsp
+            .api_reference(query)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .take(12)
+            .map(|e| {
+                format!(
+                    "{} {} {}\n{}",
+                    e.module, e.site.label, e.signature, e.summary
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(format!("{unavailable} · {header}"));
+    }
+    if request.context.code.len()
+        + request.context.tool_result.len()
+        + data.len()
+        + header.len()
+        + value.len()
+        + 3
+        > MAX_BYTES
+    {
+        return Err(too_large.to_owned());
+    }
+    Ok(Some(value))
+}
+
+pub(super) fn resolve_detailed(
+    request: &mut AiRequest,
+    items: Vec<Item>,
+    env: &ResolveEnv<'_>,
+) -> Result<(), ResolveFailure> {
+    use std::fmt::Write;
     let mut data = String::new();
     for item in items {
-        if cancel.load(Ordering::Acquire) {
-            return Err(unavailable.to_owned());
+        if env.cancel.load(Ordering::Acquire) {
+            return Err(ResolveFailure::cancelled(env.unavailable));
         }
         let header = item.prompt_header();
-        let value = match item.source {
-            Source::Text(text) => text,
-            Source::Screenshot(device) => {
-                use base64::Engine as _;
-                if request.context.screenshot.is_some() {
-                    return Err(too_large.to_owned());
-                }
-                let screen = services
-                    .device
-                    .take_screenshot(&device)
-                    .map_err(|e| e.to_string())?;
-                if screen.png.len() > 768 * 1024 {
-                    return Err(too_large.to_owned());
-                }
-                request.context.screenshot =
-                    Some(base64::engine::general_purpose::STANDARD.encode(&screen.png));
-                continue;
+        match resolve_item(request, &data, &item, &header, env) {
+            Ok(Some(value)) => {
+                writeln!(&mut data, "\n{}\n{}", header, value).expect("writing to a string");
             }
-            Source::File(path) => {
-                if !allowed_file_or_module_profile(&path) {
-                    return Err(format!("{unavailable} · {header}"));
+            Ok(None) => {}
+            Err(err) => {
+                if env.cancel.load(Ordering::Acquire) {
+                    return Err(ResolveFailure::cancelled(env.unavailable));
                 }
-                let params = serde_json::json!({"path": path}).to_string();
-                let disk = local
-                    .ok_or_else(|| unavailable.to_owned())?
-                    .call("read_file", &params, cancel)
-                    .map_err(|e| e.to_string())?;
-                match live_buffers.get(&path) {
-                    Some(LiveBuffer::Ready(text)) if allowed_workspace_path(&path) => text.clone(),
-                    Some(LiveBuffer::TooLarge) => return Err(too_large.to_owned()),
-                    Some(LiveBuffer::Invalid) | Some(LiveBuffer::Ready(_)) => {
-                        return Err(format!("{unavailable} · {header}"));
-                    }
-                    None => unwrap_read_file_text(disk),
-                }
+                return Err(ResolveFailure::item(&item, &header, err));
             }
-            Source::Folder(path) => {
-                if !allowed_workspace_path(&path) {
-                    return Err(format!("{unavailable} · {header}"));
-                }
-                let params = serde_json::json!({"path": path}).to_string();
-                local
-                    .ok_or_else(|| unavailable.to_owned())?
-                    .call("list_directory_tree", &params, cancel)
-                    .map_err(|e| e.to_string())?
-            }
-            Source::Patch(root, rel) => services
-                .project
-                .git_diff_file(&root, &rel, None)
-                .map_err(|e| e.to_string())?,
-            Source::Docs(query) => services
-                .lsp
-                .api_reference(&query)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .take(12)
-                .map(|e| {
-                    format!(
-                        "{} {} {}\n{}",
-                        e.module, e.site.label, e.signature, e.summary
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
-        if value.trim().is_empty() {
-            return Err(format!("{unavailable} · {header}"));
         }
-        if request.context.code.len()
-            + request.context.tool_result.len()
-            + data.len()
-            + header.len()
-            + value.len()
-            + 3
-            > MAX_BYTES
-        {
-            return Err(too_large.to_owned());
-        }
-        writeln!(&mut data, "\n{}\n{}", header, value).expect("writing to a string");
     }
     request.context.tool_result.push_str(&data);
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn resolve(
+    request: &mut AiRequest,
+    items: Vec<Item>,
+    env: &ResolveEnv<'_>,
+) -> Result<(), String> {
+    resolve_detailed(request, items, env).map_err(|failure| failure.message)
 }
 
 #[cfg(test)]
@@ -1706,5 +1776,141 @@ mod tests {
         assert!(!req.context.tool_result.contains("DIRTY_SECRET_COMMENT"));
         assert!(!req.context.tool_result.contains("leak"));
         assert!(req.context.tool_result.contains("stageMode"));
+    }
+
+    #[test]
+    fn resolve_detailed_attributes_exact_failed_item_across_read_oversized_nul_and_empty_failures()
+    {
+        let services = crate::services::default_services();
+        let cancel = AtomicBool::new(false);
+        let empty_buffers = HashMap::new();
+
+        struct ReadResultSession;
+        impl open_deveco_core::mcp::AgentSession for ReadResultSession {
+            fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+                Vec::new()
+            }
+            fn call(
+                &self,
+                name: &str,
+                args: &str,
+                _: &AtomicBool,
+            ) -> open_deveco_core::CoreResult<String> {
+                assert_eq!(name, "read_file");
+                let path = serde_json::from_str::<serde_json::Value>(args).unwrap()["path"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                match path.as_str() {
+                    "entry/ok.ets" => Ok("valid source".into()),
+                    "entry/broken.ets" => Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Permission denied".into(),
+                    )),
+                    "entry/nul.ets" => Ok("bad\0disk".into()),
+                    "entry/huge.ets" => Ok("A".repeat(MAX_BYTES + 1)),
+                    _ => Err(open_deveco_core::CoreError::NotImplemented("read_file")),
+                }
+            }
+            fn poll(
+                &self,
+                _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+            ) -> Option<open_deveco_core::mcp::Approval> {
+                None
+            }
+            fn decide(&self, _: u64, _: bool) {}
+            fn stop(&self) {}
+        }
+
+        let local: agent::Local = Arc::new(ReadResultSession);
+        let env = ResolveEnv {
+            local: Some(&local),
+            live_buffers: &empty_buffers,
+            services: &services,
+            cancel: &cancel,
+            too_large: "Context exceeds limit",
+            unavailable: "Context unavailable",
+        };
+
+        // 1. Valid file + unreadable file identifies the unreadable file without partial append.
+        let mut req = AiRequest::default();
+        let err = resolve_detailed(
+            &mut req,
+            vec![
+                Item::new("@file entry/ok.ets", Source::File("entry/ok.ets".into())),
+                Item::new(
+                    "@file entry/broken.ets",
+                    Source::File("entry/broken.ets".into()),
+                ),
+            ],
+            &env,
+        )
+        .unwrap_err();
+        assert!(!err.cancelled);
+        assert_eq!(err.item_id.as_deref(), Some("@file entry/broken.ets"));
+        assert_eq!(err.item_title.as_deref(), Some("@file entry/broken.ets"));
+        assert_eq!(
+            err.display_message(),
+            "process failed: Permission denied · @file entry/broken.ets"
+        );
+        assert!(req.context.tool_result.is_empty());
+
+        // 2. Oversized file identifies the oversized item.
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![
+                Item::new("@file entry/ok.ets", Source::File("entry/ok.ets".into())),
+                Item::new(
+                    "@file entry/huge.ets",
+                    Source::File("entry/huge.ets".into()),
+                ),
+            ],
+            &env,
+        )
+        .unwrap_err();
+        assert_eq!(err.item_id.as_deref(), Some("@file entry/huge.ets"));
+        assert_eq!(
+            err.display_message(),
+            "Context exceeds limit · @file entry/huge.ets"
+        );
+
+        // 3. Empty build log fails naming @build-log.
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![Item::new("@build-log", Source::Text("   \n".into()))],
+            &env,
+        )
+        .unwrap_err();
+        assert_eq!(err.item_id.as_deref(), Some("@build-log"));
+        assert_eq!(err.display_message(), "Context unavailable · @build-log");
+
+        // 4. NUL byte disk content fails naming the bad file.
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![Item::new(
+                "@file entry/nul.ets",
+                Source::File("entry/nul.ets".into()),
+            )],
+            &env,
+        )
+        .unwrap_err();
+        assert_eq!(err.item_id.as_deref(), Some("@file entry/nul.ets"));
+        assert_eq!(
+            err.display_message(),
+            "Context unavailable · @file entry/nul.ets"
+        );
+
+        // 5. Cancellation clears item attribution.
+        cancel.store(true, Ordering::Release);
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![Item::new(
+                "@file entry/ok.ets",
+                Source::File("entry/ok.ets".into()),
+            )],
+            &env,
+        )
+        .unwrap_err();
+        assert!(err.cancelled);
+        assert_eq!(err.item_id, None);
     }
 }

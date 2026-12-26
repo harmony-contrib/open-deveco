@@ -14,7 +14,7 @@ use nsh_base::editor::EditorInlineCompletionRequest;
 use open_deveco_core::ai::{AiContext, AiRequest, AiSettings, AiUsage, Task};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -52,7 +52,32 @@ pub(crate) enum Page {
     Knowledge,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Draft {
+    pub prompt: String,
+    pub task: Task,
+    pub context: Context,
+    pub diagnostic: Option<Diagnostic>,
+    pub attachments: Vec<mentions::Item>,
+    pub tool_result: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecoverableDraft {
+    pub draft: Draft,
+    pub failed_attachment_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone)]
+pub(super) struct StagedTurn {
+    pub request_id: u64,
+    pub draft: Draft,
+    pub turn: Turn,
+}
+
 struct Pending {
+    request_id: u64,
     cancel: Arc<AtomicBool>,
     rx: Receiver<agent::Event>,
     local: Option<agent::Local>,
@@ -81,14 +106,18 @@ pub(crate) struct Chat {
     pub consent: Option<agent::Consent>,
     pub attachments: Vec<mentions::Item>,
     pub error: String,
+    pub failed_attachment_id: Option<String>,
+    pub recoverable_draft: Option<RecoverableDraft>,
     pub tool_result: String,
     pub inline: bool,
     pub focus_consent: u64,
+    staged: Option<StagedTurn>,
     pending: Option<std::rc::Rc<Pending>>,
     suggestion: Option<(EditorTarget, Arc<AtomicBool>)>,
 }
 
 fn abort_pending(c: &mut Chat) {
+    c.staged = None;
     let pending = c.pending.take();
     if let Some(consent) = c.consent.take() {
         if let agent::Permit::Workspace(local_id) = consent.permit
@@ -203,16 +232,151 @@ pub(crate) fn can_send() -> bool {
 pub(crate) fn busy() -> bool {
     chat().with(|s| s.pending.is_some())
 }
-pub(crate) fn stop() {
+fn is_composer_clean(c: &Chat, sent_task: Task) -> bool {
+    c.prompt.is_empty()
+        && c.attachments.is_empty()
+        && c.diagnostic.is_none()
+        && c.tool_result.is_empty()
+        && c.context == Context::None
+        && c.task == sent_task
+}
+
+fn apply_draft(c: &mut Chat, draft: Draft) {
+    c.prompt = draft.prompt;
+    c.task = draft.task;
+    c.context = draft.context;
+    c.diagnostic = draft.diagnostic;
+    c.attachments = draft.attachments;
+    c.tool_result = draft.tool_result;
+}
+
+fn handle_preflight_failure(c: &mut Chat, draft: Draft, failure: mentions::ResolveFailure) {
+    let reason = if failure.cancelled {
+        String::new()
+    } else {
+        failure.display_message()
+    };
+    let failed_id = if failure.cancelled {
+        None
+    } else {
+        failure.item_id
+    };
+    if is_composer_clean(c, draft.task) {
+        apply_draft(c, draft);
+        c.failed_attachment_id = failed_id;
+        c.recoverable_draft = None;
+        c.error = reason;
+    } else {
+        c.failed_attachment_id = None;
+        c.recoverable_draft = Some(RecoverableDraft {
+            draft,
+            failed_attachment_id: failed_id,
+            reason: reason.clone(),
+        });
+        c.error = reason;
+    }
+}
+
+pub(crate) fn preparing_attachments() -> bool {
+    chat().with(|c| c.pending.is_some() && c.staged.is_some())
+}
+
+pub(crate) fn has_failed_attachment() -> bool {
+    chat().with(|c| {
+        c.failed_attachment_id
+            .as_ref()
+            .is_some_and(|id| c.attachments.iter().any(|entry| &entry.id == id))
+    })
+}
+
+pub(crate) fn remove_failed_attachment() {
     chat().update(|c| {
+        let Some(failed_id) = c.failed_attachment_id.take() else {
+            return;
+        };
+        let before = c.attachments.len();
+        c.attachments.retain(|entry| entry.id != failed_id);
+        if c.attachments.len() != before {
+            c.error.clear();
+        }
+    });
+}
+
+pub(crate) fn restore_draft() {
+    chat().update(|c| {
+        let Some(recovered) = c.recoverable_draft.take() else {
+            return;
+        };
+        apply_draft(c, recovered.draft);
+        c.failed_attachment_id = recovered.failed_attachment_id;
+        c.error = recovered.reason;
+    });
+}
+
+pub(crate) fn dismiss_recoverable_draft() {
+    chat().update(|c| {
+        c.recoverable_draft = None;
+        c.error.clear();
+    });
+}
+
+pub(crate) fn recoverable_draft_preview() -> SharedString {
+    chat().with(|c| {
+        let Some(recovered) = &c.recoverable_draft else {
+            return SharedString::default();
+        };
+        let first_line = recovered
+            .draft
+            .prompt
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        let prompt_snippet: String = if first_line.chars().count() > 64 {
+            let head: String = first_line.chars().take(63).collect();
+            format!("{head}…")
+        } else {
+            first_line.to_owned()
+        };
+        let attachments_count = recovered.draft.attachments.len();
+        let summary = if c.error.is_empty() && !recovered.reason.is_empty() {
+            if prompt_snippet.is_empty() {
+                recovered.reason.clone()
+            } else {
+                format!("{prompt_snippet} — {}", recovered.reason)
+            }
+        } else if attachments_count > 0 && !prompt_snippet.is_empty() {
+            format!("{prompt_snippet} ({attachments_count})")
+        } else {
+            prompt_snippet
+        };
+        SharedString::from(summary)
+    })
+}
+
+pub(crate) fn stop() {
+    let mut should_save = false;
+    chat().update(|c| {
+        let staged = c.staged.take();
         abort_pending(c);
+        if let Some(staged) = staged {
+            handle_preflight_failure(
+                c,
+                staged.draft,
+                mentions::ResolveFailure::cancelled(String::new()),
+            );
+            return;
+        }
+        should_save = !c.turns.is_empty();
         if let Some(last) = c.turns.last_mut().and_then(|t| t.calls.last_mut())
             && last.status == "agent.running"
         {
             last.status = "ai.stopped";
         }
     });
-    history::save();
+    if should_save {
+        history::save();
+    }
 }
 pub(crate) fn page(next: Page) {
     if next == Page::History {
@@ -422,14 +586,31 @@ pub(crate) fn seed_scoped_chat_context(sdk: &str, diagnostic_message: &str) {
 }
 
 pub(crate) fn error(msg: impl ToString) {
-    chat().update(|c| c.error = msg.to_string())
+    chat().update(|c| {
+        c.error = msg.to_string();
+        c.failed_attachment_id = None;
+    })
 }
 
 pub(crate) fn send() {
+    static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
     if !can_send() {
         return;
     }
-    let (active, attachments) = chat().with_untracked(|c| (c.agent, c.attachments.clone()));
+    let (active, attachments, draft) = chat().with_untracked(|c| {
+        (
+            c.agent,
+            c.attachments.clone(),
+            Draft {
+                prompt: c.prompt.clone(),
+                task: c.task,
+                context: c.context,
+                diagnostic: c.diagnostic.clone(),
+                attachments: c.attachments.clone(),
+                tool_result: c.tool_result.clone(),
+            },
+        )
+    });
     let (mut req, context, diagnostic) = chat().with_untracked(|s| {
         let (task, raw) = mentions::command(&s.prompt).unwrap_or((s.task, s.prompt.trim()));
         let prompt = if raw.is_empty() && task != Task::Ask {
@@ -554,15 +735,28 @@ pub(crate) fn send() {
             || !settings.mcp_command.is_empty());
     let (tx, rx) = mpsc::sync_channel(512);
     let cancel = Arc::new(AtomicBool::new(false));
+    let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let has_attachments = !attachments.is_empty();
+    let turn = Turn {
+        prompt: req.prompt.clone(),
+        snapshot,
+        whole: context == Context::File,
+        attached: attachments.iter().map(|a| a.title.clone()).collect(),
+        ..Default::default()
+    };
     chat().update(|s| {
-        s.turns.push(Turn {
-            prompt: req.prompt.clone(),
-            snapshot,
-            whole: context == Context::File,
-            attached: attachments.iter().map(|a| a.title.clone()).collect(),
-            ..Default::default()
-        });
+        if has_attachments {
+            s.staged = Some(StagedTurn {
+                request_id,
+                draft,
+                turn,
+            });
+        } else {
+            s.staged = None;
+            s.turns.push(turn);
+        }
         s.pending = Some(std::rc::Rc::new(Pending {
+            request_id,
             rx,
             local: local.clone(),
             cancel: cancel.clone(),
@@ -572,12 +766,16 @@ pub(crate) fn send() {
         }
         s.attachments.clear();
         s.error.clear();
+        s.failed_attachment_id = None;
+        s.recoverable_draft = None;
         s.prompt.clear();
         s.tool_result.clear();
         s.diagnostic = None;
         s.context = Context::None;
     });
-    history::save();
+    if !has_attachments {
+        history::save();
+    }
     let services = app_services();
     let live_buffers = mentions::capture_live_buffers(&attachments);
     let too_large = nsh_core::t!("agent.too_large");
@@ -592,9 +790,18 @@ pub(crate) fn send() {
             tx,
             cancel,
             denied,
-            cancelled,
+            cancelled: cancelled.clone(),
         };
-        let result = mentions::resolve(
+        if !has_attachments {
+            let result = if runner.cancel.load(Ordering::Acquire) {
+                Err(unavailable)
+            } else {
+                runner.run(&req, active).map_err(|e| e.to_string())
+            };
+            let _ = runner.tx.send(agent::Event::Done(result));
+            return;
+        }
+        match mentions::resolve_detailed(
             &mut req,
             attachments,
             &mentions::ResolveEnv {
@@ -605,14 +812,21 @@ pub(crate) fn send() {
                 too_large: &too_large,
                 unavailable: &unavailable,
             },
-        )
-        .and_then(|()| {
-            if runner.cancel.load(Ordering::Acquire) {
-                return Err(unavailable);
+        ) {
+            Ok(()) => {
+                if runner.cancel.load(Ordering::Acquire) {
+                    let _ = runner.tx.send(agent::Event::PreFlightFailed(
+                        mentions::ResolveFailure::cancelled(cancelled),
+                    ));
+                } else if runner.tx.send(agent::Event::Ready).is_ok() {
+                    let result = runner.run(&req, active).map_err(|e| e.to_string());
+                    let _ = runner.tx.send(agent::Event::Done(result));
+                }
             }
-            runner.run(&req, active).map_err(|e| e.to_string())
-        });
-        let _ = runner.tx.send(agent::Event::Done(result));
+            Err(failure) => {
+                let _ = runner.tx.send(agent::Event::PreFlightFailed(failure));
+            }
+        }
     });
 }
 
@@ -812,5 +1026,81 @@ mod tests {
         cfg.viewport = nsh_engine::Size::new(px(600.), px(400.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         ui.wait_for("ai-attachments-ok")
+    }
+
+    #[test]
+    fn preflight_failure_preserves_or_stages_draft_recovery_and_cancel_leaves_no_ghost_turn() {
+        let clean_draft = Draft {
+            prompt: "Explain broken attachment".into(),
+            task: Task::Ask,
+            context: Context::Selection,
+            diagnostic: None,
+            attachments: vec![
+                mentions::Item::new(
+                    "@file valid.ets",
+                    mentions::Source::File("valid.ets".into()),
+                ),
+                mentions::Item::new(
+                    "@file broken.ets",
+                    mentions::Source::File("broken.ets".into()),
+                ),
+            ],
+            tool_result: "mcp-out".into(),
+        };
+
+        let mut c = Chat {
+            task: Task::Ask,
+            ..Default::default()
+        };
+        handle_preflight_failure(
+            &mut c,
+            clean_draft.clone(),
+            mentions::ResolveFailure {
+                item_id: Some("@file broken.ets".into()),
+                item_title: Some("@file broken.ets".into()),
+                message: "Permission denied".into(),
+                cancelled: false,
+            },
+        );
+        assert!(c.turns.is_empty());
+        assert_eq!(c.prompt, "Explain broken attachment");
+        assert_eq!(c.context, Context::Selection);
+        assert_eq!(c.tool_result, "mcp-out");
+        assert_eq!(c.attachments.len(), 2);
+        assert_eq!(c.failed_attachment_id.as_deref(), Some("@file broken.ets"));
+        assert_eq!(c.error, "Permission denied · @file broken.ets");
+        assert!(c.recoverable_draft.is_none());
+
+        // When user has started typing a new draft, async pre-flight failure keeps it untouched
+        // and surfaces a recoverable draft snapshot.
+        let mut busy_new_draft = Chat {
+            prompt: "New question while resolving".into(),
+            task: Task::Ask,
+            attachments: vec![mentions::Item::new(
+                "@problems",
+                mentions::Source::Text("problem".into()),
+            )],
+            ..Default::default()
+        };
+        handle_preflight_failure(
+            &mut busy_new_draft,
+            clean_draft,
+            mentions::ResolveFailure {
+                item_id: Some("@file broken.ets".into()),
+                item_title: Some("@file broken.ets".into()),
+                message: "Permission denied".into(),
+                cancelled: false,
+            },
+        );
+        assert!(busy_new_draft.turns.is_empty());
+        assert_eq!(busy_new_draft.prompt, "New question while resolving");
+        assert_eq!(busy_new_draft.attachments.len(), 1);
+        assert_eq!(busy_new_draft.failed_attachment_id, None);
+        let recovered = busy_new_draft.recoverable_draft.as_ref().unwrap();
+        assert_eq!(recovered.draft.prompt, "Explain broken attachment");
+        assert_eq!(
+            recovered.failed_attachment_id.as_deref(),
+            Some("@file broken.ets")
+        );
     }
 }

@@ -361,14 +361,126 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
         .child(when(
             || chat().with(|s| !s.error.is_empty()),
             || {
-                text(|| chat().with(|s| s.error.clone()))
+                row()
                     .test_id("assistant-error")
-                    .min_w(px(0.))
-                    .whitespace_normal()
-                    .text_size(px(12.))
-                    .text_color(|| theme().destructive)
+                    .w_full()
+                    .items_start()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(|| theme().destructive.opacity(0.35))
+                    .bg(|| theme().destructive.opacity(0.10))
+                    .child(lucide_icon(Lucide::TriangleExclamationPoint, 12., || {
+                        color(theme().destructive)
+                    }))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_1()
+                            .child(
+                                text(|| chat().with(|s| s.error.clone()))
+                                    .w_full()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive),
+                            )
+                            .child(when(ai::has_failed_attachment, || {
+                                row().w_full().flex_wrap().gap_1().child(
+                                    secondary_button(
+                                        tr("ai.remove_failed_attachment"),
+                                        ai::remove_failed_attachment,
+                                    )
+                                    .test_id("assistant-remove-failed"),
+                                )
+                            })),
+                    )
             },
         ))
+        .child(when(
+            || chat().with(|s| s.recoverable_draft.is_some()),
+            move || {
+                let focus_input = input;
+                row()
+                    .test_id("assistant-draft-recovery")
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(|| crate::theme::warning().opacity(0.35))
+                    .bg(|| crate::theme::warning().opacity(0.10))
+                    .child(lucide_icon(Lucide::RotateCw, 12., || {
+                        color(crate::theme::warning())
+                    }))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .gap_0p5()
+                            .child(
+                                text(tr("ai.restore_draft_hint"))
+                                    .w_full()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .text_size(px(11.5))
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                text(ai::recoverable_draft_preview)
+                                    .w_full()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        secondary_button(tr("ai.restore_draft"), move || {
+                            ai::restore_draft();
+                            focus_input.focus();
+                        })
+                        .test_id("assistant-restore-draft"),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::X,
+                            tr("ai.dismiss_draft"),
+                            || false,
+                            ai::dismiss_recoverable_draft,
+                        )
+                        .test_id("assistant-dismiss-draft"),
+                    )
+            },
+        ))
+        .child(when(ai::preparing_attachments, || {
+            row()
+                .test_id("assistant-preparing")
+                .w_full()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .bg(|| theme().muted.opacity(0.65))
+                .child(lucide_icon(Lucide::Clock, 12., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("ai.preparing_attachments"))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .whitespace_normal()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+        }))
         .child(
             col()
                 .rounded(px(8.))
@@ -518,6 +630,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                         .child(
                             when(ai::busy, || {
                                 icon_button(Lucide::Square, tr("ai.stop"), || true, ai::stop)
+                                    .test_id("assistant-stop")
                             })
                             .otherwise(|| {
                                 icon_button(Lucide::Send, tr("ai.send"), || false, ai::send)
@@ -3744,6 +3857,594 @@ mod tests {
             verify_secondary_page_approval_flows(appearance)?;
             verify_approval_timeout_and_session_switch(appearance)?;
             verify_multi_window_secondary_consent_isolation(appearance)?;
+        }
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct SlowReadGate {
+        entered: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        released: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl SlowReadGate {
+        fn new() -> Self {
+            Self {
+                entered: std::sync::Arc::new((
+                    std::sync::Mutex::new(false),
+                    std::sync::Condvar::new(),
+                )),
+                released: std::sync::Arc::new((
+                    std::sync::Mutex::new(false),
+                    std::sync::Condvar::new(),
+                )),
+            }
+        }
+
+        fn release(&self) {
+            *self.released.0.lock().unwrap() = true;
+            self.released.1.notify_all();
+        }
+    }
+
+    struct DraftRetryAgent {
+        gate: std::sync::Arc<std::sync::Mutex<Option<SlowReadGate>>>,
+        oversized: String,
+    }
+
+    impl open_deveco_core::mcp::AgentSession for DraftRetryAgent {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            Vec::new()
+        }
+
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            if name != "read_file" {
+                return Err(open_deveco_core::CoreError::NotImplemented("tool"));
+            }
+            let args: serde_json::Value = serde_json::from_str(arguments)
+                .map_err(|e| open_deveco_core::CoreError::InvalidInput(e.to_string()))?;
+            let path = args["path"].as_str().unwrap_or("");
+            match path {
+                "entry/Valid.ets" => Ok(serde_json::json!({"text": "VALID_FILE_381"}).to_string()),
+                "entry/Broken.ets" => Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Permission denied".into(),
+                )),
+                "entry/Huge.ets" => Ok(serde_json::json!({"text": self.oversized}).to_string()),
+                "entry/SlowBroken.ets" => {
+                    if let Some(gate) = self.gate.lock().unwrap().take() {
+                        *gate.entered.0.lock().unwrap() = true;
+                        gate.entered.1.notify_all();
+                        let guard = gate.released.0.lock().unwrap();
+                        let _ = gate.released.1.wait_timeout_while(
+                            guard,
+                            Duration::from_secs(5),
+                            |ok| !*ok && !cancel.load(std::sync::atomic::Ordering::Acquire),
+                        );
+                    }
+                    Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Remote mount unavailable".into(),
+                    ))
+                }
+                _ => Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Missing test file".into(),
+                )),
+            }
+        }
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+
+        fn decide(&self, _: u64, _: bool) {}
+
+        fn stop(&self) {}
+    }
+
+    struct DraftRetryMcpService {
+        gate: std::sync::Arc<std::sync::Mutex<Option<SlowReadGate>>>,
+        oversized: String,
+    }
+
+    impl open_deveco_core::mcp::Service for DraftRetryMcpService {
+        fn agent(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: std::collections::BTreeSet<String>,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::AgentSession>>
+        {
+            Ok(std::sync::Arc::new(DraftRetryAgent {
+                gate: self.gate.clone(),
+                oversized: self.oversized.clone(),
+            }))
+        }
+
+        fn clients(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            Vec::new()
+        }
+
+        fn start(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: open_deveco_core::mcp::Settings,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::Session>>
+        {
+            Err(open_deveco_core::CoreError::NotImplemented("server"))
+        }
+    }
+
+    struct RecordingChatProject {
+        fallback: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+        saved_chats: std::sync::Arc<std::sync::Mutex<Vec<open_deveco_core::ai::ChatRecord>>>,
+    }
+
+    impl open_deveco_core::ProjectService for RecordingChatProject {
+        fn name(&self) -> &'static str {
+            "recording-chat-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.fallback.detect_project(root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.fallback.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            project: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_recent_project(project)
+        }
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.fallback.list_project_files(root)
+        }
+        fn read_project_file(
+            &self,
+            file_path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.fallback.read_project_file(file_path)
+        }
+        fn write_project_file(
+            &self,
+            file_path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.write_project_file(file_path, content)
+        }
+        fn rename_project_file(
+            &self,
+            old_path: &std::path::Path,
+            new_path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.rename_project_file(old_path, new_path)
+        }
+        fn create_project_entry(
+            &self,
+            workspace_root: &std::path::Path,
+            relative_path: &std::path::Path,
+            is_dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback
+                .create_project_entry(workspace_root, relative_path, is_dir)
+        }
+        fn delete_project_entry(
+            &self,
+            workspace_root: &std::path::Path,
+            relative_path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback
+                .delete_project_entry(workspace_root, relative_path)
+        }
+        fn index_resources(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.fallback.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            file_path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.fallback.extract_outline(file_path, content)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.fallback.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.fallback.save_log_level(level)
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.fallback.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            self.fallback.watch_workspace(root)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.fallback.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            workspace_root: &std::path::Path,
+            resource_expr: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.fallback
+                .resolve_resource(workspace_root, resource_expr)
+        }
+        fn save_ai_chat(
+            &self,
+            _root: &std::path::Path,
+            chat: &open_deveco_core::ai::ChatRecord,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.saved_chats.lock().unwrap().push(chat.clone());
+            Ok(())
+        }
+    }
+
+    static PREFLIGHT_TEST_STATE: std::sync::Mutex<Option<(Appearance, std::path::PathBuf)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn PreflightRecoveryHarness() -> impl IntoElement {
+        let (appearance, root) = PREFLIGHT_TEST_STATE.lock().unwrap().clone().unwrap();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        nsh_core::element::set_color_scheme(appearance);
+        ai::mentions::seed_file_workspace(
+            root.clone(),
+            vec![
+                (
+                    root.join("entry/Valid.ets"),
+                    "entry/Valid.ets".into(),
+                    "VALID_FILE_381".into(),
+                    false,
+                ),
+                (
+                    root.join("entry/Broken.ets"),
+                    "entry/Broken.ets".into(),
+                    String::new(),
+                    false,
+                ),
+                (
+                    root.join("entry/Huge.ets"),
+                    "entry/Huge.ets".into(),
+                    String::new(),
+                    false,
+                ),
+                (
+                    root.join("entry/SlowBroken.ets"),
+                    "entry/SlowBroken.ets".into(),
+                    String::new(),
+                    false,
+                ),
+            ],
+        );
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        col()
+            .size_full()
+            .child(
+                row()
+                    .child(
+                        button()
+                            .test_id("assistant-test-attach-unreadable")
+                            .on_press(|| {
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/Valid.ets",
+                                    ai::mentions::Source::File("entry/Valid.ets".into()),
+                                ));
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/Broken.ets",
+                                    ai::mentions::Source::File("entry/Broken.ets".into()),
+                                ));
+                            })
+                            .child(text("attach-unreadable")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-attach-oversized")
+                            .on_press(|| {
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/Valid.ets",
+                                    ai::mentions::Source::File("entry/Valid.ets".into()),
+                                ));
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/Huge.ets",
+                                    ai::mentions::Source::File("entry/Huge.ets".into()),
+                                ));
+                            })
+                            .child(text("attach-oversized")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-attach-empty-log")
+                            .on_press(|| {
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@build-log",
+                                    ai::mentions::Source::Text(String::new()),
+                                ));
+                            })
+                            .child(text("attach-empty-log")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-attach-slow")
+                            .on_press(|| {
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/Valid.ets",
+                                    ai::mentions::Source::File("entry/Valid.ets".into()),
+                                ));
+                                ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                    "@file entry/SlowBroken.ets",
+                                    ai::mentions::Source::File("entry/SlowBroken.ets".into()),
+                                ));
+                            })
+                            .child(text("attach-slow")),
+                    ),
+            )
+            .child(panel())
+    }
+
+    fn verify_preflight_attachment_recovery(appearance: Appearance) -> Result<(), String> {
+        let holder = tempfile::tempdir().unwrap();
+        let root = holder.path().to_path_buf();
+        *PREFLIGHT_TEST_STATE.lock().unwrap() = Some((appearance, root));
+
+        let gate_slot: std::sync::Arc<std::sync::Mutex<Option<SlowReadGate>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let oversized = "Z".repeat(260 * 1024);
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            DraftRetryMcpService {
+                gate: gate_slot.clone(),
+                oversized,
+            },
+        ));
+
+        let saved_chats = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let provider = std::sync::Arc::new(CapturingProvider::default());
+        let old = crate::services::default_services();
+        let _restore = RestoreServices(old.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(RecordingChatProject {
+                fallback: old.project.clone(),
+                saved_chats: saved_chats.clone(),
+            }),
+            ai: Some(std::sync::Arc::new(MockAiService {
+                provider: provider.clone(),
+                settings: open_deveco_core::ai::AiSettings {
+                    enabled: true,
+                    model: "mock".into(),
+                    ..Default::default()
+                },
+            })),
+            ..old
+        });
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PreflightRecoveryHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+
+        // 1. Valid @file + unreadable @file -> no LLM call, no ghost turn/history, prompt & both chips kept.
+        ui.press("id:assistant-test-attach-unreadable")?;
+        ui.wait_for("@file entry/Valid.ets")?;
+        ui.wait_for("@file entry/Broken.ets")?;
+        ui.type_text(field, "Explain Valid and Broken")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error")?;
+        ui.wait_for("id:assistant-attachment-failed-1")?;
+        ui.wait_for("id:assistant-remove-failed")?;
+        assert!(!ui.screen().layout("id:assistant-error")?.unwrap().clipped);
+        assert!(provider.requests.lock().unwrap().is_empty());
+        assert!(saved_chats.lock().unwrap().is_empty());
+        assert_eq!(ui.screen().count("id:assistant-transcript")?, 0);
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Explain Valid and Broken")
+        );
+        assert_eq!(ui.screen().count("@file entry/Valid.ets")?, 1);
+        assert_eq!(ui.screen().count("@file entry/Broken.ets")?, 1);
+
+        // One-click remove the failed chip -> error clears, valid chip + prompt remain, resend succeeds.
+        ui.press("id:assistant-attachment-chip-1")?;
+        ui.wait_for_gone("id:assistant-attachment-chip-1", timeout)?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Explain Valid and Broken")
+        );
+        ui.press("id:assistant-send")?;
+        ui.wait_until(
+            "retry request sent after removing broken file",
+            timeout,
+            |_| provider.requests.lock().unwrap().len() == 1,
+        )?;
+        ui.wait_for("id:assistant-send")?;
+        ui.wait_until("completed turn persisted once", timeout, |_| {
+            saved_chats
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|r| r.exchanges.len() == 1 && r.exchanges[0].complete)
+        })?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[0].prompt, "Explain Valid and Broken");
+            assert!(reqs[0].context.tool_result.contains("VALID_FILE_381"));
+        }
+
+        // 2. Oversized attachment fails pre-flight without adding a ghost turn after existing Turn 0.
+        let saves_after_turn0 = saved_chats.lock().unwrap().len();
+        ui.press("id:assistant-test-attach-oversized")?;
+        ui.wait_for("id:assistant-attachment-chip-1")?;
+        ui.type_text(field, "Check oversized attachment")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error")?;
+        ui.wait_for("id:assistant-attachment-failed-1")?;
+        ui.wait_for("id:assistant-remove-failed")?;
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+        assert_eq!(saved_chats.lock().unwrap().len(), saves_after_turn0);
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Check oversized attachment")
+        );
+        ui.press("id:assistant-remove-failed")?;
+        ui.wait_for_gone("id:assistant-attachment-chip-1", timeout)?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("retry after removing oversized file", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 2
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        ui.wait_until("second completed turn persisted", timeout, |_| {
+            saved_chats
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|r| r.exchanges.len() == 2 && r.exchanges.iter().all(|e| e.complete))
+        })?;
+
+        // 3. Empty @build-log fails pre-flight cleanly without LLM request or ghost turn.
+        let saves_after_turn1 = saved_chats.lock().unwrap().len();
+        ui.press("id:assistant-test-attach-empty-log")?;
+        ui.wait_for("@build-log")?;
+        ui.type_text(field, "Inspect empty build log")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error")?;
+        ui.wait_for("id:assistant-attachment-failed-0")?;
+        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        assert_eq!(saved_chats.lock().unwrap().len(), saves_after_turn1);
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Inspect empty build log")
+        );
+        ui.press("id:assistant-remove-failed")?;
+        ui.wait_for_gone("@build-log", timeout)?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        ui.clear(field)?;
+
+        // 4. Async pre-flight failure after user starts typing a new draft preserves the new draft
+        // and surfaces Restore previous draft.
+        let gate = SlowReadGate::new();
+        *gate_slot.lock().unwrap() = Some(gate.clone());
+        ui.press("id:assistant-test-attach-slow")?;
+        ui.wait_for("id:assistant-attachment-chip-1")?;
+        ui.type_text(field, "Old draft before slow fail")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-preparing")?;
+        {
+            let guard = gate.entered.0.lock().unwrap();
+            let (_guard, wait_res) = gate
+                .entered
+                .1
+                .wait_timeout_while(guard, timeout, |entered| !*entered)
+                .unwrap();
+            assert!(!wait_res.timed_out());
+        }
+        ui.type_text(field, "New typed draft")?;
+        gate.release();
+
+        ui.wait_for("id:assistant-error")?;
+        ui.wait_for("id:assistant-draft-recovery")?;
+        ui.wait_for("id:assistant-restore-draft")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-draft-recovery")?
+                .unwrap()
+                .clipped
+        );
+        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        assert_eq!(saved_chats.lock().unwrap().len(), saves_after_turn1);
+        assert_eq!(ui.screen().input_text(field)?, Some("New typed draft"));
+
+        // Further typing in the new draft clears the banner error while keeping draft recovery available.
+        ui.type_text(field, "!")?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        ui.wait_for("id:assistant-draft-recovery")?;
+        assert_eq!(ui.screen().input_text(field)?, Some("New typed draft!"));
+
+        // Restoring previous draft brings back prompt + attachments + failed chip + error, ready to fix & resend.
+        ui.press("id:assistant-restore-draft")?;
+        ui.wait_for_gone("id:assistant-draft-recovery", timeout)?;
+        ui.wait_for("id:assistant-attachment-failed-1")?;
+        ui.wait_for("id:assistant-error")?;
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Old draft before slow fail")
+        );
+        ui.press("id:assistant-remove-failed")?;
+        ui.wait_for_gone("id:assistant-attachment-chip-1", timeout)?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("restored draft resend succeeds", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 3
+        })?;
+        ui.wait_until("third completed turn persisted cleanly", timeout, |_| {
+            saved_chats
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|r| r.exchanges.len() == 3 && r.exchanges.iter().all(|e| e.complete))
+        })?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[2].prompt, "Old draft before slow fail");
+            assert!(reqs[2].context.tool_result.contains("VALID_FILE_381"));
+        }
+
+        *PREFLIGHT_TEST_STATE.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[test]
+    fn pre_send_attachment_failures_preserve_draft_protect_new_typing_and_avoid_ghost_history_across_themes()
+    -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            verify_preflight_attachment_recovery(appearance)?;
         }
         Ok(())
     }
