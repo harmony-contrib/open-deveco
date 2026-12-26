@@ -100,59 +100,276 @@ enum Transport {
 #[derive(Default)]
 struct Saving(bool);
 
-pub(super) fn form(rules_only: bool) -> impl IntoElement {
-    let owner = Owner::current();
-    let service = app_services().ai;
-    let config = service.as_ref().map(|s| s.settings()).unwrap_or_default();
-    let saved = signal(config.clone());
-    let credentials = signal(
-        service
-            .as_ref()
-            .map(|s| s.credential_state())
-            .unwrap_or_default(),
-    );
-    let enabled = signal(config.enabled);
-    let inline = signal(chat().with_untracked(|c| c.inline));
-    let provider = signal(config.provider);
-    let endpoint = signal(config.endpoint);
-    let model = signal(config.model);
-    let completion = signal(config.completion_model);
-    let imports = signal(config.completion_imports);
-    let rounds = signal(
-        if config.max_turns == 0 {
-            8
-        } else {
-            config.max_turns
-        }
-        .to_string(),
-    );
-    let environment = signal(serde_json::Value::from(config.mcp_env).to_string());
-    let servers = signal((0..config.mcp_servers.len().min(8)).collect::<Vec<_>>());
-    let slots: [Signal<String>; 8] = std::array::from_fn(|i| {
-        signal(
-            config
-                .mcp_servers
-                .get(i)
-                .map(|s| serde_json::json!(s).to_string())
-                .unwrap_or_default(),
-        )
-    });
-    let key = signal(String::new());
-    let rules = signal(config.instructions);
-    let transport = signal(if !config.mcp_command.is_empty() {
+fn transport_of(config: &AiSettings) -> Transport {
+    if !config.mcp_command.is_empty() {
         Transport::Stdio
     } else if !config.mcp_endpoint.is_empty() {
         Transport::Http
     } else {
         Transport::Off
-    });
-    let mcp = signal(config.mcp_endpoint);
-    let header = signal(config.mcp_header);
-    let mcp_key = signal(String::new());
-    let command = signal(config.mcp_command);
-    let arguments = signal(serde_json::Value::from(config.mcp_args).to_string());
-    let status = signal(String::new());
+    }
+}
+
+fn rounds_text(config: &AiSettings) -> String {
+    if config.max_turns == 0 {
+        8
+    } else {
+        config.max_turns
+    }
+    .to_string()
+}
+
+fn signal_eq(field: Signal<String>, expected: &str) -> bool {
+    field.with_untracked(|value| value == expected)
+}
+
+#[derive(Clone, Copy)]
+struct FormSignals {
+    rules_only: bool,
+    saved: Signal<AiSettings>,
+    credentials: Signal<CredentialState>,
+    base_rev: Signal<u64>,
+    synced_rev: Signal<u64>,
+    conflict: Signal<bool>,
+    enabled: Signal<bool>,
+    inline: Signal<bool>,
+    inline_saved: Signal<bool>,
+    provider: Signal<Provider>,
+    endpoint: Signal<String>,
+    model: Signal<String>,
+    completion: Signal<String>,
+    imports: Signal<bool>,
+    rounds: Signal<String>,
+    environment: Signal<String>,
+    servers: Signal<Vec<usize>>,
+    slots: [Signal<String>; 8],
+    key: Signal<String>,
+    rules: Signal<String>,
+    transport: Signal<Transport>,
+    mcp: Signal<String>,
+    header: Signal<String>,
+    mcp_key: Signal<String>,
+    command: Signal<String>,
+    arguments: Signal<String>,
+    status: Signal<String>,
+}
+
+impl FormSignals {
+    fn new(rules_only: bool, config: &AiSettings, creds: CredentialState, rev: u64) -> Self {
+        let inline_now = chat().with_untracked(|c| c.inline) && config.enabled;
+        Self {
+            rules_only,
+            saved: signal(config.clone()),
+            credentials: signal(creds),
+            base_rev: signal(rev),
+            synced_rev: signal(rev),
+            conflict: signal(false),
+            enabled: signal(config.enabled),
+            inline: signal(inline_now),
+            inline_saved: signal(inline_now),
+            provider: signal(config.provider),
+            endpoint: signal(config.endpoint.clone()),
+            model: signal(config.model.clone()),
+            completion: signal(config.completion_model.clone()),
+            imports: signal(config.completion_imports),
+            rounds: signal(rounds_text(config)),
+            environment: signal(serde_json::Value::from(config.mcp_env.clone()).to_string()),
+            servers: signal((0..config.mcp_servers.len().min(8)).collect()),
+            slots: std::array::from_fn(|i| {
+                signal(
+                    config
+                        .mcp_servers
+                        .get(i)
+                        .map(|s| serde_json::json!(s).to_string())
+                        .unwrap_or_default(),
+                )
+            }),
+            key: signal(String::new()),
+            rules: signal(config.instructions.clone()),
+            transport: signal(transport_of(config)),
+            mcp: signal(config.mcp_endpoint.clone()),
+            header: signal(config.mcp_header.clone()),
+            mcp_key: signal(String::new()),
+            command: signal(config.mcp_command.clone()),
+            arguments: signal(serde_json::Value::from(config.mcp_args.clone()).to_string()),
+            status: signal(String::new()),
+        }
+    }
+
+    fn matches_saved(&self) -> bool {
+        if self.rules_only {
+            return self
+                .saved
+                .with_untracked(|s| signal_eq(self.rules, &s.instructions));
+        }
+        if !self.key.get_untracked().is_empty()
+            || !self.mcp_key.get_untracked().is_empty()
+            || self.inline.get_untracked() != self.inline_saved.get_untracked()
+        {
+            return false;
+        }
+        self.saved.with_untracked(|s| {
+            let count = s.mcp_servers.len().min(8);
+            let active = self.servers.get_untracked();
+            let servers_match = active.len() == count
+                && active.iter().enumerate().all(|(idx, &slot_idx)| {
+                    signal_eq(
+                        self.slots[slot_idx],
+                        &serde_json::json!(s.mcp_servers[idx]).to_string(),
+                    )
+                });
+            servers_match
+                && self.enabled.get_untracked() == s.enabled
+                && self.provider.get_untracked() == s.provider
+                && signal_eq(self.endpoint, &s.endpoint)
+                && signal_eq(self.model, &s.model)
+                && signal_eq(self.completion, &s.completion_model)
+                && self.imports.get_untracked() == s.completion_imports
+                && signal_eq(self.rounds, &rounds_text(s))
+                && signal_eq(self.rules, &s.instructions)
+                && self.transport.get_untracked() == transport_of(s)
+                && signal_eq(self.mcp, &s.mcp_endpoint)
+                && signal_eq(self.header, &s.mcp_header)
+                && signal_eq(self.command, &s.mcp_command)
+                && signal_eq(
+                    self.arguments,
+                    &serde_json::Value::from(s.mcp_args.clone()).to_string(),
+                )
+                && signal_eq(
+                    self.environment,
+                    &serde_json::Value::from(s.mcp_env.clone()).to_string(),
+                )
+        })
+    }
+
+    fn apply_remote(&self, config: &AiSettings, creds: CredentialState, rev: u64) {
+        self.saved.set(config.clone());
+        self.credentials.set(creds);
+        self.base_rev.set(rev);
+        self.synced_rev.set(rev);
+        self.conflict.set(false);
+        self.enabled.set(config.enabled);
+        let inline_now = chat().with_untracked(|c| c.inline) && config.enabled;
+        self.inline.set(inline_now);
+        self.inline_saved.set(inline_now);
+        self.provider.set(config.provider);
+        self.endpoint.set(config.endpoint.clone());
+        self.model.set(config.model.clone());
+        self.completion.set(config.completion_model.clone());
+        self.imports.set(config.completion_imports);
+        self.rounds.set(rounds_text(config));
+        self.environment
+            .set(serde_json::Value::from(config.mcp_env.clone()).to_string());
+        self.servers
+            .set((0..config.mcp_servers.len().min(8)).collect());
+        for (i, slot) in self.slots.iter().enumerate() {
+            slot.set(
+                config
+                    .mcp_servers
+                    .get(i)
+                    .map(|s| serde_json::json!(s).to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        self.key.set(String::new());
+        self.rules.set(config.instructions.clone());
+        self.transport.set(transport_of(config));
+        self.mcp.set(config.mcp_endpoint.clone());
+        self.header.set(config.mcp_header.clone());
+        self.mcp_key.set(String::new());
+        self.command.set(config.mcp_command.clone());
+        self.arguments
+            .set(serde_json::Value::from(config.mcp_args.clone()).to_string());
+        self.status.set(String::new());
+    }
+
+    fn reload_latest(&self) {
+        let Some(service) = app_services().ai else {
+            self.status.set(nsh_core::t!("ai.unavailable"));
+            return;
+        };
+        let rev = service.revision();
+        let config = service.settings();
+        let creds = service.credential_state();
+        self.apply_remote(&config, creds, rev);
+    }
+}
+
+enum SaveOutcome {
+    Saved {
+        revision: u64,
+        credentials: CredentialState,
+        config: AiSettings,
+    },
+    Conflict {
+        revision: u64,
+        credentials: CredentialState,
+        config: AiSettings,
+    },
+}
+
+pub(super) fn form(rules_only: bool) -> impl IntoElement {
+    let owner = Owner::current();
+    let initial_service = app_services().ai;
+    let config = initial_service
+        .as_ref()
+        .map(|s| s.settings())
+        .unwrap_or_default();
+    let initial_creds = initial_service
+        .as_ref()
+        .map(|s| s.credential_state())
+        .unwrap_or_default();
+    let initial_rev = initial_service.as_ref().map_or(0, |s| s.revision());
+    let signals = FormSignals::new(rules_only, &config, initial_creds, initial_rev);
+    let saved = signals.saved;
+    let credentials = signals.credentials;
+    let conflict = signals.conflict;
+    let enabled = signals.enabled;
+    let inline = signals.inline;
+    let provider = signals.provider;
+    let endpoint = signals.endpoint;
+    let model = signals.model;
+    let completion = signals.completion;
+    let imports = signals.imports;
+    let rounds = signals.rounds;
+    let environment = signals.environment;
+    let servers = signals.servers;
+    let slots = signals.slots;
+    let key = signals.key;
+    let rules = signals.rules;
+    let transport = signals.transport;
+    let mcp = signals.mcp;
+    let header = signals.header;
+    let mcp_key = signals.mcp_key;
+    let command = signals.command;
+    let arguments = signals.arguments;
+    let status = signals.status;
     let busy = crate::projects::local::<Saving>();
+    effect(move || {
+        let _ = ai::settings_revision();
+        let Some(svc) = app_services().ai else {
+            return;
+        };
+        let latest_rev = svc.revision();
+        if latest_rev == signals.synced_rev.get_untracked() {
+            return;
+        }
+        let latest_cfg = svc.settings();
+        let latest_creds = svc.credential_state();
+        if signals.matches_saved() {
+            signals.apply_remote(&latest_cfg, latest_creds, latest_rev);
+        } else if signals.rules_only {
+            signals.saved.set(latest_cfg);
+            signals.credentials.set(latest_creds);
+            signals.base_rev.set(latest_rev);
+            signals.synced_rev.set(latest_rev);
+        } else {
+            signals.saved.set(latest_cfg);
+            signals.credentials.set(latest_creds);
+            signals.synced_rev.set(latest_rev);
+            signals.conflict.set(true);
+        }
+    });
     let mut providers = row().flex_wrap();
     for (id, name, default) in [
         (Provider::OpenAi, "OpenAI", "https://api.openai.com/v1"),
@@ -176,7 +393,36 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
             },
         ))
     }
-    let form = col().gap_2().p_3();
+    let form = col().gap_2().p_3().child(when(
+        move || !rules_only && conflict.get(),
+        move || {
+            row()
+                .test_id("assistant-config-conflict")
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded(px(6.))
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(crate::theme::warning)
+                .child(lucide_icon(Lucide::TriangleExclamationPoint, 13.0, || {
+                    color(crate::theme::warning())
+                }))
+                .child(
+                    text(tr("ai.config_conflict"))
+                        .flex_1()
+                        .min_w(px(160.))
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    secondary_button(tr("ai.config_reload"), move || signals.reload_latest())
+                        .test_id("assistant-conflict-reload"),
+                )
+        },
+    ));
     let form = if rules_only {
         form
     } else {
@@ -318,13 +564,71 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
         .child(
             row().child(
                 primary_button(tr("ai.save"), move || {
-                    let Some(service) = service.clone() else {
+                    let Some(service) = app_services().ai else {
                         status.set(nsh_core::t!("ai.unavailable"));
                         return;
                     };
-                    let previous = service.settings();
-                    let http = !rules_only && transport.get_untracked() == Transport::Http;
-                    let stdio = !rules_only && transport.get_untracked() == Transport::Stdio;
+                    let previous = saved.get_untracked();
+                    if rules_only {
+                        let instructions = rules.get_untracked();
+                        let suggestions = chat().with_untracked(|c| c.inline);
+                        status.set(String::new());
+                        busy.set(Saving(true));
+                        crate::plugins::background_task(
+                            move |_| {
+                                service
+                                    .configure_rules(instructions)
+                                    .map(|()| SaveOutcome::Saved {
+                                        revision: service.revision(),
+                                        credentials: service.credential_state(),
+                                        config: service.settings(),
+                                    })
+                                    .map_err(|e| e.to_string())
+                            },
+                            move |result| {
+                                busy.set(Saving(false));
+                                let message = match result {
+                                    Ok(SaveOutcome::Saved {
+                                        revision,
+                                        credentials: state,
+                                        config,
+                                    }) => {
+                                        let effective_inline = config.enabled && suggestions;
+                                        if owner.is_live() {
+                                            signals.saved.set(config.clone());
+                                            signals.credentials.set(state);
+                                            signals.base_rev.set(revision);
+                                            signals.synced_rev.set(revision);
+                                            signals.enabled.set(config.enabled);
+                                            signals.provider.set(config.provider);
+                                            signals.endpoint.set(config.endpoint.clone());
+                                            signals.model.set(config.model.clone());
+                                            signals.inline_saved.set(effective_inline);
+                                        }
+                                        ai::configured(false, effective_inline);
+                                        let warning = credential_notice(state);
+                                        if let Some(message) = &warning {
+                                            store::set_status_custom(message.clone());
+                                            ai::error(message);
+                                        }
+                                        warning.unwrap_or_else(|| nsh_core::t!("ai.saved"))
+                                    }
+                                    Ok(SaveOutcome::Conflict { .. }) => {
+                                        nsh_core::t!("ai.config_conflict")
+                                    }
+                                    Err(error) => error,
+                                };
+                                if owner.is_live() {
+                                    status.set(message);
+                                } else {
+                                    store::set_status_custom(message);
+                                }
+                            },
+                        );
+                        return;
+                    }
+                    let http = transport.get_untracked() == Transport::Http;
+                    let stdio = transport.get_untracked() == Transport::Stdio;
                     let mut mcp_args = Vec::new();
                     if stdio {
                         if command.get_untracked().trim().is_empty() {
@@ -340,65 +644,57 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                             mcp_args = args;
                         }
                     }
-                    // A Rules form can remain open while provider settings change elsewhere.
-                    let settings = if rules_only {
-                        AiSettings {
-                            instructions: rules.get_untracked(),
-                            ..previous.clone()
-                        }
+                    let Ok(max_turns @ 1..=32) = rounds.get_untracked().trim().parse::<usize>()
+                    else {
+                        status.set(nsh_core::t!("ai.max_turns"));
+                        return;
+                    };
+                    let Ok(mcp_servers) = servers
+                        .get_untracked()
+                        .into_iter()
+                        .map(|i| serde_json::from_str(&slots[i].get_untracked()))
+                        .collect::<Result<Vec<_>, _>>()
+                    else {
+                        status.set(nsh_core::t!("ai.mcp_servers_hint"));
+                        return;
+                    };
+                    let mcp_env = if stdio {
+                        let Ok(env) = serde_json::from_str(&environment.get_untracked()) else {
+                            status.set(nsh_core::t!("ai.mcp_env"));
+                            return;
+                        };
+                        env
                     } else {
-                        let Ok(max_turns @ 1..=32) = rounds.get_untracked().trim().parse::<usize>()
-                        else {
-                            status.set(nsh_core::t!("ai.max_turns"));
-                            return;
-                        };
-                        let Ok(mcp_servers) = servers
-                            .get_untracked()
-                            .into_iter()
-                            .map(|i| serde_json::from_str(&slots[i].get_untracked()))
-                            .collect::<Result<Vec<_>, _>>()
-                        else {
-                            status.set(nsh_core::t!("ai.mcp_servers_hint"));
-                            return;
-                        };
-                        let mcp_env = if stdio {
-                            let Ok(env) = serde_json::from_str(&environment.get_untracked()) else {
-                                status.set(nsh_core::t!("ai.mcp_env"));
-                                return;
-                            };
-                            env
+                        Vec::new()
+                    };
+                    let settings = AiSettings {
+                        max_turns,
+                        completion_model: completion.get_untracked(),
+                        completion_imports: imports.get_untracked(),
+                        mcp_servers,
+                        mcp_env,
+                        enabled: enabled.get_untracked(),
+                        provider: provider.get_untracked(),
+                        endpoint: endpoint.get_untracked(),
+                        model: model.get_untracked(),
+                        mcp_endpoint: if http {
+                            mcp.get_untracked()
                         } else {
-                            Vec::new()
-                        };
-                        AiSettings {
-                            max_turns,
-                            completion_model: completion.get_untracked(),
-                            completion_imports: imports.get_untracked(),
-                            mcp_servers,
-                            mcp_env,
-                            enabled: enabled.get_untracked(),
-                            provider: provider.get_untracked(),
-                            endpoint: endpoint.get_untracked(),
-                            model: model.get_untracked(),
-                            mcp_endpoint: if http {
-                                mcp.get_untracked()
-                            } else {
-                                String::new()
-                            },
-                            mcp_header: if http {
-                                header.get_untracked()
-                            } else {
-                                String::new()
-                            },
-                            mcp_command: if stdio {
-                                command.get_untracked().trim().to_owned()
-                            } else {
-                                String::new()
-                            },
-                            mcp_args,
-                            instructions: rules.get_untracked(),
-                            prompt_templates: previous.prompt_templates.clone(),
-                        }
+                            String::new()
+                        },
+                        mcp_header: if http {
+                            header.get_untracked()
+                        } else {
+                            String::new()
+                        },
+                        mcp_command: if stdio {
+                            command.get_untracked().trim().to_owned()
+                        } else {
+                            String::new()
+                        },
+                        mcp_args,
+                        instructions: rules.get_untracked(),
+                        prompt_templates: previous.prompt_templates.clone(),
                     };
                     let secret = key.get_untracked();
                     let mcp_secret = if http {
@@ -406,47 +702,81 @@ pub(super) fn form(rules_only: bool) -> impl IntoElement {
                     } else {
                         String::new()
                     };
-                    let reset = (previous.enabled && !settings.enabled)
-                        || previous.provider != settings.provider
-                        || previous.endpoint.trim_end_matches('/')
-                            != settings.endpoint.trim().trim_end_matches('/');
-                    let suggestions = settings.enabled
-                        && if rules_only {
-                            chat().with_untracked(|c| c.inline)
-                        } else {
-                            inline.get_untracked()
-                        };
-                    if reset {
-                        ai::history::save();
-                    }
+                    let suggestions = settings.enabled && inline.get_untracked();
+                    let expected_rev = signals.base_rev.get_untracked();
                     status.set(String::new());
                     busy.set(Saving(true));
                     // A credential prompt can outlive the current form. Always
                     // publish the configuration in the owning project's scope.
                     crate::plugins::background_task(
                         move |_| {
-                            service
-                                .configure_with_mcp(settings, secret, mcp_secret)
-                                .map(|()| (service.credential_state(), service.settings()))
-                                .map_err(|e| e.to_string())
+                            let saved_ok = service
+                                .configure_checked(expected_rev, settings, secret, mcp_secret)
+                                .map_err(|e| e.to_string())?;
+                            let revision = service.revision();
+                            let credentials = service.credential_state();
+                            let config = service.settings();
+                            Ok(if saved_ok {
+                                SaveOutcome::Saved {
+                                    revision,
+                                    credentials,
+                                    config,
+                                }
+                            } else {
+                                SaveOutcome::Conflict {
+                                    revision,
+                                    credentials,
+                                    config,
+                                }
+                            })
                         },
                         move |result| {
                             busy.set(Saving(false));
                             let message = match result {
-                                Ok((state, config)) => {
+                                Ok(SaveOutcome::Saved {
+                                    revision,
+                                    credentials: state,
+                                    config,
+                                }) => {
+                                    let reset = (previous.enabled && !config.enabled)
+                                        || previous.provider != config.provider
+                                        || previous.endpoint.trim_end_matches('/')
+                                            != config.endpoint.trim().trim_end_matches('/');
+                                    let effective_inline = config.enabled && suggestions;
                                     if owner.is_live() {
-                                        saved.set(config);
-                                        credentials.set(state);
+                                        signals.saved.set(config);
+                                        signals.credentials.set(state);
+                                        signals.base_rev.set(revision);
+                                        signals.synced_rev.set(revision);
+                                        signals.conflict.set(false);
+                                        signals.inline_saved.set(effective_inline);
                                         key.set(String::new());
                                         mcp_key.set(String::new());
                                     }
-                                    ai::configured(reset, suggestions);
+                                    if reset {
+                                        ai::history::save();
+                                    }
+                                    ai::configured(reset, effective_inline);
                                     let warning = credential_notice(state);
                                     if let Some(message) = &warning {
                                         store::set_status_custom(message.clone());
                                         ai::error(message);
                                     }
                                     warning.unwrap_or_else(|| nsh_core::t!("ai.saved"))
+                                }
+                                Ok(SaveOutcome::Conflict {
+                                    revision,
+                                    credentials: state,
+                                    config,
+                                }) => {
+                                    if owner.is_live() {
+                                        signals.saved.set(config);
+                                        signals.credentials.set(state);
+                                        signals.synced_rev.set(revision);
+                                        signals.conflict.set(true);
+                                    }
+                                    ai::sync_settings_revision();
+                                    nsh_core::t!("ai.config_conflict")
                                 }
                                 Err(error) => error,
                             };
@@ -659,7 +989,9 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                         discarded_stale.set(false);
                         selected.set(None);
                         tools.set(vec![]);
-                        let Some(service) = app_services().ai.and_then(|s| s.provider().ok())
+                        let Some(service) = app_services()
+                            .ai
+                            .and_then(|s| s.provider().ok().filter(|_| s.settings().enabled))
                         else {
                             status_message.set(nsh_core::t!("ai.unavailable"));
                             return;
@@ -754,7 +1086,9 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
                             bound_result.set(None);
                             active_call.set(None);
                             discarded_stale.set(false);
-                            let Some(service) = app_services().ai.and_then(|s| s.provider().ok())
+                            let Some(service) = app_services()
+                                .ai
+                                .and_then(|s| s.provider().ok().filter(|_| s.settings().enabled))
                             else {
                                 status_message.set(nsh_core::t!("ai.unavailable"));
                                 return;
@@ -1320,5 +1654,612 @@ mod tests {
         assert!(!ui.screen().matches(r#"text:Mock tool: {"q":"A"}"#)?);
         assert!(!ui.screen().matches(r#"text:Mock tool: {"q":"A2"}"#)?);
         Ok(())
+    }
+
+    struct StoredDiskProfile {
+        settings: AiSettings,
+        stored_key: Option<String>,
+        stored_mcp_key: Option<String>,
+    }
+
+    impl StoredDiskProfile {
+        fn encode(&self) -> Vec<u8> {
+            let mut value = serde_json::to_value(&self.settings).unwrap();
+            value["_credential_refs"] = serde_json::json!([self.stored_key, self.stored_mcp_key]);
+            serde_json::to_vec_pretty(&value).unwrap()
+        }
+
+        fn decode(bytes: &[u8]) -> Self {
+            let mut value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let refs = value
+                .get_mut("_credential_refs")
+                .map(serde_json::Value::take)
+                .and_then(|v| serde_json::from_value::<[Option<String>; 2]>(v).ok())
+                .unwrap_or([None, None]);
+            let settings: AiSettings = serde_json::from_value(value).unwrap();
+            Self {
+                settings,
+                stored_key: refs[0].clone(),
+                stored_mcp_key: refs[1].clone(),
+            }
+        }
+    }
+
+    struct SharedFileStore {
+        dir: std::path::PathBuf,
+        path: std::path::PathBuf,
+        lock: Mutex<()>,
+        revision: std::sync::atomic::AtomicU64,
+        vault: Mutex<(Option<String>, Option<String>)>,
+        requests: Mutex<Vec<String>>,
+    }
+
+    impl Drop for SharedFileStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl SharedFileStore {
+        fn new(initial: AiSettings, api_key: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "open-deveco-ai-win-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("assistant.json");
+            let stored = StoredDiskProfile {
+                settings: initial,
+                stored_key: Some("ref-1".into()),
+                stored_mcp_key: None,
+            };
+            std::fs::write(&path, stored.encode()).unwrap();
+            Self {
+                dir,
+                path,
+                lock: Mutex::new(()),
+                revision: std::sync::atomic::AtomicU64::new(1),
+                vault: Mutex::new((Some(api_key.to_owned()), None)),
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn read_profile(&self) -> StoredDiskProfile {
+            let bytes = std::fs::read(&self.path).unwrap();
+            StoredDiskProfile::decode(&bytes)
+        }
+
+        fn write_profile(&self, settings: AiSettings, api_key: String, mcp_key: String) {
+            let prev = self.read_profile();
+            let mut vault = self.vault.lock().unwrap();
+            let same_api = prev.settings.enabled
+                && settings.enabled
+                && prev.settings.provider == settings.provider
+                && prev.settings.endpoint == settings.endpoint;
+            let same_mcp = prev.settings.enabled
+                && settings.enabled
+                && prev.settings.mcp_endpoint == settings.mcp_endpoint
+                && prev.settings.mcp_header == settings.mcp_header;
+            let next_api = if !settings.enabled {
+                None
+            } else if !api_key.is_empty() {
+                Some(api_key)
+            } else if same_api {
+                vault.0.clone()
+            } else {
+                None
+            };
+            let next_mcp = if !settings.enabled || settings.mcp_endpoint.is_empty() {
+                None
+            } else if !mcp_key.is_empty() {
+                Some(mcp_key)
+            } else if same_mcp {
+                vault.1.clone()
+            } else {
+                None
+            };
+            *vault = (next_api.clone(), next_mcp.clone());
+            let next = StoredDiskProfile {
+                settings,
+                stored_key: next_api.map(|_| "ref-api".to_owned()),
+                stored_mcp_key: next_mcp.map(|_| "ref-mcp".to_owned()),
+            };
+            std::fs::write(&self.path, next.encode()).unwrap();
+            self.revision.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    struct CapturingAiProvider {
+        store: Arc<SharedFileStore>,
+        model: String,
+        key: String,
+    }
+
+    impl AiProvider for CapturingAiProvider {
+        fn stream(
+            &self,
+            request: &AiRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(&str),
+        ) -> CoreResult<()> {
+            self.store
+                .requests
+                .lock()
+                .unwrap()
+                .push(request.prompt.clone());
+            emit(&format!(
+                "Reply[{}/{}]: {}",
+                self.model, self.key, request.prompt
+            ));
+            Ok(())
+        }
+
+        fn agent_with_usage(
+            &self,
+            request: &AiRequest,
+            cancel: &AtomicBool,
+            tools: &[McpTool],
+            emit: &mut dyn FnMut(&str),
+            call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+            _: &mut dyn FnMut(open_deveco_core::ai::AiUsage),
+        ) -> CoreResult<()> {
+            if let Some(tool) = tools.first() {
+                let _ = call(&tool.name, "{}")?;
+            }
+            self.stream(request, cancel, emit)
+        }
+
+        fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+            Ok(Vec::new())
+        }
+
+        fn call_tool(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+            Ok(String::new())
+        }
+    }
+
+    struct SharedFileAiService {
+        store: Arc<SharedFileStore>,
+    }
+
+    impl AiService for SharedFileAiService {
+        fn provider(&self) -> CoreResult<Arc<dyn AiProvider>> {
+            let profile = self.store.read_profile();
+            if !profile.settings.enabled {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "Assistant is disabled".into(),
+                ));
+            }
+            let key = self
+                .store
+                .vault
+                .lock()
+                .unwrap()
+                .0
+                .clone()
+                .unwrap_or_default();
+            Ok(Arc::new(CapturingAiProvider {
+                store: self.store.clone(),
+                model: profile.settings.model,
+                key,
+            }))
+        }
+
+        fn settings(&self) -> AiSettings {
+            self.store.read_profile().settings
+        }
+
+        fn revision(&self) -> u64 {
+            self.store.revision.load(Ordering::Acquire)
+        }
+
+        fn credential_state(&self) -> CredentialState {
+            let profile = self.store.read_profile();
+            let vault = self.store.vault.lock().unwrap();
+            let api = if profile.stored_key.is_some() && vault.0.is_some() {
+                CredentialStatus::Stored
+            } else {
+                CredentialStatus::Empty
+            };
+            let mcp = if profile.stored_mcp_key.is_some() && vault.1.is_some() {
+                CredentialStatus::Stored
+            } else {
+                CredentialStatus::Empty
+            };
+            CredentialState {
+                api,
+                mcp,
+                cleanup_failed: false,
+            }
+        }
+
+        fn configure(&self, settings: AiSettings, key: String) -> CoreResult<()> {
+            self.configure_with_mcp(settings, key, String::new())
+        }
+
+        fn configure_with_mcp(
+            &self,
+            settings: AiSettings,
+            key: String,
+            mcp_key: String,
+        ) -> CoreResult<()> {
+            let _guard = self.store.lock.lock().unwrap();
+            self.store.write_profile(settings, key, mcp_key);
+            Ok(())
+        }
+
+        fn configure_rules(&self, instructions: String) -> CoreResult<()> {
+            let _guard = self.store.lock.lock().unwrap();
+            let mut profile = self.store.read_profile().settings;
+            profile.instructions = instructions;
+            self.store
+                .write_profile(profile, String::new(), String::new());
+            Ok(())
+        }
+
+        fn configure_prompt_templates(
+            &self,
+            templates: Vec<open_deveco_core::ai::PromptTemplate>,
+        ) -> CoreResult<()> {
+            let _guard = self.store.lock.lock().unwrap();
+            let mut profile = self.store.read_profile().settings;
+            profile.prompt_templates = templates;
+            self.store
+                .write_profile(profile, String::new(), String::new());
+            Ok(())
+        }
+
+        fn configure_checked(
+            &self,
+            expected_revision: u64,
+            settings: AiSettings,
+            key: String,
+            mcp_key: String,
+        ) -> CoreResult<bool> {
+            let _guard = self.store.lock.lock().unwrap();
+            if self.store.revision.load(Ordering::Acquire) != expected_revision {
+                return Ok(false);
+            }
+            self.store.write_profile(settings, key, mcp_key);
+            Ok(true)
+        }
+    }
+
+    struct TestAgentSession {
+        root: std::path::PathBuf,
+        pending: Mutex<Option<open_deveco_core::mcp::Approval>>,
+        decision: Mutex<Option<(u64, bool)>>,
+    }
+
+    impl open_deveco_core::mcp::AgentSession for TestAgentSession {
+        fn tools(&self) -> Vec<McpTool> {
+            vec![McpTool {
+                name: "workspace_edit".into(),
+                description: "Workspace edit".into(),
+                input_schema: "{}".into(),
+            }]
+        }
+
+        fn call(&self, _: &str, _: &str, cancel: &AtomicBool) -> CoreResult<String> {
+            *self.pending.lock().unwrap() = Some(open_deveco_core::mcp::Approval {
+                id: 77,
+                tool: "workspace_edit",
+                details: format!("Confirm for {}", self.root.display()),
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                if let Some((77, allow)) = self.decision.lock().unwrap().take() {
+                    return if allow {
+                        Ok("Applied".into())
+                    } else {
+                        Err(open_deveco_core::CoreError::ProcessFailed("Denied".into()))
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(open_deveco_core::CoreError::ProcessFailed(
+                "Cancelled".into(),
+            ))
+        }
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            self.pending.lock().unwrap().take()
+        }
+
+        fn decide(&self, id: u64, permit: bool) {
+            *self.decision.lock().unwrap() = Some((id, permit));
+        }
+
+        fn stop(&self) {}
+    }
+
+    struct TestMcpService;
+
+    impl open_deveco_core::mcp::Service for TestMcpService {
+        fn agent(
+            &self,
+            project: open_deveco_core::ProjectInfo,
+            _: std::collections::BTreeSet<String>,
+        ) -> CoreResult<Arc<dyn open_deveco_core::mcp::AgentSession>> {
+            Ok(Arc::new(TestAgentSession {
+                root: project.root,
+                pending: Mutex::new(None),
+                decision: Mutex::new(None),
+            }))
+        }
+
+        fn clients(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            Vec::new()
+        }
+
+        fn start(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: open_deveco_core::mcp::Settings,
+        ) -> CoreResult<Arc<dyn open_deveco_core::mcp::Session>> {
+            Err(open_deveco_core::CoreError::NotImplemented("test"))
+        }
+    }
+
+    #[derive(Clone)]
+    struct MultiWindowFixture {
+        store: Arc<SharedFileStore>,
+        services_a: AppServices,
+        services_b: AppServices,
+        appearance: crate::Appearance,
+    }
+
+    static MULTI_FIXTURE: Mutex<Option<MultiWindowFixture>> = Mutex::new(None);
+
+    struct MultiFixtureGuard(crate::store::mcp::test_support::TestServiceGuard);
+    impl Drop for MultiFixtureGuard {
+        fn drop(&mut self) {
+            *MULTI_FIXTURE.lock().unwrap() = None;
+        }
+    }
+
+    #[component]
+    fn TwoAssistantWindows() -> impl IntoElement {
+        let fixture = MULTI_FIXTURE
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("multi fixture");
+        let root_a = fixture.store.dir.join("proj-a");
+        let root_b = fixture.store.dir.join("proj-b");
+        let svc_a = fixture.services_a;
+        let svc_b = fixture.services_b;
+        let appearance = fixture.appearance;
+        view()
+            .child(
+                crate::desktop_window()
+                    .id("win-a".to_owned())
+                    .title(|| "Window A".to_owned())
+                    .default_size(size(px(760.), px(1160.)))
+                    .content(move || {
+                        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+                        crate::projects::mount_test_panel(
+                            10,
+                            "win-a",
+                            root_a.clone(),
+                            svc_a.clone(),
+                            appearance,
+                            panel,
+                        )
+                    }),
+            )
+            .child(
+                crate::desktop_window()
+                    .id("win-b".to_owned())
+                    .title(|| "Window B".to_owned())
+                    .default_size(size(px(760.), px(1160.)))
+                    .content(move || {
+                        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+                        crate::projects::mount_test_panel(
+                            11,
+                            "win-b",
+                            root_b.clone(),
+                            svc_b.clone(),
+                            appearance,
+                            panel,
+                        )
+                    }),
+            )
+    }
+
+    fn run_cross_window_assistant_suite(appearance: crate::Appearance) -> Result<(), String> {
+        let initial = AiSettings {
+            enabled: true,
+            provider: Provider::OpenAi,
+            endpoint: "https://api.example/v1".into(),
+            model: "model-alpha".into(),
+            instructions: "initial rules".into(),
+            ..Default::default()
+        };
+        let store = Arc::new(SharedFileStore::new(initial, "key-alpha"));
+        let old = crate::services::default_services();
+        let services_a = AppServices {
+            ai: Some(Arc::new(SharedFileAiService {
+                store: store.clone(),
+            })),
+            ..old.clone()
+        };
+        let services_b = AppServices {
+            ai: Some(Arc::new(SharedFileAiService {
+                store: store.clone(),
+            })),
+            ..old
+        };
+        let mcp_guard =
+            crate::store::mcp::test_support::install_test_service(Arc::new(TestMcpService));
+        *MULTI_FIXTURE.lock().unwrap() = Some(MultiWindowFixture {
+            store: store.clone(),
+            services_a,
+            services_b,
+            appearance,
+        });
+        let _guard = MultiFixtureGuard(mcp_guard);
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<TwoAssistantWindows>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        ui.wait_for("id:win-a >> id:assistant-prompt")?;
+        ui.wait_for("id:win-b >> id:assistant-prompt")?;
+        let ids = ui.window_ids()?;
+        assert!(
+            ids.contains(&"win-a".to_owned()) && ids.contains(&"win-b".to_owned()),
+            "{ids:?}"
+        );
+
+        // 1. Conversations and one-time tool authorization stay strictly isolated per window.
+        ui.press("id:win-a >> id:assistant-agent")?;
+        ui.type_text("id:win-a >> id:assistant-prompt", "Use local tool")?;
+        ui.press("id:win-a >> id:assistant-send")?;
+        ui.wait_for("id:win-a >> id:agent-consent")?;
+        ui.wait_for("id:win-a >> id:agent-allow")?;
+        assert_eq!(ui.screen().count("id:win-b >> id:agent-consent")?, 0);
+        ui.press("id:win-a >> id:agent-allow")?;
+        ui.wait_for("id:win-a >> text:Reply[model-alpha/key-alpha]: Use local tool")?;
+        ui.press("id:win-a >> id:assistant-agent")?;
+
+        ui.type_text("id:win-b >> id:assistant-prompt", "Private B question")?;
+        ui.press("id:win-b >> id:assistant-send")?;
+        ui.wait_for("id:win-b >> text:Reply[model-alpha/key-alpha]: Private B question")?;
+        assert_eq!(ui.screen().count("id:win-b >> text:Use local tool")?, 0);
+        assert_eq!(ui.screen().count("id:win-a >> text:Private B question")?, 0);
+
+        // 2. Switching model and credentials in A updates B's open Model page, credential state, and chat badge.
+        ui.press("id:win-b >> Model")?;
+        ui.wait_for("id:win-b >> id:ai.model")?;
+        assert_eq!(
+            ui.screen().input_text("id:win-b >> id:ai.model")?,
+            Some("model-alpha")
+        );
+        ui.wait_for(
+            "id:win-b >> text:Saved in the system credential store. Leave blank to keep the key for the same service.",
+        )?;
+
+        ui.press("id:win-a >> Model")?;
+        ui.wait_for("id:win-a >> id:ai.model")?;
+        ui.clear("id:win-a >> id:ai.model")?;
+        ui.type_text("id:win-a >> id:ai.model", "model-beta")?;
+        ui.type_text("id:win-a >> id:ai.key", "key-beta")?;
+        ui.press("id:win-a >> id:assistant-save")?;
+        ui.wait_for("id:win-a >> text:Settings saved")?;
+
+        ui.wait_until("window B model synced", timeout, |s| {
+            s.input_text("id:win-b >> id:ai.model").ok().flatten() == Some("model-beta")
+        })?;
+        ui.wait_for(
+            "id:win-b >> text:Saved in the system credential store. Leave blank to keep the key for the same service.",
+        )?;
+
+        ui.press("id:win-b >> id:assistant-close")?;
+        ui.wait_for("id:win-b >> text:model-beta")?;
+        ui.type_text("id:win-b >> id:assistant-prompt", "After switch")?;
+        ui.press("id:win-b >> id:assistant-send")?;
+        ui.wait_for("id:win-b >> text:Reply[model-beta/key-beta]: After switch")?;
+
+        // 3. Disabling Assistant in A immediately disables B and blocks any new send attempts.
+        ui.press("id:win-a >> id:assistant-enable")?;
+        ui.press("id:win-a >> id:assistant-save")?;
+        ui.wait_for("id:win-a >> text:Settings saved")?;
+        ui.wait_for(
+            "id:win-b >> text:Disabled. Connect a local model or configure a provider to get started.",
+        )?;
+
+        let count_before_blocked = store.requests.lock().unwrap().len();
+        ui.type_text("id:win-b >> id:assistant-prompt", "Blocked send")?;
+        ui.press("id:win-b >> id:assistant-send")?;
+        ui.wait_for("id:win-b >> id:assistant-error")?;
+        ui.wait_until("disabled error shown in chat", timeout, |s| {
+            s.count(
+                "id:win-b >> text:Disabled. Connect a local model or configure a provider to get started.",
+            )
+            .ok()
+                == Some(2)
+        })?;
+        assert_eq!(store.requests.lock().unwrap().len(), count_before_blocked);
+
+        // 4. Saving Rules only in B preserves A's disabled status and switched model.
+        ui.press("id:win-b >> id:assistant-disabled-configure")?;
+        ui.wait_for("id:win-b >> Rules")?;
+        ui.press("id:win-b >> Rules")?;
+        ui.wait_for("id:win-b >> id:ai.rules")?;
+        ui.clear("id:win-b >> id:ai.rules")?;
+        ui.type_text("id:win-b >> id:ai.rules", "Rules from B only")?;
+        ui.press("id:win-b >> id:assistant-save")?;
+        ui.wait_for("id:win-b >> text:Settings saved")?;
+        let disk = store.read_profile().settings;
+        assert!(!disk.enabled);
+        assert_eq!(disk.model, "model-beta");
+        assert_eq!(disk.instructions, "Rules from B only");
+
+        ui.press("id:win-b >> id:assistant-close")?;
+        ui.wait_for(
+            "id:win-b >> text:Disabled. Connect a local model or configure a provider to get started.",
+        )?;
+
+        // 5. Dirty stale Model draft in B detects conflict, refuses stale overwrite, and reloads cleanly.
+        ui.press("id:win-a >> id:assistant-enable")?;
+        ui.clear("id:win-a >> id:ai.model")?;
+        ui.type_text("id:win-a >> id:ai.model", "model-gamma")?;
+        ui.press("id:win-a >> id:assistant-save")?;
+        ui.wait_for("id:win-a >> text:Settings saved")?;
+
+        ui.wait_for("id:win-b >> text:model-gamma")?;
+        ui.press("id:win-b >> id:assistant-model-button")?;
+        ui.wait_until("window B loaded model-gamma", timeout, |s| {
+            s.input_text("id:win-b >> id:ai.model").ok().flatten() == Some("model-gamma")
+        })?;
+        ui.clear("id:win-b >> id:ai.model")?;
+        ui.type_text("id:win-b >> id:ai.model", "stale-draft-b")?;
+
+        ui.press("id:win-a >> id:assistant-enable")?;
+        ui.press("id:win-a >> id:assistant-save")?;
+        ui.wait_for("id:win-a >> text:Settings saved")?;
+
+        ui.wait_for("id:win-b >> id:assistant-config-conflict")?;
+        assert_eq!(
+            ui.screen().input_text("id:win-b >> id:ai.model")?,
+            Some("stale-draft-b")
+        );
+        ui.press("id:win-b >> id:assistant-save")?;
+        ui.wait_until("conflict save status shown", timeout, |s| {
+            s.count(
+                "id:win-b >> text:Assistant settings changed in another window. Reload latest settings before saving.",
+            )
+            .ok()
+                == Some(2)
+        })?;
+        let disk = store.read_profile().settings;
+        assert!(!disk.enabled);
+        assert_eq!(disk.model, "model-gamma");
+
+        ui.press("id:win-b >> id:assistant-conflict-reload")?;
+        ui.wait_for_gone("id:win-b >> id:assistant-config-conflict", timeout)?;
+        assert_eq!(
+            ui.screen().input_text("id:win-b >> id:ai.model")?,
+            Some("model-gamma")
+        );
+        assert!(!ui.screen().selected("id:win-b >> id:assistant-enable")?);
+        Ok(())
+    }
+
+    #[test]
+    fn two_windows_sync_ai_settings_reject_stale_draft_preserve_rules_and_isolate_chats_across_themes()
+    -> Result<(), String> {
+        run_cross_window_assistant_suite(crate::Appearance::Light)?;
+        run_cross_window_assistant_suite(crate::Appearance::Dark)
     }
 }

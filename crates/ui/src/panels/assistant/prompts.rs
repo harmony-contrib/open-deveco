@@ -1,21 +1,17 @@
 //! Custom prompt template manager stored with assistant settings.
 use super::*;
 use crate::controls::{inline_input, text_field};
-use open_deveco_core::ai::{AiSettings, PromptTemplate};
+use open_deveco_core::ai::PromptTemplate;
 
 fn save(templates: Vec<PromptTemplate>, status: Signal<String>) {
     let Some(service) = app_services().ai else {
         status.set(nsh_core::t!("ai.unavailable"));
         return;
     };
-    let settings = AiSettings {
-        prompt_templates: templates,
-        ..service.settings()
-    };
     crate::plugins::background_task(
         move |_| {
             service
-                .configure(settings, String::new())
+                .configure_prompt_templates(templates)
                 .map_err(|error| error.to_string())
         },
         move |result| match result {

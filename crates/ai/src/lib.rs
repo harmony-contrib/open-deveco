@@ -12,8 +12,8 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        RwLock,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -33,12 +33,20 @@ struct Session {
 }
 
 #[derive(Default)]
+struct PathSlot {
+    write_lock: Mutex<()>,
+    revision: AtomicU64,
+}
+
+#[derive(Default)]
 pub struct Assistant {
     sandboxed: bool,
     path: Option<PathBuf>,
+    slot: Arc<PathSlot>,
     session: RwLock<Session>,
-    // Serialize credential transactions without holding the session lock during OS prompts.
-    configuring: std::sync::Mutex<()>,
+    sync_mu: Mutex<()>,
+    synced_rev: AtomicU64,
+    synced_digest: RwLock<Option<[u8; 32]>>,
     vault: Option<std::sync::Arc<dyn credentials::Vault>>,
 }
 
@@ -78,6 +86,7 @@ fn local(url: &str) -> CoreResult<bool> {
 
 impl AiService for Assistant {
     fn provider(&self) -> CoreResult<std::sync::Arc<dyn AiProvider>> {
+        self.sync_if_stale(true)?;
         let s = self
             .session
             .read()
@@ -89,17 +98,23 @@ impl AiService for Assistant {
         Ok(std::sync::Arc::new(s))
     }
     fn settings(&self) -> AiSettings {
+        let _ = self.sync_if_stale(false);
         self.session
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .settings
             .clone()
     }
+    fn revision(&self) -> u64 {
+        let _ = self.sync_if_stale(false);
+        self.slot.revision.load(Ordering::Acquire)
+    }
     fn skills(&self, project_root: Option<&Path>) -> CoreResult<Vec<AssistantSkill>> {
         let config = self.path.as_deref().and_then(Path::parent);
         Ok(skills::catalog(project_root, config))
     }
     fn credential_state(&self) -> CredentialState {
+        let _ = self.sync_if_stale(false);
         self.session
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -107,6 +122,7 @@ impl AiService for Assistant {
             .state
     }
     fn redact_chat(&self, chat: &mut ChatRecord) {
+        let _ = self.sync_if_stale(false);
         let session = self.session.read().unwrap_or_else(|e| e.into_inner());
         credentials::redact(chat, &session);
     }
@@ -120,6 +136,21 @@ impl AiService for Assistant {
         mcp_key: String,
     ) -> CoreResult<()> {
         self.update_settings(settings, key, mcp_key)
+    }
+    fn configure_rules(&self, instructions: String) -> CoreResult<()> {
+        self.patch_settings(|settings| settings.instructions = instructions)
+    }
+    fn configure_prompt_templates(&self, templates: Vec<PromptTemplate>) -> CoreResult<()> {
+        self.patch_settings(|settings| settings.prompt_templates = templates)
+    }
+    fn configure_checked(
+        &self,
+        expected_revision: u64,
+        settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<bool> {
+        self.update_settings_checked(expected_revision, settings, key, mcp_key)
     }
 }
 

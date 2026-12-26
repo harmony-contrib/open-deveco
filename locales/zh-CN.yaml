@@ -3821,6 +3821,8 @@ ai:
   mcp_url: "MCP 服务地址（可选）"
   save: "保存设置"
   saved: "设置已保存"
+  config_conflict: "助手设置已在另一个窗口中更改，请先重新加载最新设置后再保存。"
+  config_reload: "重新加载最新设置"
   unavailable: "AI 服务不可用"
   list: "获取工具列表"
   args: "参数（JSON）"

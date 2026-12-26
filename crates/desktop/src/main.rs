@@ -63,12 +63,31 @@ fn assemble_services() -> open_deveco_core::CoreResult<AppServices> {
         })
     })?;
 
-    Ok(assemble_workspace(project, logger))
+    let ai = Some({
+        let path = open_deveco_core::AppPaths::discover()
+            .config_dir
+            .join("assistant.json");
+        // Service tests and headless diagnostics must never prompt for system credentials.
+        let assistant = if cfg!(test)
+            || std::env::args_os().any(|arg| arg == "--headless" || arg == "--companion")
+        {
+            open_deveco_ai::Assistant::open(path)
+        } else {
+            open_deveco_ai::Assistant::open_with_system_credentials(path)
+        };
+        Arc::new(assistant.unwrap_or_else(|error| {
+            log::error!("Cannot load assistant settings: {error}");
+            open_deveco_ai::Assistant::default()
+        })) as Arc<dyn open_deveco_core::ai::AiService>
+    });
+
+    Ok(assemble_workspace(project, logger, ai))
 }
 
 fn assemble_workspace(
     project: Arc<ProjectManager>,
     logger: Arc<dyn open_deveco_core::LogService>,
+    ai: Option<Arc<dyn open_deveco_core::ai::AiService>>,
 ) -> AppServices {
     let device = Arc::new(DeviceManager::new());
     if let Ok(toolchain) = project.load_toolchain_settings() {
@@ -105,23 +124,6 @@ fn assemble_workspace(
         }
     };
     let build = Arc::new(build);
-    let ai = Some({
-        let path = open_deveco_core::AppPaths::discover()
-            .config_dir
-            .join("assistant.json");
-        // Service tests and headless diagnostics must never prompt for system credentials.
-        let assistant = if cfg!(test)
-            || std::env::args_os().any(|arg| arg == "--headless" || arg == "--companion")
-        {
-            open_deveco_ai::Assistant::open(path)
-        } else {
-            open_deveco_ai::Assistant::open_with_system_credentials(path)
-        };
-        Arc::new(assistant.unwrap_or_else(|error| {
-            log::error!("Cannot load assistant settings: {error}");
-            open_deveco_ai::Assistant::default()
-        })) as Arc<dyn open_deveco_core::ai::AiService>
-    });
     AppServices {
         ai,
         tests: Arc::new(open_deveco_test::HypiumRunner::new(
@@ -307,8 +309,9 @@ fn main() -> ExitCode {
     let dap = services.dap.clone();
     let profiler = services.profiler.clone();
     let log = services.log.clone();
+    let ai = services.ai.clone();
     open_deveco_ui::set_workspace_factory(move || {
-        assemble_workspace(Arc::new(ProjectManager::new()), log.clone())
+        assemble_workspace(Arc::new(ProjectManager::new()), log.clone(), ai.clone())
     });
     open_deveco_ui::set_mcp_factory(|services| Arc::new(open_deveco_mcp::Host(services)));
     set_app_services(services);

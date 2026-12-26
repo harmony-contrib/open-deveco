@@ -62,6 +62,46 @@ pub(crate) fn test_focus_scope() {
     global::<Focused>().set(Focused(WorkspaceId(8)));
 }
 
+#[cfg(test)]
+pub(crate) fn mount_test_panel<E: IntoElement>(
+    window_id: u64,
+    name: &str,
+    root: PathBuf,
+    services: AppServices,
+    appearance: crate::Appearance,
+    content: impl FnOnce() -> E + 'static,
+) -> impl IntoElement {
+    let owner = Owner::current();
+    let ws_id = WorkspaceId(window_id);
+    provide_context(Rc::new(Scope {
+        id: ws_id,
+        owner,
+        signals: RefCell::new(HashMap::new()),
+        services,
+        detached: false,
+    }));
+    let window = current_window();
+    global::<Mounted>().update(|m| {
+        m.0.insert(ws_id, (owner, window.clone()));
+    });
+    global::<Focused>().set(Focused(ws_id));
+    window.on_focus_change(move |focused| {
+        if focused {
+            global::<Focused>().set(Focused(ws_id));
+        }
+    });
+    cleanup(move || {
+        global::<Mounted>().update(|m| {
+            m.0.remove(&ws_id);
+        });
+    });
+    crate::theme::apply_ide_theme();
+    nsh_core::element::set_color_scheme(appearance);
+    crate::i18n::init_i18n(crate::LanguageOption::En);
+    store::mcp::test_support::prepare_test_workspace(root);
+    view().test_id(name).size_full().child(content())
+}
+
 pub(crate) fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }

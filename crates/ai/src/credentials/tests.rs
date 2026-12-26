@@ -189,3 +189,131 @@ fn sandbox_ignores_imported_stdio_and_never_persists_session_secrets() {
             .contains("session-secret")
     );
 }
+
+#[test]
+fn cross_window_instances_sync_disable_model_switch_rules_and_reject_stale_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("assistant.json");
+    let store = Arc::new(Memory::default());
+    let win_a = Assistant::with_vault(path.clone(), Some(store.clone())).unwrap();
+    let mut initial = AiSettings {
+        enabled: true,
+        provider: Provider::OpenAi,
+        endpoint: "https://api.example/v1".into(),
+        model: "model-a".into(),
+        instructions: "initial rules".into(),
+        ..Default::default()
+    };
+    win_a.configure(initial.clone(), "secret-a".into()).unwrap();
+
+    let win_b = Assistant::with_vault(path.clone(), Some(store.clone())).unwrap();
+    let stale_rev_b = win_b.revision();
+    assert_eq!(win_b.settings().model, "model-a");
+    assert_eq!(win_b.credential_state().api, CredentialStatus::Stored);
+    assert!(win_b.provider().is_ok());
+
+    // Disabling in window A immediately blocks provider access in window B.
+    let disabled = AiSettings {
+        enabled: false,
+        ..initial.clone()
+    };
+    win_a.configure(disabled, String::new()).unwrap();
+    assert!(!win_b.settings().enabled);
+    assert_eq!(win_b.credential_state().api, CredentialStatus::Empty);
+    assert!(win_b.provider().is_err());
+
+    // Window B saving a stale enabled draft must be rejected and preserve A's disabled state.
+    initial.model = "stale-model-b".into();
+    assert!(
+        !win_b
+            .configure_checked(stale_rev_b, initial.clone(), String::new(), String::new())
+            .unwrap()
+    );
+    assert!(!win_a.settings().enabled);
+    assert!(
+        !Assistant::with_vault(path.clone(), Some(store.clone()))
+            .unwrap()
+            .settings()
+            .enabled
+    );
+
+    // Updating Rules only in window B must merge onto A's disabled/model settings without resurrecting AI.
+    win_b.configure_rules("Strict ArkTS rules".into()).unwrap();
+    assert!(!win_b.settings().enabled);
+    assert_eq!(win_b.settings().model, "model-a");
+    assert_eq!(win_b.settings().instructions, "Strict ArkTS rules");
+    let reopened = Assistant::with_vault(path.clone(), Some(store.clone())).unwrap();
+    assert!(!reopened.settings().enabled);
+    assert_eq!(reopened.settings().instructions, "Strict ArkTS rules");
+
+    // Prompt template updates merge without re-enabling Assistant or dropping rules.
+    let prompt = PromptTemplate {
+        name: "Review".into(),
+        prompt: "Inspect ArkTS state".into(),
+    };
+    win_b
+        .configure_prompt_templates(vec![prompt.clone()])
+        .unwrap();
+    assert!(!win_a.settings().enabled);
+    assert_eq!(win_a.settings().instructions, "Strict ArkTS rules");
+    assert_eq!(win_a.settings().prompt_templates, vec![prompt]);
+
+    // Switching model, provider, and credential in A propagates to B including the new secret.
+    let switched = AiSettings {
+        enabled: true,
+        provider: Provider::Anthropic,
+        endpoint: "https://api.anthropic.com/v1".into(),
+        model: "claude-sonnet".into(),
+        instructions: "Strict ArkTS rules".into(),
+        ..Default::default()
+    };
+    win_a.configure(switched, "secret-b".into()).unwrap();
+    assert!(win_b.settings().enabled);
+    assert_eq!(win_b.settings().provider, Provider::Anthropic);
+    assert_eq!(win_b.settings().model, "claude-sonnet");
+    assert_eq!(win_b.credential_state().api, CredentialStatus::Stored);
+    assert!(win_b.provider().is_ok());
+
+    let mut chat = ChatRecord {
+        title: "Using secret-b".into(),
+        exchanges: vec![ChatExchange {
+            prompt: "secret-a stays unstored, secret-b active".into(),
+            reply: "secret-b".into(),
+            complete: true,
+        }],
+        ..Default::default()
+    };
+    win_b.redact_chat(&mut chat);
+    assert_eq!(chat.title, "Using •••");
+    assert_eq!(chat.exchanges[0].reply, "•••");
+}
+
+#[test]
+fn external_disk_edit_advances_revision_and_blocks_stale_checked_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("assistant.json");
+    let assistant = Assistant::open(path.clone()).unwrap();
+    let mut cfg = AiSettings {
+        enabled: true,
+        provider: Provider::Ollama,
+        endpoint: "http://127.0.0.1:11434".into(),
+        model: "v1".into(),
+        ..Default::default()
+    };
+    assistant.configure(cfg.clone(), String::new()).unwrap();
+    let rev_v1 = assistant.revision();
+
+    cfg.model = "v2-external".into();
+    fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+    assert!(assistant.provider().is_ok());
+    assert_eq!(assistant.settings().model, "v2-external");
+    assert!(assistant.revision() > rev_v1);
+
+    cfg.model = "stale-v1".into();
+    assert!(
+        !assistant
+            .configure_checked(rev_v1, cfg, String::new(), String::new())
+            .unwrap()
+    );
+    assert_eq!(assistant.settings().model, "v2-external");
+}
