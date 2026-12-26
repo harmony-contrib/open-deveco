@@ -543,18 +543,7 @@ fn manifest_block(
     block.into_element()
 }
 
-fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
-    let current = nsh_core::t!(
-        "migration.model_current",
-        hvigor = a
-            .model_hvigor
-            .clone()
-            .unwrap_or_else(|| nsh_core::t!("migration.model_not_declared").to_string()),
-        ohpm = a
-            .model_ohpm
-            .clone()
-            .unwrap_or_else(|| nsh_core::t!("migration.model_not_declared").to_string())
-    );
+fn model_section(focus: ElementRef) -> View {
     let selector = popup_menu()
         .trigger(
             trigger("migration.model.target", 132., move || {
@@ -603,7 +592,7 @@ fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
                     .is_some_and(|plan| plan.changes.iter().any(|change| change.applicable()))
         })
     });
-    let mut section = view()
+    view()
         .w_full()
         .min_w(px(0.))
         .flex_col()
@@ -625,10 +614,22 @@ fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
                         .text_color(|| theme().foreground),
                 )
                 .child(
-                    text(SharedString::from(current))
-                        .test_id("migration.model.current")
-                        .text_size(px(12.5))
-                        .text_color(|| theme().foreground),
+                    text(move || {
+                        assistant().with(|a| {
+                            SharedString::from(nsh_core::t!(
+                                "migration.model_current",
+                                hvigor = a.model_hvigor.clone().unwrap_or_else(|| {
+                                    nsh_core::t!("migration.model_not_declared").to_string()
+                                }),
+                                ohpm = a.model_ohpm.clone().unwrap_or_else(|| {
+                                    nsh_core::t!("migration.model_not_declared").to_string()
+                                })
+                            ))
+                        })
+                    })
+                    .test_id("migration.model.current")
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
                 ),
         )
         .child(
@@ -652,29 +653,36 @@ fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
                         .text_color(|| theme().muted_foreground)
                         .whitespace_normal(),
                 ),
-        );
+        )
+        .child(dynamic(move || assistant().with(model_status_and_plan)))
+}
+
+fn model_status_and_plan(a: &store::migration::Assistant) -> Vec<AnyElement> {
+    let mut items: Vec<AnyElement> = Vec::new();
     if let Some(error) = &a.model_error {
-        section = section.child(
+        items.push(
             text(SharedString::from(error.clone()))
                 .test_id("migration.model.error")
                 .text_size(px(12.5))
                 .text_color(|| theme().destructive)
-                .whitespace_normal(),
+                .whitespace_normal()
+                .into_element(),
         );
     }
     if a.model_busy {
-        section = section.child(label(tr("migration.model_busy")));
+        items.push(label(tr("migration.model_busy")).into_element());
     }
     if a.model_applying {
-        section = section.child(label(tr("migration.model_applying")));
+        items.push(label(tr("migration.model_applying")).into_element());
     }
     if let Some(note) = &a.model_note {
-        section = section.child(
+        items.push(
             text(SharedString::from(note.clone()))
                 .test_id("migration.model.note")
                 .text_size(px(12.5))
                 .text_color(crate::theme::success)
-                .whitespace_normal(),
+                .whitespace_normal()
+                .into_element(),
         );
     }
     if a.model_loaded && a.model_compatible && a.model_targets.is_empty() && a.model_error.is_none()
@@ -685,27 +693,29 @@ fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
             }
             None => nsh_core::t!("migration.model_no_targets"),
         };
-        section = section.child(
+        items.push(
             text(SharedString::from(message))
                 .test_id("migration.model.error")
                 .text_size(px(12.5))
                 .text_color(|| theme().destructive)
-                .whitespace_normal(),
+                .whitespace_normal()
+                .into_element(),
         );
     }
     if let Some(plan) = &a.model_plan {
         let applicable = plan.changes.iter().any(|change| change.applicable());
         if !applicable && !a.model_applying && a.model_error.is_none() && a.model_note.is_none() {
-            section = section.child(label(tr("migration.model_no_need")));
+            items.push(label(tr("migration.model_no_need")).into_element());
         }
-        section = section.child(
+        items.push(
             text(tr("migration.model_changes_title"))
                 .text_size(px(12.5))
                 .text_color(|| theme().foreground)
-                .whitespace_normal(),
+                .whitespace_normal()
+                .into_element(),
         );
         if applicable {
-            section = section.child(
+            items.push(
                 row()
                     .child(
                         scope_chip(
@@ -722,39 +732,39 @@ fn model_section(a: &store::migration::Assistant, focus: ElementRef) -> View {
                             || migration::migrate_set_unified(true),
                         )
                         .test_id("migration.model.diff.unified"),
-                    ),
+                    )
+                    .into_element(),
             );
         }
         let root = store::current_project_root();
         let hvigor = model_manifest_change(plan, &root, true);
         let ohpm = model_manifest_change(plan, &root, false);
-        section = section
-            .child(manifest_block(
-                "migration.model_hvigor_manifest",
-                "migration.model_hvigor_upgrade",
-                "migration.model_hvigor_add",
-                "hvigor/hvigor-config.json5",
-                a.model_hvigor.as_deref(),
-                a.model_target.as_deref(),
-                hvigor,
-                a.migrate_unified,
-                "migration.model.hvigor",
-                "migration.model.hvigor.diff",
-            ))
-            .child(manifest_block(
-                "migration.model_ohpm_manifest",
-                "migration.model_ohpm_upgrade",
-                "migration.model_ohpm_add",
-                "oh-package.json5",
-                a.model_ohpm.as_deref(),
-                a.model_target.as_deref(),
-                ohpm,
-                a.migrate_unified,
-                "migration.model.ohpm",
-                "migration.model.ohpm.diff",
-            ));
+        items.push(manifest_block(
+            "migration.model_hvigor_manifest",
+            "migration.model_hvigor_upgrade",
+            "migration.model_hvigor_add",
+            "hvigor/hvigor-config.json5",
+            a.model_hvigor.as_deref(),
+            a.model_target.as_deref(),
+            hvigor,
+            a.migrate_unified,
+            "migration.model.hvigor",
+            "migration.model.hvigor.diff",
+        ));
+        items.push(manifest_block(
+            "migration.model_ohpm_manifest",
+            "migration.model_ohpm_upgrade",
+            "migration.model_ohpm_add",
+            "oh-package.json5",
+            a.model_ohpm.as_deref(),
+            a.model_target.as_deref(),
+            ohpm,
+            a.migrate_unified,
+            "migration.model.ohpm",
+            "migration.model.ohpm.diff",
+        ));
     }
-    section
+    items
 }
 
 fn model_confirm_modal(focus: ElementRef) -> AnyElement {
@@ -955,10 +965,8 @@ fn migrate_steps() -> View {
 }
 
 fn operation_row(
-    title: SharedString,
-    status: SharedString,
-    ready: bool,
-    warning: bool,
+    title: impl IntoReactive<SharedString>,
+    status: impl Fn() -> (String, bool, bool) + Copy + 'static,
     row_id: &'static str,
     status_id: &'static str,
     action: Option<AnyElement>,
@@ -988,10 +996,11 @@ fn operation_row(
                         .text_color(|| theme().foreground),
                 )
                 .child(
-                    text(status)
+                    text(move || SharedString::from(status().0))
                         .test_id(status_id)
                         .text_size(px(11.))
                         .text_color(move || {
+                            let (_, ready, warning) = status();
                             if warning {
                                 theme().destructive
                             } else if ready {
@@ -1169,13 +1178,19 @@ fn guided_precheck_status(
     )
 }
 
-fn operations_overview(a: &store::migration::Assistant) -> View {
-    let has_project = !store::current_project_root().as_os_str().is_empty();
-    let (model_status, model_ready, model_warn) = model_precheck_status(a, has_project);
-    let (ohpm_status, ohpm_ready, ohpm_warn) = ohpm_precheck_status(a, has_project);
-    let (guided_status, guided_ready, guided_warn) = guided_precheck_status(a, has_project);
-
-    let mut card = view()
+fn operations_overview() -> View {
+    let incompatible = move || {
+        let has_project = !store::current_project_root().as_os_str().is_empty();
+        !has_project || assistant().with(|a| a.model_loaded && !a.model_compatible)
+    };
+    let incompatible_key = move || {
+        if store::current_project_root().as_os_str().is_empty() {
+            tr("migration.precheck_no_project")()
+        } else {
+            tr("migration.precheck_incompatible")()
+        }
+    };
+    view()
         .w_full()
         .min_w(px(0.))
         .flex_col()
@@ -1190,15 +1205,8 @@ fn operations_overview(a: &store::migration::Assistant) -> View {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(12.5))
                 .text_color(|| theme().foreground),
-        );
-
-    if !has_project || (a.model_loaded && !a.model_compatible) {
-        let key = if !has_project {
-            "migration.precheck_no_project"
-        } else {
-            "migration.precheck_incompatible"
-        };
-        card = card.child(
+        )
+        .child(when(incompatible, move || {
             view()
                 .w_full()
                 .p_2()
@@ -1208,63 +1216,64 @@ fn operations_overview(a: &store::migration::Assistant) -> View {
                 .bg(|| theme().destructive.opacity(0.08))
                 .test_id("migration.incompatible")
                 .child(
-                    text(tr(key))
+                    text(incompatible_key)
                         .text_size(px(12.))
                         .text_color(|| theme().destructive)
                         .whitespace_normal(),
-                ),
-        );
-    }
-
-    card.child(operation_row(
-        tr("migration.op_model_name")(),
-        model_status.into(),
-        model_ready,
-        model_warn,
-        "migration.op.model",
-        "migration.op.model.status",
-        None,
-    ))
-    .child(operation_row(
-        tr("migration.op_ohpm_name")(),
-        ohpm_status.into(),
-        ohpm_ready,
-        ohpm_warn,
-        "migration.op.ohpm",
-        "migration.op.ohpm.status",
-        Some(
-            secondary_button(tr("migration.ohpm_review"), || {
-                crate::projects::on_project(|| {
-                    store::transfer::open(store::transfer::Mode::Migrate, None);
-                });
-            })
-            .test_id("migration.op.ohpm.review")
-            .disabled(|| {
-                assistant()
-                    .with(|s| s.ohpm_needed != Some(true) || s.model_applying || s.migrate_applying)
-            })
-            .into_element(),
-        ),
-    ))
-    .child(operation_row(
-        tr("migration.op_guided_name")(),
-        guided_status.into(),
-        guided_ready,
-        guided_warn,
-        "migration.op.guided",
-        "migration.op.guided.status",
-        Some(
-            secondary_button(tr("migration.open_api_change"), || {
-                crate::projects::on_project(migration::open);
-            })
-            .test_id("migration.op.api_change")
-            .into_element(),
-        ),
-    ))
+                )
+        }))
+        .child(operation_row(
+            tr("migration.op_model_name"),
+            move || {
+                let has_project = !store::current_project_root().as_os_str().is_empty();
+                assistant().with(|a| model_precheck_status(a, has_project))
+            },
+            "migration.op.model",
+            "migration.op.model.status",
+            None,
+        ))
+        .child(operation_row(
+            tr("migration.op_ohpm_name"),
+            move || {
+                let has_project = !store::current_project_root().as_os_str().is_empty();
+                assistant().with(|a| ohpm_precheck_status(a, has_project))
+            },
+            "migration.op.ohpm",
+            "migration.op.ohpm.status",
+            Some(
+                secondary_button(tr("migration.ohpm_review"), || {
+                    crate::projects::on_project(|| {
+                        store::transfer::open(store::transfer::Mode::Migrate, None);
+                    });
+                })
+                .test_id("migration.op.ohpm.review")
+                .disabled(|| {
+                    assistant().with(|s| {
+                        s.ohpm_needed != Some(true) || s.model_applying || s.migrate_applying
+                    })
+                })
+                .into_element(),
+            ),
+        ))
+        .child(operation_row(
+            tr("migration.op_guided_name"),
+            move || {
+                let has_project = !store::current_project_root().as_os_str().is_empty();
+                assistant().with(|a| guided_precheck_status(a, has_project))
+            },
+            "migration.op.guided",
+            "migration.op.guided.status",
+            Some(
+                secondary_button(tr("migration.open_api_change"), || {
+                    crate::projects::on_project(migration::open);
+                })
+                .test_id("migration.op.api_change")
+                .into_element(),
+            ),
+        ))
 }
 
 fn prepare_step(migrate_focus: ElementRef) -> AnyElement {
-    let a = assistant().get();
     let mut categories = view().w_full().flex_row().flex_wrap().gap_1();
     for category in MigrationCategory::ALL {
         categories = categories.child(
@@ -1276,33 +1285,40 @@ fn prepare_step(migrate_focus: ElementRef) -> AnyElement {
             .test_id(&format!("migration.cat.{}", category.id())),
         );
     }
-    let mut body = view()
+    let body = view()
         .w_full()
         .flex_col()
         .gap_2()
         .p_3()
         .test_id("migration.prepare")
-        .child(operations_overview(&a))
-        .child(model_section(&a, migrate_focus));
-    body = body
+        .child(operations_overview())
+        .child(model_section(migrate_focus))
         .child(label(tr("migration.migrate_hint")))
         .child(label(tr("migration.categories")))
-        .child(categories);
-    if let Some(error) = a.migrate_error {
-        body = body.child(
-            text(SharedString::from(error))
+        .child(categories)
+        .child(when(
+            || assistant().with(|a| a.migrate_error.is_some()),
+            || {
+                text(|| {
+                    SharedString::from(
+                        assistant()
+                            .with(|a| a.migrate_error.clone())
+                            .unwrap_or_default(),
+                    )
+                })
                 .text_size(px(12.5))
-                .text_color(|| theme().destructive),
-        );
-    }
-    if a.migrate_plan.is_some() {
-        body = body.child(
-            secondary_button(tr("migration.step_review"), || {
-                migration::migrate_set_step(1)
-            })
-            .test_id("migration.review_open"),
-        );
-    }
+                .text_color(|| theme().destructive)
+            },
+        ))
+        .child(when(
+            || assistant().with(|a| a.migrate_plan.is_some()),
+            || {
+                secondary_button(tr("migration.step_review"), || {
+                    migration::migrate_set_step(1)
+                })
+                .test_id("migration.review_open")
+            },
+        ));
     scroll()
         .w_full()
         .flex_1()
