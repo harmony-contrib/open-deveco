@@ -1987,6 +1987,7 @@ pub fn commit_rename_tab() {
                 if super::debug::same_source_path(&point.file, &file.full_path) {
                     point.file = new_full_path.clone();
                     point.verified = false;
+                    point.verification_message = None;
                 }
                 if let Some((dep_file, _)) = point.after.as_mut()
                     && super::debug::same_source_path(dep_file, &file.full_path)

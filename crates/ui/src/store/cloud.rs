@@ -642,8 +642,7 @@ pub(super) fn poll() {
                 .as_ref()
                 .is_some_and(|d| d.session_id == sid)
         {
-            s.debug_snapshot = None;
-            s.last_paused_location = None;
+            s.clear_debug_session();
             if s.tool_visible(BottomTab::Debug) {
                 s.open_tool(BottomTab::Requestor);
             }

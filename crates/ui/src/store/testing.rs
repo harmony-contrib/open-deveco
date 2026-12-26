@@ -702,8 +702,7 @@ fn release_job(debug_session: Option<String>, status: &'static str, detail: Opti
         }
         if let Some(id) = debug_session {
             if s.live_session_id() == Some(id.as_str()) {
-                s.debug_snapshot = None;
-                s.last_paused_location = None;
+                s.clear_debug_session();
             }
             if s.tool_visible(BottomTab::Debug) {
                 s.open_tool(BottomTab::Tests);

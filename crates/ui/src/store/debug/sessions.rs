@@ -67,6 +67,7 @@ impl Launch {
 #[derive(Clone, Default)]
 struct Content {
     snapshot: Option<DebugSessionSnapshot>,
+    breakpoint_runtime: super::debug::DebugBreakpointRuntime,
     logs: Vec<SharedString>,
     eval: String,
     paused: Option<(Option<PathBuf>, u32)>,
@@ -77,6 +78,7 @@ impl Content {
     fn take(s: &mut IdeState) -> Self {
         Self {
             snapshot: s.debug_snapshot.take(),
+            breakpoint_runtime: std::mem::take(&mut s.breakpoint_runtime),
             logs: std::mem::take(&mut s.debug_console_logs),
             eval: std::mem::take(&mut s.debug_eval_input),
             paused: s.last_paused_location.take(),
@@ -85,6 +87,7 @@ impl Content {
     }
     fn restore(self, s: &mut IdeState) {
         s.debug_snapshot = self.snapshot;
+        s.breakpoint_runtime = self.breakpoint_runtime;
         s.debug_console_logs = self.logs;
         s.debug_eval_input = self.eval;
         s.last_paused_location = self.paused;
@@ -430,20 +433,16 @@ fn restart(id: u64) {
 
 fn mark_ended(s: &mut IdeState, id: u64) {
     let line: SharedString = format!("[dap] {}", nsh_core::t!("status.debug_stopped")).into();
+    let mut cleared_selected = false;
     for tab in &mut s.debug_tabs.tabs {
         if tab.id != id && tab.parent != Some(id) {
             continue;
         }
         if s.debug_tabs.selected == Some(tab.id) {
-            s.debug_snapshot = None;
-            s.last_paused_location = None;
-            s.reload = None;
-            s.hover_tooltip = None;
-            s.debug_view.quick_eval = None;
-            s.debug_console_logs.push(line.clone());
-            s.status_message = StatusText::Key("status.debug_stopped");
+            cleared_selected = true;
         } else {
             tab.content.snapshot = None;
+            tab.content.breakpoint_runtime.clear();
             tab.content.paused = None;
             tab.content.reload = None;
             tab.content.logs.push(line.clone());
@@ -451,6 +450,14 @@ fn mark_ended(s: &mut IdeState, id: u64) {
         if s.debug_tabs.closing == Some(tab.id) {
             s.debug_tabs.closing = None;
         }
+    }
+    if cleared_selected {
+        s.clear_debug_session();
+        s.reload = None;
+        s.hover_tooltip = None;
+        s.debug_view.quick_eval = None;
+        s.debug_console_logs.push(line);
+        s.status_message = StatusText::Key("status.debug_stopped");
     }
 }
 
@@ -678,7 +685,11 @@ pub(in crate::store) fn poll(dap: &Arc<dyn DapService>) {
                     ended.push(snap.session_id.clone());
                 }
                 mark_ended(s, id);
-            } else {
+            } else if let Some(snap) = snapshot.as_ref() {
+                let prev = content.snapshot.as_ref();
+                content
+                    .breakpoint_runtime
+                    .absorb_snapshot_changes(prev, snap);
                 content.snapshot = snapshot;
             }
         }

@@ -88,13 +88,36 @@ pub struct SourceBreakpoint {
     pub log_message: Option<String>,
     pub enabled: bool,
     pub verified: bool,
+    /// Optional runtime diagnostic or rejection reason reported by the debugger adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_message: Option<String>,
+}
+
+/// Runtime debugger verification status for a configured breakpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum BreakpointRuntimeStatus {
+    /// No active debug session; shows configured breakpoint state.
+    #[default]
+    Idle,
+    /// Breakpoint is disabled by user preference.
+    Disabled,
+    /// Breakpoint sync is queued or waiting for debugger adapter verification.
+    Pending,
+    /// Verified and bound by the debugger adapter, optionally at an adjusted 1-based line.
+    Verified { resolved_line: Option<u32> },
+    /// Debugger returned `verified = false` with an optional explanation.
+    Unverified { message: Option<String> },
+    /// Transport or adapter returned an error updating this breakpoint's group.
+    Failed { message: String },
 }
 
 impl SourceBreakpoint {
+    /// Returns whether this breakpoint uses log-and-continue semantics by default.
     pub fn suspends(&self) -> bool {
         self.suspend.unwrap_or(self.log_message.is_none())
     }
 
+    /// Returns whether two breakpoints identify the same location or target.
     pub fn same_location(&self, other: &Self) -> bool {
         self.target == other.target
             && self.file == other.file
@@ -118,6 +141,7 @@ impl Default for SourceBreakpoint {
             log_message: None,
             enabled: true,
             verified: false,
+            verification_message: None,
         }
     }
 }

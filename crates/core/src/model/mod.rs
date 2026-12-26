@@ -53,12 +53,12 @@ pub use build::{
     SigningConfig,
 };
 pub use debug::{
-    BreakpointTarget, DataBreakpoint, DebugBackendKind, DebugBreakpoints, DebugCapabilities,
-    DebugCommand, DebugExecutionControl, DebugResponse, DebugScope, DebugSessionConfig,
-    DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugThread,
-    DebugVariable, ExceptionBreakpoints, FrameOrigin, HitCondition, LaunchJsonImport,
-    PreviewDebugTarget, SourceBreakpoint, StepTarget, VariableDisplayOptions, WatchAccess,
-    valid_hit_condition,
+    BreakpointRuntimeStatus, BreakpointTarget, DataBreakpoint, DebugBackendKind, DebugBreakpoints,
+    DebugCapabilities, DebugCommand, DebugExecutionControl, DebugResponse, DebugScope,
+    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
+    DebugStackFrame, DebugThread, DebugVariable, ExceptionBreakpoints, FrameOrigin, HitCondition,
+    LaunchJsonImport, PreviewDebugTarget, SourceBreakpoint, StepTarget, VariableDisplayOptions,
+    WatchAccess, valid_hit_condition,
 };
 pub use device::{
     ArkDebugTarget, BundleDetails, BundlePermission, DeviceAppearance, DeviceColorMode,

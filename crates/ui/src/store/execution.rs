@@ -212,6 +212,12 @@ impl IdeState {
             .map(|snap| snap.session_id.as_str())
     }
 
+    pub(super) fn clear_debug_session(&mut self) {
+        self.debug_snapshot = None;
+        self.last_paused_location = None;
+        self.breakpoint_runtime.clear();
+    }
+
     pub(super) fn record_session(&mut self, snapshot: DebugSessionSnapshot) {
         if !snapshot.consumed_breakpoints.is_empty() {
             let before = self.breakpoints.len();
@@ -238,6 +244,7 @@ impl IdeState {
             DebugSessionStatus::Stopped | DebugSessionStatus::Error(_)
         ) {
             self.last_paused_location = None;
+            self.breakpoint_runtime.clear();
             self.status_message = match &snapshot.status {
                 DebugSessionStatus::Error(err) => StatusText::Custom(err.clone().into()),
                 _ => StatusText::Key("status.debug_stopped"),
@@ -252,6 +259,10 @@ impl IdeState {
                     log::warn!("Could not release completed debug session: {error}");
                 }
             });
+        } else {
+            let prev = self.debug_snapshot.as_ref();
+            self.breakpoint_runtime
+                .absorb_snapshot_changes(prev, &snapshot);
         }
         self.debug_snapshot = Some(snapshot);
     }
@@ -296,6 +307,7 @@ pub(crate) fn stop_debugging() {
 pub(crate) fn simulate(kind: Option<Activity>, debug: Option<DebugSessionStatus>) {
     state().update(|s| {
         s.job = kind.map(Job::new);
+        s.breakpoint_runtime.clear();
         s.debug_snapshot = debug.map(|status| open_deveco_core::DebugSessionSnapshot {
             status,
             session_id: "debug-harness".into(),
