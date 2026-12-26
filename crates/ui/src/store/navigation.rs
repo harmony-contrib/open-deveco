@@ -174,9 +174,10 @@ impl Navigation {
 }
 
 pub(super) fn ordered_tabs(s: &IdeState) -> Vec<usize> {
+    let active = s.pane_index(s.groups.focused).or(s.active_file_index);
     let mut order = s.open_tabs.clone();
     order.sort_by_key(|&idx| {
-        if s.active_file_index == Some(idx) {
+        if active == Some(idx) {
             0
         } else {
             s.files
@@ -210,7 +211,8 @@ pub(crate) fn cycle_tabs(backwards: bool) {
                 .cloned()
                 .collect();
         }
-        let active = path(s.active_file_index?)?;
+        let active_idx = s.pane_index(s.groups.focused).or(s.active_file_index)?;
+        let active = path(active_idx)?;
         let at = order.iter().position(|p| p == active)?;
         for step in 1..order.len() {
             let offset = if backwards { order.len() - step } else { step };
@@ -223,7 +225,7 @@ pub(crate) fn cycle_tabs(backwards: bool) {
     }) else {
         return;
     };
-    crate::editor::activate_file(target);
+    crate::editor::activate_open_tab(target);
     state().update(|s| s.navigation.cycling = order);
 }
 
@@ -1102,5 +1104,173 @@ mod tests {
         assert_eq!(nav.recent_locations[0].path, PathBuf::from("src/a.ets"));
         assert_eq!(nav.recent_locations[1].path, PathBuf::from("src/b.ets"));
         assert!(nav.recent_locations[0].seq > nav.recent_locations[1].seq);
+    }
+
+    #[test]
+    fn cycle_tabs_preserves_split_membership_across_exclusive_shared_and_multi_step_cycles()
+    -> Result<(), String> {
+        use nsh_core::prelude::*;
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Cycle Split Check",
+                    move || {
+                        // 1. Left/Right exclusive split: Primary=[0], Split=[1].
+                        super::super::editor::seed_test_files(&[
+                            ("A.ets", "a", false, false),
+                            ("B.ets", "b", false, false),
+                        ]);
+                        super::super::editor::split_and_move_tab(
+                            1,
+                            GroupId::PRIMARY,
+                            super::super::SplitDirection::Right,
+                        );
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::PRIMARY), vec![0]);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        assert_eq!(super::super::groups::group_tabs(GroupId::PRIMARY), vec![0]);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+
+                        end_cycle();
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::PRIMARY);
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+                        assert_eq!(super::super::groups::group_tabs(GroupId::PRIMARY), vec![0]);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+
+                        cycle_tabs(true);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        assert_eq!(super::super::groups::group_tabs(GroupId::PRIMARY), vec![0]);
+                        assert_eq!(super::super::groups::group_tabs(GroupId::SPLIT), vec![1]);
+                        end_cycle();
+
+                        // 2. Top/Bottom split with shared + exclusive multi-tab groups.
+                        // Primary=[0 (A), 2 (Shared)], Split=[1 (B), 3 (C), 2 (Shared)].
+                        state().update(|s| *s = IdeState::default());
+                        super::super::editor::seed_test_files(&[
+                            ("A.ets", "a", false, false),
+                            ("B.ets", "b", false, false),
+                            ("Shared.ets", "shared", false, false),
+                            ("C.ets", "c", false, false),
+                        ]);
+                        super::super::editor::split_and_move_tab(
+                            1,
+                            GroupId::PRIMARY,
+                            super::super::SplitDirection::Down,
+                        );
+                        super::super::editor::move_tab(3, GroupId::PRIMARY, GroupId::SPLIT, None);
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+                        super::super::editor::select_file(2);
+                        super::super::editor::select_file(0);
+                        super::super::groups::focus_group(GroupId::SPLIT);
+                        super::super::editor::select_file(2);
+                        // Now Shared (2) is intentionally in both groups; order becomes [0 (A), 3 (C), 1 (B), 2 (Shared)].
+                        super::super::editor::select_file(1);
+                        super::super::editor::select_file(3);
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            vec![0, 2]
+                        );
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::SPLIT),
+                            vec![1, 3, 2]
+                        );
+
+                        // Multi-step Ctrl+Tab while modifier is held cycles A -> C -> B -> Shared -> A.
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(3));
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            vec![0, 2]
+                        );
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::SPLIT),
+                            vec![1, 3, 2]
+                        );
+
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            vec![0, 2]
+                        );
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::SPLIT),
+                            vec![1, 3, 2]
+                        );
+
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(2));
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            vec![0, 2]
+                        );
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::SPLIT),
+                            vec![1, 3, 2]
+                        );
+
+                        // Backward step while modifier stays held returns to B in Split without altering tabs.
+                        cycle_tabs(true);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+
+                        end_cycle();
+                        // Verify departing A before entering Split stayed ahead of skipped inactive C.
+                        super::super::editor::select_file(3); // Split active = C
+                        super::super::groups::focus_group(GroupId::PRIMARY);
+                        super::super::editor::select_file(0); // Primary active = A
+                        // Directly activate inactive B in Split from Primary (as Ctrl+Tab would when B is MRU).
+                        super::super::editor::select_open_tab(1);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::SPLIT);
+                        assert_eq!(super::super::editor::active_file_index(), Some(1));
+                        // Releasing and pressing Ctrl+Tab returns straight to A in Primary (never detouring via C).
+                        end_cycle();
+                        cycle_tabs(false);
+                        assert_eq!(super::super::groups::focused_group(), GroupId::PRIMARY);
+                        assert_eq!(super::super::editor::active_file_index(), Some(0));
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::PRIMARY),
+                            vec![0, 2]
+                        );
+                        assert_eq!(
+                            super::super::groups::group_tabs(GroupId::SPLIT),
+                            vec![1, 3, 2]
+                        );
+
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("cycle-tabs-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Cycle Split Check")?;
+        app.press("Run Cycle Split Check")?;
+        app.wait_for("cycle-tabs-ok")?;
+        Ok(())
     }
 }
