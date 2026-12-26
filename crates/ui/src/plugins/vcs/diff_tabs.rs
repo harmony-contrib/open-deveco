@@ -100,12 +100,103 @@ pub(super) fn reset() {
 }
 
 pub(crate) fn close_group(split: bool) {
+    if crate::projects::try_local::<Tabs>().is_none() {
+        return;
+    }
     tabs().update(|t| {
         let g = &mut t.groups[split as usize];
         g.serial += 1;
         g.preview = None;
         g.active = false;
     });
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct GroupTabs {
+    pub(crate) preview: bool,
+    pub(crate) review: bool,
+}
+
+impl GroupTabs {
+    pub(crate) fn any(self) -> bool {
+        self.preview || self.review
+    }
+}
+
+pub(crate) fn group_tabs(split: bool) -> GroupTabs {
+    if crate::projects::try_local::<Tabs>().is_none() {
+        return GroupTabs::default();
+    }
+    let preview = tabs().with(|t| t.groups[split as usize].preview.is_some());
+    let review = !split && crate::projects::try_local::<super::Window>().is_some() && has_detail();
+    GroupTabs { preview, review }
+}
+
+pub(crate) fn group_tabs_untracked(split: bool) -> GroupTabs {
+    if crate::projects::try_local::<Tabs>().is_none() {
+        return GroupTabs::default();
+    }
+    let preview = tabs().with_untracked(|t| t.groups[split as usize].preview.is_some());
+    let review = !split && crate::projects::try_local::<super::Window>().is_some() && has_detail();
+    GroupTabs { preview, review }
+}
+
+pub(crate) fn close_group_tabs(split: bool, close: GroupTabs) {
+    if crate::projects::try_local::<Tabs>().is_none() {
+        return;
+    }
+    if close.preview {
+        close_group(split);
+    }
+    if close.review && !split && crate::projects::try_local::<super::Window>().is_some() {
+        close_detail();
+    }
+}
+
+pub(crate) fn ensure_visible(split: bool) {
+    if crate::projects::try_local::<Tabs>().is_none() {
+        return;
+    }
+    let has_preview = tabs().with_untracked(|t| t.groups[split as usize].preview.is_some());
+    if has_preview {
+        activate(split, true);
+    } else if !split && crate::projects::try_local::<super::Window>().is_some() && has_detail() {
+        tabs().update(|t| t.hidden_review = None);
+    }
+}
+
+pub(crate) fn has_project_scope() -> bool {
+    crate::projects::try_local::<Tabs>().is_some()
+}
+
+#[cfg(test)]
+pub(crate) fn has_preview(split: bool) -> bool {
+    group_tabs(split).preview
+}
+
+#[cfg(test)]
+pub(crate) fn seed_preview(split: bool, path: &str) {
+    tabs().update(|t| {
+        t.groups[split as usize].preview = Some(Preview {
+            root: PathBuf::from("repo"),
+            operation: Operation::Inspect {
+                path: path.into(),
+                staged: false,
+            },
+            line: None,
+            result: Some(Ok(Arc::new(Response::Patch {
+                patch: format!(
+                    "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n-old\n+new\n"
+                )
+                .into(),
+                hunks: vec![],
+            }))),
+            unified: false,
+            loading: false,
+            stale: false,
+        });
+    });
+    activate(split, true);
 }
 
 fn review(split: bool) -> bool {
@@ -138,7 +229,8 @@ fn activate(split: bool, active: bool) {
         crate::windows::resources::string_tabs::source(split);
         crate::editor::compare::source(split);
     }
-    let serial = (!split).then(|| crate::projects::local::<Window>().with_untracked(|w| w.serial));
+    let serial = (!split && crate::projects::try_local::<super::Window>().is_some())
+        .then(|| crate::projects::local::<Window>().with_untracked(|w| w.serial));
     tabs().update(|t| {
         if !split {
             t.hidden_review = serial;
@@ -441,7 +533,7 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
             close_group(split)
         }
     };
-    view()
+    let item = view()
         .element_ref(&anchor)
         .h(px(40.))
         .flex_shrink_0()
@@ -525,7 +617,11 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
             tr("tab_menu.close"),
             || false,
             close,
-        ))
+        ));
+    crate::controls::with_context_menu(
+        item,
+        crate::editor::tab_menu::diff_tab_context_menu_items(split, is_review),
+    )
 }
 
 pub(crate) fn strip(split: bool) -> impl IntoElement {
