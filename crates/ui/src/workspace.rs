@@ -175,6 +175,10 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::modals::reformat::reformat_dialog,
         ))
         .child(when(
+            crate::modals::run_anything::is_open,
+            crate::modals::run_anything::dialog,
+        ))
+        .child(when(
             || store::source::reference::form().with(|f| f.visible),
             crate::panels::source::doc_popup,
         ))

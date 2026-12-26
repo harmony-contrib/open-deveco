@@ -373,9 +373,77 @@ pub(crate) fn daemon(command: open_deveco_core::HvigorDaemon) {
     });
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParsedCommand {
+    Daemon(open_deveco_core::HvigorDaemon),
+    Task(HvigorTask),
+}
+
+fn strip_command_prefix(input: &str) -> Option<&str> {
+    let trimmed = input.trim();
+    for prefix in ["./hvigorw", "hvigorw.bat", "hvigorw", "hvigor"] {
+        if trimmed.eq_ignore_ascii_case(prefix) {
+            return Some("");
+        }
+        if let Some((head, rest)) = trimmed.get(..prefix.len()).zip(trimmed.get(prefix.len()..))
+            && head.eq_ignore_ascii_case(prefix)
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
+pub(crate) fn is_explicit_command(input: &str) -> bool {
+    strip_command_prefix(input).is_some()
+}
+
+pub(crate) fn parse_command(input: &str) -> Option<ParsedCommand> {
+    let rest = strip_command_prefix(input).unwrap_or_else(|| input.trim());
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some(command) = match rest {
+        "--status-daemon" => Some(open_deveco_core::HvigorDaemon::Status),
+        "--stop-daemon" => Some(open_deveco_core::HvigorDaemon::Stop),
+        _ => None,
+    } {
+        return Some(ParsedCommand::Daemon(command));
+    }
+    let mut task = HvigorTask::default();
+    let name = if let Some((module, name)) = rest.trim_start_matches(':').split_once(':') {
+        task.module = state().with_untracked(|s| {
+            let scopes = modules(s);
+            let active = configurations::active(s);
+            scopes
+                .iter()
+                .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
+                .min_by_key(|(_, t)| t != &active.target_name)
+                .cloned()
+        });
+        task.module.as_ref()?;
+        name
+    } else {
+        rest
+    };
+    if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
+        return None;
+    }
+    task.name = name.into();
+    Some(ParsedCommand::Task(task))
+}
+
 pub(crate) fn run(task: HvigorTask) {
-    if build_busy() || crate::companion::needs_node() {
-        return;
+    let _ = try_run(task);
+}
+
+pub(crate) fn try_run(task: HvigorTask) -> Result<(), String> {
+    if build_busy() {
+        return Err(nsh_core::t!("run_anything.busy"));
+    }
+    if crate::companion::needs_node() {
+        return Err(nsh_core::t!("run_anything.node_required"));
     }
     let request = state().with_untracked(|s| task_request(s, &task));
     let Some(request) = request else {
@@ -383,7 +451,7 @@ pub(crate) fn run(task: HvigorTask) {
             s.output.clear_hvigor_reruns(std::slice::from_ref(&task));
             s.status_message = StatusText::Key("hvigor.tasks_stale");
         });
-        return;
+        return Err(nsh_core::t!("hvigor.tasks_stale"));
     };
     let (job, tx) = execution::Job::channel(Activity::Build(BuildTask::Build));
     let (mut request, cancel) = start(request, build_output::Rerun::Hvigor(task.clone()), job);
@@ -409,46 +477,38 @@ pub(crate) fn run(task: HvigorTask) {
             debug_session: None,
         });
     });
+    Ok(())
+}
+
+pub(crate) fn try_command(input: &str) -> Result<(), String> {
+    match parse_command(input) {
+        Some(ParsedCommand::Daemon(cmd)) => {
+            if build_busy() {
+                return Err(nsh_core::t!("run_anything.busy"));
+            }
+            if crate::companion::needs_node() {
+                return Err(nsh_core::t!("run_anything.node_required"));
+            }
+            daemon(cmd);
+            Ok(())
+        }
+        Some(ParsedCommand::Task(task)) => try_run(task),
+        None => Err(nsh_core::t!("hvigor.invalid")),
+    }
 }
 
 pub(crate) fn command(input: &str) -> bool {
-    let input = input.trim();
-    if input == "hvigor" {
-        return false;
-    }
-    let input = input.strip_prefix("hvigor ").unwrap_or(input).trim();
-    if let Some(command) = match input {
-        "--status-daemon" => Some(open_deveco_core::HvigorDaemon::Status),
-        "--stop-daemon" => Some(open_deveco_core::HvigorDaemon::Stop),
-        _ => None,
-    } {
-        daemon(command);
-        return true;
-    }
-    let mut task = HvigorTask::default();
-    let name = if let Some((module, name)) = input.trim_start_matches(':').split_once(':') {
-        task.module = state().with_untracked(|s| {
-            let scopes = modules(s);
-            let active = configurations::active(s);
-            scopes
-                .iter()
-                .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
-                .min_by_key(|(_, t)| t != &active.target_name)
-                .cloned()
-        });
-        if task.module.is_none() {
-            return false;
+    match parse_command(input) {
+        Some(ParsedCommand::Daemon(cmd)) => {
+            daemon(cmd);
+            true
         }
-        name
-    } else {
-        input
-    };
-    if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
-        return false;
+        Some(ParsedCommand::Task(task)) => {
+            run(task);
+            true
+        }
+        None => false,
     }
-    task.name = name.into();
-    run(task);
-    true
 }
 
 #[cfg(test)]

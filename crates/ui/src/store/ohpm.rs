@@ -1484,6 +1484,52 @@ pub fn ohpm_update_active() {
     package_operation(OhpmOperation::Update)
 }
 
+pub(crate) fn parse_ohpm_command(input: &str) -> Option<OhpmOperation> {
+    let tokens: Vec<&str> = input.split_whitespace().collect();
+    let [cmd, args @ ..] = tokens.as_slice() else {
+        return None;
+    };
+    if !cmd.eq_ignore_ascii_case("ohpm") {
+        return None;
+    }
+    match args {
+        ["install"] | ["i"] => Some(OhpmOperation::Install),
+        ["install", "--all"] | ["i", "--all"] => Some(OhpmOperation::InstallAll),
+        ["update"] | ["up"] => Some(OhpmOperation::Update),
+        _ => None,
+    }
+}
+
+pub(crate) fn run_anything_ohpm(input: &str) -> Result<(), String> {
+    if ohpm_busy() || build_busy() {
+        return Err(nsh_core::t!("run_anything.busy"));
+    }
+    if state().with(|s| s.ohpm_confirmation.is_some()) {
+        return Err(nsh_core::t!("panels.ohpm_task_busy"));
+    }
+    let Some(mut op) = parse_ohpm_command(input) else {
+        return Err(nsh_core::t!("run_anything.unsupported_command"));
+    };
+    if matches!(op, OhpmOperation::Install) && ohpm_active_module().is_none() {
+        op = OhpmOperation::InstallAll;
+    }
+    let project_scope = matches!(op, OhpmOperation::InstallAll);
+    let (dir, manifest) = if project_scope {
+        let dir = current_project_root();
+        let manifest = dir.join("oh-package.json5");
+        (dir, manifest)
+    } else if let Some(module) = ohpm_active_module() {
+        (module.package_dir, module.oh_package_path)
+    } else {
+        return Err(nsh_core::t!("panels.ohpm_no_modules"));
+    };
+    if let Some(dirty_file) = blocking_dirty_ohpm_file(&dir, &manifest, project_scope) {
+        return Err(nsh_core::t!("panels.ohpm_dirty", file = dirty_file));
+    }
+    package_operation(op);
+    Ok(())
+}
+
 pub(super) fn proxy(s: &IdeState) -> Option<String> {
     [
         &s.preferences.developer_tools.ohpm.proxy,
