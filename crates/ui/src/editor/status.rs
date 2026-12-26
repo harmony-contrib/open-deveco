@@ -331,11 +331,11 @@ pub(crate) fn controls() -> impl IntoElement {
                                 "inline.language",
                             ))
                             .child(heading("inline.language"))
-                            .children(store::LANGUAGES.map(|(lang, label)| {
+                            .children(store::SYNTAX_LANGUAGES.map(|(syntax_id, label)| {
                                 icon_menu_radio_action(
                                     move || store::active_language_label() == label,
                                     label,
-                                    move || store::set_language(Some(lang)),
+                                    move || store::set_language_mode(Some(syntax_id)),
                                 )
                             }))
                             .child(menu_divider())
@@ -343,7 +343,7 @@ pub(crate) fn controls() -> impl IntoElement {
                                 Some(Lucide::Sparkles),
                                 tr("inline.auto"),
                                 None,
-                                || store::set_language(None),
+                                || store::set_language_mode(None),
                             ))
                     },
                 ))
@@ -534,4 +534,305 @@ pub(crate) fn controls() -> impl IntoElement {
                 ))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+    use open_deveco_core::{LanguageId, ThemeMode, ThemeSettings};
+    use std::{sync::Arc, time::Duration};
+
+    struct ServicesRestore(open_deveco_core::AppServices);
+    impl Drop for ServicesRestore {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    fn seed_multilang_files() {
+        let entries = [
+            (
+                "script.py",
+                LanguageId::PlainText,
+                "def greet():\n    return 42\n",
+            ),
+            ("README.md", LanguageId::PlainText, "# Heading\n\nbody\n"),
+            (
+                "app.js",
+                LanguageId::TypeScript,
+                "function run() { return 1; }\n",
+            ),
+            (
+                "service.idl",
+                LanguageId::Idl,
+                "interface Sample {\n  void ping();\n}\n",
+            ),
+            ("api.taihe", LanguageId::Taihe, "function calc(): void;\n"),
+            (
+                "notes.txt",
+                LanguageId::PlainText,
+                "def greet():\n    pass\n",
+            ),
+        ];
+        store::test_seed_language_files(&entries);
+    }
+
+    fn language_status_harness(dark: bool) -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::theme::preview(
+            ThemeSettings {
+                mode: if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                ..Default::default()
+            },
+            None,
+        );
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::highlighter::register_ide_languages();
+        seed_multilang_files();
+        crate::workbench::bind(false);
+        let tab_names = [
+            "script.py",
+            "README.md",
+            "app.js",
+            "service.idl",
+            "api.taihe",
+            "notes.txt",
+        ];
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .children(tab_names.into_iter().enumerate().map(|(idx, name)| {
+                        crate::controls::secondary_button(name, move || store::select_file(idx))
+                    }))
+                    .child(crate::controls::secondary_button("Refresh Plugins", || {
+                        store::refresh_plugin_languages();
+                    })),
+            )
+            .child(text(|| {
+                format!("Syntax {}", store::pane_language(store::GroupId::PRIMARY))
+            }))
+            .child(crate::editor::editor_pane())
+            .child(controls())
+    }
+
+    #[component]
+    fn LightLanguageStatusHarness() -> impl IntoElement {
+        language_status_harness(false)
+    }
+
+    #[component]
+    fn DarkLanguageStatusHarness() -> impl IntoElement {
+        language_status_harness(true)
+    }
+
+    fn wait_syntax_colors_differ(
+        app: &mut Headless,
+        keyword_sel: &str,
+        ident_sel: &str,
+    ) -> Result<(), String> {
+        let mut last = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            app.settle();
+            if let (Ok(kw), Ok(ident)) = (
+                app.screen().span_style(keyword_sel),
+                app.screen().span_style(ident_sel),
+            ) {
+                last = format!("kw={:?} ident={:?}", kw.color, ident.color);
+                if kw.color != ident.color {
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!(
+            "expected distinct highlight colors for {keyword_sel} vs {ident_sel}: {last}"
+        ))
+    }
+
+    fn wait_syntax_colors_equal(
+        app: &mut Headless,
+        keyword_sel: &str,
+        ident_sel: &str,
+    ) -> Result<(), String> {
+        let mut last = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            app.settle();
+            if let (Ok(kw), Ok(ident)) = (
+                app.screen().span_style(keyword_sel),
+                app.screen().span_style(ident_sel),
+            ) {
+                last = format!("kw={:?} ident={:?}", kw.color, ident.color);
+                if kw.color == ident.color {
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!(
+            "expected plain text colors for {keyword_sel} vs {ident_sel}: {last}"
+        ))
+    }
+
+    fn radio_checked(app: &Headless, label: &str) -> Result<Option<bool>, String> {
+        let node = app
+            .screen()
+            .accessibility(Some(&format!("role:menuitemradio[{label}]")))?;
+        Ok(node
+            .and_then(|n| n.checked)
+            .map(|c| c == nsh_core::Checked::True))
+    }
+
+    fn assert_status_and_radio(app: &mut Headless, expected: &str) -> Result<(), String> {
+        app.wait_for(&format!("Syntax {}", expected_syntax(expected)))?;
+        app.wait_for(&format!("id:status-language >> text:{expected}"))?;
+        let trigger = app
+            .screen()
+            .accessibility(Some("id:status-language"))?
+            .map(|n| n.name)
+            .unwrap_or_default();
+        assert_eq!(trigger, expected, "status trigger label");
+        app.press("id:status-language")?;
+        app.wait_for("Language mode")?;
+        assert_eq!(
+            radio_checked(app, expected)?,
+            Some(true),
+            "expected {expected} radio item to be checked"
+        );
+        if expected != "Plain" {
+            assert_eq!(
+                radio_checked(app, "Plain")?,
+                Some(false),
+                "expected Plain radio item NOT to be checked when {expected} is active"
+            );
+        }
+        if expected != "IDL" {
+            assert_eq!(
+                radio_checked(app, "IDL")?,
+                Some(false),
+                "expected IDL radio item NOT to be checked when {expected} is active"
+            );
+        }
+        app.press_key("escape")?;
+        app.wait_for_gone("Language mode", Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    fn expected_syntax(label: &str) -> &'static str {
+        match label {
+            "Python" => "python",
+            "Markdown" => "markdown",
+            "JavaScript" => "javascript",
+            "IDL" => "idl",
+            "Taihe" => "taihe",
+            _ => "plaintext",
+        }
+    }
+
+    fn run_language_sync_check(root: nsh_engine::Root) -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = ServicesRestore(original.clone());
+        let mut services = original.clone();
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
+        crate::services::set_app_services(services);
+
+        let mut cfg = nsh_engine::EngineConfig::new(root);
+        cfg.viewport = nsh_engine::Size::new(px(1024.), px(820.));
+        cfg.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(cfg).unwrap();
+
+        // 1. Auto-detected .py shows Python (NOT Plain) and highlights Python syntax.
+        app.wait_for("text:/greet/")?;
+        assert_status_and_radio(&mut app, "Python")?;
+        wait_syntax_colors_differ(&mut app, "text:def", "text:greet")?;
+
+        // 2. Auto-detected .md, .js, .idl, .taihe, .txt sync label, checkmark, and syntax mode.
+        app.press("README.md")?;
+        assert_status_and_radio(&mut app, "Markdown")?;
+
+        app.press("app.js")?;
+        assert_status_and_radio(&mut app, "JavaScript")?;
+
+        app.press("api.taihe")?;
+        assert_status_and_radio(&mut app, "Taihe")?;
+
+        app.press("notes.txt")?;
+        assert_status_and_radio(&mut app, "Plain")?;
+        wait_syntax_colors_equal(&mut app, "text:def", "text:greet")?;
+
+        app.press("service.idl")?;
+        app.wait_for("text:/Sample/")?;
+        assert_status_and_radio(&mut app, "IDL")?;
+        wait_syntax_colors_differ(&mut app, "text:interface", "text:Sample")?;
+
+        // 3. Explicitly switch service.idl to Plain: label, checkmark, and highlighting turn off.
+        app.press("id:status-language")?;
+        app.wait_for("Language mode")?;
+        app.press("Plain")?;
+        app.wait_for("Syntax plaintext")?;
+        wait_syntax_colors_equal(&mut app, "text:interface", "text:Sample")?;
+        assert_status_and_radio(&mut app, "Plain")?;
+
+        // Refreshing plugin languages must preserve explicit Plain override.
+        app.press("Refresh Plugins")?;
+        assert_status_and_radio(&mut app, "Plain")?;
+
+        // 4. Switching between overridden .idl (Plain) and Auto .py (Python) syncs everything.
+        app.press("script.py")?;
+        app.wait_for("text:/greet/")?;
+        assert_status_and_radio(&mut app, "Python")?;
+        wait_syntax_colors_differ(&mut app, "text:def", "text:greet")?;
+
+        app.press("service.idl")?;
+        app.wait_for("text:/Sample/")?;
+        assert_status_and_radio(&mut app, "Plain")?;
+        wait_syntax_colors_equal(&mut app, "text:interface", "text:Sample")?;
+
+        // 5. Restoring Detect from file name restores IDL highlighting, label, and checkmark.
+        app.press("id:status-language")?;
+        app.wait_for("Language mode")?;
+        app.press("Detect from file name")?;
+        app.wait_for("Syntax idl")?;
+        wait_syntax_colors_differ(&mut app, "text:interface", "text:Sample")?;
+        assert_status_and_radio(&mut app, "IDL")?;
+
+        // 6. Explicitly override .py to Plain and restore back to Python from menu.
+        app.press("script.py")?;
+        app.wait_for("text:/greet/")?;
+        app.press("id:status-language")?;
+        app.wait_for("Language mode")?;
+        app.press("Plain")?;
+        app.wait_for("Syntax plaintext")?;
+        wait_syntax_colors_equal(&mut app, "text:def", "text:greet")?;
+        assert_status_and_radio(&mut app, "Plain")?;
+
+        app.press("id:status-language")?;
+        app.wait_for("Language mode")?;
+        app.press("Python")?;
+        app.wait_for("Syntax python")?;
+        wait_syntax_colors_differ(&mut app, "text:def", "text:greet")?;
+        assert_status_and_radio(&mut app, "Python")?;
+        Ok(())
+    }
+
+    #[test]
+    fn status_language_syncs_light_theme() -> Result<(), String> {
+        run_language_sync_check(nsh_testing::windowed_root::<LightLanguageStatusHarness>())
+    }
+
+    #[test]
+    fn status_language_syncs_dark_theme() -> Result<(), String> {
+        run_language_sync_check(nsh_testing::windowed_root::<DarkLanguageStatusHarness>())
+    }
 }
