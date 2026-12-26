@@ -5076,7 +5076,7 @@ mod tests {
                 LanguageOption::ZhTw,
                 LanguageOption::Ru,
             ] {
-                crate::i18n::init_i18n(lang);
+                crate::i18n::apply_locale(lang);
                 assert_ne!(
                     BottomTab::CodeScanner.i18n_key(),
                     BottomTab::CodeLinter.i18n_key()
@@ -5086,7 +5086,7 @@ mod tests {
                 assert_ne!(scanner_label, linter_label);
                 assert_eq!(scanner_label, "CodeScanner");
             }
-            crate::i18n::init_i18n(LanguageOption::En);
+            crate::i18n::apply_locale(LanguageOption::En);
             store::select_bottom_stripe_tab(BottomTab::CodeScanner);
             view()
                 .size_full()
