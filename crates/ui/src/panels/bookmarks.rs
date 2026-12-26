@@ -18,14 +18,18 @@ use open_deveco_core::model::BookmarkListNameError;
 use open_deveco_core::{Bookmark, SourceBreakpoint};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Selection {
-    #[default]
-    None,
     List(String),
     Bookmark(PathBuf, u32),
     BreakpointsGroup,
     Breakpoint(PathBuf, u32),
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::List(String::new())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +293,87 @@ fn bind_pending_focus(anchor: ElementRef, target: Selection) {
     });
 }
 
+fn focus_editor() {
+    crate::plugins::EditorTarget::active().focus_source();
+}
+
+fn selection_is_valid(
+    selection: &Selection,
+    groups: &[(String, Vec<Bookmark>)],
+    points: &[SourceBreakpoint],
+) -> bool {
+    match selection {
+        Selection::List(name) => groups.iter().any(|(key, _)| key == name),
+        Selection::Bookmark(path, line) => groups
+            .iter()
+            .flat_map(|(_, marks)| marks.iter())
+            .any(|bookmark| bookmark.same_location(path, *line)),
+        Selection::BreakpointsGroup => true,
+        Selection::Breakpoint(file, line) => points
+            .iter()
+            .any(|point| point.file == *file && point.line == *line),
+    }
+}
+
+fn focus_selection(selection: &Selection) -> Selection {
+    let groups = store::navigation::bookmark_groups();
+    let points = store::all_breakpoints();
+    let (default_collapsed, custom_collapsed, breakpoints_collapsed) =
+        store::navigation::bookmark_collapse_snapshot();
+    match selection {
+        Selection::List(name) if groups.iter().any(|(key, _)| key == name) => {
+            Selection::List(name.clone())
+        }
+        Selection::Bookmark(path, line) => {
+            if let Some(bookmark) = groups
+                .iter()
+                .flat_map(|(_, marks)| marks.iter())
+                .find(|bookmark| bookmark.same_location(path, *line))
+            {
+                let key = bookmark.list.trim();
+                let collapsed = if key.is_empty() {
+                    default_collapsed
+                } else {
+                    custom_collapsed.get(key).copied().unwrap_or(false)
+                };
+                if collapsed {
+                    Selection::List(key.to_owned())
+                } else {
+                    Selection::Bookmark(bookmark.path.clone(), bookmark.line)
+                }
+            } else {
+                Selection::List(String::new())
+            }
+        }
+        Selection::BreakpointsGroup => Selection::BreakpointsGroup,
+        Selection::Breakpoint(file, line) => {
+            if points
+                .iter()
+                .any(|point| point.file == *file && point.line == *line)
+            {
+                if breakpoints_collapsed {
+                    Selection::BreakpointsGroup
+                } else {
+                    Selection::Breakpoint(file.clone(), *line)
+                }
+            } else {
+                Selection::List(String::new())
+            }
+        }
+        _ => Selection::List(String::new()),
+    }
+}
+
+/// Focuses the active selection (or the project-named default list when no valid target exists).
+pub(crate) fn request_focus() {
+    store::navigation::ensure_bookmark_lists_loaded();
+    let target = focus_selection(&state().with_untracked(|s| s.selected.clone()));
+    if state().with_untracked(|s| s.selected != target) {
+        state().update(|s| s.selected = target.clone());
+    }
+    focus_state().update(|f| f.pending = Some(target));
+}
+
 fn select_bookmark(bookmark: Bookmark) {
     state().update(|s| {
         s.selected = Selection::Bookmark(bookmark.path.clone(), bookmark.line);
@@ -418,6 +503,10 @@ fn bookmark_row(
     let focused = signal(false);
     anchor.on_focus_in(move || focused.set(true));
     anchor.on_focus_out(move || focused.set(false));
+    bind_pending_focus(
+        anchor,
+        Selection::Bookmark(bookmark.path.clone(), bookmark.line),
+    );
 
     let activate_bookmark = bookmark.clone();
     bind_tree_shortcuts(
@@ -564,6 +653,10 @@ fn breakpoint_row(
     let focused = signal(false);
     anchor.on_focus_in(move || focused.set(true));
     anchor.on_focus_out(move || focused.set(false));
+    bind_pending_focus(
+        anchor,
+        Selection::Breakpoint(point.file.clone(), point.line),
+    );
 
     let activate_point = point.clone();
     bind_tree_shortcuts(
@@ -970,6 +1063,7 @@ fn list_entries(rows: Rows) -> impl IntoElement {
         let bp_focused = signal(false);
         bp_anchor.on_focus_in(move || bp_focused.set(true));
         bp_anchor.on_focus_out(move || bp_focused.set(false));
+        bind_pending_focus(bp_anchor, Selection::BreakpointsGroup);
         bind_tree_shortcuts(bp_anchor, bp_focused, None, || {}, false);
         let bp_selected =
             computed(|| state().with(|s| matches!(s.selected, Selection::BreakpointsGroup)));
@@ -1038,7 +1132,6 @@ fn resolve(
             .cloned()
             .map(Resolved::Breakpoint)
             .or_else(|| fallback(bookmarks, points)),
-        Selection::None => fallback(bookmarks, points),
     }
 }
 
@@ -1658,6 +1751,11 @@ pub(crate) fn panel() -> View {
     let owner = Owner::current();
     let draft = signal(DescriptionDraft::default());
     let rows = Rows::new();
+    let panel_ref = element_ref();
+    let panel_focused = signal(false);
+    panel_ref.on_focus_in(move || panel_focused.set(true));
+    panel_ref.on_focus_out(move || panel_focused.set(false));
+    nsh_core::element::cleanup(move || panel_focused.set(false));
     let dialog_kind = computed(|| {
         state().with(|s| {
             s.dialog.as_ref().map(|dialog| match dialog {
@@ -1669,8 +1767,33 @@ pub(crate) fn panel() -> View {
     effect(move || {
         let _ = store::navigation::project_root();
         store::navigation::ensure_bookmark_lists_loaded();
+        let groups = store::navigation::bookmark_groups();
+        let points = store::all_breakpoints();
+        let invalid =
+            state().with_untracked(|s| !selection_is_valid(&s.selected, &groups, &points));
+        if invalid {
+            state().update(|s| s.selected = Selection::List(String::new()));
+        }
+    });
+    effect(move || {
+        if panel_focused.get() && dialog_kind.get().is_none() {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: When::Always,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !crate::modals::is_open() && state().with_untracked(|s| s.dialog.is_none()) {
+                        focus_editor();
+                    }
+                },
+            );
+        }
     });
     view()
+        .element_ref(&panel_ref)
         .test_id("bookmarks.panel")
         .flex_1()
         .w_full()
@@ -2010,5 +2133,32 @@ mod tests {
     -> Result<(), String> {
         run_named_list_flow("id:bookmarks.theme-light")?;
         run_named_list_flow("id:bookmarks.theme-dark")
+    }
+
+    #[component]
+    fn EmptyBookmarksHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::projects::test_scope();
+        store::seed_project_root(PathBuf::from("/samples/empty-bookmarks-341"));
+        store::seed_plugin_editor_arkts("line 1\nline 2");
+        view()
+            .size_full()
+            .child(view().w(px(560.)).h_full().child(panel()))
+    }
+
+    #[test]
+    fn empty_bookmarks_panel_selects_project_named_default_list_by_default() -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<EmptyBookmarksHarness>());
+        config.viewport = nsh_engine::Size::new(px(600.), px(420.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:bookmarks.panel")?;
+        app.wait_for("id:bookmarks.list-0 >> open-deveco")?;
+        app.wait_for("id:bookmarks.empty")?;
+        app.wait_for("id:bookmarks.preview-empty")?;
+        assert!(app.screen().selected("id:bookmarks.list-0")?);
+        Ok(())
     }
 }

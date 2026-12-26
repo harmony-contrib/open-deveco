@@ -1743,4 +1743,183 @@ mod tests {
         }
         Ok(())
     }
+
+    fn bookmarks_dock_shell(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::theme::preview(
+            open_deveco_core::ThemeSettings {
+                mode,
+                ..Default::default()
+            },
+            None,
+        );
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_project_root(std::path::PathBuf::from("/samples/deveco-bookmarks-341"));
+        store::seed_plugin_editor_arkts("line 1\nline 2\nline 3\nline 4\nline 5\nline 6");
+        store::set_editor_cursor_pos(1, 1);
+        store::select_left_stripe_tab(store::LeftToolTab::Git);
+        view()
+            .size_full()
+            .flex_col()
+            .child(workspace_shell())
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(|| {
+                        format!(
+                            "commit={} bookmarks={}",
+                            store::LeftToolTab::Git.visible(),
+                            store::LeftToolTab::Bookmarks.visible(),
+                        )
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "bk={:?}",
+                            store::dock::at(Slot::LeftBottom).map(|t| t.key())
+                        )
+                    }))
+                    .child(text(|| {
+                        let (line, col) = store::editor_cursor_pos();
+                        format!("file={:?} cur={line}:{col}", store::active_file_index())
+                    }))
+                    .child(text(|| {
+                        format!(
+                            "buf={}",
+                            store::active_content().lines().next().unwrap_or_default()
+                        )
+                    }))
+                    .child(
+                        crate::controls::secondary_button("Add Target Bookmark", || {
+                            store::select_file(0);
+                            store::set_editor_cursor_pos(4, 3);
+                            store::navigation::toggle_bookmark_with_mnemonic('1', "Target line");
+                        })
+                        .test_id("bookmarks-dock.add-target"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Switch To Second File", || {
+                            store::select_file(1);
+                            store::set_editor_cursor_pos(1, 1);
+                        })
+                        .test_id("bookmarks-dock.switch-other"),
+                    ),
+            )
+    }
+
+    #[component]
+    fn BookmarksDockLight() -> impl IntoElement {
+        bookmarks_dock_shell(open_deveco_core::ThemeMode::Light)
+    }
+
+    #[component]
+    fn BookmarksDockDark() -> impl IntoElement {
+        bookmarks_dock_shell(open_deveco_core::ThemeMode::Dark)
+    }
+
+    fn run_bookmarks_dock_flow<C>() -> Result<(), String>
+    where
+        C: nsh_core::element::Component,
+        C::Props: Default,
+    {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<C>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1240.), px(800.));
+        let mut app = Headless::start(config).expect("bookmarks dock workspace");
+        let timeout = Duration::from_secs(2);
+
+        app.wait_for("commit=true bookmarks=false")?;
+        app.wait_for("id:dock.LeftTop")?;
+        assert!(app.screen().layout("id:dock.LeftBottom")?.is_none());
+
+        // More Tool Windows: Bookmarks leads group 0 and Escape cancels without opening it.
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.open.tabs.bookmarks")?;
+        let bookmarks_y = app
+            .screen()
+            .layout("id:stripe.open.tabs.bookmarks")?
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        let resource_y = app
+            .screen()
+            .layout("id:stripe.open.tabs.resource")?
+            .unwrap()
+            .bounds
+            .origin
+            .y;
+        assert!(bookmarks_y < resource_y);
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        assert_eq!(app.screen().count("id:bookmarks.panel")?, 0);
+
+        // Keyboard entry mod+2 (cmd+2 on macOS) opens Bookmarks in Slot::LeftBottom
+        // alongside Commit in Slot::LeftTop, with project-named empty default node selected.
+        app.press_key("cmd+2")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("id:dock.LeftTop")?;
+        app.wait_for("commit=true bookmarks=true")?;
+        let top_bounds = app.screen().layout("id:dock.LeftTop")?.unwrap().bounds;
+        let bottom_bounds = app.screen().layout("id:dock.LeftBottom")?.unwrap().bounds;
+        assert!(top_bounds.size.height > px(80.), "{top_bounds:?}");
+        assert!(bottom_bounds.size.height > px(80.), "{bottom_bounds:?}");
+        assert!(
+            bottom_bounds.origin.y > top_bounds.origin.y,
+            "LeftBottom should stack below LeftTop: top={top_bounds:?}, bottom={bottom_bounds:?}"
+        );
+        app.wait_for("bk=Some(\"tabs.bookmarks\")")?;
+        app.wait_for("id:bookmarks.list-0 >> open-deveco")?;
+        app.wait_for("id:bookmarks.empty")?;
+        assert!(app.screen().selected("id:bookmarks.list-0")?);
+
+        // Escape inside empty Bookmarks tree keeps panel docked and returns focus to editor.
+        app.press_key("escape")?;
+        app.wait_for("id:bookmarks.panel")?;
+        app.press_key("x")?;
+        app.wait_for("buf=xline 1")?;
+
+        // Hiding Bookmarks via mod+2 leaves resident bottom-left stripe icon intact.
+        app.press_key("cmd+2")?;
+        app.wait_for_gone("id:bookmarks.panel", timeout)?;
+        app.wait_for("commit=true bookmarks=false")?;
+        app.wait_for("id:stripe.tool.tabs.bookmarks")?;
+
+        // Add bookmark at line 4 col 3, switch away to second file, reopen via stripe icon,
+        // select item-0, jump, hide, reopen via cmd+2 -> restores item-0 selection & jumps.
+        app.press("id:bookmarks-dock.add-target")?;
+        app.press("id:bookmarks-dock.switch-other")?;
+        app.wait_for("file=Some(1) cur=1:1")?;
+
+        app.press("id:stripe.tool.tabs.bookmarks >> Bookmarks")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("id:bookmarks.item-0")?;
+        app.press("id:bookmarks.item-0")?;
+        app.wait_for("file=Some(0) cur=4:3")?;
+        assert!(app.screen().selected("id:bookmarks.item-0")?);
+
+        app.press("id:bookmarks-dock.switch-other")?;
+        app.wait_for("file=Some(1) cur=1:1")?;
+        app.press_key("cmd+2")?;
+        app.wait_for_gone("id:bookmarks.panel", timeout)?;
+        app.wait_for("id:stripe.tool.tabs.bookmarks")?;
+
+        app.press_key("cmd+2")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("commit=true bookmarks=true")?;
+        assert!(app.screen().selected("id:bookmarks.item-0")?);
+        app.press_key("enter")?;
+        app.wait_for("file=Some(0) cur=4:3")?;
+        Ok(())
+    }
+
+    #[test]
+    fn bookmarks_tool_window_opens_bottom_left_coexists_with_commit_and_restores_selection_across_themes()
+    -> Result<(), String> {
+        run_bookmarks_dock_flow::<BookmarksDockLight>()?;
+        run_bookmarks_dock_flow::<BookmarksDockDark>()
+    }
 }

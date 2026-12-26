@@ -816,6 +816,7 @@ impl Tool {
     }
     fn home(self) -> Slot {
         match self {
+            Self::Left(LeftToolTab::Bookmarks) => Slot::LeftBottom,
             Self::Left(_) => Slot::LeftTop,
             // Keep screen controls on the left bottom rail so they can coexist
             // with the right-side device file browser and preview tools.
@@ -1530,6 +1531,8 @@ fn toggle(t: Tool) {
     if opening {
         if t == Tool::Right(RightPanelTab::Notifications) {
             super::notices::request_focus();
+        } else if t == Tool::Left(LeftToolTab::Bookmarks) {
+            crate::panels::bookmarks::request_focus();
         }
         set_active_tool(Some(t));
     } else {
@@ -2021,5 +2024,48 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("side-by-side dock maximize tests")
             .wait_for("dock-side-by-side-ok")
+    }
+
+    #[test]
+    fn bookmarks_default_slot_coexists_with_commit_and_keeps_stripe_resident_when_hidden()
+    -> Result<(), String> {
+        #[component]
+        fn BookmarksSlotHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+
+            let commit = Tool::Left(LeftToolTab::Git);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            assert_eq!(bookmarks.home(), Slot::LeftBottom);
+            assert_eq!(bookmarks.slot(), Slot::LeftBottom);
+            assert!(!bookmarks.visible());
+
+            state().update(|s| {
+                s.open_tool(commit);
+                s.open_tool(bookmarks);
+            });
+            assert_eq!(at(Slot::LeftTop), Some(commit));
+            assert_eq!(at(Slot::LeftBottom), Some(bookmarks));
+            assert!(commit.visible() && bookmarks.visible());
+
+            bookmarks.toggle();
+            assert!(!bookmarks.visible());
+            assert!(commit.visible());
+            assert_eq!(at(Slot::LeftTop), Some(commit));
+            assert_eq!(at(Slot::LeftBottom), None);
+            assert!(bookmarks.in_stripe());
+
+            bookmarks.toggle();
+            assert!(bookmarks.visible() && commit.visible());
+            assert_eq!(at(Slot::LeftTop), Some(commit));
+            assert_eq!(at(Slot::LeftBottom), Some(bookmarks));
+
+            text("bookmarks-dock-slot-ok")
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<BookmarksSlotHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("bookmarks dock slot tests")
+            .wait_for("bookmarks-dock-slot-ok")
     }
 }
