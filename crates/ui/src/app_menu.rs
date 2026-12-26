@@ -1052,7 +1052,7 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 ),
                 action_if(
                     store::testing::can_cover(),
-                    "testing.with_coverage",
+                    "testing.local_coverage",
                     store::testing::run_coverage,
                 ),
                 action_if(

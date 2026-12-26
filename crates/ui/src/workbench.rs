@@ -387,7 +387,7 @@ actions! {
         "attach.menu", "", "", || idle() && !store::debug_active(), crate::windows::attach::open;
         "testing.run_all", "", "", store::testing::can_run, store::testing::run_all;
         "testing.rerun", "", "", store::testing::can_rerun, store::testing::rerun_failed;
-        "testing.with_coverage", "", "", store::testing::can_cover, store::testing::run_coverage;
+        "testing.local_coverage", "", "", store::testing::can_cover, store::testing::run_coverage;
     }
     "menu.tools" {
         "coverage.import", "", "", can_import_coverage, store::import_report;
