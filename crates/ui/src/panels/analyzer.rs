@@ -2683,7 +2683,7 @@ mod tests {
                     success: true,
                     elapsed_ms: 42,
                     artifact: Some(BuildArtifact {
-                        target: target.clone(),
+                        target,
                         output_path: path.clone(),
                         signed: false,
                     }),
