@@ -755,8 +755,14 @@ pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
 }
 
 pub(crate) fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Keystroke)> {
-    let os = runtime_os();
-    let apple = runtime_apple_keys();
+    bindings_for_os(prefs, runtime_os(), runtime_apple_keys())
+}
+
+pub(crate) fn bindings_for_os(
+    prefs: &KeymapSettings,
+    os: nsh_core::platform::Os,
+    apple: bool,
+) -> Vec<(&'static Action, String, Keystroke)> {
     let mut out = Vec::new();
     for action in ACTIONS {
         for key in action.keys(prefs, apple) {
@@ -770,9 +776,11 @@ pub(crate) fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, Stri
     out
 }
 
-pub(crate) fn action_chords_for(prefs: &KeymapSettings) -> Vec<(Keystroke, Keystroke)> {
-    let os = runtime_os();
-    let apple = runtime_apple_keys();
+pub(crate) fn action_chords_for_os(
+    prefs: &KeymapSettings,
+    os: nsh_core::platform::Os,
+    apple: bool,
+) -> Vec<(Keystroke, Keystroke)> {
     let mut out = Vec::new();
     for action in ACTIONS {
         for key in action.keys(prefs, apple) {

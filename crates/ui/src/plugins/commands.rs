@@ -506,15 +506,28 @@ pub(super) fn bound_commands(
     catalog: &open_deveco_core::plugin::Catalog,
     prefs: &open_deveco_core::KeymapSettings,
 ) -> Vec<BoundCommand> {
-    let os = crate::workbench::runtime_os();
-    let apple = crate::workbench::runtime_apple_keys();
-    let mut used: std::collections::HashSet<Keystroke> = crate::workbench::bindings_for(prefs)
-        .into_iter()
-        .map(|(_, _, stroke)| stroke)
-        .collect();
+    bound_commands_for(
+        catalog,
+        prefs,
+        crate::workbench::runtime_os(),
+        crate::workbench::runtime_apple_keys(),
+    )
+}
+
+fn bound_commands_for(
+    catalog: &open_deveco_core::plugin::Catalog,
+    prefs: &open_deveco_core::KeymapSettings,
+    os: nsh_core::platform::Os,
+    apple: bool,
+) -> Vec<BoundCommand> {
+    let mut used: std::collections::HashSet<Keystroke> =
+        crate::workbench::bindings_for_os(prefs, os, apple)
+            .into_iter()
+            .map(|(_, _, stroke)| stroke)
+            .collect();
     let mut chord_prefixes: std::collections::HashSet<Keystroke> = std::collections::HashSet::new();
     let mut used_chords: std::collections::HashSet<(Keystroke, Keystroke)> =
-        crate::workbench::action_chords_for(prefs)
+        crate::workbench::action_chords_for_os(prefs, os, apple)
             .into_iter()
             .inspect(|(first, _)| {
                 chord_prefixes.insert(*first);
@@ -813,7 +826,7 @@ mod tests {
         };
         let catalog = Catalog {
             commands: vec![
-                make_cmd("demo.conflict_find", "mod+shift+f"),
+                make_cmd("demo.conflict_refs", "alt+f7"),
                 make_cmd("demo.reserved_copy", "mod+c"),
                 make_cmd("demo.invalid", "not+a+shortcut"),
                 make_cmd("demo.valid", "mod+shift+u"),
@@ -825,48 +838,62 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Default DevEco binds mod+shift+f to Find in Files, rejects invalid/reserved/dup chord.
-        let mut prefs = KeymapSettings::default();
-        let bound_ids = |prefs: &KeymapSettings| -> Vec<String> {
-            bound_commands(&catalog, prefs)
+        for (os, apple) in [
+            (nsh_core::platform::Os::MacOs, true),
+            (nsh_core::platform::Os::Linux, false),
+            (nsh_core::platform::Os::Windows, false),
+        ] {
+            // 1. Default DevEco binds alt+f7 to Find Usages (`menu.references`) across all OSes,
+            //    and rejects invalid, reserved, and duplicate chords.
+            let mut prefs = KeymapSettings::default();
+            let bound_ids = |prefs: &KeymapSettings| -> Vec<String> {
+                bound_commands_for(&catalog, prefs, os, apple)
+                    .into_iter()
+                    .map(|b| b.command.id)
+                    .collect()
+            };
+            assert_eq!(
+                bound_ids(&prefs),
+                vec!["demo.valid", "demo.chord_first", "demo.chord_second"],
+                "{os:?}"
+            );
+
+            // 2. Switching to Eclipse (where `menu.references` is ctrl+shift+g) frees alt+f7.
+            prefs.preset = KeymapPreset::Eclipse;
+            assert_eq!(
+                bound_ids(&prefs),
+                vec![
+                    "demo.conflict_refs",
+                    "demo.valid",
+                    "demo.chord_first",
+                    "demo.chord_second"
+                ],
+                "{os:?}"
+            );
+
+            // 3. Rebinding `menu.references` under DevEco recomputes conflict cleanly.
+            prefs.preset = KeymapPreset::DevEco;
+            assert!(!bound_ids(&prefs).contains(&"demo.conflict_refs".to_string()));
+            prefs
+                .overrides
+                .entry(KeymapPreset::DevEco)
+                .or_default()
+                .insert("menu.references".into(), "ctrl+alt+9".into());
+            assert!(bound_ids(&prefs).contains(&"demo.conflict_refs".to_string()));
+
+            // 4. Custom plugin overrides allow unbinding a command or assigning a free shortcut.
+            let overrides = prefs.overrides.entry(KeymapPreset::DevEco).or_default();
+            overrides.insert("plugin:demo.valid".into(), String::new());
+            overrides.insert("plugin:demo.reserved_copy".into(), "alt+shift+y".into());
+            let ids = bound_ids(&prefs);
+            assert!(!ids.contains(&"demo.valid".to_string()));
+            assert!(ids.contains(&"demo.reserved_copy".to_string()));
+        }
+        assert!(
+            !bound_commands(&catalog, &KeymapSettings::default())
                 .into_iter()
-                .map(|b| b.command.id)
-                .collect()
-        };
-        assert_eq!(
-            bound_ids(&prefs),
-            vec!["demo.valid", "demo.chord_first", "demo.chord_second"]
+                .any(|b| b.command.id == "demo.conflict_refs")
         );
-
-        // 2. Switching to Eclipse (where Find in Files is ctrl+h) frees mod+shift+f.
-        prefs.preset = KeymapPreset::Eclipse;
-        assert_eq!(
-            bound_ids(&prefs),
-            vec![
-                "demo.conflict_find",
-                "demo.valid",
-                "demo.chord_first",
-                "demo.chord_second"
-            ]
-        );
-
-        // 3. Rebinding or unbinding Find in Files under DevEco recomputes conflict cleanly.
-        prefs.preset = KeymapPreset::DevEco;
-        assert!(!bound_ids(&prefs).contains(&"demo.conflict_find".to_string()));
-        prefs
-            .overrides
-            .entry(KeymapPreset::DevEco)
-            .or_default()
-            .insert("menu.find_in_files".into(), "ctrl+alt+9".into());
-        assert!(bound_ids(&prefs).contains(&"demo.conflict_find".to_string()));
-
-        // 4. Custom plugin overrides allow unbinding a command or assigning a free shortcut.
-        let overrides = prefs.overrides.entry(KeymapPreset::DevEco).or_default();
-        overrides.insert("plugin:demo.valid".into(), String::new());
-        overrides.insert("plugin:demo.reserved_copy".into(), "alt+shift+y".into());
-        let ids = bound_ids(&prefs);
-        assert!(!ids.contains(&"demo.valid".to_string()));
-        assert!(ids.contains(&"demo.reserved_copy".to_string()));
     }
 
     #[test]
