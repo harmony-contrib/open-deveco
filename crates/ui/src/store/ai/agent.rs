@@ -8,7 +8,7 @@ use open_deveco_core::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::AtomicU64,
+    sync::atomic::{AtomicU8, AtomicU64},
     time::{Duration, Instant},
 };
 
@@ -17,8 +17,42 @@ const ALIAS_PREFIX: &str = "mcp_";
 const MAX_AGENT_TOOLS: usize = 128;
 const MAX_AGENT_SCHEMA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKIPPED_NOTICES: usize = 32;
+const CONSENT_PENDING: u8 = 0;
+const CONSENT_CONSUMED: u8 = 1;
+const CONSENT_EXPIRED: u8 = 2;
+const EXTERNAL_APPROVAL_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const SOURCE_EXTERNAL: &str = "agent.external_source";
 pub(crate) const SOURCE_WORKSPACE: &str = "agent.workspace_source";
+
+#[cfg(test)]
+static TEST_APPROVAL_TIMEOUT_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) struct TestApprovalTimeoutGuard;
+
+#[cfg(test)]
+impl Drop for TestApprovalTimeoutGuard {
+    fn drop(&mut self) {
+        TEST_APPROVAL_TIMEOUT_MS.store(0, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_approval_timeout(ms: u64) -> TestApprovalTimeoutGuard {
+    TEST_APPROVAL_TIMEOUT_MS.store(ms, Ordering::Release);
+    TestApprovalTimeoutGuard
+}
+
+fn external_approval_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = TEST_APPROVAL_TIMEOUT_MS.load(Ordering::Acquire);
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    EXTERNAL_APPROVAL_TIMEOUT
+}
 
 pub(crate) type Local = Arc<dyn AgentSession>;
 
@@ -42,6 +76,7 @@ pub(crate) struct Consent {
     pub source: Option<&'static str>,
     pub details: String,
     pub permit: Permit,
+    state: Arc<AtomicU8>,
 }
 
 impl Consent {
@@ -53,6 +88,23 @@ impl Consent {
             source,
             details,
             permit,
+            state: Arc::new(AtomicU8::new(CONSENT_PENDING)),
+        }
+    }
+
+    pub(crate) fn invalidate(&self) {
+        if self
+            .state
+            .compare_exchange(
+                CONSENT_PENDING,
+                CONSENT_EXPIRED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+            && let Permit::External(reply) = &self.permit
+        {
+            let _ = reply.send(false);
         }
     }
 }
@@ -70,6 +122,7 @@ pub(super) enum Event {
         source: Option<&'static str>,
     },
     Ask(Consent),
+    ClearAsk(u64),
     Done(Result<(), String>),
 }
 
@@ -251,32 +304,65 @@ impl Runner {
         Ok(external)
     }
 
+    fn confirm_external_with_timeout(
+        &self,
+        name: &str,
+        source: Option<&'static str>,
+        args: &str,
+        timeout: Duration,
+    ) -> CoreResult<()> {
+        let (send, recv) = mpsc::channel();
+        let details = escape_display(args);
+        let item = Consent::new(name.to_owned(), source, details, Permit::External(send));
+        let ask_id = item.id;
+        let state = item.state.clone();
+        self.tx.send(Event::Ask(item)).map_err(|_| self.stopped())?;
+        let started = Instant::now();
+        loop {
+            if self.cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+                break;
+            };
+            match recv.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                Ok(true)
+                    if !self.cancel.load(Ordering::Acquire)
+                        && state.load(Ordering::Acquire) != CONSENT_EXPIRED =>
+                {
+                    let _ = state.compare_exchange(
+                        CONSENT_PENDING,
+                        CONSENT_CONSUMED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    return Ok(());
+                }
+                Ok(_) => {
+                    let _ = state.compare_exchange(
+                        CONSENT_PENDING,
+                        CONSENT_EXPIRED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    return Err(CoreError::ProcessFailed(self.denied.clone()));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        state.store(CONSENT_EXPIRED, Ordering::Release);
+        let _ = self.tx.send(Event::ClearAsk(ask_id));
+        Err(self.stopped())
+    }
+
     fn confirm_external(
         &self,
         name: &str,
         source: Option<&'static str>,
         args: &str,
     ) -> CoreResult<()> {
-        let (send, recv) = mpsc::channel();
-        let details = escape_display(args);
-        self.tx
-            .send(Event::Ask(Consent::new(
-                name.to_owned(),
-                source,
-                details,
-                Permit::External(send),
-            )))
-            .map_err(|_| self.stopped())?;
-        let started = Instant::now();
-        while !self.cancel.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(90) {
-            match recv.recv_timeout(Duration::from_millis(100)) {
-                Ok(true) if !self.cancel.load(Ordering::Acquire) => return Ok(()),
-                Ok(_) => return Err(CoreError::ProcessFailed(self.denied.clone())),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
-        Err(self.stopped())
+        self.confirm_external_with_timeout(name, source, args, external_approval_timeout())
     }
 
     pub fn run(&self, req: &AiRequest, agent: bool) -> CoreResult<()> {
@@ -337,25 +423,64 @@ impl Runner {
     }
 }
 
-pub(crate) fn decide(id: u64, allow: bool) {
+pub(crate) fn decide_request(id: u64, allow: bool) -> bool {
     let pending = chat().with_untracked(|s| {
+        let request = s.pending.clone()?;
         let item = s.consent.as_ref().filter(|x| x.id == id)?;
-        Some((s.pending.clone()?, item.permit.clone()))
+        if request.cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        Some((request, item.clone()))
     });
-    let Some((request, permit)) = pending else {
-        return;
+    let Some((request, item)) = pending else {
+        chat().update(|c| {
+            if c.consent.as_ref().is_some_and(|x| x.id == id)
+                && let Some(old) = c.consent.take()
+            {
+                old.invalidate();
+            }
+        });
+        return false;
     };
-    match permit {
+    if item
+        .state
+        .compare_exchange(
+            CONSENT_PENDING,
+            CONSENT_CONSUMED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+        || request.cancel.load(Ordering::Acquire)
+    {
+        item.state.store(CONSENT_EXPIRED, Ordering::Release);
+        chat().update(|c| {
+            if c.consent.as_ref().is_some_and(|x| x.id == id) {
+                c.consent = None;
+            }
+        });
+        return false;
+    }
+    match &item.permit {
         Permit::Workspace(local_id) => {
             if let Some(local) = &request.local {
-                local.decide(local_id, allow)
+                local.decide(*local_id, allow)
             }
         }
         Permit::External(reply) => {
             let _ = reply.send(allow);
         }
     }
-    chat().update(|c| c.consent = None);
+    chat().update(|c| {
+        if c.consent.as_ref().is_some_and(|x| x.id == id) {
+            c.consent = None;
+        }
+    });
+    true
+}
+
+pub(crate) fn decide(id: u64, allow: bool) {
+    let _ = decide_request(id, allow);
 }
 
 pub(super) fn poll() {
@@ -370,8 +495,12 @@ pub(super) fn poll() {
         .as_ref()
         .and_then(|s| s.poll(&mut crate::store::mcp::snapshot));
     let fresh = approval.filter(|a| {
-        chat().with_untracked(|c|
-        !matches!(c.consent.as_ref().map(|p|&p.permit), Some(Permit::Workspace(id)) if *id == a.id))
+        chat().with_untracked(|c| {
+            !matches!(
+                c.consent.as_ref().map(|p| &p.permit),
+                Some(Permit::Workspace(id)) if *id == a.id
+            )
+        })
     });
     let mut events = Vec::new();
     for _ in 0..512 {
@@ -399,6 +528,9 @@ pub(super) fn poll() {
             return;
         };
         if let Some(a) = fresh {
+            if let Some(old) = c.consent.take() {
+                old.invalidate();
+            }
             c.consent = Some(Consent::new(
                 a.tool.to_owned(),
                 Some(SOURCE_WORKSPACE),
@@ -431,9 +563,23 @@ pub(super) fn poll() {
                     status: "agent.skipped",
                     source,
                 }),
-                Event::Ask(item) => c.consent = Some(item),
+                Event::Ask(item) => {
+                    if let Some(old) = c.consent.take() {
+                        old.invalidate();
+                    }
+                    c.consent = Some(item);
+                }
+                Event::ClearAsk(ask_id) => {
+                    if c.consent.as_ref().is_some_and(|item| item.id == ask_id)
+                        && let Some(old) = c.consent.take()
+                    {
+                        old.invalidate();
+                    }
+                }
                 Event::Finish(ok) => {
-                    c.consent = None;
+                    if let Some(old) = c.consent.take() {
+                        old.invalidate();
+                    }
                     if let Some(last) = turn.calls.last_mut()
                         && last.status == "agent.running"
                     {
@@ -445,7 +591,9 @@ pub(super) fn poll() {
                     if let Err(e) = result {
                         c.error = e;
                     }
-                    c.consent = None;
+                    if let Some(old) = c.consent.take() {
+                        old.invalidate();
+                    }
                     c.pending = None;
                     save = true;
                 }
@@ -924,5 +1072,95 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, Event::Start { name, source } if name == "local_only" && *source == Some(SOURCE_WORKSPACE))
         ));
+    }
+
+    #[test]
+    fn confirm_external_timeout_emits_clear_ask_and_marks_consent_expired() {
+        struct DelayedTool(Mutex<Vec<String>>);
+
+        impl AgentSession for DelayedTool {
+            fn tools(&self) -> Vec<McpTool> {
+                vec![]
+            }
+            fn call(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+                unreachable!()
+            }
+            fn decide(&self, _: u64, _: bool) {
+                unreachable!()
+            }
+            fn stop(&self) {}
+            fn poll(
+                &self,
+                _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+            ) -> Option<open_deveco_core::mcp::Approval> {
+                None
+            }
+        }
+
+        impl AiProvider for DelayedTool {
+            fn stream(
+                &self,
+                _: &AiRequest,
+                _: &AtomicBool,
+                _: &mut dyn FnMut(&str),
+            ) -> CoreResult<()> {
+                unreachable!()
+            }
+            fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+                Ok(vec![McpTool {
+                    name: "slow_write".into(),
+                    description: String::new(),
+                    input_schema: "{}".into(),
+                }])
+            }
+            fn agent(
+                &self,
+                _: &AiRequest,
+                _: &AtomicBool,
+                tools: &[McpTool],
+                _: &mut dyn FnMut(&str),
+                call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+            ) -> CoreResult<()> {
+                let err = call(&tools[0].name, r#"{"path":"a.ets"}"#).unwrap_err();
+                Err(err)
+            }
+            fn call_tool(&self, name: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+                self.0.lock().unwrap().push(name.to_owned());
+                Ok("ok".into())
+            }
+        }
+
+        let _timeout = set_test_approval_timeout(60);
+        let tool = Arc::new(DelayedTool(Mutex::new(Vec::new())));
+        let (tx, rx) = mpsc::sync_channel(16);
+        let runner = Runner {
+            provider: tool.clone(),
+            local: Some(tool.clone()),
+            denied: "denied".into(),
+            cancelled: "cancelled".into(),
+            external: true,
+            tx,
+            cancel: Arc::default(),
+        };
+        let worker = std::thread::spawn(move || runner.run(&AiRequest::default(), true));
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        assert!(matches!(
+            next(),
+            Event::Start { name, source } if name == "slow_write" && source == Some(SOURCE_EXTERNAL)
+        ));
+        let Event::Ask(item) = next() else {
+            panic!("expected pending consent event");
+        };
+        let ask_id = item.id;
+        assert_eq!(item.state.load(Ordering::Acquire), CONSENT_PENDING);
+        assert!(matches!(next(), Event::ClearAsk(id) if id == ask_id));
+        assert!(matches!(next(), Event::Finish(false)));
+        assert!(worker.join().unwrap().is_err());
+        assert_eq!(item.state.load(Ordering::Acquire), CONSENT_EXPIRED);
+        assert!(tool.0.lock().unwrap().is_empty());
+        if let Permit::External(reply) = &item.permit {
+            assert!(reply.send(true).is_err());
+        }
     }
 }
