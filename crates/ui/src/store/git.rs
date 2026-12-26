@@ -6,9 +6,15 @@ use nsh_base::editor::{
 };
 use open_deveco_core::plugin::{
     ChangeKind, VcsChange,
-    vcs::{GitEditorInfo, Operation, Progress, Query as GitQuery, Request, Response, Snapshot},
+    vcs::{
+        GitEditorInfo, GitRef, Operation, Progress, Query as GitQuery, RefKind, Request, Response,
+        Snapshot,
+    },
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Default, Clone)]
 struct Tree {
@@ -30,6 +36,20 @@ const MAX_RECENT_BRANCHES: usize = 5;
 
 #[derive(Default, Clone)]
 struct RecentBranches(BTreeMap<PathBuf, Vec<String>>);
+
+#[derive(Default, Clone)]
+struct FavoriteBranches(BTreeMap<PathBuf, BTreeSet<String>>);
+
+#[derive(Default, Clone)]
+struct FavoriteRevision(u64);
+
+fn favorite_repo_key(root: &std::path::Path) -> PathBuf {
+    if root.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        open_deveco_core::path::normalize_workspace_path(root)
+    }
+}
 
 fn valid_recent_branch_name(name: &str) -> bool {
     !name.is_empty() && name != "HEAD" && !name.starts_with("HEAD (")
@@ -167,6 +187,8 @@ pub(crate) fn reset() {
     crate::projects::local::<Roots>().set(Default::default());
     crate::projects::local::<Tree>().set(Default::default());
     crate::projects::local::<RecentBranches>().set(Default::default());
+    crate::projects::local::<FavoriteBranches>().set(Default::default());
+    crate::projects::local::<FavoriteRevision>().set(Default::default());
     publish_status(BTreeMap::new());
     crate::projects::local::<Overlay>().set(Default::default());
 }
@@ -205,6 +227,14 @@ fn install(next: Roots) {
         if should_prune {
             crate::projects::local::<RecentBranches>()
                 .update(|state| state.0.retain(|root, _| next.repos.contains(root)));
+        }
+        let valid_fav_keys: BTreeSet<PathBuf> =
+            next.repos.iter().map(|r| favorite_repo_key(r)).collect();
+        let should_prune_favs = crate::projects::local::<FavoriteBranches>()
+            .with_untracked(|state| state.0.keys().any(|root| !valid_fav_keys.contains(root)));
+        if should_prune_favs {
+            crate::projects::local::<FavoriteBranches>()
+                .update(|state| state.0.retain(|root, _| valid_fav_keys.contains(root)));
         }
     }
     if crate::projects::local::<Roots>().with_untracked(|r| *r != next) {
@@ -289,6 +319,8 @@ pub(crate) fn watch() {
                 nsh_core::t!("failures.git_progress"),
             )
         });
+        let favorite_revision =
+            crate::projects::local::<FavoriteRevision>().with_untracked(|r| r.0);
         Query::GitStatus.schedule(
             move |_, ticket| {
                 let read = |source: &std::path::Path, operation| {
@@ -315,6 +347,27 @@ pub(crate) fn watch() {
                 else {
                     return Err(invalid);
                 };
+                let mut favorites = BTreeMap::new();
+                for base in std::iter::once(&source).chain(repos.iter()) {
+                    if ticket.cancelled() {
+                        return Err(changed);
+                    }
+                    let key = favorite_repo_key(base);
+                    if favorites.contains_key(&key) {
+                        continue;
+                    }
+                    if let Ok(loaded) = project.load_git_favorite_branches(base) {
+                        let parsed: BTreeSet<String> = loaded
+                            .into_iter()
+                            .filter_map(|raw| {
+                                GitRef::branch_from_canonical_name(&raw).map(|r| r.canonical_name())
+                            })
+                            .collect();
+                        if !parsed.is_empty() {
+                            favorites.insert(key, parsed);
+                        }
+                    }
+                }
                 let mut colors = BTreeMap::new();
                 let mut repositories = BTreeMap::new();
                 for base in &repos {
@@ -344,7 +397,7 @@ pub(crate) fn watch() {
                         }
                     }
                 }
-                Ok((status, branches, progress, colors, repositories))
+                Ok((status, branches, progress, colors, repositories, favorites))
             },
             move |answer| {
                 if selected().as_ref() != Some(&root) || current_screen() != AppScreen::Workspace {
@@ -357,6 +410,7 @@ pub(crate) fn watch() {
                         progress,
                         colors,
                         repositories,
+                        favorites,
                     )) => {
                         let Response::Status { branch, .. } = &status else {
                             unreachable!()
@@ -364,7 +418,13 @@ pub(crate) fn watch() {
                         if git_branch().as_ref() != Some(branch) {
                             state().update(|s| s.git_branch = Some(branch.clone()));
                         }
+                        if crate::projects::local::<FavoriteRevision>().with_untracked(|r| r.0)
+                            == favorite_revision
+                        {
+                            install_favorite_branches(favorites);
+                        }
                         prune_recent_branches(&root, &items);
+                        prune_favorite_branches(&root, &items);
                         crate::projects::local::<Tree>().set(Tree {
                             refs: items,
                             progress,
@@ -654,11 +714,157 @@ pub(crate) fn apply_branch_operation(
         Operation::DeleteBranch { name }
         | Operation::Workflow(Workflow::ForceDeleteBranch { name }) => {
             remove_recent_branch(root, name);
+            remove_favorite_branch(root, RefKind::Local, name);
+        }
+        Operation::Workflow(Workflow::DeleteRemoteBranch { remote, branch }) => {
+            remove_favorite_branch(root, RefKind::Remote, &format!("{remote}/{branch}"));
         }
         Operation::Workflow(Workflow::RenameBranch { name, new_name }) => {
             rename_recent_branch(root, name, new_name);
+            rename_favorite_branch(root, name, new_name);
         }
         _ => {}
+    }
+}
+
+fn install_favorite_branches(next: BTreeMap<PathBuf, BTreeSet<String>>) {
+    let signal = crate::projects::local::<FavoriteBranches>();
+    if signal.with_untracked(|existing| existing.0 != next) {
+        signal.set(FavoriteBranches(next));
+    }
+}
+
+fn persist_favorite_branches(key: &std::path::Path, refs: &BTreeSet<String>) -> bool {
+    if key.as_os_str().is_empty() {
+        return true;
+    }
+    let items: Vec<String> = refs.iter().cloned().collect();
+    match app_services()
+        .project
+        .save_git_favorite_branches(key, &items)
+    {
+        Ok(()) | Err(open_deveco_core::CoreError::NotImplemented(_)) => true,
+        Err(err) => {
+            log::warn!("Could not save favorite branches: {err}");
+            super::notices::post(
+                super::notices::Level::Error,
+                err.to_string(),
+                Some(super::notices::Action::Git),
+            );
+            false
+        }
+    }
+}
+
+fn commit_favorite_set(key: PathBuf, next: BTreeSet<String>) {
+    crate::projects::local::<FavoriteBranches>().update(|favs| {
+        if next.is_empty() {
+            favs.0.remove(&key);
+        } else {
+            favs.0.insert(key, next);
+        }
+    });
+    crate::projects::local::<FavoriteRevision>().update(|rev| rev.0 = rev.0.wrapping_add(1));
+}
+
+pub(crate) fn favorite_branches() -> BTreeSet<String> {
+    favorite_branches_for(&selected().unwrap_or_default())
+}
+
+pub(crate) fn favorite_branches_for(root: &std::path::Path) -> BTreeSet<String> {
+    let key = favorite_repo_key(root);
+    crate::projects::local::<FavoriteBranches>()
+        .with(|favs| favs.0.get(&key).cloned().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn is_favorite_branch(root: &std::path::Path, reference: &GitRef) -> bool {
+    let Some(canonical) = reference.branch_canonical_name() else {
+        return false;
+    };
+    let key = favorite_repo_key(root);
+    crate::projects::local::<FavoriteBranches>()
+        .with(|favs| favs.0.get(&key).is_some_and(|set| set.contains(&canonical)))
+}
+
+pub(crate) fn toggle_favorite_branch(root: &std::path::Path, reference: &GitRef) -> bool {
+    let Some(canonical) = reference.branch_canonical_name() else {
+        return false;
+    };
+    let key = favorite_repo_key(root);
+    let mut next = crate::projects::local::<FavoriteBranches>()
+        .with_untracked(|favs| favs.0.get(&key).cloned().unwrap_or_default());
+    let favorited = if next.remove(&canonical) {
+        false
+    } else {
+        next.insert(canonical);
+        true
+    };
+    if !persist_favorite_branches(&key, &next) {
+        return !favorited;
+    }
+    commit_favorite_set(key, next);
+    favorited
+}
+
+pub(crate) fn remove_favorite_branch(root: &std::path::Path, kind: RefKind, name: &str) {
+    let Some(canonical) = (GitRef {
+        kind,
+        name: name.to_owned(),
+    })
+    .branch_canonical_name() else {
+        return;
+    };
+    let key = favorite_repo_key(root);
+    let Some(mut next) = crate::projects::local::<FavoriteBranches>()
+        .with_untracked(|favs| favs.0.get(&key).filter(|s| s.contains(&canonical)).cloned())
+    else {
+        return;
+    };
+    next.remove(&canonical);
+    if persist_favorite_branches(&key, &next) {
+        commit_favorite_set(key, next);
+    }
+}
+
+pub(crate) fn rename_favorite_branch(root: &std::path::Path, old_name: &str, new_name: &str) {
+    let old_canonical = format!("refs/heads/{old_name}");
+    let key = favorite_repo_key(root);
+    let Some(mut next) = crate::projects::local::<FavoriteBranches>().with_untracked(|favs| {
+        favs.0
+            .get(&key)
+            .filter(|s| s.contains(&old_canonical))
+            .cloned()
+    }) else {
+        return;
+    };
+    next.remove(&old_canonical);
+    let new_canonical = format!("refs/heads/{new_name}");
+    if let Some(valid) = GitRef::branch_from_canonical_name(&new_canonical) {
+        next.insert(valid.canonical_name());
+    }
+    if persist_favorite_branches(&key, &next) {
+        commit_favorite_set(key, next);
+    }
+}
+
+pub(crate) fn prune_favorite_branches(root: &std::path::Path, refs: &[GitRef]) {
+    let live: BTreeSet<String> = refs
+        .iter()
+        .filter_map(GitRef::branch_canonical_name)
+        .collect();
+    let key = favorite_repo_key(root);
+    let Some(existing) = crate::projects::local::<FavoriteBranches>()
+        .with_untracked(|favs| favs.0.get(&key).cloned())
+    else {
+        return;
+    };
+    let next: BTreeSet<String> = existing.intersection(&live).cloned().collect();
+    if next.len() == existing.len() {
+        return;
+    }
+    if persist_favorite_branches(&key, &next) {
+        commit_favorite_set(key, next);
     }
 }
 

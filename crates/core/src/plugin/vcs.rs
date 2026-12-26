@@ -76,6 +76,65 @@ pub struct GitRef {
     pub name: String,
 }
 
+fn valid_branch_ref_suffix(name: &str) -> bool {
+    !name.is_empty()
+        && name != "HEAD"
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.contains("//")
+        && !name.contains("..")
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+impl GitRef {
+    /// Returns the full Git reference name (`refs/heads/...`, `refs/remotes/...`, `refs/tags/...`).
+    pub fn canonical_name(&self) -> String {
+        match self.kind {
+            RefKind::Local => format!("refs/heads/{}", self.name),
+            RefKind::Remote => format!("refs/remotes/{}", self.name),
+            RefKind::Tag => format!("refs/tags/{}", self.name),
+        }
+    }
+
+    /// Parses a full Git reference name into a typed `GitRef`.
+    pub fn from_canonical_name(raw: &str) -> Option<Self> {
+        if let Some(name) = raw.strip_prefix("refs/heads/").filter(|s| !s.is_empty()) {
+            Some(Self {
+                kind: RefKind::Local,
+                name: name.to_owned(),
+            })
+        } else if let Some(name) = raw.strip_prefix("refs/remotes/").filter(|s| !s.is_empty()) {
+            Some(Self {
+                kind: RefKind::Remote,
+                name: name.to_owned(),
+            })
+        } else if let Some(name) = raw.strip_prefix("refs/tags/").filter(|s| !s.is_empty()) {
+            Some(Self {
+                kind: RefKind::Tag,
+                name: name.to_owned(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the canonical reference name when this ref is a local or remote branch.
+    pub fn branch_canonical_name(&self) -> Option<String> {
+        match self.kind {
+            RefKind::Local | RefKind::Remote => Some(self.canonical_name()),
+            RefKind::Tag => None,
+        }
+    }
+
+    /// Parses and validates a canonical local or remote branch reference.
+    pub fn branch_from_canonical_name(raw: &str) -> Option<Self> {
+        let parsed = Self::from_canonical_name(raw)?;
+        matches!(parsed.kind, RefKind::Local | RefKind::Remote)
+            .then_some(parsed)
+            .filter(|r| valid_branch_ref_suffix(&r.name))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AuthorFilter {
     #[default]
@@ -791,6 +850,56 @@ mod tests {
             "x\ny",
         ] {
             assert!(!valid_path(path));
+        }
+    }
+
+    #[test]
+    fn canonical_branch_refs_distinguish_local_remote_and_tags() {
+        let local_origin_main = GitRef {
+            kind: RefKind::Local,
+            name: "origin/main".into(),
+        };
+        let remote_origin_main = GitRef {
+            kind: RefKind::Remote,
+            name: "origin/main".into(),
+        };
+        let tag_v1 = GitRef {
+            kind: RefKind::Tag,
+            name: "v1.0".into(),
+        };
+
+        assert_eq!(local_origin_main.canonical_name(), "refs/heads/origin/main");
+        assert_eq!(
+            remote_origin_main.canonical_name(),
+            "refs/remotes/origin/main"
+        );
+        assert_ne!(
+            local_origin_main.branch_canonical_name(),
+            remote_origin_main.branch_canonical_name()
+        );
+        assert_eq!(tag_v1.branch_canonical_name(), None);
+
+        assert_eq!(
+            GitRef::branch_from_canonical_name("refs/heads/origin/main"),
+            Some(local_origin_main)
+        );
+        assert_eq!(
+            GitRef::branch_from_canonical_name("refs/remotes/origin/main"),
+            Some(remote_origin_main)
+        );
+        assert_eq!(GitRef::branch_from_canonical_name("refs/tags/v1.0"), None);
+        assert_eq!(GitRef::from_canonical_name("refs/tags/v1.0"), Some(tag_v1));
+        for invalid in [
+            "",
+            "main",
+            "refs/heads/",
+            "refs/remotes/",
+            "refs/heads/HEAD",
+            "refs/heads//bad",
+            "refs/heads/a..b",
+            "refs/heads/with space",
+        ] {
+            assert_eq!(GitRef::branch_from_canonical_name(invalid), None);
         }
     }
 }

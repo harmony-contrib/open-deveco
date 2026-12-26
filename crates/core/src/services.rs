@@ -2270,6 +2270,16 @@ pub trait ProjectService: Send + Sync {
     fn git_rollback_file(&self, _workspace_root: &Path, _relative_path: &str) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("git rollback"))
     }
+    /// Canonical full Git branch references (`refs/heads/...`, `refs/remotes/...`) starred for this repository.
+    fn load_git_favorite_branches(&self, _repo_root: &Path) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Replace the starred canonical Git branch references (`refs/heads/...`, `refs/remotes/...`) for this repository.
+    fn save_git_favorite_branches(&self, _repo_root: &Path, _refs: &[String]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "save git favorite branches",
+        ))
+    }
 }
 
 /// An optional host adapter owns AGC authentication, provisioning and transport.

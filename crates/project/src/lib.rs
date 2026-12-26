@@ -1882,6 +1882,14 @@ impl ProjectService for ProjectManager {
                 log::error!("git rollback failed for '{relative_path}': {err}");
             })
     }
+
+    fn load_git_favorite_branches(&self, repo_root: &Path) -> CoreResult<Vec<String>> {
+        self.db.load_git_favorite_branches(repo_root)
+    }
+
+    fn save_git_favorite_branches(&self, repo_root: &Path, refs: &[String]) -> CoreResult<()> {
+        self.db.save_git_favorite_branches(repo_root, refs)
+    }
 }
 
 impl open_deveco_core::SdkService for ProjectManager {
@@ -3153,6 +3161,41 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn favorite_branches_persist_across_manager_reopen_and_isolate_repos() {
+        let dir = temp_test_dir("git_favorite_branches");
+        let repo_a = dir.join("repo-a");
+        let repo_b = dir.join("repo-b");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+        let db = dir.join("favorites.db");
+
+        let manager = ProjectManager::with_db_path(db.clone());
+        manager
+            .save_git_favorite_branches(
+                &repo_a,
+                &[
+                    "refs/heads/origin/main".into(),
+                    "refs/remotes/origin/main".into(),
+                ],
+            )
+            .unwrap();
+        manager
+            .save_git_favorite_branches(&repo_b, &["refs/heads/main".into()])
+            .unwrap();
+
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(
+            reopened.load_git_favorite_branches(&repo_a).unwrap(),
+            vec!["refs/heads/origin/main", "refs/remotes/origin/main"]
+        );
+        assert_eq!(
+            reopened.load_git_favorite_branches(&repo_b).unwrap(),
+            vec!["refs/heads/main"]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

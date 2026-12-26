@@ -3,6 +3,7 @@
 mod bookmarks;
 mod breakpoints;
 mod chats;
+mod git_favorites;
 mod history;
 
 use open_deveco_core::path::{normalize_workspace_path, to_posix_rel_path};
@@ -108,7 +109,14 @@ impl ProjectDb {
             CREATE TABLE IF NOT EXISTS debug_breakpoints (
                 workspace_root TEXT PRIMARY KEY,
                 snapshot TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS git_favorite_branches (
+                repo_root TEXT NOT NULL,
+                canonical_ref TEXT NOT NULL,
+                PRIMARY KEY(repo_root, canonical_ref)
+            );
+            CREATE INDEX IF NOT EXISTS idx_git_favorite_branches_repo
+                ON git_favorite_branches (repo_root, canonical_ref);",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
         migrate_workspace_keys(&conn).map_err(|err| {
