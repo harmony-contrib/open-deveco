@@ -662,6 +662,20 @@ pub(crate) fn settings() -> KeymapSettings {
     global::<Preferences>().get().0
 }
 
+pub(crate) fn runtime_os() -> nsh_core::platform::Os {
+    nsh_core::element::try_os().unwrap_or(if cfg!(target_os = "macos") {
+        nsh_core::platform::Os::MacOs
+    } else if cfg!(target_os = "windows") {
+        nsh_core::platform::Os::Windows
+    } else {
+        nsh_core::platform::Os::Linux
+    })
+}
+
+pub(crate) fn runtime_apple_keys() -> bool {
+    nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"))
+}
+
 pub(crate) fn shortcut(id: &str) -> Option<String> {
     let prefs = settings();
     // Menus and stripes have shorter labels than their registered actions.
@@ -676,7 +690,7 @@ pub(crate) fn shortcut(id: &str) -> Option<String> {
         "tabs.ohpm" => "menu.open_ohpm",
         _ => id,
     };
-    if action == "refactor_tools.override" && shares_open(&prefs, apple_keys()) {
+    if action == "refactor_tools.override" && shares_open(&prefs, runtime_apple_keys()) {
         return Some("ctrl+o".into());
     }
     shortcut_for(action, &prefs).or_else(|| match action {
@@ -691,12 +705,10 @@ fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {
     // A user override replaces both shortcuts, including an empty binding.
     let alternate = id == "menu.find_action";
     let command = if alternate { "workbench.commands" } else { id };
-    let keys = ACTIONS
-        .iter()
-        .find(|a| a.id == command)?
-        .keys(prefs, apple_keys());
+    let apple = runtime_apple_keys();
+    let keys = ACTIONS.iter().find(|a| a.id == command)?.keys(prefs, apple);
     let key = if alternate { keys.last() } else { keys.first() };
-    key.filter(|k| keymap::usable_binding(k, os(), apple_keys()))
+    key.filter(|k| keymap::usable_binding(k, runtime_os(), apple))
         .map(|k| k.to_string())
 }
 
@@ -742,14 +754,46 @@ pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
     bindings_for(&settings())
 }
 
-fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Keystroke)> {
+pub(crate) fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Keystroke)> {
+    bindings_for_os(prefs, runtime_os(), runtime_apple_keys())
+}
+
+pub(crate) fn bindings_for_os(
+    prefs: &KeymapSettings,
+    os: nsh_core::platform::Os,
+    apple: bool,
+) -> Vec<(&'static Action, String, Keystroke)> {
     let mut out = Vec::new();
     for action in ACTIONS {
-        for key in action.keys(prefs, apple_keys()) {
-            if let Ok(stroke) = Keystroke::parse_with(key, apple_keys())
-                && stroke.reserved(os()).is_none()
+        for key in action.keys(prefs, apple) {
+            if let Ok(stroke) = Keystroke::parse_with(key, apple)
+                && stroke.reserved(os).is_none()
             {
                 out.push((action, key.to_owned(), stroke));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn action_chords_for_os(
+    prefs: &KeymapSettings,
+    os: nsh_core::platform::Os,
+    apple: bool,
+) -> Vec<(Keystroke, Keystroke)> {
+    let mut out = Vec::new();
+    for action in ACTIONS {
+        for key in action.keys(prefs, apple) {
+            let tokens: Vec<&str> = key.split_whitespace().collect();
+            if tokens.len() == 2
+                && let (Ok(first), Ok(second)) = (
+                    Keystroke::parse_with(tokens[0], apple),
+                    Keystroke::parse_with(tokens[1], apple),
+                )
+                && first.reserved(os).is_none()
+                && second.reserved(os).is_none()
+            {
+                out.push((first, second));
             }
         }
     }
@@ -760,9 +804,11 @@ fn bindings_for(prefs: &KeymapSettings) -> Vec<(&'static Action, String, Keystro
 // one must not cause its original command to reappear under the shortcut.
 pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) -> Vec<&'static str> {
     let prefs = settings();
+    let apple = runtime_apple_keys();
     let Some(overrides) = prefs.overrides.get(&prefs.preset) else {
         return Vec::new();
     };
+    let plugin_strokes = plugins::effective_single_strokes(&prefs);
     ACTIONS
         .iter()
         .filter(|a| {
@@ -770,13 +816,11 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
                 && (a.id.starts_with("editing.")
                     || matches!(a.id, "navigation.next_match" | "source.super"))
         })
-        .map(|a| a.default_key(prefs.preset, apple_keys()))
+        .map(|a| a.default_key(prefs.preset, apple))
         .filter(|key| {
-            Keystroke::parse_with(key, apple_keys()).is_ok_and(|stroke| {
+            Keystroke::parse_with(key, apple).is_ok_and(|stroke| {
                 !bindings.iter().any(|(_, _, other)| *other == stroke)
-                    && !plugins::catalog().commands.iter().any(|cmd| {
-                        Keystroke::parse_with(&cmd.keybinding, apple_keys()) == Ok(stroke)
-                    })
+                    && !plugin_strokes.contains(&stroke)
             })
         })
         .collect()
@@ -786,7 +830,7 @@ pub(crate) fn released_editor_keys(bindings: &[(&Action, String, Keystroke)]) ->
 // inputs own Ctrl+T, Ctrl+H and printable Option combinations. The native
 // application menu must use the same policy, including user overrides.
 pub(crate) fn editor_only(id: &str) -> bool {
-    let apple = nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"));
+    let apple = runtime_apple_keys();
     id.starts_with("editing.")
         || id.starts_with("refactor_tools.")
         || matches!(id, "navigation.next_match" | "modals.code_actions_title")

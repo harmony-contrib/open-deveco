@@ -379,6 +379,13 @@ impl PluginService for FakeHost {
                 ..Default::default()
             });
         }
+        if request.command.starts_with("example.tools.status.") {
+            record_call(&request.command);
+            return Ok(Response {
+                message: Some(request.command),
+                ..Default::default()
+            });
+        }
         if request.command == "example.tools.overlay" {
             assert_eq!(request.kind, "extension");
             assert_eq!(request.data["point"], "ui.editorAnnotations");
@@ -2401,5 +2408,274 @@ fn invalid_offline_source_config_shows_diagnostics_and_keeps_management_actions(
     ui.wait_for("text:/Configuration file: .*plugin-sources\\.toml/")?;
     ui.wait_for("text:/team: missing field/")?;
     ui.wait_for("Install from Folder")?;
+    Ok(())
+}
+
+#[component]
+fn PluginKeybindingsHarness() -> impl IntoElement {
+    use open_deveco_core::{KeymapPreset, KeymapSettings, plugin::Menu};
+
+    setup_with(true, true, |catalog| {
+        catalog.commands.clear();
+        for (id, title, keybinding) in [
+            (
+                "example.tools.status.conflict",
+                "Conflict Find Action",
+                "mod+shift+f",
+            ),
+            (
+                "example.tools.status.reserved",
+                "Reserved Paste Action",
+                "mod+v",
+            ),
+            (
+                "example.tools.status.invalid",
+                "Invalid Key Action",
+                "bogus+key",
+            ),
+            (
+                "example.tools.status.valid",
+                "Valid Shortcut Action",
+                "mod+shift+u",
+            ),
+            (
+                "example.tools.status.chord1",
+                "Primary Chord Action",
+                "ctrl+alt+k ctrl+u",
+            ),
+            (
+                "example.tools.status.chord2",
+                "Duplicate Chord Action",
+                "ctrl+alt+k ctrl+u",
+            ),
+        ] {
+            catalog.commands.push(Command {
+                id: id.into(),
+                plugin_id: "example.tools".into(),
+                title: title.into(),
+                keybinding: keybinding.into(),
+                ..Default::default()
+            });
+        }
+        for cmd in [
+            "example.tools.status.conflict",
+            "example.tools.status.valid",
+        ] {
+            catalog.menus.push(Menu {
+                command: cmd.into(),
+                location: "editorTab.context".into(),
+                ..Default::default()
+            });
+        }
+    });
+    crate::store::seed_plugin_editor();
+    crate::workbench::apply_keymap(KeymapSettings::default());
+    crate::plugins::bind_shortcuts();
+    crate::store::set_status_custom("Ready");
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(|| {
+            format!("Status {}", crate::store::status_message())
+        }))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(crate::controls::top_menu(
+                    "PluginMenu",
+                    vec![plugins::menu_items(
+                        "editorTab.context",
+                        Target::Editor(EditorTarget::Primary),
+                    )],
+                ))
+                .child(
+                    crate::controls::secondary_button("Open Palette", plugins::open_palette)
+                        .test_id("test.open-palette"),
+                )
+                .child(
+                    crate::controls::secondary_button("Open Search", plugins::open_everywhere)
+                        .test_id("test.open-everywhere"),
+                )
+                .child(
+                    crate::controls::secondary_button("Eclipse", || {
+                        crate::workbench::apply_keymap(KeymapSettings {
+                            preset: KeymapPreset::Eclipse,
+                            ..Default::default()
+                        });
+                    })
+                    .test_id("test.preset-eclipse"),
+                )
+                .child(
+                    crate::controls::secondary_button("DevEco", || {
+                        crate::workbench::apply_keymap(KeymapSettings::default());
+                    })
+                    .test_id("test.preset-deveco"),
+                )
+                .child(
+                    crate::controls::secondary_button("Rebind Find", || {
+                        let mut prefs = KeymapSettings::default();
+                        prefs
+                            .overrides
+                            .entry(KeymapPreset::DevEco)
+                            .or_default()
+                            .insert("menu.find_in_files".into(), "ctrl+alt+9".into());
+                        crate::store::set_status_custom("Ready");
+                        crate::workbench::apply_keymap(prefs);
+                    })
+                    .test_id("test.override-find-off"),
+                ),
+        )
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn rejected_plugin_shortcuts_hide_across_palette_everywhere_and_menus_and_recompute_on_keymap_change()
+-> Result<(), String> {
+    use nsh_core::{keymap::Keystroke, platform::ColorScheme};
+
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<PluginKeybindingsHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.color_scheme = scheme;
+        config.viewport = Size::new(px(1100.0), px(740.0));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Status Ready")?;
+
+        let mac_find_owned = Keystroke::parse_with("mod+shift+f", true)
+            .unwrap()
+            .label(Os::MacOs, true);
+        let mac_valid_owned = Keystroke::parse_with("mod+shift+u", true)
+            .unwrap()
+            .label(Os::MacOs, true);
+        let mac_find_label = mac_find_owned.as_str();
+        let mac_valid_label = mac_valid_owned.as_str();
+
+        // 1. In Command Palette (DevEco): rejected shortcuts hide, commands still run, valid displays.
+        ui.press("id:test.open-palette")?;
+        ui.wait_for("id:workbench.query")?;
+        for (query, title) in [
+            ("Reserved Paste", "Reserved Paste Action"),
+            ("Invalid Key", "Invalid Key Action"),
+            ("Duplicate Chord", "Duplicate Chord Action"),
+            ("Conflict Find", "Conflict Find Action"),
+        ] {
+            ui.clear("id:workbench.query")?;
+            ui.type_text("id:workbench.query", query)?;
+            ui.wait_for(title)?;
+            assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 0);
+        }
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Primary Chord")?;
+        ui.wait_for("Primary Chord Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Valid Shortcut")?;
+        ui.wait_for("Valid Shortcut Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+        assert!(ui.screen().texts().contains(&mac_valid_label));
+        assert!(
+            !ui.screen()
+                .layout("id:workbench.result-0")?
+                .unwrap()
+                .clipped
+        );
+
+        // Activating the conflicting command from Command Palette still executes cleanly.
+        ui.clear("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Conflict Find")?;
+        ui.wait_for("Conflict Find Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 0);
+        ui.press_key("enter")?;
+        ui.wait_for("Status example.tools · example.tools.status.conflict")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // 2. Search Everywhere: both All and Actions tabs match Command Palette rules.
+        ui.press("id:test.open-everywhere")?;
+        ui.wait_for("id:workbench.query")?;
+        for check_actions_tab in [false, true] {
+            if check_actions_tab {
+                ui.press("id:workbench.actions")?;
+                assert!(ui.screen().selected("id:workbench.actions")?);
+            }
+            ui.clear("id:workbench.query")?;
+            ui.type_text("id:workbench.query", "Valid Shortcut")?;
+            ui.wait_for("Valid Shortcut Action")?;
+            assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+            assert!(ui.screen().texts().contains(&mac_valid_label));
+
+            ui.clear("id:workbench.query")?;
+            ui.type_text("id:workbench.query", "Conflict Find")?;
+            ui.wait_for("Conflict Find Action")?;
+            assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 0);
+            assert!(!ui.screen().texts().contains(&mac_find_label));
+        }
+        ui.press("id:workbench.result-0")?;
+        ui.wait_for("Status example.tools · example.tools.status.conflict")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // 3. Plugin menu hides rejected mod+shift+f while displaying effective mod+shift+u.
+        ui.press("PluginMenu")?;
+        ui.wait_for("Conflict Find Action")?;
+        ui.wait_for("Valid Shortcut Action")?;
+        assert!(ui.screen().texts().contains(&mac_valid_label));
+        assert!(!ui.screen().texts().contains(&mac_find_label));
+        ui.press_key("escape")?;
+        ui.wait_for_gone("Conflict Find Action", Duration::from_secs(1))?;
+
+        // 4. Switching preset to Eclipse releases mod+shift+f and updates all views & dispatch.
+        ui.press("id:test.preset-eclipse")?;
+        ui.press("id:test.open-palette")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Conflict Find")?;
+        ui.wait_for("Conflict Find Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+        assert!(ui.screen().texts().contains(&mac_find_label));
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        ui.press("id:test.open-everywhere")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Conflict Find")?;
+        ui.wait_for("Conflict Find Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+        assert!(ui.screen().texts().contains(&mac_find_label));
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        ui.press("id:test.preset-deveco")?;
+        ui.press("id:test.open-palette")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Conflict Find")?;
+        ui.wait_for("Conflict Find Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 0);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // 5. Custom override freeing menu.find_in_files recomputes conflict reactively & binds shortcut.
+        ui.press("id:test.override-find-off")?;
+        ui.press("id:test.open-everywhere")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "Conflict Find")?;
+        ui.wait_for("Conflict Find Action")?;
+        assert_eq!(ui.screen().count("id:workbench.result-shortcut-0")?, 1);
+        assert!(ui.screen().texts().contains(&mac_find_label));
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+
+        // Pressing mod+shift+f directly now invokes the newly unbound plugin command.
+        ui.wait_for("Status Ready")?;
+        let before = calls().len();
+        ui.press_key("mod+shift+f")?;
+        ui.wait_for("Status example.tools · example.tools.status.conflict")?;
+        assert!(calls().len() > before);
+        assert_eq!(
+            calls().last().map(String::as_str),
+            Some("example.tools.status.conflict")
+        );
+    }
     Ok(())
 }
