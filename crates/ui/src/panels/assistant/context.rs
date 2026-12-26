@@ -265,7 +265,7 @@ fn results(
                         row.reveal(Default::default());
                     }
                 });
-                button()
+                let mut row_btn = button()
                     .element_ref(&row)
                     .test_id(&format!("assistant-context-{}", item.title))
                     .focusable(false)
@@ -311,7 +311,36 @@ fn results(
                             .truncate()
                             .text_size(px(11.))
                             .text_color(move || item_color(active())),
-                    )
+                    );
+                if let Source::File(rel) = &item.source {
+                    let rel = rel.clone();
+                    let unsaved_id = format!("assistant-context-unsaved-{}", item.title);
+                    row_btn = row_btn.child(when(
+                        move || model::live_file_state(&rel).is_some(),
+                        move || {
+                            view()
+                                .test_id(&unsaved_id)
+                                .flex_shrink_0()
+                                .px_1()
+                                .py_0p5()
+                                .rounded(px(3.))
+                                .bg(move || {
+                                    if active() {
+                                        theme().background.opacity(0.92)
+                                    } else {
+                                        crate::theme::warning().opacity(0.14)
+                                    }
+                                })
+                                .child(
+                                    text(tr("ai.unsaved_buffer_badge"))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(crate::theme::warning),
+                                )
+                        },
+                    ));
+                }
+                row_btn
             },
         ))))
 }
