@@ -458,6 +458,37 @@ fn submit_manual_add() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeEmptyKind {
+    Unconfigured,
+    NoFilterMatches,
+}
+
+fn scope_total_count(scope: OhpmDepScope) -> usize {
+    store::ohpm_active_module()
+        .map(|m| module_deps_for_scope(&m, scope).len())
+        .unwrap_or(0)
+}
+
+fn scope_count_label(filtered: usize, total: usize) -> SharedString {
+    if filtered != total {
+        format!("{filtered}/{total}").into()
+    } else {
+        total.to_string().into()
+    }
+}
+
+fn scope_empty_state(filtered: usize, total: usize) -> Option<ScopeEmptyKind> {
+    if filtered > 0 {
+        return None;
+    }
+    if total == 0 {
+        Some(ScopeEmptyKind::Unconfigured)
+    } else {
+        Some(ScopeEmptyKind::NoFilterMatches)
+    }
+}
+
 fn filtered_scope_deps(scope: OhpmDepScope) -> Vec<(String, String)> {
     let Some(module) = store::ohpm_active_module() else {
         return Vec::new();
@@ -2916,6 +2947,7 @@ fn installed_filter_bar() -> impl IntoElement {
         }))
         .child(
             inline_input()
+                .test_id("ohpm.filter-installed")
                 .flex_1()
                 .h(px(24.0))
                 .value(move || local_state().with(|st| st.installed_filter.clone()))
@@ -2957,6 +2989,7 @@ fn installed_filter_bar() -> impl IntoElement {
 
 fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
     view()
+        .test_id(&format!("ohpm.scope-{}", scope.short_label()))
         .w_full()
         .min_w(px(0.0))
         .p_2()
@@ -3003,14 +3036,8 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                         }))
                         .child(version_badge(move || -> SharedString {
                             let filtered = filtered_scope_deps(scope).len();
-                            let total = store::ohpm_active_module()
-                                .map(|m| module_deps_for_scope(&m, scope).len())
-                                .unwrap_or(0);
-                            if filtered != total {
-                                format!("{filtered}/{total}").into()
-                            } else {
-                                total.to_string().into()
-                            }
+                            let total = scope_total_count(scope);
+                            scope_count_label(filtered, total)
                         })),
                 )
                 .child(icon_button(
@@ -3021,7 +3048,11 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || filtered_scope_deps(scope).is_empty(),
+            move || {
+                let filtered = filtered_scope_deps(scope).len();
+                let total = scope_total_count(scope);
+                scope_empty_state(filtered, total) == Some(ScopeEmptyKind::Unconfigured)
+            },
             || {
                 text(tr("panels.ohpm_scope_empty"))
                     .w_full()
@@ -3030,6 +3061,58 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                     .text_size(px(11.5))
                     .line_height(LineHeight::Normal)
                     .text_color(move || theme().muted_foreground)
+            },
+        ))
+        .child(when(
+            move || {
+                let filtered = filtered_scope_deps(scope).len();
+                let total = scope_total_count(scope);
+                scope_empty_state(filtered, total) == Some(ScopeEmptyKind::NoFilterMatches)
+            },
+            move || {
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        text(tr("panels.ohpm_scope_no_match"))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_normal()
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        button()
+                            .test_id(&format!("ohpm.clear-filter-{}", scope.short_label()))
+                            .accessibility_label(tr("panels.ohpm_clear_filter"))
+                            .cursor_pointer()
+                            .focusable(true)
+                            .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
+                            .disabled(store::ohpm_busy)
+                            .disabled_style(|s| s.opacity(0.45))
+                            .h(px(20.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .active(|s| s.opacity(0.8))
+                            .on_press(|| {
+                                local_state().update(|st| st.installed_filter.clear());
+                            })
+                            .child(
+                                text(tr("panels.ohpm_clear_filter"))
+                                    .text_size(px(11.0))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(|| crate::theme::link()),
+                            ),
+                    )
             },
         ))
         .child(each(
@@ -5635,6 +5718,165 @@ mod tests {
                     ),
                 ]
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scope_empty_state_separates_unconfigured_groups_from_empty_filter_results() {
+        assert_eq!(scope_empty_state(0, 0), Some(ScopeEmptyKind::Unconfigured));
+        assert_eq!(
+            scope_empty_state(0, 2),
+            Some(ScopeEmptyKind::NoFilterMatches)
+        );
+        assert_eq!(scope_empty_state(1, 2), None);
+        assert_eq!(scope_empty_state(2, 2), None);
+        assert_eq!(scope_count_label(0, 0), SharedString::from("0"));
+        assert_eq!(scope_count_label(0, 2), SharedString::from("0/2"));
+        assert_eq!(scope_count_label(1, 2), SharedString::from("1/2"));
+        assert_eq!(scope_count_label(2, 2), SharedString::from("2"));
+
+        for lang in [
+            crate::i18n::LanguageOption::En,
+            crate::i18n::LanguageOption::ZhCn,
+            crate::i18n::LanguageOption::ZhTw,
+            crate::i18n::LanguageOption::Ru,
+        ] {
+            let empty = crate::i18n::startup_message(lang, "panels.ohpm_scope_empty");
+            let no_match = crate::i18n::startup_message(lang, "panels.ohpm_scope_no_match");
+            let clear = crate::i18n::startup_message(lang, "panels.ohpm_clear_filter");
+            assert!(!empty.is_empty());
+            assert!(!no_match.is_empty());
+            assert!(!clear.is_empty());
+            assert_ne!(empty, no_match);
+        }
+    }
+
+    #[component]
+    fn InstalledFilterHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_ohpm_window(false);
+            store::refresh_ohpm_modules();
+            store::set_ohpm_search_query(String::new());
+            store::clear_ohpm_results();
+            reset_workspace();
+        });
+        view().size_full().flex_col().child(ohpm_window_content())
+    }
+
+    #[test]
+    fn installed_filter_distinguishes_empty_scopes_zero_matches_partial_hits_and_clear()
+    -> Result<(), String> {
+        let dir = std::env::temp_dir()
+            .join("open-deveco-ohpm-installed-filter")
+            .join("entry");
+        let empty_dir = std::env::temp_dir()
+            .join("open-deveco-ohpm-installed-filter")
+            .join("empty_mod");
+        let gone = std::time::Duration::from_secs(1);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let original = crate::services::app_services();
+            let _restore = RestoreServices(original.clone());
+            let stub = DetailStub::default();
+            *stub.0.modules.lock().unwrap() = vec![
+                OhpmModuleDeps {
+                    module_name: "entry".into(),
+                    oh_package_path: dir.join("oh-package.json5"),
+                    package_dir: dir.clone(),
+                    dependencies: vec![
+                        ("@ohos/crypto".into(), "^1.0.0".into()),
+                        ("@ohos/zlib".into(), "^2.0.0".into()),
+                    ],
+                    dev_dependencies: vec![
+                        ("@ohos/hypium".into(), "^1.0.15".into()),
+                        ("@ohos/axios-mock".into(), "^0.2.0".into()),
+                    ],
+                    dynamic_dependencies: Vec::new(),
+                    ..Default::default()
+                },
+                OhpmModuleDeps {
+                    module_name: "empty_mod".into(),
+                    oh_package_path: empty_dir.join("oh-package.json5"),
+                    package_dir: empty_dir.clone(),
+                    ..Default::default()
+                },
+            ];
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(stub),
+                ..original
+            });
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<InstalledFilterHarness>());
+            config.viewport = Size::new(Points(1160.), Points(900.));
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:ohpm.filter-installed")?;
+            app.wait_for("id:ohpm.scope-dependencies >> @ohos/crypto")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> @ohos/hypium")?;
+            app.wait_for("id:ohpm.scope-dynamicDependencies >> 0")?;
+            app.wait_for("id:ohpm.scope-dynamicDependencies >> No dependencies in this scope")?;
+
+            // 1. Active filter matching zero packages: configured scopes show 0/N + filter empty
+            // message (never "No dependencies in this scope"), while genuinely empty scope keeps 0.
+            app.type_text("id:ohpm.filter-installed", "nonexistent-pkg")?;
+            app.wait_for("id:ohpm.scope-dependencies >> 0/2")?;
+            app.wait_for(
+                "id:ohpm.scope-dependencies >> No configured dependencies match this filter",
+            )?;
+            app.wait_for("id:ohpm.clear-filter-dependencies")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> 0/2")?;
+            app.wait_for(
+                "id:ohpm.scope-devDependencies >> No configured dependencies match this filter",
+            )?;
+            app.wait_for("id:ohpm.scope-dynamicDependencies >> 0")?;
+            app.wait_for("id:ohpm.scope-dynamicDependencies >> No dependencies in this scope")?;
+            app.wait_for_gone(
+                "id:ohpm.scope-dependencies >> No dependencies in this scope",
+                gone,
+            )?;
+            app.wait_for_gone(
+                "id:ohpm.scope-dynamicDependencies >> No configured dependencies match this filter",
+                gone,
+            )?;
+
+            // 2. Partial match: matching scope shows 1/2 + match; non-matching configured shows 0/2.
+            app.clear("id:ohpm.filter-installed")?;
+            app.type_text("id:ohpm.filter-installed", "mock")?;
+            app.wait_for("id:ohpm.scope-dependencies >> 0/2")?;
+            app.wait_for(
+                "id:ohpm.scope-dependencies >> No configured dependencies match this filter",
+            )?;
+            app.wait_for("id:ohpm.scope-devDependencies >> 1/2")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> @ohos/axios-mock")?;
+            app.wait_for_gone("id:ohpm.scope-devDependencies >> @ohos/hypium", gone)?;
+
+            // 3. Clearing filter via inline "Clear filter" button restores all configured rows immediately.
+            app.press("id:ohpm.clear-filter-dependencies")?;
+            app.wait_for("id:ohpm.scope-dependencies >> 2")?;
+            app.wait_for("id:ohpm.scope-dependencies >> @ohos/crypto")?;
+            app.wait_for("id:ohpm.scope-dependencies >> @ohos/zlib")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> 2")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> @ohos/hypium")?;
+            app.wait_for("id:ohpm.scope-devDependencies >> @ohos/axios-mock")?;
+
+            // 4. Module with genuinely zero dependencies keeps unconfigured state even when filtered.
+            app.wait_for("id:ohpm.module.1")?;
+            app.press("id:ohpm.module.1")?;
+            app.wait_for("id:ohpm.scope-dependencies >> 0")?;
+            app.wait_for("No dependencies in selected oh-package.json5")?;
+            app.type_text("id:ohpm.filter-installed", "axios")?;
+            app.wait_for("id:ohpm.scope-dependencies >> No dependencies in this scope")?;
+            app.wait_for_gone("id:ohpm.clear-filter-dependencies", gone)?;
         }
         Ok(())
     }

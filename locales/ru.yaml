@@ -1788,6 +1788,8 @@ panels:
   ohpm_readme_copy_code: "Копировать код"
   ohpm_readme_retry: "Повторить"
   ohpm_scope_empty: "В этой группе нет зависимостей"
+  ohpm_scope_no_match: "Нет настроенных зависимостей, соответствующих фильтру"
+  ohpm_clear_filter: "Сбросить фильтр"
   ohpm_source_active: "Источник: %{source}"
   ohpm_source_stale_tip: "Результаты получены из %{source}. Активный реестр изменён; повторите поиск для обновления."
   ohpm_stale_source: "Показаны результаты из %{source}. Нажмите «Поиск», чтобы запросить активный реестр."

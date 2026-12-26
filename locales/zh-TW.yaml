@@ -1788,6 +1788,8 @@ panels:
   ohpm_readme_copy_code: "複製程式碼"
   ohpm_readme_retry: "重試"
   ohpm_scope_empty: "目前依賴分組暫無設定項目"
+  ohpm_scope_no_match: "沒有符合目前篩選條件的已設定依賴"
+  ohpm_clear_filter: "清除篩選"
   ohpm_source_active: "結果來源：%{source}"
   ohpm_source_stale_tip: "目前結果來自 %{source}，與目前所選倉庫不同；重新搜尋以重新整理列表。"
   ohpm_stale_source: "目前顯示來自 %{source} 的結果。點擊「搜尋」可查詢所選倉庫。"

@@ -1788,6 +1788,8 @@ panels:
   ohpm_readme_copy_code: "复制代码"
   ohpm_readme_retry: "重试"
   ohpm_scope_empty: "当前依赖分组暂无配置项"
+  ohpm_scope_no_match: "没有匹配当前筛选条件的已配置依赖"
+  ohpm_clear_filter: "清空筛选"
   ohpm_source_active: "结果来源：%{source}"
   ohpm_source_stale_tip: "当前结果来自 %{source}，与当前所选仓库不同；重新搜索以刷新列表。"
   ohpm_stale_source: "当前显示来自 %{source} 的结果。点击“搜索”可查询所选仓库。"
