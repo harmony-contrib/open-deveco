@@ -681,6 +681,41 @@ pub fn set_ohpm_search_query(query: String) {
     close_detail_if(dropped);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingCustomHost {
+    Toggle { enabled: bool, host: String },
+    Host(String),
+}
+
+impl PendingCustomHost {
+    fn persist_host(&self) -> Option<&str> {
+        match self {
+            Self::Toggle { enabled: false, .. } => None,
+            Self::Toggle {
+                enabled: true,
+                host,
+            }
+            | Self::Host(host) => {
+                let trimmed = host.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+        }
+    }
+}
+
+pub(super) fn load_persisted_custom_host(
+    services: &open_deveco_core::AppServices,
+) -> (bool, String) {
+    let host = services
+        .project
+        .load_ohpm_custom_host()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let enabled = !host.trim().is_empty();
+    (enabled, host)
+}
+
 pub fn ohpm_use_custom_host() -> bool {
     state().with(|s| s.ohpm_use_custom_host)
 }
@@ -695,48 +730,141 @@ pub(super) fn on_registry_changed(s: &mut IdeState) -> Option<String> {
     dropped
 }
 
-pub fn toggle_ohpm_custom_host() {
-    let next_host = state().with(|s| {
-        if !s.ohpm_use_custom_host {
-            (!s.ohpm_custom_host.trim().is_empty()).then(|| s.ohpm_custom_host.clone())
-        } else {
-            None
-        }
-    });
-    let _ = app_services()
+pub(super) fn apply_saved_custom_host(
+    s: &mut IdeState,
+    enabled: bool,
+    host: String,
+    sync_draft: bool,
+) -> Option<String> {
+    let previous = registry(s);
+    s.ohpm_use_custom_host = enabled;
+    s.ohpm_custom_host = host;
+    if sync_draft {
+        s.ohpm_custom_host_draft = s.ohpm_custom_host.clone();
+    }
+    s.ohpm_custom_host_pending = None;
+    s.ohpm_custom_host_error = None;
+    s.ohpm_confirmation = None;
+    if registry(s) != previous {
+        on_registry_changed(s)
+    } else {
+        None
+    }
+}
+
+fn commit_custom_host(pending: PendingCustomHost) -> bool {
+    let save_result = app_services()
         .project
-        .save_ohpm_custom_host(next_host.as_deref());
+        .save_ohpm_custom_host(pending.persist_host());
     let mut dropped = None;
-    state().update(|s| {
-        let previous = registry(s);
-        s.ohpm_use_custom_host = !s.ohpm_use_custom_host;
-        s.ohpm_confirmation = None;
-        if registry(s) != previous {
-            dropped = on_registry_changed(s);
+    let succeeded = match save_result {
+        Ok(()) => {
+            state().update(|s| {
+                let (next_enabled, next_host) = match &pending {
+                    PendingCustomHost::Toggle { enabled: false, .. } => {
+                        (false, s.ohpm_custom_host.clone())
+                    }
+                    PendingCustomHost::Toggle {
+                        enabled: true,
+                        host,
+                    } => (true, host.clone()),
+                    PendingCustomHost::Host(host) => (s.ohpm_use_custom_host, host.clone()),
+                };
+                dropped = apply_saved_custom_host(s, next_enabled, next_host, true);
+            });
+            true
         }
-    });
+        Err(err) => {
+            let message: SharedString = err.to_string().into();
+            log::warn!("Failed to save custom OHPM registry setting: {message}");
+            state().update(|s| {
+                if let PendingCustomHost::Host(host) = &pending {
+                    s.ohpm_custom_host_draft = host.clone();
+                }
+                s.ohpm_custom_host_pending = Some(pending);
+                s.ohpm_custom_host_error = Some(message);
+            });
+            false
+        }
+    };
     close_detail_if(dropped);
+    succeeded
+}
+
+pub fn toggle_ohpm_custom_host() {
+    let pending = state().with(|s| {
+        let enabled = !s.ohpm_use_custom_host;
+        let host = if !s.ohpm_custom_host_draft.is_empty() || s.ohpm_custom_host_pending.is_some() {
+            s.ohpm_custom_host_draft.clone()
+        } else {
+            s.ohpm_custom_host.clone()
+        };
+        PendingCustomHost::Toggle { enabled, host }
+    });
+    let _ = commit_custom_host(pending);
 }
 
 pub fn ohpm_custom_host() -> String {
     state().with(|s| s.ohpm_custom_host.clone())
 }
 
+pub fn ohpm_custom_host_draft() -> String {
+    state().with(|s| s.ohpm_custom_host_draft.clone())
+}
+
+pub(crate) fn ohpm_custom_host_pending() -> Option<PendingCustomHost> {
+    state().with(|s| s.ohpm_custom_host_pending.clone())
+}
+
+pub fn ohpm_custom_host_error() -> Option<SharedString> {
+    state().with(|s| s.ohpm_custom_host_error.clone())
+}
+
 pub fn set_ohpm_custom_host(host: String) {
-    let trimmed = host.trim().to_owned();
-    let _ = app_services()
-        .project
-        .save_ohpm_custom_host((!trimmed.is_empty()).then_some(trimmed.as_str()));
-    let mut dropped = None;
+    let _ = commit_custom_host(PendingCustomHost::Host(host));
+}
+
+pub fn submit_ohpm_custom_host(host: String) {
+    if commit_custom_host(PendingCustomHost::Host(host)) {
+        ohpm_search(false);
+    }
+}
+
+pub fn retry_ohpm_custom_host() {
+    let Some(pending) = state().with_untracked(|s| s.ohpm_custom_host_pending.clone()) else {
+        return;
+    };
+    let _ = commit_custom_host(pending);
+}
+
+pub fn discard_ohpm_custom_host_changes() {
     state().update(|s| {
-        let previous = registry(s);
-        s.ohpm_custom_host = host;
-        s.ohpm_confirmation = None;
-        if registry(s) != previous {
-            dropped = on_registry_changed(s);
-        }
+        s.ohpm_custom_host_draft = s.ohpm_custom_host.clone();
+        s.ohpm_custom_host_pending = None;
+        s.ohpm_custom_host_error = None;
     });
-    close_detail_if(dropped);
+}
+
+#[cfg(test)]
+pub(crate) fn reload_ohpm_custom_host() {
+    match app_services().project.load_ohpm_custom_host() {
+        Ok(loaded) => {
+            let host = loaded.unwrap_or_default();
+            let enabled = !host.trim().is_empty();
+            let mut dropped = None;
+            state().update(|s| {
+                dropped = apply_saved_custom_host(s, enabled, host, true);
+            });
+            close_detail_if(dropped);
+        }
+        Err(err) => {
+            let message: SharedString = err.to_string().into();
+            log::warn!("Failed to load custom OHPM registry setting: {message}");
+            state().update(|s| {
+                s.ohpm_custom_host_error = Some(message);
+            });
+        }
+    }
 }
 
 pub fn ohpm_select_module(index: usize) {
@@ -3261,13 +3389,15 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, Default)]
     struct LockGuardHarnessState {
         root: PathBuf,
         modules: Vec<OhpmModuleDeps>,
         runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         ops: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, OhpmOperation)>>>,
         pins: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, String, String)>>>,
+        persisted_host: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+        save_host_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     }
 
     struct LockGuardProjectStub(LockGuardHarnessState);
@@ -3410,6 +3540,19 @@ mod tests {
                 root.join("oh-package.json5"),
                 format!(r#"{{"overrides":{{"{}":"{version}"}}}}"#, conflict.name),
             );
+            Ok(())
+        }
+        fn load_ohpm_custom_host(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(self.0.persisted_host.lock().unwrap().clone())
+        }
+        fn save_ohpm_custom_host(&self, host: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            if let Some(msg) = self.0.save_host_error.lock().unwrap().clone() {
+                return Err(open_deveco_core::CoreError::Internal(msg));
+            }
+            *self.0.persisted_host.lock().unwrap() = host
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(ToOwned::to_owned);
             Ok(())
         }
     }
@@ -3624,6 +3767,7 @@ mod tests {
             runs: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             ops: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             pins: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            ..Default::default()
         };
         let _ = LOCK_GUARD_STATE.set(state_handle);
         let shared = LOCK_GUARD_STATE.get().unwrap().clone();
@@ -3726,5 +3870,164 @@ mod tests {
         // Project switched -> returns Err, never writes to the new project.
         let same_list = vec![root_mod, mod_a, mod_b];
         assert!(resolve_partner_target(root_dir, other_dir, &target_a, Ok(same_list)).is_err());
+    }
+
+    static CUSTOM_HOST_PERSIST_STATE: std::sync::OnceLock<LockGuardHarnessState> =
+        std::sync::OnceLock::new();
+
+    #[component]
+    fn CustomHostPersistStoreState() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            reload_ohpm_custom_host();
+        });
+        let shared = CUSTOM_HOST_PERSIST_STATE.get().unwrap().clone();
+        let status = signal(String::from("ready"));
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || status.get()))
+            .child(text(move || {
+                format!(
+                    "state use={} host={} draft={} eff={} err={}",
+                    ohpm_use_custom_host(),
+                    ohpm_custom_host(),
+                    ohpm_custom_host_draft(),
+                    ohpm_active_registry_source(),
+                    ohpm_custom_host_error().unwrap_or_default(),
+                )
+            }))
+            .child(primary_button("Verify Failure Recovery", move || {
+                const HOST_A: &str = "https://repo-a.example.test/ohpm/";
+                const HOST_B: &str = "https://repo-b.example.test/ohpm/";
+                assert!(ohpm_use_custom_host());
+                assert_eq!(ohpm_custom_host(), HOST_A);
+                assert_eq!(ohpm_custom_host_draft(), HOST_A);
+                assert_eq!(ohpm_registry().as_deref(), Some(HOST_A));
+                assert!(ohpm_custom_host_error().is_none());
+
+                let loaded = IdeState::default();
+                assert!(loaded.ohpm_use_custom_host);
+                assert_eq!(loaded.ohpm_custom_host, HOST_A);
+                assert_eq!(loaded.ohpm_custom_host_draft, HOST_A);
+
+                // 1. Failing save on edit/submit to B keeps A active and preserves draft B.
+                *shared.save_host_error.lock().unwrap() = Some("disk full".into());
+                submit_ohpm_custom_host(HOST_B.into());
+                assert!(!ohpm_busy());
+                assert!(ohpm_use_custom_host());
+                assert_eq!(ohpm_custom_host(), HOST_A);
+                assert_eq!(ohpm_registry().as_deref(), Some(HOST_A));
+                assert_eq!(ohpm_custom_host_draft(), HOST_B);
+                assert_eq!(
+                    ohpm_custom_host_pending(),
+                    Some(PendingCustomHost::Host(HOST_B.into()))
+                );
+                assert!(ohpm_custom_host_error().is_some_and(|e| e.contains("disk full")));
+                assert_eq!(
+                    shared.persisted_host.lock().unwrap().as_deref(),
+                    Some(HOST_A)
+                );
+
+                // Retry succeeds once error clears.
+                *shared.save_host_error.lock().unwrap() = None;
+                retry_ohpm_custom_host();
+                assert!(ohpm_custom_host_error().is_none());
+                assert!(ohpm_custom_host_pending().is_none());
+                assert_eq!(ohpm_custom_host(), HOST_B);
+                assert_eq!(ohpm_custom_host_draft(), HOST_B);
+                assert_eq!(ohpm_registry().as_deref(), Some(HOST_B));
+                assert_eq!(
+                    shared.persisted_host.lock().unwrap().as_deref(),
+                    Some(HOST_B)
+                );
+
+                // 2. Failing edit followed by discard restores draft back to effective B.
+                *shared.save_host_error.lock().unwrap() = Some("read only".into());
+                set_ohpm_custom_host(HOST_A.into());
+                assert_eq!(ohpm_custom_host(), HOST_B);
+                assert_eq!(ohpm_custom_host_draft(), HOST_A);
+                discard_ohpm_custom_host_changes();
+                assert!(ohpm_custom_host_error().is_none());
+                assert!(ohpm_custom_host_pending().is_none());
+                assert_eq!(ohpm_custom_host_draft(), HOST_B);
+                assert_eq!(ohpm_custom_host(), HOST_B);
+
+                // 3. Failing toggle-off keeps toggle ON and B active until retry succeeds.
+                toggle_ohpm_custom_host();
+                assert!(ohpm_use_custom_host());
+                assert_eq!(ohpm_registry().as_deref(), Some(HOST_B));
+                assert_eq!(
+                    ohpm_custom_host_pending(),
+                    Some(PendingCustomHost::Toggle {
+                        enabled: false,
+                        host: HOST_B.into(),
+                    })
+                );
+                assert!(ohpm_custom_host_error().is_some_and(|e| e.contains("read only")));
+                assert_eq!(
+                    shared.persisted_host.lock().unwrap().as_deref(),
+                    Some(HOST_B)
+                );
+
+                // Reloading before retry restores persisted B cleanly without phantom drift.
+                reload_ohpm_custom_host();
+                assert!(ohpm_use_custom_host());
+                assert_eq!(ohpm_custom_host(), HOST_B);
+                assert_eq!(ohpm_custom_host_draft(), HOST_B);
+                assert!(ohpm_custom_host_error().is_none());
+
+                // Fail toggle-off again, then recover on retry and confirm reload stays default.
+                toggle_ohpm_custom_host();
+                assert!(ohpm_use_custom_host());
+                *shared.save_host_error.lock().unwrap() = None;
+                retry_ohpm_custom_host();
+                assert!(!ohpm_use_custom_host());
+                assert!(ohpm_registry().is_none());
+                assert_eq!(ohpm_active_registry_source(), DEFAULT_OHPM_REGISTRY);
+                assert_eq!(*shared.persisted_host.lock().unwrap(), None);
+                assert!(ohpm_custom_host_error().is_none());
+
+                reload_ohpm_custom_host();
+                assert!(!ohpm_use_custom_host());
+                assert!(ohpm_custom_host().is_empty());
+                assert!(ohpm_custom_host_draft().is_empty());
+                let reloaded = IdeState::default();
+                assert!(!reloaded.ohpm_use_custom_host);
+                assert!(reloaded.ohpm_custom_host.is_empty());
+
+                status.set("verified-330".into());
+            }))
+    }
+
+    #[test]
+    fn custom_host_save_failure_preserves_effective_registry_and_recovers_on_retry_and_reload()
+    -> Result<(), String> {
+        let shared = CUSTOM_HOST_PERSIST_STATE
+            .get_or_init(LockGuardHarnessState::default)
+            .clone();
+        *shared.persisted_host.lock().unwrap() =
+            Some("https://repo-a.example.test/ohpm/".to_owned());
+        *shared.save_host_error.lock().unwrap() = None;
+
+        let original = crate::services::app_services();
+        let _restore = RestoreStoreServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(LockGuardProjectStub(shared.clone())),
+            build: std::sync::Arc::new(LockGuardBuildStub(shared)),
+            ..original
+        });
+
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            CustomHostPersistStoreState,
+        >()))
+        .unwrap();
+        app.wait_for("text:ready")?;
+        app.press("Verify Failure Recovery")?;
+        app.wait_for("text:verified-330")?;
+        Ok(())
     }
 }

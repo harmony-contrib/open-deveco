@@ -1305,13 +1305,9 @@ fn persist_toolchain(close: bool) {
             let mut dropped_detail = None;
             state().update(|s| {
                 if let Some(url) = &changes.ohpm_registry {
-                    let previous = super::ohpm::registry(s);
-                    s.ohpm_custom_host = url.trim().to_owned();
-                    s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
-                    s.ohpm_confirmation = None;
-                    if super::ohpm::registry(s) != previous {
-                        dropped_detail = super::ohpm::on_registry_changed(s);
-                    }
+                    let host = url.trim().to_owned();
+                    let enabled = !host.is_empty();
+                    dropped_detail = super::ohpm::apply_saved_custom_host(s, enabled, host, true);
                 }
                 s.preferences = prefs;
                 if !memory_supported {
@@ -1345,13 +1341,9 @@ fn persist_toolchain(close: bool) {
                 crate::projects::other_windows(|| {
                     let mut dropped = None;
                     state().update(|s| {
-                        let previous = super::ohpm::registry(s);
-                        s.ohpm_custom_host = url.trim().to_owned();
-                        s.ohpm_use_custom_host = !s.ohpm_custom_host.is_empty();
-                        s.ohpm_confirmation = None;
-                        if super::ohpm::registry(s) != previous {
-                            dropped = super::ohpm::on_registry_changed(s);
-                        }
+                        let host = url.trim().to_owned();
+                        let enabled = !host.is_empty();
+                        dropped = super::ohpm::apply_saved_custom_host(s, enabled, host, true);
                     });
                     if let Some(pkg) = dropped {
                         super::ohpm::ohpm_detail::close_package(&pkg);
