@@ -1013,6 +1013,10 @@ mod tests {
 
     #[test]
     fn logging_reports_unavailable_host_and_keeps_log_level_setting_usable() -> Result<(), String> {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service = set_test_service(None);
         let _restore = Restore(app_services());
         set_app_services(test_services());
         let mut app = logging_app()?;
@@ -1044,6 +1048,10 @@ mod tests {
 
     #[test]
     fn logging_shows_loading_failure_empty_records_and_keyboard_refresh() -> Result<(), String> {
+        let _lock = SERVICE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _service = set_test_service(None);
         let _restore = Restore(app_services());
         let log = MockLog::gated(Ok(vec!["first failure".into()]));
         let mut services = test_services();
@@ -1096,7 +1104,6 @@ mod tests {
 
         log.set(Ok(vec!["keyboard failure".into()]));
         app.type_text("id:maintenance.harness-input", "x")?;
-        app.press_key("tab")?;
         app.press_key("tab")?;
         app.press_key("tab")?;
         app.press_key("return")?;
