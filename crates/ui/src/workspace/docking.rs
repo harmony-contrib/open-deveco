@@ -1572,4 +1572,175 @@ mod tests {
         app.wait_for("Dock the tool window to maximize it")?;
         Ok(())
     }
+
+    struct NoopTerminalService;
+
+    impl open_deveco_core::TerminalService for NoopTerminalService {
+        fn name(&self) -> &'static str {
+            "noop-pty"
+        }
+
+        fn open_session(
+            &self,
+            _: &std::path::Path,
+            _: Option<&std::path::Path>,
+            _: u16,
+            _: u16,
+        ) -> open_deveco_core::CoreResult<u64> {
+            Ok(1)
+        }
+
+        fn write_input(&self, _: u64, _: &[u8]) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn resize_session(&self, _: u64, _: u16, _: u16) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn drain_output(&self, _: u64) -> open_deveco_core::CoreResult<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn close_session(&self, _: u64) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+    }
+
+    struct RestoreAppServices(open_deveco_core::AppServices);
+
+    impl Drop for RestoreAppServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn BottomSplitRestoreHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+
+        let build = Tool::Bottom(BottomTab::BuildOutput);
+        let terminal = Tool::Bottom(BottomTab::Terminal);
+        build.move_to(Slot::BottomLeft);
+        terminal.move_to(Slot::BottomRight);
+        dock::resize(Slot::BottomLeft, 212.);
+        dock::set_split(Slot::BottomLeft, 0.45);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || format!("edge={:?}", dock::maximized_edge())))
+                    .child(text(move || {
+                        format!("split={:.2}", dock::split(Slot::BottomLeft))
+                    })),
+            )
+            .child(workspace_shell())
+    }
+
+    #[test]
+    fn side_by_side_bottom_panels_restore_editor_in_one_click_from_either_panel()
+    -> Result<(), String> {
+        let original = crate::services::app_services();
+        let _restore = RestoreAppServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            terminal: std::sync::Arc::new(NoopTerminalService),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<BottomSplitRestoreHarness>());
+            config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1280.), px(760.));
+            let mut app = Headless::start(config).expect("bottom split restore harness");
+
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("id:build-content")?;
+            app.wait_for("id:terminal-dock")?;
+            app.wait_for("edge=None")?;
+            app.wait_for("split=0.45")?;
+
+            let left_orig = app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds;
+            let right_orig = app.screen().layout("id:dock.BottomRight")?.unwrap().bounds;
+
+            // 1. Maximize Build -> open Terminal More menu -> click Restore once -> editor returns immediately.
+            app.press("id:dock.BottomLeft >> label:Build Options")?;
+            app.wait_for("Maximize Tool Window")?;
+            app.press("Maximize Tool Window")?;
+            app.wait_for("edge=Some(Bottom)")?;
+            app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+
+            app.press("id:dock.BottomRight >> label:Terminal Options")?;
+            app.wait_for("Restore Tool Window")?;
+            app.press("Restore Tool Window")?;
+            app.wait_for("edge=None")?;
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("split=0.45")?;
+            assert_eq!(
+                app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds,
+                left_orig
+            );
+            assert_eq!(
+                app.screen().layout("id:dock.BottomRight")?.unwrap().bounds,
+                right_orig
+            );
+
+            // 2. Reverse order: maximize Terminal -> open Build More menu -> click Restore once.
+            app.press("id:dock.BottomRight >> label:Terminal Options")?;
+            app.wait_for("Maximize Tool Window")?;
+            app.press("Maximize Tool Window")?;
+            app.wait_for("edge=Some(Bottom)")?;
+            app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+
+            app.press("id:dock.BottomLeft >> label:Build Options")?;
+            app.wait_for("Restore Tool Window")?;
+            app.press("Restore Tool Window")?;
+            app.wait_for("edge=None")?;
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("split=0.45")?;
+            assert_eq!(
+                app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds,
+                left_orig
+            );
+            assert_eq!(
+                app.screen().layout("id:dock.BottomRight")?.unwrap().bounds,
+                right_orig
+            );
+
+            // 3. Title-bar double-click maximize in Build restores editor cleanly from Terminal titlebar.
+            app.press("id:dock.BottomLeft >> text:Build >> nth=0")?;
+            app.press("id:dock.BottomLeft >> text:Build >> nth=0")?;
+            app.wait_for("edge=Some(Bottom)")?;
+            app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+
+            app.press("id:dock.BottomRight >> text:Terminal >> nth=0")?;
+            app.press("id:dock.BottomRight >> text:Terminal >> nth=0")?;
+            app.wait_for("edge=None")?;
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("split=0.45")?;
+            assert_eq!(
+                app.screen().layout("id:dock.BottomLeft")?.unwrap().bounds,
+                left_orig
+            );
+            assert_eq!(
+                app.screen().layout("id:dock.BottomRight")?.unwrap().bounds,
+                right_orig
+            );
+        }
+        Ok(())
+    }
 }
