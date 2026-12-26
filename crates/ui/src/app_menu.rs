@@ -415,6 +415,7 @@ fn view_menu() -> Item {
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
         RightPanelTab::ApplicationAgent,
+        RightPanelTab::QuickStart,
         RightPanelTab::Kits,
         RightPanelTab::Database,
         RightPanelTab::Hvigor,
@@ -428,7 +429,10 @@ fn view_menu() -> Item {
         RightPanelTab::IncludeHierarchy,
     ] {
         items.push(action(tab.i18n_key(), move || {
-            store::select_right_stripe_tab(tab)
+            store::select_right_stripe_tab(tab);
+            if tab == RightPanelTab::QuickStart && tab.visible() {
+                crate::workspace::quick_start::focus_panel();
+            }
         }));
     }
     items.push(action("kit.partner", store::kit::open_partners));

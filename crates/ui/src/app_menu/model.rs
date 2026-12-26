@@ -2650,4 +2650,129 @@ mod tests {
         ui.press("Open OHPM Tool Window")?;
         ui.wait_for("Active:OhpmIndex")
     }
+
+    #[component]
+    fn ViewToolWindowsQuickStartHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::update_active_content("unsaved".into());
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru);
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Toggle Quick Start",
+                        || {
+                            let items = menus(false)();
+                            let view_group =
+                                items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                            let tool_windows = view_group
+                                .children
+                                .iter()
+                                .find(|g| g.key == Some("menu.tool_windows"))
+                                .unwrap();
+                            let start = tool_windows
+                                .children
+                                .iter()
+                                .find(|item| item.label == nsh_core::t!("learn.start"))
+                                .expect("Quick Start entry in View -> Tool Windows");
+                            (start.run.as_ref().expect("quick start action"))();
+                        },
+                    ))
+                    .child(crate::controls::secondary_button("Clear Tabs", || {
+                        store::close_all_tabs();
+                    })),
+            )
+            .child(text(|| {
+                let items = menus(false)();
+                let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                let tool_windows = view_group
+                    .children
+                    .iter()
+                    .find(|g| g.key == Some("menu.tool_windows"))
+                    .unwrap();
+                let expected = nsh_core::t!("learn.start");
+                let count = tool_windows
+                    .children
+                    .iter()
+                    .filter(|item| item.label == expected)
+                    .count();
+                format!("QS:{expected}:{count}")
+            }))
+            .child(text(|| {
+                format!(
+                    "Screen:{:?} Tabs:{:?} Dirty:{} Content:{}",
+                    store::current_screen(),
+                    store::open_tabs(),
+                    store::is_tab_dirty(0),
+                    store::active_content(),
+                )
+            }))
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn view_tool_windows_exposes_quick_start_and_preserves_editor_across_locales()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ViewToolWindowsQuickStartHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut ui = Headless::start(config).expect("view tool windows quick start harness");
+        ui.wait_for("Lang En")?;
+
+        for (button, expected) in [
+            ("Lang En", "Quick Start"),
+            ("Lang ZhCn", "快速入门"),
+            ("Lang ZhTw", "快速入門"),
+            ("Lang Ru", "Быстрый старт"),
+        ] {
+            ui.press(button)?;
+            ui.wait_for(&format!("QS:{expected}:1"))?;
+        }
+
+        // Dirty editor context preserved when Quick Start opens and dismisses via Escape.
+        ui.press("Lang En")?;
+        ui.wait_for("QS:Quick Start:1")?;
+        ui.wait_for("Screen:Workspace Tabs:[0, 1] Dirty:true Content:unsaved")?;
+        ui.press("Toggle Quick Start")?;
+        ui.wait_for("id:dock.RightTop >> id:quick-start")?;
+        ui.wait_for("id:quick-start.arkts")?;
+        ui.wait_for("Screen:Workspace Tabs:[0, 1] Dirty:true Content:unsaved")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:quick-start", timeout)?;
+        ui.press_key("x")?;
+        ui.wait_for("Screen:Workspace Tabs:[0, 1] Dirty:true Content:xunsaved")?;
+
+        // Empty workspace also opens and dismisses Quick Start cleanly without returning to Welcome.
+        ui.press("Clear Tabs")?;
+        ui.wait_for("Don't Save")?;
+        ui.press("Don't Save")?;
+        ui.wait_for("Screen:Workspace Tabs:[] Dirty:false Content:")?;
+        ui.press("Toggle Quick Start")?;
+        ui.wait_for("id:dock.RightTop >> id:quick-start")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:quick-start", timeout)?;
+        ui.wait_for("Screen:Workspace Tabs:[] Dirty:false Content:")
+    }
 }

@@ -77,6 +77,9 @@ impl Entry {
             Self::Survey => crate::maintenance::open_survey(),
             Self::Feedback => crate::maintenance::open_feedback(),
         }
+        if self == Self::Panel(Tool::Right(RightPanelTab::QuickStart)) && self.visible() {
+            crate::workspace::quick_start::focus_panel();
+        }
     }
 
     fn in_stripe(self) -> bool {
@@ -132,6 +135,7 @@ impl Entry {
         let aliases: &[&str] = match self {
             Self::Panel(Tool::Bottom(BottomTab::Reports)) => &["cloud.reports", "coverage.title"],
             Self::Panel(Tool::Bottom(BottomTab::Git)) => &["vcs.open", "vcs.git"],
+            Self::Panel(Tool::Right(RightPanelTab::QuickStart)) => &["learn.arkts"],
             Self::Panel(Tool::Right(RightPanelTab::Hierarchy)) => &["source.calls", "source.types"],
             Self::Panel(Tool::Left(LeftToolTab::OhpmIndex)) => {
                 &["kit.ohpm", "menu.open_ohpm", "tabs.ohpm"]
@@ -2679,6 +2683,101 @@ mod tests {
             app.wait_for("Remove from Sidebar")?;
             app.press("Remove from Sidebar")?;
             app.wait_for_gone("id:stripe.tool.tabs.ohpm", timeout)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn more_tools_locates_quick_start_across_languages_and_themes_without_duplicates()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<OhpmMoreToolsHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("quick start more tools harness");
+            app.wait_for("id:stripe.more")?;
+
+            for (button, expected_label, queries) in [
+                (
+                    "Lang En",
+                    "Quick Start",
+                    ["Quick Start", "quick start", "quickstart"],
+                ),
+                (
+                    "Lang ZhCn",
+                    "快速入门",
+                    ["快速入门", "Quick Start", "quick start"],
+                ),
+                (
+                    "Lang ZhTw",
+                    "快速入門",
+                    ["快速入門", "Quick Start", "quick start"],
+                ),
+                (
+                    "Lang Ru",
+                    "Быстрый старт",
+                    ["Быстрый старт", "Quick Start", "quick start"],
+                ),
+            ] {
+                app.press(button)?;
+                app.wait_for(&format!(
+                    "id:stripe.tool.tabs.ohpm_index >> {}",
+                    match button {
+                        "Lang ZhCn" | "Lang ZhTw" => "OHPM 索引",
+                        "Lang Ru" => "Индекс OHPM",
+                        _ => "OHPM Index",
+                    }
+                ))?;
+                for query in queries {
+                    app.press("id:stripe.more")?;
+                    app.wait_for("id:stripe.search")?;
+                    app.type_text("id:stripe.search", query)?;
+                    app.wait_for(&format!("id:stripe.open.learn.start >> {expected_label}"))?;
+                    escape_more_tools_returns_focus(&mut app)?;
+                    assert_eq!(app.screen().count("id:quick-start")?, 0);
+                }
+            }
+
+            // Pinning moves Quick Start to right stripe without duplicates, unpinning/removing restores search.
+            app.press("Lang En")?;
+            app.wait_for("id:stripe.tool.tabs.ohpm_index >> OHPM Index")?;
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Quick Start")?;
+            app.wait_for("id:stripe.open.learn.start >> Quick Start")?;
+            app.press("id:stripe.pin.learn.start")?;
+            app.wait_for_gone("id:stripe.open.learn.start", timeout)?;
+            escape_more_tools_returns_focus(&mut app)?;
+            app.wait_for("id:stripe.tool.learn.start")?;
+            assert_eq!(app.screen().count("id:stripe.tool.learn.start")?, 1);
+
+            app.right_click("id:stripe.tool.learn.start >> Quick Start")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.learn.start", timeout)?;
+
+            // Keyboard Enter opens Quick Start once, and Escape dismisses it cleanly.
+            app.press("id:stripe.more")?;
+            app.type_text("id:stripe.search", "Quick Start")?;
+            app.wait_for("id:stripe.open.learn.start >> Quick Start")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:dock.RightTop >> id:quick-start")?;
+            assert_eq!(app.screen().count("id:quick-start")?, 1);
+            assert_eq!(app.screen().count("id:stripe.tool.learn.start")?, 1);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:quick-start", timeout)?;
+
+            // Clean up stripe pin/recent state before next theme pass.
+            app.right_click("id:stripe.tool.learn.start >> Quick Start")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.learn.start", timeout)?;
         }
         Ok(())
     }
