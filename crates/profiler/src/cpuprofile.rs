@@ -85,10 +85,11 @@ pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
     let span = (profile["endTime"].as_f64().unwrap_or_default()
         - profile["startTime"].as_f64().unwrap_or_default())
     .max(0.0);
-    let samples = profile["samples"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let samples = match profile.get("samples") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(arr)) => arr.as_slice(),
+        Some(_) => return Err(invalid("Invalid CPU samples field")),
+    };
     let deltas = profile["timeDeltas"]
         .as_array()
         .map(Vec::as_slice)
@@ -115,8 +116,14 @@ pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
             1.0
         };
         let have_time = deltas.iter().any(|v| v.as_f64().is_some_and(|v| v > 0.));
+        let mut invalid_samples = 0usize;
+        let mut first_invalid: Option<String> = None;
         for (i, sample) in samples.iter().enumerate() {
             let Some(&index) = id(sample).and_then(|n| ids.get(&n)) else {
+                invalid_samples += 1;
+                if first_invalid.is_none() {
+                    first_invalid = Some(sample.to_string());
+                }
                 continue;
             };
             count += 1;
@@ -130,6 +137,13 @@ pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
                 step
             };
             nodes[index].self_ms += dt;
+        }
+        if invalid_samples > 0 {
+            return Err(invalid(&format!(
+                "Invalid CPU sample reference: {invalid_samples} of {} sample(s) reference missing node ID (first: {})",
+                samples.len(),
+                first_invalid.unwrap_or_default()
+            )));
         }
     }
     aggregate(nodes, roots, span / 1000.0, count, ProfileSampleKind::Cpu)
@@ -329,5 +343,51 @@ mod tests {
         let r=native(r#"{"SymbolMap":{"7":{"symbol":"foo","file":0}},"symbolsFileList":["lib.so"],"recordSampleInfo":[{"processes":[{"threads":[{"eventCount":55,"sampleCount":2,"tid":4,"CallOrder":{"callStack":[{"symbol":7,"selfEvents":55}]}}]}]}]}"#).unwrap();
         assert_eq!(r.hotspots[0].symbol, "foo");
         assert_eq!(r.hotspots[0].self_ms, 20.);
+    }
+
+    #[test]
+    fn rejects_invalid_sample_references_while_keeping_empty_and_hit_count_valid() {
+        // All samples invalid -> rejected with explicit error.
+        let all_invalid = parse_cpuprofile_json(
+            r#"{"nodes":[{"id":1,"callFrame":{"functionName":"only"}}],"samples":[999]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(all_invalid.contains("1 of 1"), "{all_invalid}");
+        assert!(all_invalid.contains("999"), "{all_invalid}");
+
+        // Partially invalid samples -> rejected rather than silently skewed.
+        let partial_invalid = parse_cpuprofile_json(
+            r#"{"nodes":[{"id":1,"callFrame":{"functionName":"only"}}],"samples":[1,999,1]}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(partial_invalid.contains("1 of 3"), "{partial_invalid}");
+        assert!(partial_invalid.contains("999"), "{partial_invalid}");
+
+        // Non-array samples field -> rejected.
+        assert!(
+            parse_cpuprofile_json(
+                r#"{"nodes":[{"id":1,"callFrame":{"functionName":"only"}}],"samples":"bad"}"#
+            )
+            .is_err()
+        );
+
+        // Legitimate hitCount-only report without samples -> accepted.
+        let hit_only = parse_cpuprofile_json(
+            r#"{"nodes":[{"id":1,"hitCount":4,"callFrame":{"functionName":"busy"}}],"startTime":0,"endTime":4000}"#,
+        )
+        .unwrap();
+        assert_eq!(hit_only.hotspots.len(), 1);
+        assert_eq!(hit_only.hotspots[0].symbol, "busy");
+        assert_eq!(hit_only.hotspots[0].self_ms, 4.0);
+
+        // Legitimate empty sample report (no samples, zero hitCount) -> accepted.
+        let empty = parse_cpuprofile_json(
+            r#"{"nodes":[{"id":1,"callFrame":{"functionName":"idle"}}],"samples":[]}"#,
+        )
+        .unwrap();
+        assert!(empty.hotspots.is_empty());
+        assert_eq!(empty.duration_ms, 0);
     }
 }
