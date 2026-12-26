@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 use wasmtime::{
-    Engine, Store, UpdateDeadline,
+    Engine, Store, StoreLimitsBuilder, UpdateDeadline,
     component::{
         Component, ComponentNamedList, Instance, Lift, Linker, Lower, Resource, ResourceTable,
         types::ComponentItem,
@@ -37,6 +37,8 @@ use super::{
     },
 };
 use crate::runtime::Clock;
+
+const ZED_MAX_MEMORY_BYTES: usize = 256 << 20;
 
 const ALLOWED_ZED_ROOT_IMPORTS: &[&str] = &[
     "get-settings",
@@ -388,11 +390,20 @@ impl ZedExtensionInstance {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let deadline = Instant::now() + budget.timeout;
+        let limits = StoreLimitsBuilder::new()
+            .memories(16)
+            .memory_size(ZED_MAX_MEMORY_BYTES)
+            .tables(32)
+            .table_elements(65_536)
+            .instances(64)
+            .trap_on_grow_failure(true)
+            .build();
         let state = ZedStoreState {
             extension_id: self.extension_id.clone(),
             workdir: self.workdir.clone(),
             wasi,
             table: ResourceTable::new(),
+            limits,
             callbacks,
             ls_statuses: self.ls_statuses.clone(),
             cancelled: self.cancelled.clone(),
@@ -401,6 +412,7 @@ impl ZedExtensionInstance {
             stderr_pipe,
         };
         let mut store = Store::new(&self.engine, state);
+        store.limiter(|s| &mut s.limits);
         store
             .set_fuel(budget.fuel)
             .map_err(|e| format!("Failed setting fuel: {e}"))?;

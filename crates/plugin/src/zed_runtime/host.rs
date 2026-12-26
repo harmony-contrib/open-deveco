@@ -12,7 +12,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use wasmtime::component::{HasSelf, Linker, Resource, ResourceTable};
+use wasmtime::{
+    StoreLimits,
+    component::{HasSelf, Linker, Resource, ResourceTable},
+};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView, p2::pipe::MemoryOutputPipe};
 
 use super::{
@@ -104,6 +107,7 @@ pub(crate) struct ZedStoreState {
     pub workdir: PathBuf,
     pub wasi: WasiCtx,
     pub table: ResourceTable,
+    pub limits: StoreLimits,
     pub callbacks: ZedHostCallbacks,
     pub ls_statuses: Arc<Mutex<BTreeMap<String, ZedLsInstallationStatus>>>,
     pub cancelled: Arc<AtomicBool>,
@@ -326,33 +330,48 @@ fn detect_host_platform() -> (ZedOs, ZedArchitecture) {
 
 struct DefaultNodeHandler;
 
-fn validate_npm_package_name(name: &str) -> Result<Vec<String>, String> {
-    if name.is_empty()
-        || name.len() > 214
-        || name.starts_with('-')
-        || name.contains(['\\', '\0', ' '])
-        || name.chars().any(char::is_control)
+fn validate_npm_segment(seg: &str, full_name: &str) -> Result<(), String> {
+    if seg.is_empty()
+        || seg.starts_with('.')
+        || seg.starts_with('-')
+        || seg.contains("..")
+        || !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
+        return Err(format!("Invalid npm package name '{full_name}'"));
+    }
+    Ok(())
+}
+
+fn validate_npm_package_name(name: &str) -> Result<Vec<String>, String> {
+    if name.is_empty() || name.len() > 214 {
         return Err(format!("Invalid npm package name '{name}'"));
     }
-    let parts: Vec<String> = if let Some(rest) = name.strip_prefix('@') {
+    if let Some(rest) = name.strip_prefix('@') {
         let (scope, pkg) = rest
             .split_once('/')
             .ok_or_else(|| format!("Invalid scoped npm package '{name}'"))?;
-        if scope.is_empty() || pkg.is_empty() || scope.contains("..") || pkg.contains("..") {
-            return Err(format!("Unsafe scoped npm package '{name}'"));
-        }
-        vec![format!("@{scope}"), pkg.to_owned()]
+        validate_npm_segment(scope, name)?;
+        validate_npm_segment(pkg, name)?;
+        Ok(vec![format!("@{scope}"), pkg.to_owned()])
     } else {
-        if name.contains(['/', '.']) && name == ".." {
-            return Err(format!("Unsafe npm package '{name}'"));
-        }
-        if name.contains('/') || name.contains("..") {
-            return Err(format!("Invalid unscoped npm package '{name}'"));
-        }
-        vec![name.to_owned()]
-    };
-    Ok(parts)
+        validate_npm_segment(name, name)?;
+        Ok(vec![name.to_owned()])
+    }
+}
+
+fn validate_npm_version(version: &str) -> Result<(), String> {
+    if version.is_empty()
+        || version.len() > 128
+        || version.starts_with('-')
+        || !version.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_' | b'~' | b'^')
+        })
+    {
+        return Err(format!("Invalid npm version '{version}'"));
+    }
+    Ok(())
 }
 
 impl ZedNodeHandler for DefaultNodeHandler {
@@ -438,15 +457,7 @@ impl ZedNodeHandler for DefaultNodeHandler {
         cancel: &AtomicBool,
     ) -> Result<(), String> {
         let _parts = validate_npm_package_name(package_name)?;
-        if version.is_empty()
-            || version.len() > 128
-            || version.starts_with('-')
-            || !version.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_' | b'~' | b'^')
-            })
-        {
-            return Err(format!("Invalid npm version '{version}'"));
-        }
+        validate_npm_version(version)?;
         let npm = which_in_path("npm").ok_or("npm CLI not found on PATH")?;
         let spec = format!("{package_name}@{version}");
         let mut child = Command::new(npm)
@@ -738,9 +749,16 @@ impl v0_8_0::zed::extension::nodejs::Host for ZedStoreState {
         &mut self,
         package_name: String,
     ) -> wasmtime::Result<Result<String, String>> {
+        if let Err(err) = self.check_budget() {
+            return Ok(Err(err));
+        }
+        if let Err(err) = validate_npm_package_name(&package_name) {
+            return Ok(Err(err));
+        }
+        let encoded = package_name.replace('/', "%2F");
         if let Err(err) = self.authorize_capability(
             ZedCapabilityKind::HttpRequest,
-            format!("https://registry.npmjs.org/{package_name}/latest"),
+            format!("https://registry.npmjs.org/{encoded}/latest"),
             "npm latest version lookup",
         ) {
             return Ok(Err(err));
@@ -760,6 +778,9 @@ impl v0_8_0::zed::extension::nodejs::Host for ZedStoreState {
         if let Err(err) = self.check_budget() {
             return Ok(Err(err));
         }
+        if let Err(err) = validate_npm_package_name(&package_name) {
+            return Ok(Err(err));
+        }
         Ok(self
             .node_handler()
             .npm_package_installed_version(&self.workdir, &package_name))
@@ -770,6 +791,12 @@ impl v0_8_0::zed::extension::nodejs::Host for ZedStoreState {
         package_name: String,
         version: String,
     ) -> wasmtime::Result<Result<(), String>> {
+        if let Err(err) = validate_npm_package_name(&package_name) {
+            return Ok(Err(err));
+        }
+        if let Err(err) = validate_npm_version(&version) {
+            return Ok(Err(err));
+        }
         if let Err(err) = self.authorize_capability(
             ZedCapabilityKind::NpmInstallPackage,
             format!("{package_name}@{version}"),
@@ -1637,5 +1664,120 @@ impl v0_0_1::ExtensionImports for ZedStoreState {
         };
         self.set_ls_status(&server_name, mapped);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zed_runtime::http::{ZedHttpResponseData, ZedHttpResponseStreamData};
+
+    struct MockRegistryHttp {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl ZedHttpHandler for MockRegistryHttp {
+        fn fetch(
+            &self,
+            req: &ZedHttpRequest,
+            _deadline: Instant,
+            _cancel: &AtomicBool,
+        ) -> Result<ZedHttpResponseData, String> {
+            self.seen.lock().unwrap().push(req.url.clone());
+            Ok(ZedHttpResponseData {
+                headers: vec![],
+                body: br#"{"version":"1.2.3"}"#.to_vec(),
+            })
+        }
+
+        fn fetch_stream(
+            &self,
+            _req: &ZedHttpRequest,
+            _deadline: Instant,
+            _cancel: &AtomicBool,
+        ) -> Result<ZedHttpResponseStreamData, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn npm_package_validation_rejects_protocol_and_specifier_injections() {
+        assert_eq!(
+            validate_npm_package_name("ark-lsp").unwrap(),
+            vec!["ark-lsp"]
+        );
+        assert_eq!(
+            validate_npm_package_name("@arkts/language-server").unwrap(),
+            vec!["@arkts", "language-server"]
+        );
+        assert_eq!(
+            validate_npm_package_name("@types/node_1.2").unwrap(),
+            vec!["@types", "node_1.2"]
+        );
+
+        let rejected = [
+            "",
+            ".hidden",
+            "-flag",
+            "..",
+            "a..b",
+            "file:local",
+            "git+https://example.invalid/pkg",
+            "foo@bar",
+            "foo@1.0.0",
+            "foo?query=1",
+            "foo#frag",
+            "foo/bar",
+            "foo\\bar",
+            "foo bar",
+            "@/pkg",
+            "@scope/",
+            "@scope",
+            "@scope/a/b",
+            "@a@b/pkg",
+            "@scope/pkg@1.0.0",
+            "@.scope/pkg",
+            "@-scope/pkg",
+            "@scope/.pkg",
+            "@scope/-pkg",
+            "@scope/a..b",
+            "@a..b/pkg",
+        ];
+
+        let http = MockRegistryHttp {
+            seen: Mutex::new(Vec::new()),
+        };
+        let node = DefaultNodeHandler;
+        let cancel = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let dir = tempfile::tempdir().unwrap();
+
+        for bad in rejected {
+            assert!(validate_npm_package_name(bad).is_err(), "accepted {bad:?}");
+            assert!(
+                node.npm_package_latest_version(bad, &http, deadline, &cancel)
+                    .is_err(),
+                "latest allowed {bad:?}"
+            );
+            assert!(
+                node.npm_package_installed_version(dir.path(), bad).is_err(),
+                "installed allowed {bad:?}"
+            );
+            assert!(
+                node.npm_install_package(dir.path(), bad, "1.0.0", deadline, &cancel)
+                    .is_err(),
+                "install allowed {bad:?}"
+            );
+        }
+        assert!(http.seen.lock().unwrap().is_empty());
+
+        let ver = node
+            .npm_package_latest_version("@arkts/language-server", &http, deadline, &cancel)
+            .unwrap();
+        assert_eq!(ver, "1.2.3");
+        assert_eq!(
+            http.seen.lock().unwrap().as_slice(),
+            ["https://registry.npmjs.org/@arkts%2Flanguage-server/latest"]
+        );
     }
 }

@@ -606,6 +606,7 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
                 (export "github-release-by-tag-name" (func (param "repo" string) (param "tag" string) (result (result $gr (error string)))))
             ))
             (import "zed:extension/nodejs" (instance $node
+                (export "npm-package-latest-version" (func (param "package-name" string) (result (result string (error string)))))
                 (export "npm-package-installed-version" (func (param "package-name" string) (result (result (option string) (error string)))))
                 (export "npm-install-package" (func (param "package-name" string) (param "version" string) (result (result (error string)))))
             ))
@@ -628,6 +629,7 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
             (core func $c-chunk (canon lower (func $http "[method]http-response-stream.next-chunk") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
             (core func $c-gh-latest (canon lower (func $gh "latest-github-release") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
             (core func $c-gh-tag (canon lower (func $gh "github-release-by-tag-name") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (core func $c-npm-latest (canon lower (func $node "npm-package-latest-version") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
             (core func $c-npm-inst (canon lower (func $node "npm-install-package") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
             (core func $c-npm-has (canon lower (func $node "npm-package-installed-version") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
             (core func $c-proc (canon lower (func $proc "run-command") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
@@ -643,6 +645,7 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
                 (import "host" "chunk" (func $chunk (param i32 i32)))
                 (import "host" "gh_latest" (func $gh_latest (param i32 i32 i32 i32 i32)))
                 (import "host" "gh_tag" (func $gh_tag (param i32 i32 i32 i32 i32)))
+                (import "host" "npm_latest" (func $npm_latest (param i32 i32 i32)))
                 (import "host" "npm_inst" (func $npm_inst (param i32 i32 i32 i32 i32)))
                 (import "host" "npm_has" (func $npm_has (param i32 i32 i32)))
                 (import "host" "proc" (func $proc (param i32 i32 i32 i32 i32 i32 i32)))
@@ -753,6 +756,18 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
                             (call $dl (i32.const 1050) (i32.const 31) (i32.const 1100) (i32.const 9) (i32.const 5) (i32.const 400))
                             (return (call $ret_res (i32.const 400)))))
 
+                    ;; 'b' -> "badpkg:<pkg>": verify latest, installed, and install all reject unsafe npm identifiers
+                    (if (i32.eq (local.get $tag) (i32.const 98))
+                        (then
+                            (call $npm_latest (i32.add (local.get $id_ptr) (i32.const 7)) (i32.sub (local.get $id_len) (i32.const 7)) (i32.const 400))
+                            (if (i32.eq (i32.load (i32.const 400)) (i32.const 0))
+                                (then unreachable))
+                            (call $npm_has (i32.add (local.get $id_ptr) (i32.const 7)) (i32.sub (local.get $id_len) (i32.const 7)) (i32.const 400))
+                            (if (i32.eq (i32.load (i32.const 400)) (i32.const 0))
+                                (then unreachable))
+                            (call $npm_inst (i32.add (local.get $id_ptr) (i32.const 7)) (i32.sub (local.get $id_len) (i32.const 7)) (i32.const 1180) (i32.const 5) (i32.const 400))
+                            (return (call $ret_res (i32.const 400)))))
+
                     ;; 'n' -> "npm-install" vs "npm-has"
                     (if (i32.eq (local.get $tag) (i32.const 110))
                         (then
@@ -791,6 +806,7 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
                     (export "chunk" (func $c-chunk))
                     (export "gh_latest" (func $c-gh-latest))
                     (export "gh_tag" (func $c-gh-tag))
+                    (export "npm_latest" (func $c-npm-latest))
                     (export "npm_inst" (func $c-npm-inst))
                     (export "npm_has" (func $c-npm-has))
                     (export "proc" (func $c-proc))
@@ -903,6 +919,31 @@ fn capability_gates_block_unapproved_ops_and_run_approved_http_github_node_proce
     host.set_zed_approval_callback(Arc::new(|_| true));
     let proc_out = host.zed_language_server_command(&id, "proc", &wt).unwrap();
     assert!(proc_out.command.contains("cargo"));
+
+    // 4. Reject non-package protocols and specifiers across npm host functions even when approved.
+    for bad in [
+        "file:local",
+        "foo@bar",
+        "foo?x=1",
+        "foo#frag",
+        ".hidden",
+        "-flag",
+        "a..b",
+        "@scope/a/b",
+        "@/pkg",
+    ] {
+        let err = host
+            .zed_language_server_command(&id, &format!("badpkg:{bad}"), &wt)
+            .expect_err("unsafe npm package identifier must be rejected");
+        assert!(err.contains("Invalid npm package"), "unexpected err: {err}");
+    }
+    assert!(
+        !mock_http
+            .seen_urls()
+            .iter()
+            .any(|u| u.contains("npmjs.org")),
+        "invalid npm package name must not hit HTTP client"
+    );
 }
 
 #[test]
@@ -1901,6 +1942,11 @@ fn budget_limits_trap_recovery_uninstall_cleanup_and_native_isolation() {
                     (i32.store (i32.const 0) (i32.const 1)))
                 (func (export "ls_cmd") (param $p i32) (param $len i32) (param $wt i32) (result i32)
                     (call $drop_wt (local.get $wt))
+                    ;; 'g' -> dirty memory byte 0 to 7, then exceed 256 MiB via single memory.grow
+                    (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 103))
+                        (then
+                            (i32.store (i32.const 0) (i32.const 7))
+                            (drop (memory.grow (i32.const 4100)))))
                     ;; 'l' -> infinite loop until fuel or epoch deadline traps
                     (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 108))
                         (then (loop $spin (br $spin))))
@@ -1941,6 +1987,21 @@ fn budget_limits_trap_recovery_uninstall_cleanup_and_native_isolation() {
         "unexpected budget trap error: {err}"
     );
     // Healthy call re-initializes fresh singleton cleanly.
+    assert_eq!(
+        host.zed_language_server_command(&id, "healthy", &wt)
+            .unwrap()
+            .command,
+        "ok-1"
+    );
+
+    // Excessive memory.grow triggers StoreLimits trap and tears down poisoned singleton.
+    let mem_err = host
+        .zed_language_server_command(&id, "grow-bomb", &wt)
+        .expect_err("excessive memory.grow must fail StoreLimits");
+    assert!(
+        mem_err.contains("execution failed"),
+        "unexpected memory limit error: {mem_err}"
+    );
     assert_eq!(
         host.zed_language_server_command(&id, "healthy", &wt)
             .unwrap()
