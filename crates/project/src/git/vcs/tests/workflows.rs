@@ -1211,3 +1211,47 @@ fn commit_history_reword_undo_fixup_drop_and_export() {
         );
     }
 }
+
+#[test]
+fn tag_and_same_named_branch_disambiguate_and_checkout_detached() {
+    let repo = Repo::new("same-name-tag");
+    commit(&repo, "file", "tag-commit");
+    let first = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::Tag {
+        name: "v1.0".into(),
+        id: first.clone(),
+    }));
+    commit(&repo, "file", "branch-commit");
+    let second = Repository(&repo.0).head().unwrap();
+    repo.apply(Operation::Workflow(Workflow::CreateBranchFrom {
+        id: second.clone(),
+        name: "v1.0".into(),
+        checkout: false,
+    }));
+
+    let Response::References { items } = repo.read(Operation::References) else {
+        panic!("expected references");
+    };
+    assert!(items.contains(&GitRef {
+        kind: RefKind::Local,
+        name: "v1.0".into(),
+    }));
+    assert!(items.contains(&GitRef {
+        kind: RefKind::Tag,
+        name: "v1.0".into(),
+    }));
+
+    // Checking out refs/tags/v1.0 lands on the tag commit in detached HEAD without checking out branch v1.0.
+    repo.apply(Operation::Workflow(Workflow::Checkout {
+        id: "refs/tags/v1.0".into(),
+    }));
+    assert_eq!(Repository(&repo.0).head().unwrap(), first);
+    assert!(Repository(&repo.0).branch().unwrap().starts_with("HEAD ("));
+
+    // Switching by local branch name v1.0 lands on the branch commit.
+    repo.apply(Operation::SwitchBranch {
+        name: "v1.0".into(),
+    });
+    assert_eq!(Repository(&repo.0).head().unwrap(), second);
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "v1.0");
+}

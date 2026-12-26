@@ -286,6 +286,16 @@ fn RecentBranchesIsolationProbe() -> impl IntoElement {
     assert_eq!(recent_branches_for(&repo_a), vec!["main"]);
     assert_eq!(recent_branches_for(&repo_b), vec!["main"]);
 
+    // Detached tag checkout must never record a tag ref or alter Recent.
+    apply_branch_operation(
+        &repo_a,
+        &Operation::Workflow(Workflow::Checkout {
+            id: "refs/tags/v1.0".to_owned(),
+        }),
+        Some("only-a"),
+    );
+    assert_eq!(recent_branches_for(&repo_a), vec!["main"]);
+
     reset();
     assert!(recent_branches_for(&repo_a).is_empty());
     assert!(recent_branches_for(&repo_b).is_empty());

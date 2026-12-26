@@ -463,6 +463,14 @@ pub(crate) fn set_show_recent_branches(show: bool) {
     super::settings::quick_preference(|prefs| prefs.branch_show_recent = show);
 }
 
+pub(crate) fn show_tags() -> bool {
+    super::settings::editor_pref(|prefs| prefs.branch_show_tags)
+}
+
+pub(crate) fn set_show_tags(show: bool) {
+    super::settings::quick_preference(|prefs| prefs.branch_show_tags = show);
+}
+
 pub(crate) fn group_by_prefix() -> bool {
     super::settings::editor_pref(|prefs| prefs.branch_group_by_prefix)
 }
@@ -638,8 +646,10 @@ pub(crate) fn apply_branch_operation(
             };
             record_branch_switch(root, previous, target);
         }
-        Operation::Workflow(Workflow::Checkout { .. }) => {
-            record_branch_switch(root, previous, None);
+        Operation::Workflow(Workflow::Checkout { id }) => {
+            if !id.starts_with("refs/tags/") {
+                record_branch_switch(root, previous, None);
+            }
         }
         Operation::DeleteBranch { name }
         | Operation::Workflow(Workflow::ForceDeleteBranch { name }) => {
