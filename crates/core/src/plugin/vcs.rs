@@ -98,24 +98,20 @@ impl GitRef {
 
     /// Parses a full Git reference name into a typed `GitRef`.
     pub fn from_canonical_name(raw: &str) -> Option<Self> {
-        if let Some(name) = raw.strip_prefix("refs/heads/").filter(|s| !s.is_empty()) {
-            Some(Self {
-                kind: RefKind::Local,
-                name: name.to_owned(),
-            })
-        } else if let Some(name) = raw.strip_prefix("refs/remotes/").filter(|s| !s.is_empty()) {
-            Some(Self {
-                kind: RefKind::Remote,
-                name: name.to_owned(),
-            })
-        } else if let Some(name) = raw.strip_prefix("refs/tags/").filter(|s| !s.is_empty()) {
-            Some(Self {
-                kind: RefKind::Tag,
-                name: name.to_owned(),
-            })
-        } else {
-            None
-        }
+        [
+            ("refs/heads/", RefKind::Local),
+            ("refs/remotes/", RefKind::Remote),
+            ("refs/tags/", RefKind::Tag),
+        ]
+        .into_iter()
+        .find_map(|(prefix, kind)| {
+            raw.strip_prefix(prefix)
+                .filter(|s| !s.is_empty())
+                .map(|name| Self {
+                    kind,
+                    name: name.to_owned(),
+                })
+        })
     }
 
     /// Returns the canonical reference name when this ref is a local or remote branch.
