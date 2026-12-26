@@ -1,6 +1,7 @@
 //! Workspace bookmarks persisted in SQLite. Saving replaces one workspace's
 //! collection atomically; mnemonics stay unique inside that workspace.
 use super::*;
+use open_deveco_core::model::{BookmarkList, BookmarkWorkspaceLists};
 use open_deveco_core::{Bookmark, bookmark_mnemonic};
 use std::collections::HashSet;
 
@@ -144,6 +145,144 @@ impl ProjectDb {
             .map_err(|e| CoreError::Internal(format!("commit bookmarks: {e}")))?;
         Ok(())
     }
+
+    pub(crate) fn load_bookmark_lists(&self, root: &Path) -> CoreResult<BookmarkWorkspaceLists> {
+        let key = workspace_key(root)?;
+        let conn = self.open_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, collapsed
+                 FROM bookmark_lists
+                 WHERE workspace_root = ?1
+                 ORDER BY position ASC, name ASC",
+            )
+            .map_err(|e| CoreError::Internal(format!("load bookmark lists: {e}")))?;
+        let mut rows = stmt
+            .query([&key])
+            .map_err(|e| CoreError::Internal(format!("query bookmark lists: {e}")))?;
+        let mut lists = Vec::new();
+        let mut names = HashSet::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| CoreError::Internal(format!("bookmark list row: {e}")))?
+        {
+            let raw_name: String = row
+                .get(0)
+                .map_err(|e| CoreError::Internal(format!("bookmark list name: {e}")))?;
+            let collapsed: i64 = row
+                .get(1)
+                .map_err(|e| CoreError::Internal(format!("bookmark list collapsed: {e}")))?;
+            let name = raw_name.trim().to_owned();
+            if name.is_empty() || !names.insert(name.clone()) {
+                continue;
+            }
+            lists.push(BookmarkList {
+                name,
+                collapsed: collapsed != 0,
+            });
+        }
+        drop(rows);
+        drop(stmt);
+
+        let prefs = conn
+            .query_row(
+                "SELECT active_list, default_collapsed, breakpoints_collapsed
+                 FROM bookmark_workspace_prefs
+                 WHERE workspace_root = ?1",
+                [&key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)? != 0,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| CoreError::Internal(format!("load bookmark prefs: {e}")))?;
+
+        let (active_list, default_collapsed, breakpoints_collapsed) = prefs.unwrap_or_default();
+        let active_list = active_list.trim().to_owned();
+        let active_list = if !active_list.is_empty() && names.contains(&active_list) {
+            active_list
+        } else {
+            String::new()
+        };
+
+        Ok(BookmarkWorkspaceLists {
+            lists,
+            active_list,
+            default_collapsed,
+            breakpoints_collapsed,
+        })
+    }
+
+    pub(crate) fn save_bookmark_lists(
+        &self,
+        root: &Path,
+        state: &BookmarkWorkspaceLists,
+    ) -> CoreResult<()> {
+        let key = workspace_key(root)?;
+        let mut names = HashSet::new();
+        let mut rows = Vec::with_capacity(state.lists.len());
+        for (position, list) in state.lists.iter().enumerate() {
+            let name = list.name.trim().to_owned();
+            if name.is_empty() {
+                return Err(invalid("Bookmark list name cannot be empty"));
+            }
+            if !names.insert(name.clone()) {
+                return Err(invalid(format!("Duplicate bookmark list {name}")));
+            }
+            rows.push((
+                name,
+                i64::try_from(position).unwrap_or(i64::MAX),
+                i64::from(list.collapsed),
+            ));
+        }
+        let active_list = state.active_list.trim().to_owned();
+        if !active_list.is_empty() && !names.contains(&active_list) {
+            return Err(invalid(format!(
+                "Unknown active bookmark list {active_list}"
+            )));
+        }
+
+        let mut conn = self.open_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| CoreError::Internal(format!("bookmark lists transaction: {e}")))?;
+        tx.execute(
+            "DELETE FROM bookmark_lists WHERE workspace_root = ?1",
+            params![&key],
+        )
+        .map_err(|e| CoreError::Internal(format!("clear bookmark lists: {e}")))?;
+        for (name, position, collapsed) in rows {
+            tx.execute(
+                "INSERT INTO bookmark_lists (workspace_root, name, position, collapsed)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![&key, name, position, collapsed],
+            )
+            .map_err(|e| CoreError::Internal(format!("save bookmark list: {e}")))?;
+        }
+        tx.execute(
+            "INSERT INTO bookmark_workspace_prefs
+                (workspace_root, active_list, default_collapsed, breakpoints_collapsed)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(workspace_root) DO UPDATE SET
+                active_list = excluded.active_list,
+                default_collapsed = excluded.default_collapsed,
+                breakpoints_collapsed = excluded.breakpoints_collapsed",
+            params![
+                &key,
+                active_list,
+                i64::from(state.default_collapsed),
+                i64::from(state.breakpoints_collapsed),
+            ],
+        )
+        .map_err(|e| CoreError::Internal(format!("save bookmark prefs: {e}")))?;
+        tx.commit()
+            .map_err(|e| CoreError::Internal(format!("commit bookmark lists: {e}")))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +323,99 @@ mod tests {
         reopened.save_bookmarks(&root, &[]).unwrap();
         assert!(reopened.load_bookmarks(&root).unwrap().is_empty());
         assert_eq!(reopened.load_bookmarks(&other).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn empty_named_bookmark_lists_and_collapse_prefs_persist_per_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("bookmarks.db");
+        let root = temp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+
+        let saved = BookmarkWorkspaceLists {
+            lists: vec![
+                BookmarkList {
+                    name: "Sprint".into(),
+                    collapsed: false,
+                },
+                BookmarkList {
+                    name: "Review".into(),
+                    collapsed: true,
+                },
+            ],
+            active_list: "Sprint".into(),
+            default_collapsed: true,
+            breakpoints_collapsed: true,
+        };
+        {
+            let db = ProjectDb::new(db_path.clone());
+            db.save_bookmark_lists(&root, &saved).unwrap();
+            db.save_bookmark_lists(&other, &BookmarkWorkspaceLists::default())
+                .unwrap();
+        }
+        let reopened = ProjectDb::new(db_path);
+        assert_eq!(reopened.load_bookmark_lists(&root).unwrap(), saved);
+        assert_eq!(
+            reopened.load_bookmark_lists(&other).unwrap(),
+            BookmarkWorkspaceLists::default()
+        );
+        assert!(reopened.load_bookmarks(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bookmark_lists_reject_empty_duplicate_and_unknown_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = ProjectDb::new(temp.path().join("bookmarks.db"));
+        let root = temp.path();
+
+        assert!(
+            db.save_bookmark_lists(
+                root,
+                &BookmarkWorkspaceLists {
+                    lists: vec![BookmarkList {
+                        name: "   ".into(),
+                        collapsed: false,
+                    }],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            db.save_bookmark_lists(
+                root,
+                &BookmarkWorkspaceLists {
+                    lists: vec![
+                        BookmarkList {
+                            name: "Sprint".into(),
+                            collapsed: false,
+                        },
+                        BookmarkList {
+                            name: " Sprint ".into(),
+                            collapsed: true,
+                        },
+                    ],
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            db.save_bookmark_lists(
+                root,
+                &BookmarkWorkspaceLists {
+                    active_list: "Missing".into(),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            db.save_bookmark_lists(Path::new(""), &BookmarkWorkspaceLists::default())
+                .is_err()
+        );
     }
 
     #[test]

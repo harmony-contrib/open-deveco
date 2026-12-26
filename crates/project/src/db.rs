@@ -106,6 +106,21 @@ impl ProjectDb {
             );
             CREATE INDEX IF NOT EXISTS idx_bookmarks_workspace
                 ON bookmarks (workspace_root, path, line);
+            CREATE TABLE IF NOT EXISTS bookmark_lists (
+                workspace_root TEXT NOT NULL,
+                name TEXT NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                collapsed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(workspace_root, name)
+            );
+            CREATE INDEX IF NOT EXISTS idx_bookmark_lists_workspace
+                ON bookmark_lists (workspace_root, position, name);
+            CREATE TABLE IF NOT EXISTS bookmark_workspace_prefs (
+                workspace_root TEXT PRIMARY KEY,
+                active_list TEXT NOT NULL DEFAULT '',
+                default_collapsed INTEGER NOT NULL DEFAULT 0,
+                breakpoints_collapsed INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS debug_breakpoints (
                 workspace_root TEXT PRIMARY KEY,
                 snapshot TEXT NOT NULL

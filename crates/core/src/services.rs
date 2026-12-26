@@ -3,21 +3,22 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    Bookmark, BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
-    CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread,
-    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen, Diagnostic,
-    DocumentationInfo, ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry,
-    HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
-    LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
-    LocationLink, LogRecordLevel, NewProjectConfig, OhpmCategoryCatalog, OhpmDepScope,
-    OhpmModuleDeps, OhpmOperation, OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme,
-    OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
-    PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, QuickDefinition, RecentProjectRecord, ResourceEntry,
-    RunConfigurations, ScratchFile, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig, SigningSettings,
-    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, TypeInfo, UiInspectorNode,
-    UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    Bookmark, BookmarkWorkspaceLists, BuildArtifact, BuildReport, BuildRequest, BuildTarget,
+    CertificateInfo, CodeAction, CompletionItem, DebugSessionConfig, DebugSessionHandle,
+    DebugSessionSnapshot, DebugThread, DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput,
+    DeviceScreen, Diagnostic, DocumentationInfo, ExceptionBreakpoints, FaultLogSummary,
+    FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint, KeyRequest,
+    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
+    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
+    NewProjectConfig, OhpmCategoryCatalog, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    OhpmPackageChangelog, OhpmPackageDetail, OhpmPackageReadme, OhpmSearchResult, OutlineSymbol,
+    PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
+    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, QuickDefinition,
+    RecentProjectRecord, ResourceEntry, RunConfigurations, ScratchFile, SdkDownloadProgress,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureVerification,
+    SigningConfig, SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
+    TypeInfo, UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
 use crate::references::{ReferenceUsage, RenameOptions};
 
@@ -1275,6 +1276,14 @@ pub trait ProjectService: Send + Sync {
     /// Replace the workspace bookmark collection in one transaction.
     fn save_bookmarks(&self, _root: &Path, _bookmarks: &[Bookmark]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save_bookmarks"))
+    }
+    /// Persistent named bookmark lists, target list, and group collapse state.
+    fn load_bookmark_lists(&self, _root: &Path) -> CoreResult<BookmarkWorkspaceLists> {
+        Ok(BookmarkWorkspaceLists::default())
+    }
+    /// Replace persisted named bookmark lists and group collapse state in one transaction.
+    fn save_bookmark_lists(&self, _root: &Path, _lists: &BookmarkWorkspaceLists) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save_bookmark_lists"))
     }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;

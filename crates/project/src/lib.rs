@@ -771,6 +771,19 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<()> {
         self.db.save_bookmarks(root, bookmarks)
     }
+    fn load_bookmark_lists(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::model::BookmarkWorkspaceLists> {
+        self.db.load_bookmark_lists(root)
+    }
+    fn save_bookmark_lists(
+        &self,
+        root: &Path,
+        lists: &open_deveco_core::model::BookmarkWorkspaceLists,
+    ) -> CoreResult<()> {
+        self.db.save_bookmark_lists(root, lists)
+    }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
         self.db.load_ui_locale().inspect_err(|err| {
@@ -3195,6 +3208,45 @@ mod tests {
             reopened.load_git_favorite_branches(&repo_b).unwrap(),
             vec!["refs/heads/main"]
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bookmark_lists_and_bookmarks_persist_across_manager_reopen() {
+        let dir = temp_test_dir("bookmark_lists");
+        let root = dir.join("app");
+        fs::create_dir_all(&root).unwrap();
+        let db = dir.join("bookmarks.db");
+
+        let lists = open_deveco_core::model::BookmarkWorkspaceLists {
+            lists: vec![
+                open_deveco_core::model::BookmarkList {
+                    name: "Sprint".into(),
+                    collapsed: false,
+                },
+                open_deveco_core::model::BookmarkList {
+                    name: "QA".into(),
+                    collapsed: true,
+                },
+            ],
+            active_list: "Sprint".into(),
+            default_collapsed: false,
+            breakpoints_collapsed: true,
+        };
+        let mut mark = open_deveco_core::Bookmark::new("src/Index.ets", 12, 4);
+        mark.description = "Keep target".into();
+        mark.mnemonic = Some('A');
+        mark.list = "QA".into();
+
+        let manager = ProjectManager::with_db_path(db.clone());
+        manager.save_bookmark_lists(&root, &lists).unwrap();
+        manager
+            .save_bookmarks(&root, std::slice::from_ref(&mark))
+            .unwrap();
+
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.load_bookmark_lists(&root).unwrap(), lists);
+        assert_eq!(reopened.load_bookmarks(&root).unwrap(), vec![mark]);
         fs::remove_dir_all(dir).unwrap();
     }
 }
