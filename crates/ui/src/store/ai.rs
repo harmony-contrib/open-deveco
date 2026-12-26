@@ -30,7 +30,7 @@ pub(crate) struct Turn {
     pub attached: Vec<String>,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Context {
     #[default]
     None,
@@ -272,6 +272,28 @@ pub(crate) fn prepare(task: Task, diagnostic: Option<Diagnostic>) {
         s.error.clear();
     });
     state().update(|s| s.open_tool(RightPanelTab::Assistant));
+}
+
+pub(crate) fn attach_tool_result(output: String) {
+    chat().update(|s| {
+        s.tool_result = output;
+        s.page = Page::Chat;
+        s.error.clear();
+    });
+}
+
+pub(crate) fn clear_diagnostic() {
+    chat().update(|s| {
+        s.diagnostic = None;
+        s.error.clear();
+    });
+}
+
+pub(crate) fn clear_tool_result() {
+    chat().update(|s| {
+        s.tool_result.clear();
+        s.error.clear();
+    });
 }
 
 pub(crate) fn task_key(task: Task) -> &'static str {
@@ -628,4 +650,82 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn VerifyAttachmentStatePreservation() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        let file = std::env::temp_dir()
+            .join("open-deveco-ai-test")
+            .join("App.ets");
+        let diag = Diagnostic {
+            file,
+            line: 4,
+            column: 2,
+            severity: open_deveco_core::DiagnosticSeverity::Error,
+            code: Some("arkts-no-any".into()),
+            message: "Avoid explicit any".into(),
+            range: None,
+        };
+
+        // Order A: MCP tool result first, then diagnostic via prepare().
+        attach_tool_result("MCP_OUT_A".into());
+        prepare(Task::Fix, Some(diag.clone()));
+        chat().with_untracked(|s| {
+            assert_eq!(s.tool_result, "MCP_OUT_A");
+            assert_eq!(
+                s.diagnostic.as_ref().map(|d| d.message.as_str()),
+                Some("Avoid explicit any")
+            );
+            assert_eq!(s.context, Context::File);
+        });
+
+        // Removing diagnostic preserves MCP tool result and file context.
+        clear_diagnostic();
+        chat().with_untracked(|s| {
+            assert!(s.diagnostic.is_none());
+            assert_eq!(s.tool_result, "MCP_OUT_A");
+            assert_eq!(s.context, Context::File);
+        });
+
+        // Order B: diagnostic first, then MCP tool result via attach_tool_result().
+        prepare(Task::Fix, Some(diag));
+        attach_tool_result("MCP_OUT_B".into());
+        chat().with_untracked(|s| {
+            assert_eq!(s.tool_result, "MCP_OUT_B");
+            assert_eq!(
+                s.diagnostic.as_ref().map(|d| d.message.as_str()),
+                Some("Avoid explicit any")
+            );
+            assert_eq!(s.context, Context::File);
+        });
+
+        // Removing MCP tool result preserves diagnostic and file context.
+        clear_tool_result();
+        chat().with_untracked(|s| {
+            assert!(s.tool_result.is_empty());
+            assert_eq!(
+                s.diagnostic.as_ref().map(|d| d.message.as_str()),
+                Some("Avoid explicit any")
+            );
+            assert_eq!(s.context, Context::File);
+        });
+
+        view().size_full().child(text("ai-attachments-ok"))
+    }
+
+    #[test]
+    fn diagnostic_and_tool_result_attach_and_clear_independently() -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            VerifyAttachmentStatePreservation,
+        >());
+        cfg.viewport = nsh_engine::Size::new(px(600.), px(400.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("ai-attachments-ok")
+    }
 }

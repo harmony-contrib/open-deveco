@@ -893,10 +893,7 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
             move || {
                 secondary_button(tr("ai.attach"), move || {
                     if let Some(output) = current_matching_result_untracked() {
-                        chat().update(|s| {
-                            s.tool_result = output;
-                            s.page = Page::Chat;
-                        });
+                        ai::attach_tool_result(output);
                     }
                 })
                 .test_id("assistant-tool-attach")

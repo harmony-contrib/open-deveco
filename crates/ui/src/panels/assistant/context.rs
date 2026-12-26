@@ -94,7 +94,6 @@ fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
                 s.error.clear();
                 if context == Context::None {
                     s.diagnostic = None;
-                    s.tool_result.clear();
                 }
             });
             open.set(false);
