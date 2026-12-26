@@ -383,9 +383,11 @@ fn action_rank(query: &str, action: &workbench::Action) -> Option<(usize, String
 }
 
 fn action_shortcut(action_id: &str) -> String {
+    let os = workbench::runtime_os();
+    let apple = workbench::runtime_apple_keys();
     workbench::shortcut(action_id)
-        .and_then(|key| Keystroke::parse_with(&key, apple_keys()).ok())
-        .map(|key| key.label(os(), apple_keys()))
+        .and_then(|key| Keystroke::parse_with(&key, apple).ok())
+        .map(|key| key.label(os, apple))
         .unwrap_or_default()
 }
 
@@ -1251,6 +1253,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                     )
                                     .child((!row.shortcut.is_empty()).then(|| {
                                         text(SharedString::from(row.shortcut.clone()))
+                                            .test_id(&format!("workbench.result-shortcut-{index}"))
                                             .text_size(px(12.))
                                             .text_color(detail)
                                     }))

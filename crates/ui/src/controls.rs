@@ -1747,6 +1747,22 @@ pub fn context_menu_action(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
+    context_menu_action_with_shortcut(
+        icon,
+        label,
+        shortcut.map(SharedString::from),
+        disabled,
+        on_select,
+    )
+}
+
+pub(crate) fn context_menu_action_with_shortcut(
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    shortcut: Option<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
     menu_item()
         .disabled(disabled)
         .on_select(on_select)

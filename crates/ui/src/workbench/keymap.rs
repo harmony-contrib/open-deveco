@@ -103,7 +103,7 @@ struct RowData {
 }
 
 fn rows_for(prefs: &KeymapSettings) -> Vec<RowData> {
-    let apple = nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"));
+    let apple = super::runtime_apple_keys();
     let localized = nsh_core::element::try_os().is_some();
     let locale = store::ui_language().tag().to_owned();
     let mut rows: Vec<RowData> = ACTIONS
@@ -160,10 +160,17 @@ fn row_default_key(index: usize) -> String {
 }
 
 fn row_shortcut(index: usize) -> String {
-    rows_for(&settings())
-        .get(index)
-        .and_then(|row| row.raw_keys.first().cloned())
-        .unwrap_or_default()
+    let prefs = settings();
+    let Some(row) = rows_for(&prefs).into_iter().nth(index) else {
+        return String::new();
+    };
+    match &row.target {
+        RowTarget::Builtin(_) => row.raw_keys.first().cloned().unwrap_or_default(),
+        RowTarget::Plugin(id) => crate::plugins::effective_shortcuts_for(&prefs)
+            .get(id)
+            .map(|(token, _)| token.clone())
+            .unwrap_or_default(),
+    }
 }
 
 fn row_label(index: usize) -> String {
@@ -194,11 +201,12 @@ fn target_label(target: &RowTarget, prefs: &KeymapSettings) -> String {
 }
 
 fn display_keys(row: &RowData, apple: bool) -> String {
+    let os = super::runtime_os();
     row.raw_keys
         .iter()
         .map(|key| {
             parse_shortcut(key, apple)
-                .map(|shortcut| shortcut.label(os(), apple))
+                .map(|shortcut| shortcut.label(os, apple))
                 .unwrap_or_else(|_| key.to_string())
         })
         .collect::<Vec<_>>()
@@ -311,8 +319,10 @@ fn save(prefs: KeymapSettings) -> Result<(), String> {
 }
 
 fn protected(stroke: Keystroke) -> bool {
+    let os = super::runtime_os();
+    let apple = super::runtime_apple_keys();
     let m = stroke.modifiers;
-    stroke.reserved(os()).is_some()
+    stroke.reserved(os).is_some()
         || !(m.ctrl || m.cmd || m.alt || matches!(stroke.key, Key::F(_)))
         || [
             "mod+a",
@@ -325,22 +335,24 @@ fn protected(stroke: Keystroke) -> bool {
             "mod+shift+v",
         ]
         .iter()
-        .any(|k| Keystroke::parse_with(k, apple_keys()) == Ok(stroke))
+        .any(|k| Keystroke::parse_with(k, apple) == Ok(stroke))
 }
 
 fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool {
+    let os = super::runtime_os();
+    let apple = super::runtime_apple_keys();
     match shortcut {
         Shortcut::Mouse(_) => false,
         Shortcut::Keys(keys) if keys.len() == 1 => {
             let stroke = keys[0];
             protected(stroke)
                 && action_default
-                    .and_then(|default| parse_shortcut(default, apple_keys()).ok())
+                    .and_then(|default| parse_shortcut(default, apple).ok())
                     .as_ref()
                     != Some(shortcut)
         }
         Shortcut::Keys(keys) => {
-            keys.iter().any(|stroke| stroke.reserved(os()).is_some())
+            keys.iter().any(|stroke| stroke.reserved(os).is_some())
                 || !keys.iter().any(|stroke| {
                     stroke.modifiers.holds_shortcut() || matches!(stroke.key, Key::F(_))
                 })
@@ -349,13 +361,27 @@ fn protected_shortcut(shortcut: &Shortcut, action_default: Option<&str>) -> bool
 }
 
 fn all_shortcuts(prefs: &KeymapSettings) -> Vec<(RowTarget, String, Shortcut)> {
+    let os = super::runtime_os();
+    let apple = super::runtime_apple_keys();
+    let plugin_shortcuts = crate::plugins::effective_shortcuts_for(prefs);
     let mut out = Vec::new();
     for row in rows_for(prefs) {
-        for key in row.raw_keys {
-            if let Ok(shortcut) = parse_shortcut(&key, apple_keys())
-                && !matches!(&shortcut, Shortcut::Keys(keys) if keys.iter().any(|s| s.reserved(os()).is_some()))
-            {
-                out.push((row.target.clone(), key, shortcut));
+        match &row.target {
+            RowTarget::Builtin(_) => {
+                for key in row.raw_keys {
+                    if let Ok(shortcut) = parse_shortcut(&key, apple)
+                        && !matches!(&shortcut, Shortcut::Keys(keys) if keys.iter().any(|s| s.reserved(os).is_some()))
+                    {
+                        out.push((row.target.clone(), key, shortcut));
+                    }
+                }
+            }
+            RowTarget::Plugin(id) => {
+                if let Some((token, _)) = plugin_shortcuts.get(id)
+                    && let Ok(shortcut) = parse_shortcut(token, apple)
+                {
+                    out.push((row.target.clone(), token.clone(), shortcut));
+                }
             }
         }
     }
@@ -364,6 +390,7 @@ fn all_shortcuts(prefs: &KeymapSettings) -> Vec<(RowTarget, String, Shortcut)> {
 
 fn change_row(target: &RowTarget, key: Option<String>) -> Result<KeymapSettings, String> {
     let mut prefs = settings();
+    let apple = super::runtime_apple_keys();
     // Check existing bindings before the proposed override can hide a
     // conflicting default during resolution.
     let existing = all_shortcuts(&prefs);
@@ -378,8 +405,8 @@ fn change_row(target: &RowTarget, key: Option<String>) -> Result<KeymapSettings,
         Some(key) => {
             let key = key.trim().to_owned();
             if !key.is_empty() {
-                let shortcut = parse_shortcut(&key, apple_keys())
-                    .map_err(|_| nsh_core::t!("workbench.invalid"))?;
+                let shortcut =
+                    parse_shortcut(&key, apple).map_err(|_| nsh_core::t!("workbench.invalid"))?;
                 if protected_shortcut(&shortcut, Some(row.default_key.as_str())) {
                     return Err(nsh_core::t!("workbench.invalid"));
                 }
@@ -400,8 +427,7 @@ fn change_row(target: &RowTarget, key: Option<String>) -> Result<KeymapSettings,
         return Err(nsh_core::t!("workbench.invalid"));
     };
     for key in &updated.raw_keys {
-        let shortcut =
-            parse_shortcut(key, apple_keys()).map_err(|_| nsh_core::t!("workbench.invalid"))?;
+        let shortcut = parse_shortcut(key, apple).map_err(|_| nsh_core::t!("workbench.invalid"))?;
         let conflict = existing
             .iter()
             .find(|(other, _, other_shortcut)| {
@@ -430,11 +456,22 @@ fn change(action: &Action, key: Option<String>) -> Result<KeymapSettings, String
 
 fn find_action_by_shortcut(prefs: &KeymapSettings, key: &str, apple: bool) -> Option<usize> {
     let target = parse_shortcut(key, apple).ok()?;
-    rows_for(prefs).into_iter().position(|row| {
-        row.raw_keys
-            .iter()
-            .any(|candidate| parse_shortcut(candidate, apple).ok().as_ref() == Some(&target))
-    })
+    let plugin_shortcuts = crate::plugins::effective_shortcuts_for(prefs);
+    rows_for(prefs)
+        .into_iter()
+        .position(|row| match &row.target {
+            RowTarget::Builtin(_) => row
+                .raw_keys
+                .iter()
+                .any(|candidate| parse_shortcut(candidate, apple).ok().as_ref() == Some(&target)),
+            RowTarget::Plugin(id) => {
+                plugin_shortcuts
+                    .get(id)
+                    .and_then(|(token, _)| parse_shortcut(token, apple).ok())
+                    .as_ref()
+                    == Some(&target)
+            }
+        })
 }
 
 pub(crate) fn export_keymap(prefs: &KeymapSettings) -> String {
@@ -867,16 +904,26 @@ pub(crate) fn settings_page() -> impl IntoElement {
                     let q = query.get().trim().to_lowercase();
                     let mut rows = Vec::new();
                     let mut last: Option<String> = None;
-                    let all_rows = rows_for(&settings());
+                    let prefs = settings();
+                    let apple = super::runtime_apple_keys();
+                    let plugin_shortcuts = crate::plugins::effective_shortcuts_for(&prefs);
+                    let all_rows = rows_for(&prefs);
                     for (index, row) in all_rows.iter().enumerate() {
-                        let shortcuts = display_keys(row, apple_keys());
+                        let (shortcuts, raw_keys_text) = match &row.target {
+                            RowTarget::Builtin(_) => {
+                                (display_keys(row, apple), row.raw_keys.join(" "))
+                            }
+                            RowTarget::Plugin(id) => plugin_shortcuts
+                                .get(id)
+                                .map(|(token, label)| (label.clone(), token.clone()))
+                                .unwrap_or_default(),
+                        };
                         let label = row.label.clone();
                         let group = row.group.clone();
                         if !q.is_empty()
                             && !format!(
-                                "{group} {label} {shortcuts} {} {}",
-                                row.display_id,
-                                row.raw_keys.join(" ")
+                                "{group} {label} {shortcuts} {} {raw_keys_text}",
+                                row.display_id
                             )
                             .to_lowercase()
                             .contains(&q)
