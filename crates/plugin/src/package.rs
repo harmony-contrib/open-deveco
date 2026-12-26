@@ -321,14 +321,7 @@ impl Package {
             {
                 return Err(format!("Invalid or duplicate theme ID: {}", theme.id));
             }
-            for color in theme.colors.values().chain(theme.syntax.values()) {
-                if !color.starts_with('#')
-                    || color.len() != 7
-                    || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    return Err(format!("Expected #RRGGBB in {name}"));
-                }
-            }
+            zed::validate_theme_colors(&theme, name)?;
             theme.plugin_id = manifest.id.clone();
             themes.push(theme);
             files.insert(PathBuf::from(name), bytes);

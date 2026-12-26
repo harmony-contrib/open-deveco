@@ -1,10 +1,15 @@
 //! Dual-mode extension manifest detection and unmodified Zed `extension.toml` DTOs.
+#[path = "zed_theme.rs"]
+mod theme;
 use super::{
     Extension, GrammarQueries, HOST_API_VERSION, Language, PluginManifest, SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+pub use theme::{
+    composite_over, format_hex_rgba, normalize_hex_color, parse_hex_rgba, parse_zed_theme_family,
+};
 
 /// Package manifest format detected from `extension.toml` and package layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

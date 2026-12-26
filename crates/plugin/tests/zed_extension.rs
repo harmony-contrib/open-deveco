@@ -87,8 +87,9 @@ fn zed_theme_extension_auto_discovers_jsonc_themes_and_activates() {
     assert_eq!(catalog.themes.len(), 1);
     let theme = &catalog.themes[0];
     assert_eq!(theme.colors["background"], "#282c34");
-    assert_eq!(theme.colors["text"], "#aabbbb");
-    assert_eq!(theme.colors["border"], "#3e445180");
+    assert_eq!(theme.colors["editor-background"], "#21252b");
+    assert_eq!(theme.colors["foreground"], "#aabbbb");
+    assert_eq!(theme.colors["border"], "#333843");
     assert_eq!(theme.syntax["keyword"], "#c678dd");
     assert_eq!(theme.syntax["string"], "#98c379");
 
@@ -516,4 +517,184 @@ fn security_rejects_path_traversal_and_symlinks_across_zed_conventions() {
         symlink(&lang_target, sym_dir.path().join("languages/leak")).unwrap();
         assert!(host.install(sym_dir.path()).is_err());
     }
+}
+
+#[test]
+fn zed_theme_family_v020_parses_paired_appearances_alpha_ansi_and_font_styles() {
+    let (_root, host) = open_host();
+    let ext_dir = tempfile::tempdir().unwrap();
+    let root = ext_dir.path();
+    fs::write(
+        root.join("extension.toml"),
+        "id = \"catppuccin-zed\"\nname = \"Catppuccin\"\nversion = \"0.2.0\"\nauthors = [\"Catppuccin\"]\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("themes")).unwrap();
+    fs::write(
+        root.join("themes/catppuccin.json"),
+        r##"{
+            "$schema": "https://zed.dev/schema/themes/v0.2.0.json",
+            "name": "Catppuccin",
+            "author": "Catppuccin Org",
+            "themes": [
+                {
+                    "name": "Catppuccin Latte",
+                    "appearance": "light",
+                    "style": {
+                        "background.appearance": "opaque",
+                        "background": "#eff1f5",
+                        "surface.background": "#e6e9ef",
+                        "elevated_surface.background": "#ccd0da",
+                        "panel.background": "#dce0e8",
+                        "editor.background": "#eff1f5",
+                        "editor.foreground": "#4c4f69",
+                        "editor.active_line.background": "#4c4f6920",
+                        "editor.line_number": "#8c8fa1",
+                        "text": "#4c4f69",
+                        "text.muted": "#6c6f85",
+                        "text.accent": "#1e66f5",
+                        "border": "#ccd0da",
+                        "element.hover": "#bcc0cc",
+                        "element.selected": "#acb0be",
+                        "error": "#d20f39",
+                        "warning": "#df8e1d",
+                        "created": "#40a02b",
+                        "deleted": "#d20f39",
+                        "terminal.background": "#e6e9ef",
+                        "terminal.foreground": "#4c4f69",
+                        "terminal.ansi.red": "#d20f39",
+                        "terminal.ansi.green": "#40a02b",
+                        "players": [{ "cursor": "#dc8a78", "selection": "#1e66f533" }],
+                        "accents": ["#1e66f5", "#8839ef"],
+                        "syntax": {
+                            "comment": { "color": "#8c8fa1ff", "font_style": "italic" },
+                            "keyword": { "color": "#8839ef", "font_weight": 700 },
+                            "emphasis": { "font_style": "italic" },
+                            "emphasis.strong": { "color": "#d20f39", "font_weight": 700 },
+                            "markup.highlight": { "color": "#4c4f69", "background_color": "#df8e1d40" }
+                        }
+                    }
+                },
+                {
+                    "name": "Catppuccin Mocha",
+                    "appearance": "dark",
+                    "style": {
+                        "background": "#1e1e2e",
+                        "surface.background": "#181825",
+                        "panel.background": "#11111b",
+                        "editor.background": "#1e1e2e",
+                        "editor.foreground": "#cdd6f4",
+                        "text": "#cdd6f4",
+                        "text.accent": "#89b4fa",
+                        "terminal.background": "#11111b",
+                        "terminal.ansi.red": "#f38ba8",
+                        "terminal.ansi.green": "#a6e3a1",
+                        "syntax": {
+                            "comment": { "color": "#6c7086", "font_style": "italic" },
+                            "keyword": { "color": "#cba6f7", "font_weight": 700 }
+                        }
+                    }
+                }
+            ]
+        }"##,
+    )
+    .unwrap();
+
+    let id = host.install(root).unwrap();
+    let catalog = host.catalog();
+    let themes: Vec<_> = catalog
+        .themes
+        .iter()
+        .filter(|t| t.plugin_id == id)
+        .collect();
+    assert_eq!(themes.len(), 2);
+
+    let latte = themes
+        .iter()
+        .find(|t| t.name == "Catppuccin Latte")
+        .unwrap();
+    assert_eq!(
+        latte.appearance,
+        Some(open_deveco_plugin::api::ThemeAppearance::Light)
+    );
+    assert_eq!(latte.colors["background"], "#eff1f5");
+    assert_eq!(latte.colors["card"], "#e6e9ef");
+    assert_eq!(latte.colors["popover"], "#ccd0da");
+    assert_eq!(latte.colors["sidebar"], "#dce0e8");
+    assert_eq!(latte.colors["terminal-background"], "#e6e9ef");
+    assert_eq!(latte.colors["diff-added"], "#40a02b");
+    assert_eq!(latte.ansi[1], "#d20f39");
+    assert_eq!(latte.ansi[2], "#40a02b");
+    assert_eq!(latte.accents, vec!["#1e66f5", "#8839ef"]);
+    assert_eq!(latte.players.len(), 1);
+    assert_eq!(
+        latte.syntax_styles["comment"].font_style,
+        Some(open_deveco_plugin::api::ThemeFontStyle::Italic)
+    );
+    assert_eq!(latte.syntax_styles["keyword"].font_weight, Some(700));
+    assert_eq!(latte.syntax_styles["emphasis"].color, None);
+    assert_eq!(
+        latte.syntax_styles["emphasis"].font_style,
+        Some(open_deveco_plugin::api::ThemeFontStyle::Italic)
+    );
+    assert!(
+        latte.syntax_styles["markup.highlight"]
+            .background_color
+            .is_some()
+    );
+
+    let mocha = themes
+        .iter()
+        .find(|t| t.name == "Catppuccin Mocha")
+        .unwrap();
+    assert_eq!(
+        mocha.appearance,
+        Some(open_deveco_plugin::api::ThemeAppearance::Dark)
+    );
+    assert_eq!(mocha.colors["background"], "#1e1e2e");
+    assert_eq!(mocha.colors["sidebar"], "#11111b");
+    assert_eq!(mocha.ansi[1], "#f38ba8");
+
+    // Reject invalid appearance or malformed color values.
+    let bad_dir = tempfile::tempdir().unwrap();
+    fs::write(
+        bad_dir.path().join("extension.toml"),
+        "id = \"bad-zed-theme\"\nname = \"Bad\"\nversion = \"0.1.0\"\nauthors = [\"Dev\"]\n",
+    )
+    .unwrap();
+    fs::create_dir(bad_dir.path().join("themes")).unwrap();
+    fs::write(
+        bad_dir.path().join("themes/bad.json"),
+        r##"{"themes":[{"name":"Bad","appearance":"neon","style":{"background":"#111111"}}]}"##,
+    )
+    .unwrap();
+    assert!(host.install(bad_dir.path()).is_err());
+
+    fs::write(
+        bad_dir.path().join("themes/bad.json"),
+        r##"{"themes":[{"name":"Bad","appearance":"dark","style":{"background":"not-a-color"}}]}"##,
+    )
+    .unwrap();
+    assert!(host.install(bad_dir.path()).is_err());
+}
+
+#[test]
+fn open_deveco_theme_accepts_rgba_hex_while_rejecting_malformed_colors() {
+    let (_root, host) = open_host();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("extension.toml"),
+        "id = \"native.rgba\"\nname = \"RGBA\"\nversion = \"0.1.0\"\napi_version = \"1\"\nschema_version = 1\nthemes = [\"theme.json\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("theme.json"),
+        r##"{"id":"native.rgba.dark","name":"RGBA Dark","colors":{"background":"#112233","accent":"#11223380"},"syntax":{"keyword":"#ff8800cc"}}"##,
+    )
+    .unwrap();
+    let id = host.install(dir.path()).unwrap();
+    let catalog = host.catalog();
+    let installed = catalog.themes.iter().find(|t| t.plugin_id == id).unwrap();
+    assert_eq!(installed.colors["accent"], "#11223380");
+    assert_eq!(installed.syntax["keyword"], "#ff8800cc");
 }

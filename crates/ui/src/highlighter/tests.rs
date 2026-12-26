@@ -399,3 +399,162 @@ fn a_second_project_cannot_replace_or_destroy_the_first_editors_mailbox() -> Res
     ui.press("Edit first")?;
     ui.wait_for("Project 11 colored alone")
 }
+
+struct ThousandLineSyntax;
+impl SyntaxService for ThousandLineSyntax {
+    fn languages(&self) -> &'static [&'static str] {
+        IDS
+    }
+    fn language_for_path(&self, path: &Path) -> Option<&'static str> {
+        Syntax.language_for_path(path)
+    }
+    fn highlight(&self, _id: &str, source: &str) -> CoreResult<Vec<PluginHighlight>> {
+        let mut spans = Vec::new();
+        let mut offset = 0;
+        for line in source.split_inclusive('\n') {
+            let trimmed = line.strip_suffix('\n').unwrap_or(line);
+            if let Some(comment_at) = trimmed.find("//") {
+                if comment_at >= 3 {
+                    spans.push(PluginHighlight {
+                        range: offset..offset + 3,
+                        scope: "keyword".into(),
+                    });
+                }
+                spans.push(PluginHighlight {
+                    range: offset + comment_at..offset + trimmed.len(),
+                    scope: "comment".into(),
+                });
+            }
+            offset += line.len();
+        }
+        Ok(spans)
+    }
+}
+
+#[component]
+fn LargeZedSyntaxEditor() -> impl IntoElement {
+    use open_deveco_core::plugin::{ThemeAppearance, ThemeFontStyle, ThemeSyntaxStyle};
+    register_language(&ARKTS_LANGUAGE);
+    super::Overlay::initialize();
+    let mut theme = Theme {
+        id: "zed.large".into(),
+        appearance: Some(ThemeAppearance::Dark),
+        ..Default::default()
+    };
+    theme
+        .colors
+        .insert("editor-foreground".into(), "#cdd6f4".into());
+    theme.syntax.insert("comment".into(), "#6c7086".into());
+    theme.syntax.insert("keyword".into(), "#cba6f7".into());
+    theme.syntax_styles.insert(
+        "comment".into(),
+        ThemeSyntaxStyle {
+            color: Some("#6c7086".into()),
+            background_color: None,
+            font_style: Some(ThemeFontStyle::Italic),
+            font_weight: None,
+        },
+    );
+    theme.syntax_styles.insert(
+        "keyword".into(),
+        ThemeSyntaxStyle {
+            color: Some("#cba6f7".into()),
+            background_color: Some("#313244".into()),
+            font_style: None,
+            font_weight: Some(700),
+        },
+    );
+
+    let catalog = Arc::new(Catalog {
+        generation: 42,
+        active_theme: Some(theme.id.clone()),
+        themes: vec![theme],
+        ..Default::default()
+    });
+    let syntax: Arc<dyn SyntaxService> = Arc::new(ThousandLineSyntax);
+    let plugins: Arc<dyn PluginService> = Arc::new(Host(catalog.clone()));
+    bind_languages(&catalog, &syntax, &plugins);
+
+    // Build a >72 KiB (1,500 lines) ArkTS source file exceeding the old 64 KiB and 512-span limits.
+    let line = "let value_placeholder_item_with_long_name_padding = 42; // zed italic comment\n";
+    let body = line.repeat(1500);
+    assert!(body.len() > 64 * 1024);
+    let body_signal = signal(SharedString::from(body));
+
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(move || {
+            let text_val = body_signal.get();
+            let spans = syntax_colors(42, "arkts", &text_val);
+            let last_line_kw = spans
+                .iter()
+                .rev()
+                .find(|(r, s)| r.start.line == 1499 && s.bold);
+            let first_line_comment = spans.iter().find(|(r, s)| r.start.line == 0 && s.italic);
+            match (first_line_comment, last_line_kw) {
+                (Some((_, comment_style)), Some((_, kw_style))) => format!(
+                    "Colored {} spans {} italic={} bold={} bg={}",
+                    spans.len(),
+                    comment_style.color.to_hex(),
+                    comment_style.italic,
+                    kw_style.bold,
+                    kw_style.background.is_some()
+                ),
+                _ => "Pending".into(),
+            }
+        }))
+        .child(arkts(move || body_signal.get()))
+}
+
+#[test]
+fn zed_syntax_styles_preserve_italic_bold_and_exceed_64kib_and_1000_lines() -> Result<(), String> {
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        LargeZedSyntaxEditor,
+    >()))
+    .expect("large zed syntax editor");
+    ui.wait_for("Colored 3000 spans #6C7086 italic=true bold=true bg=true")?;
+
+    // Verify NSH EditorDecoration carries StyleRefinement font_weight(BOLD), italic(), and bg().
+    use nsh_core::element::StyleRefinement;
+    let kw = SyntaxStyle {
+        color: Hsla::parse_hex("#cba6f7").unwrap(),
+        background: Some(Hsla::parse_hex("#313244").unwrap()),
+        stripe: None,
+        bold: true,
+        italic: false,
+        underline: false,
+        effect: None,
+    };
+    let deco = crate::plugins::syntax_decoration(
+        EditorRange::new(EditorPosition::new(0, 0), EditorPosition::new(0, 3)),
+        kw,
+    );
+    let expected = StyleRefinement::default()
+        .text_color(Hsla::parse_hex("#cba6f7").unwrap())
+        .bg(Hsla::parse_hex("#313244").unwrap())
+        .font_weight(FontWeight::BOLD)
+        .into();
+    assert_eq!(deco.style, Some(expected));
+
+    let cm = SyntaxStyle {
+        color: Hsla::parse_hex("#6c7086").unwrap(),
+        background: None,
+        stripe: None,
+        bold: false,
+        italic: true,
+        underline: false,
+        effect: None,
+    };
+    let cm_deco = crate::plugins::syntax_decoration(
+        EditorRange::new(EditorPosition::new(0, 5), EditorPosition::new(0, 12)),
+        cm,
+    );
+    let cm_expected = StyleRefinement::default()
+        .text_color(Hsla::parse_hex("#6c7086").unwrap())
+        .italic()
+        .into();
+    assert_eq!(cm_deco.style, Some(cm_expected));
+    Ok(())
+}

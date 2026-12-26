@@ -45,7 +45,8 @@ pub use condition::{
 pub use protocol::{
     API_VERSION, Action, ActionGroup, Annotation, Command, Dependency, DependencyState, Extension,
     GrammarQueries, HOST_API_VERSION, Language, Menu, PluginInfo, Release, Request, Response,
-    SCHEMA_VERSION, Setting, SettingFormat, SettingScope, SettingType, Theme,
+    SCHEMA_VERSION, Setting, SettingFormat, SettingScope, SettingType, Theme, ThemeAppearance,
+    ThemeFontStyle, ThemePlayerColor, ThemeSyntaxStyle,
 };
 pub use service::{NoPlugins, PluginDiagnostic, PluginService};
 pub use source::{PluginSourceIssue, PluginSourceStatus};
@@ -54,5 +55,6 @@ pub use zed::{
     ZedContextServerManifest, ZedDebugAdapterManifest, ZedDebugLocatorManifest,
     ZedExtensionManifest, ZedGrammarManifest, ZedIndexedDocsProviderManifest, ZedLanguageConfig,
     ZedLanguageServerManifest, ZedLibManifest, ZedSlashCommandManifest, ZedSnippetsPaths,
-    detect_package_format,
+    composite_over, detect_package_format, format_hex_rgba, normalize_hex_color, parse_hex_rgba,
+    parse_zed_theme_family,
 };

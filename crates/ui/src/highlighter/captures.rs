@@ -8,8 +8,6 @@ use open_deveco_core::PluginHighlight;
 
 use super::{ColoredRanges, Colors, SyntaxStyle, Tokens};
 
-const LIMIT: usize = 32_768;
-
 fn scope_token(scope: &str) -> Option<EditorToken> {
     use EditorToken::*;
     let scope = scope.trim_start_matches('@');
@@ -21,24 +19,34 @@ fn scope_token(scope: &str) -> Option<EditorToken> {
     match (primary, secondary, qualifier) {
         ("invalid" | "error" | "ERROR", _, _) => Some(Deletion),
         ("class" | "struct" | "enum" | "interface" | "typeParameter" | "macro", _, _)
+        | ("function", "builtin" | "macro" | "special", _)
         | ("entity", "name", "type" | "class" | "interface" | "enum" | "struct")
         | ("support", "class", _)
         | ("storage", "type", "primitive") => Some(Built),
-        ("decorator" | "annotation" | "enumMember" | "event" | "member", _, _)
+        (
+            "decorator" | "annotation" | "enumMember" | "event" | "member" | "variant" | "embedded"
+            | "primary",
+            _,
+            _,
+        )
         | ("entity", "name", "label" | "attribute" | "constant" | "variable" | "decorator")
         | ("support", "variable" | "constant", _)
         | ("variable", _, _) => Some(Attr),
         ("modifier" | "operator" | "preproc" | "directive" | "conditional", _, _)
         | ("punctuation", "section", "interpolation" | "embedded")
-        | ("punctuation", "special", _)
+        | ("punctuation", "special" | "list_marker", _)
         | ("string", "special", "symbol")
         | ("constant", "character", "escape")
         | ("string", "escape", _) => Some(Keyword),
-        ("regex" | "characterLiteral", _, _)
+        ("emphasis", "strong", _)
+        | ("link_text", _, _)
+        | ("markup", "heading", _)
+        | ("text", "title", _) => Some(Title),
+        ("regex" | "characterLiteral" | "link_uri", _, _)
+        | ("emphasis", _, _)
         | ("markup", "raw" | "link", _)
         | ("constant", "character", _) => Some(String),
         ("literal" | "integer" | "numeric", _, _) => Some(Number),
-        ("markup", "heading", _) | ("text", "title", _) => Some(Title),
         _ => EditorToken::from_scope(scope),
     }
 }
@@ -100,7 +108,15 @@ fn theme_color<'a>(
         }
     }
     let key = token_role(token)?;
-    theme.get(key)
+    if let Some(style) = theme.get(key) {
+        return Some(style);
+    }
+    match key {
+        "title" => theme.get("function"),
+        "builtin" => theme.get("type"),
+        "attribute" => theme.get("property").or_else(|| theme.get("variable")),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -112,8 +128,8 @@ pub(super) struct Captures {
 
 impl Captures {
     pub(super) fn new(source: &str, spans: Vec<PluginHighlight>, theme: Option<&Colors>) -> Self {
-        let mut captures = Vec::with_capacity(spans.len().min(LIMIT));
-        for (order, span) in spans.into_iter().take(LIMIT).enumerate() {
+        let mut captures = Vec::with_capacity(spans.len());
+        for (order, span) in spans.into_iter().enumerate() {
             if span.range.is_empty() || source.get(span.range.clone()).is_none() {
                 continue;
             }
@@ -331,5 +347,97 @@ mod tests {
             assert_eq!(editor_token(scope), Some(expected), "{scope}");
         }
         assert_eq!(editor_token("source.test meta.block.test"), None);
+    }
+
+    #[test]
+    fn zed_captures_aliases_and_large_span_counts_preserve_all_styles() {
+        let mut italic_comment = SyntaxStyle::from(Hsla::parse_hex("#6c7086").unwrap());
+        italic_comment.italic = true;
+        let mut bold_keyword = SyntaxStyle::from(Hsla::parse_hex("#cba6f7").unwrap());
+        bold_keyword.bold = true;
+        let punct = SyntaxStyle::from(Hsla::parse_hex("#9399b2").unwrap());
+        let fn_tint = SyntaxStyle::from(Hsla::parse_hex("#89b4fa").unwrap());
+        let type_tint = SyntaxStyle::from(Hsla::parse_hex("#f9e2af").unwrap());
+        let prop_tint = SyntaxStyle::from(Hsla::parse_hex("#74c7ec").unwrap());
+
+        let theme = Colors::from([
+            ("comment".into(), italic_comment),
+            ("keyword".into(), bold_keyword),
+            ("punctuation".into(), punct),
+            ("function".into(), fn_tint),
+            ("type".into(), type_tint),
+            ("property".into(), prop_tint),
+        ]);
+
+        // Dotted fallback (punctuation.delimiter -> punctuation, keyword.control -> keyword)
+        // plus role aliases (link_text -> Title -> function, variant -> Attr -> property,
+        // function.special -> Built -> type) and extended Zed captures.
+        let src = "fn_a(),var+Ty*b*//c";
+        let spans = vec![
+            capture(0..4, "@function.method"),
+            capture(4..5, "@punctuation.bracket"),
+            capture(5..6, "@punctuation.delimiter"),
+            capture(6..7, "@punctuation.list_marker"),
+            capture(7..10, "@variant"),
+            capture(10..11, "@operator"),
+            capture(11..13, "@type.interface"),
+            capture(13..16, "@link_text"),
+            capture(16..19, "@comment.doc"),
+        ];
+        let parsed = Captures::new(src, spans, Some(&theme));
+        assert_eq!(parsed.colors[0], (0..4, fn_tint));
+        assert_eq!(parsed.colors[1], (4..7, punct));
+        assert_eq!(parsed.colors[2], (7..10, prop_tint));
+        assert_eq!(parsed.colors[3], (10..11, bold_keyword));
+        assert_eq!(parsed.colors[4], (11..16, type_tint));
+        assert_eq!(parsed.colors[5], (16..19, italic_comment));
+
+        // When a theme omits `punctuation`, list_marker/special fall back to `keyword`.
+        let no_punct = Colors::from([("keyword".into(), bold_keyword)]);
+        let fallback = Captures::new(
+            "-!",
+            vec![
+                capture(0..1, "@punctuation.list_marker"),
+                capture(1..2, "@punctuation.special"),
+            ],
+            Some(&no_punct),
+        );
+        assert_eq!(fallback.colors, vec![(0..2, bold_keyword)]);
+
+        for (scope, expected) in [
+            ("@embedded", EditorToken::Attr),
+            ("@emphasis", EditorToken::String),
+            ("@emphasis.strong", EditorToken::Title),
+            ("@enum", EditorToken::Built),
+            ("@function.special", EditorToken::Built),
+            ("@link_text", EditorToken::Title),
+            ("@link_uri", EditorToken::String),
+            ("@preproc", EditorToken::Keyword),
+            ("@primary", EditorToken::Attr),
+            ("@punctuation.list_marker", EditorToken::Keyword),
+            ("@type.super", EditorToken::Built),
+            ("@variable.special", EditorToken::Attr),
+            ("@variant", EditorToken::Attr),
+        ] {
+            assert_eq!(editor_token(scope), Some(expected), "{scope}");
+        }
+
+        // Verify >40,000 captures (past both 512 and previous 32,768 cutoff) are NOT truncated.
+        let total = 40_960usize;
+        let large_src = "fn();\n".repeat(total / 3);
+        let mut many_spans = Vec::with_capacity(total);
+        for line in 0..(total / 3) {
+            let base = line * 6;
+            many_spans.push(capture(base..base + 2, "@keyword.function"));
+            many_spans.push(capture(base + 2..base + 4, "@punctuation.bracket"));
+            many_spans.push(capture(base + 4..base + 5, "@punctuation.delimiter"));
+        }
+        let full = Captures::new(&large_src, many_spans, Some(&theme));
+        assert_eq!(full.colors.len(), (total / 3) * 2);
+        let last_base = (total / 3 - 1) * 6;
+        assert_eq!(
+            full.colors.last().cloned(),
+            Some((last_base + 2..last_base + 5, punct))
+        );
     }
 }

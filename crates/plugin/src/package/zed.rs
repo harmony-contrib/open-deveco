@@ -7,7 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use open_deveco_core::plugin::{
     Extension, GrammarQueries, Language, PackageFormat, SCHEMA_VERSION, Theme,
-    ZedExtensionManifest, ZedLanguageConfig, detect_package_format,
+    ZedExtensionManifest, ZedLanguageConfig, detect_package_format, normalize_hex_color,
+    parse_zed_theme_family,
 };
 use serde_json::{Map, Value};
 
@@ -391,73 +392,6 @@ fn unique_scoped_id(prefix: &str, raw: &str, used: &mut BTreeSet<String>) -> Str
     candidate
 }
 
-fn normalize_hex_color(raw: &str) -> Option<String> {
-    let hex = raw.trim().strip_prefix('#')?;
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match hex.len() {
-        3 => {
-            let b = hex.as_bytes();
-            Some(
-                format!(
-                    "#{}{}{}{}{}{}",
-                    b[0] as char,
-                    b[0] as char,
-                    b[1] as char,
-                    b[1] as char,
-                    b[2] as char,
-                    b[2] as char
-                )
-                .to_ascii_lowercase(),
-            )
-        }
-        4 => {
-            let b = hex.as_bytes();
-            let alpha = b[3].to_ascii_lowercase();
-            if alpha == b'f' {
-                Some(
-                    format!(
-                        "#{}{}{}{}{}{}",
-                        b[0] as char,
-                        b[0] as char,
-                        b[1] as char,
-                        b[1] as char,
-                        b[2] as char,
-                        b[2] as char
-                    )
-                    .to_ascii_lowercase(),
-                )
-            } else {
-                Some(
-                    format!(
-                        "#{}{}{}{}{}{}{}{}",
-                        b[0] as char,
-                        b[0] as char,
-                        b[1] as char,
-                        b[1] as char,
-                        b[2] as char,
-                        b[2] as char,
-                        alpha as char,
-                        alpha as char
-                    )
-                    .to_ascii_lowercase(),
-                )
-            }
-        }
-        6 => Some(format!("#{hex}").to_ascii_lowercase()),
-        8 => {
-            let lower = hex.to_ascii_lowercase();
-            if &lower[6..8] == "ff" {
-                Some(format!("#{}", &lower[..6]))
-            } else {
-                Some(format!("#{lower}"))
-            }
-        }
-        _ => None,
-    }
-}
-
 fn parse_zed_themes(
     plugin_id: &str,
     path: &str,
@@ -469,72 +403,10 @@ fn parse_zed_themes(
         .as_object()
         .ok_or_else(|| format!("{path}: expected a JSON object"))?;
 
-    if let Some(entries) = obj.get("themes") {
-        let entries = entries
-            .as_array()
-            .ok_or_else(|| format!("{path}: expected `themes` array"))?;
-        if entries.is_empty() {
-            return Err(format!("{path}: theme family contains no themes"));
-        }
-        let family_name = obj.get("name").and_then(Value::as_str).unwrap_or_default();
-        let mut parsed = Vec::with_capacity(entries.len());
-        for (idx, item) in entries.iter().enumerate() {
-            let entry = item
-                .as_object()
-                .ok_or_else(|| format!("{path}: invalid theme entry at index {idx}"))?;
-            let theme_name = entry
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| (!family_name.trim().is_empty()).then_some(family_name.trim()))
-                .ok_or_else(|| format!("{path}: missing theme name at index {idx}"))?
-                .to_owned();
-            let id = unique_scoped_id(plugin_id, &theme_name, used_ids);
-            let mut colors = BTreeMap::new();
-            let mut syntax = BTreeMap::new();
-            if let Some(style) = entry.get("style").and_then(Value::as_object) {
-                for (key, val) in style {
-                    if key == "syntax" {
-                        if let Some(tokens) = val.as_object() {
-                            for (tok, spec) in tokens {
-                                if let Some(hex) = spec
-                                    .as_object()
-                                    .and_then(|s| s.get("color"))
-                                    .and_then(Value::as_str)
-                                    .and_then(normalize_hex_color)
-                                    .or_else(|| spec.as_str().and_then(normalize_hex_color))
-                                {
-                                    syntax.insert(tok.clone(), hex);
-                                }
-                            }
-                        }
-                    } else if let Some(hex) = val.as_str().and_then(normalize_hex_color) {
-                        colors.insert(key.clone(), hex);
-                    }
-                }
-            }
-            for (src, dst) in [
-                ("editor.background", "background"),
-                ("editor.foreground", "foreground"),
-                ("text", "foreground"),
-                ("text.accent", "primary"),
-            ] {
-                if !colors.contains_key(dst)
-                    && let Some(hex) = colors.get(src).cloned()
-                {
-                    colors.insert(dst.to_owned(), hex);
-                }
-            }
-            parsed.push(Theme {
-                plugin_id: plugin_id.to_owned(),
-                id,
-                name: theme_name,
-                colors,
-                syntax,
-            });
-        }
-        return Ok(parsed);
+    if obj.contains_key("themes") {
+        return parse_zed_theme_family(plugin_id, path, obj, |theme_name| {
+            unique_scoped_id(plugin_id, theme_name, used_ids)
+        });
     }
 
     let mut theme: Theme = serde_json::from_value(value).map_err(|e| format!("{path}: {e}"))?;
@@ -546,13 +418,37 @@ fn parse_zed_themes(
     } else if !used_ids.insert(theme.id.clone()) {
         return Err(format!("Invalid or duplicate theme ID: {}", theme.id));
     }
-    for color in theme.colors.values().chain(theme.syntax.values()) {
-        if normalize_hex_color(color).is_none() {
-            return Err(format!("Expected #RRGGBB in {path}"));
-        }
-    }
+    validate_theme_colors(&theme, path)?;
     theme.plugin_id = plugin_id.to_owned();
     Ok(vec![theme])
+}
+
+pub(super) fn validate_theme_colors(theme: &Theme, source: &str) -> Result<(), String> {
+    let syntax_colors = theme
+        .syntax_styles
+        .values()
+        .flat_map(|s| s.color.iter().chain(s.background_color.iter()));
+    let player_colors = theme.players.iter().flat_map(|p| {
+        p.cursor
+            .iter()
+            .chain(p.background.iter())
+            .chain(p.selection.iter())
+    });
+    let ansi_colors = theme.ansi.iter().filter(|s| !s.is_empty());
+    for color in theme
+        .colors
+        .values()
+        .chain(theme.syntax.values())
+        .chain(syntax_colors)
+        .chain(player_colors)
+        .chain(ansi_colors)
+        .chain(theme.accents.iter())
+    {
+        if normalize_hex_color(color).is_none() {
+            return Err(format!("Expected #RRGGBB or #RRGGBBAA in {source}"));
+        }
+    }
+    Ok(())
 }
 
 fn collect_icon_refs(value: &Value, out: &mut BTreeSet<String>) -> Result<(), String> {
