@@ -3,16 +3,155 @@ use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use open_deveco_core::{BuildAnalysis, BuildOutcome};
 use std::{borrow::Cow, path::Path, sync::Arc};
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ReportIdentity {
+    ptr: usize,
+    name: String,
+    finished: String,
+    elapsed_ms: u64,
+    command: String,
+}
+
+impl ReportIdentity {
+    fn of(report: &Arc<BuildAnalysis>) -> Self {
+        Self {
+            ptr: Arc::as_ptr(report) as usize,
+            name: report.name.clone(),
+            finished: report.finished.clone(),
+            elapsed_ms: report.elapsed_ms,
+            command: report.command.clone(),
+        }
+    }
+
+    fn matches_content(&self, report: &BuildAnalysis) -> bool {
+        self.name == report.name
+            && self.finished == report.finished
+            && self.elapsed_ms == report.elapsed_ms
+            && self.command == report.command
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnalyzerViewState {
+    pub(crate) mode: usize,
+    pub(crate) group: usize,
+    pub(crate) query: String,
+    pub(crate) chosen_task: Option<usize>,
+    pub(crate) log_level: usize,
+    pub(crate) log_filter: String,
+    pub(crate) history_open: bool,
+    pub(crate) compare_baseline: Option<usize>,
+}
+
+impl Default for AnalyzerViewState {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            group: 0,
+            query: String::new(),
+            chosen_task: None,
+            log_level: 0,
+            log_filter: String::new(),
+            history_open: true,
+            compare_baseline: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LoadTicket {
+    pub(crate) root: PathBuf,
+    pub(crate) session_gen: u64,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct History {
     live: Vec<Arc<BuildAnalysis>>,
+    imported: Vec<Arc<BuildAnalysis>>,
+    disk: Vec<Arc<BuildAnalysis>>,
+    project_root: Option<PathBuf>,
+    selected_report: Option<ReportIdentity>,
+    view: AnalyzerViewState,
+    disk_loaded: bool,
+    error: String,
+    busy: bool,
+    session_gen: u64,
     selected: bool,
     open: bool,
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || (!a.as_os_str().is_empty()
+            && !b.as_os_str().is_empty()
+            && matches!(
+                (
+                    open_deveco_core::path::canonicalize_clean(a),
+                    open_deveco_core::path::canonicalize_clean(b),
+                ),
+                (Ok(ca), Ok(cb)) if ca == cb
+            ))
 }
 
 impl History {
     pub(super) fn select_output(&mut self) {
         self.selected = false;
+    }
+
+    fn clear_session(&mut self) {
+        self.imported.clear();
+        self.disk.clear();
+        self.selected_report = None;
+        self.view = AnalyzerViewState::default();
+        self.disk_loaded = false;
+        self.error.clear();
+        self.busy = false;
+        self.session_gen = self.session_gen.wrapping_add(1);
+    }
+
+    fn project_matches(&self, root: &Path) -> bool {
+        self.project_root
+            .as_ref()
+            .is_none_or(|prev| prev.as_os_str().is_empty() || same_path(prev, root))
+    }
+
+    pub(super) fn sync_project(&mut self, root: &Path) {
+        let changed = self
+            .project_root
+            .as_ref()
+            .is_some_and(|prev| !prev.as_os_str().is_empty() && !same_path(prev, root));
+        if changed {
+            self.live.clear();
+            self.clear_session();
+            self.selected = false;
+            self.open = false;
+        }
+        self.project_root = Some(root.to_path_buf());
+    }
+
+    fn all_reports(&self) -> Vec<Arc<BuildAnalysis>> {
+        let mut all = self.imported.clone();
+        all.extend(self.live.iter().cloned());
+        all.extend(self.disk.iter().cloned());
+        all
+    }
+
+    fn accepts_ticket(&self, current_root: &Path, ticket: &LoadTicket) -> bool {
+        self.project_matches(current_root)
+            && same_path(current_root, &ticket.root)
+            && self.open
+            && self.session_gen == ticket.session_gen
+    }
+
+    fn resolve_index(&self, reports: &[Arc<BuildAnalysis>]) -> usize {
+        let Some(target) = self.selected_report.as_ref() else {
+            return 0;
+        };
+        reports
+            .iter()
+            .position(|r| Arc::as_ptr(r) as usize == target.ptr)
+            .or_else(|| reports.iter().position(|r| target.matches_content(r)))
+            .unwrap_or(0)
     }
 
     pub(super) fn record(&mut self, report: &BuildReport) {
@@ -49,30 +188,277 @@ impl History {
     }
 }
 pub(crate) fn history() -> Vec<Arc<BuildAnalysis>> {
-    state().with(|s| s.analysis.live.clone())
+    state().with(|s| {
+        if s.analysis.project_matches(&s.project.root) {
+            s.analysis.live.clone()
+        } else {
+            Vec::new()
+        }
+    })
 }
 pub(crate) fn artifact() -> Option<PathBuf> {
-    state().with(|s| s.analysis.live.first().and_then(|a| a.artifact.clone()))
+    state().with(|s| {
+        s.analysis
+            .project_matches(&s.project.root)
+            .then(|| s.analysis.live.first().and_then(|a| a.artifact.clone()))
+            .flatten()
+    })
 }
 pub(crate) fn visible() -> bool {
-    state().with(|s| s.analysis.selected)
+    state().with(|s| s.analysis.project_matches(&s.project.root) && s.analysis.selected)
 }
 pub(crate) fn opened() -> bool {
-    state().with(|s| s.analysis.open)
+    state().with(|s| s.analysis.project_matches(&s.project.root) && s.analysis.open)
 }
 pub(crate) fn hide(close: bool) {
     state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
         s.analysis.selected = false;
         if close {
             s.analysis.open = false;
+            s.analysis.clear_session();
         }
     })
 }
 pub(crate) fn show() {
     state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
         s.analysis.selected = true;
         s.analysis.open = true;
         s.open_tool(BottomTab::BuildOutput);
+    });
+}
+
+pub(crate) fn ensure_session() -> bool {
+    let mut should_load = false;
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        should_load = !s.analysis.disk_loaded && !s.analysis.busy;
+    });
+    should_load
+}
+
+pub(crate) fn begin_load() -> LoadTicket {
+    let mut ticket = LoadTicket {
+        root: PathBuf::new(),
+        session_gen: 0,
+    };
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.error.clear();
+        s.analysis.busy = true;
+        ticket = LoadTicket {
+            root,
+            session_gen: s.analysis.session_gen,
+        };
+    });
+    ticket
+}
+
+fn ticket_matches(s: &IdeState, ticket: &LoadTicket) -> bool {
+    s.analysis.accepts_ticket(&s.project.root, ticket)
+}
+
+pub(crate) fn finish_load_cancelled(ticket: &LoadTicket) {
+    state().update(|s| {
+        if ticket_matches(s, ticket) {
+            s.analysis.busy = false;
+        }
+    });
+}
+
+pub(crate) fn fail_load(ticket: &LoadTicket, message: String) {
+    state().update(|s| {
+        if ticket_matches(s, ticket) {
+            s.analysis.error = message;
+            s.analysis.busy = false;
+        }
+    });
+}
+
+pub(crate) fn commit_imported(ticket: &LoadTicket, items: Vec<BuildAnalysis>) -> bool {
+    let mut committed = false;
+    state().update(|s| {
+        if !ticket_matches(s, ticket) {
+            return;
+        }
+        let arcs: Vec<Arc<BuildAnalysis>> = items.into_iter().map(Arc::new).collect();
+        s.analysis.imported.splice(0..0, arcs);
+        s.analysis.imported.truncate(20);
+        if let Some(first) = s.analysis.imported.first() {
+            s.analysis.selected_report = Some(ReportIdentity::of(first));
+            s.analysis.view.chosen_task = None;
+            s.analysis.view.compare_baseline = None;
+        }
+        s.analysis.busy = false;
+        committed = true;
+    });
+    committed
+}
+
+pub(crate) fn commit_disk(ticket: &LoadTicket, items: Vec<BuildAnalysis>) -> bool {
+    let mut committed = false;
+    state().update(|s| {
+        if !ticket_matches(s, ticket) {
+            return;
+        }
+        s.analysis.disk = items.into_iter().map(Arc::new).collect();
+        s.analysis.disk_loaded = true;
+        if s.analysis.selected_report.is_none() {
+            let all = s.analysis.all_reports();
+            if let Some(first) = all.first() {
+                s.analysis.selected_report = Some(ReportIdentity::of(first));
+            }
+        }
+        s.analysis.busy = false;
+        committed = true;
+    });
+    committed
+}
+
+pub(crate) fn all_reports() -> Vec<Arc<BuildAnalysis>> {
+    state().with(|s| {
+        if s.analysis.project_matches(&s.project.root) {
+            s.analysis.all_reports()
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+pub(crate) fn selected_index(reports: &[Arc<BuildAnalysis>]) -> usize {
+    state().with(|s| {
+        if s.analysis.project_matches(&s.project.root) {
+            s.analysis.resolve_index(reports)
+        } else {
+            0
+        }
+    })
+}
+
+pub(crate) fn select_report(report: &Arc<BuildAnalysis>) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        let next = ReportIdentity::of(report);
+        let changed = s
+            .analysis
+            .selected_report
+            .as_ref()
+            .is_none_or(|prev| prev != &next);
+        s.analysis.selected_report = Some(next);
+        if changed {
+            s.analysis.view.chosen_task = None;
+            s.analysis.view.compare_baseline = None;
+        }
+    });
+}
+
+pub(crate) fn load_error() -> String {
+    state().with(|s| {
+        if s.analysis.project_matches(&s.project.root) {
+            s.analysis.error.clone()
+        } else {
+            String::new()
+        }
+    })
+}
+
+pub(crate) fn load_busy() -> bool {
+    state().with(|s| s.analysis.project_matches(&s.project.root) && s.analysis.busy)
+}
+
+pub(crate) fn view_state() -> AnalyzerViewState {
+    state().with(|s| {
+        if s.analysis.project_matches(&s.project.root) {
+            s.analysis.view.clone()
+        } else {
+            AnalyzerViewState::default()
+        }
+    })
+}
+
+pub(crate) fn set_history_open(open: bool) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.history_open = open;
+    });
+}
+
+pub(crate) fn toggle_history_open() {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.history_open = !s.analysis.view.history_open;
+    });
+}
+
+pub(crate) fn set_mode(mode: usize) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.mode = mode;
+    });
+}
+
+pub(crate) fn set_group(group: usize) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.group = group;
+    });
+}
+
+pub(crate) fn set_query(query: String) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.query = query;
+    });
+}
+
+pub(crate) fn set_chosen_task(chosen: Option<usize>) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.chosen_task = chosen;
+    });
+}
+
+pub(crate) fn toggle_chosen_task(index: usize) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.chosen_task = (s.analysis.view.chosen_task != Some(index)).then_some(index);
+    });
+}
+
+pub(crate) fn set_log_level(level: usize) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.log_level = level;
+    });
+}
+
+pub(crate) fn set_log_filter(filter: String) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.log_filter = filter;
+    });
+}
+
+pub(crate) fn set_compare_baseline(baseline: Option<usize>) {
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.view.compare_baseline = baseline;
     });
 }
 
@@ -503,7 +889,26 @@ fn structured_marker(clean: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 pub(crate) fn record_for_test(report: &BuildReport) {
-    state().update(|s| s.analysis.record(report));
+    state().update(|s| {
+        let root = s.project.root.clone();
+        s.analysis.sync_project(&root);
+        s.analysis.record(report);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn set_project_root_for_test(root: PathBuf) {
+    state().update(|s| s.project.root = root);
+}
+
+#[cfg(test)]
+pub(crate) fn seed_build_and_sync_tabs_for_test() {
+    state().update(|s| {
+        super::build_output::begin(s, Some(super::build_output::Rerun::Sync), false);
+        s.output.finish(true, false, None);
+        super::build_output::begin(s, None, false);
+        s.output.finish(true, false, None);
+    });
 }
 
 pub(crate) fn choose_package() {
@@ -608,6 +1013,128 @@ mod tests {
         assert_eq!(history.live.len(), 2);
         assert_eq!(history.live[0].outcome, BuildOutcome::Failed);
         assert_eq!(history.live[1].outcome, BuildOutcome::Succeeded);
+    }
+
+    #[test]
+    fn history_session_preserves_imported_selection_and_view_until_close_or_project_change() {
+        let root_a = std::env::temp_dir().join("open-deveco-analysis-session-a");
+        let root_b = std::env::temp_dir().join("open-deveco-analysis-session-b");
+        let report_a = Arc::new(BuildAnalysis {
+            name: "trace-a".into(),
+            elapsed_ms: 120,
+            finished: "10:00".into(),
+            outcome: BuildOutcome::Succeeded,
+            tasks: vec![BuildTaskTiming {
+                task: "CompileArkTS".into(),
+                elapsed_ms: 120,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let report_b = Arc::new(BuildAnalysis {
+            name: "trace-b".into(),
+            elapsed_ms: 240,
+            finished: "10:01".into(),
+            outcome: BuildOutcome::Failed,
+            ..Default::default()
+        });
+
+        let mut history = History::default();
+        history.sync_project(&root_a);
+        history.open = true;
+        history.selected = true;
+        let gen_a = history.session_gen;
+
+        history.imported = vec![report_b.clone(), report_a.clone()];
+        history.selected_report = Some(ReportIdentity::of(&report_a));
+        history.disk_loaded = true;
+        history.view = AnalyzerViewState {
+            mode: 1,
+            group: 2,
+            query: "compile".into(),
+            chosen_task: Some(0),
+            log_level: 2,
+            log_filter: "warn".into(),
+            history_open: false,
+            compare_baseline: Some(0),
+        };
+
+        // Switching to Build Output hides visibility without clearing imported reports or selections.
+        history.select_output();
+        assert!(history.open);
+        assert!(!history.selected);
+        assert_eq!(history.imported.len(), 2);
+
+        // Recording a new live build keeps the selected imported report resolved cleanly.
+        history.record(&BuildReport {
+            success: true,
+            elapsed_ms: 50,
+            task_timings: vec![BuildTaskTiming {
+                task: "PackageHap".into(),
+                elapsed_ms: 50,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let all = history.all_reports();
+        assert_eq!(all.len(), 3);
+        assert_eq!(history.resolve_index(&all), 1);
+        assert_eq!(history.view.mode, 1);
+        assert_eq!(history.view.chosen_task, Some(0));
+
+        // Returning to Build Analyzer keeps everything intact under the same session generation.
+        history.selected = true;
+        assert_eq!(history.session_gen, gen_a);
+        assert_eq!(history.resolve_index(&history.all_reports()), 1);
+
+        // Closing the Build Analyzer tab clears imported reports, selection, and view state.
+        history.open = false;
+        history.selected = false;
+        history.clear_session();
+        assert!(history.imported.is_empty());
+        assert!(history.selected_report.is_none());
+        assert_eq!(history.view, AnalyzerViewState::default());
+        assert_ne!(history.session_gen, gen_a);
+        assert_eq!(history.live.len(), 1);
+
+        // Re-importing and switching projects drops all previous-project reports & live builds.
+        history.open = true;
+        history.imported = vec![report_a.clone()];
+        history.selected_report = Some(ReportIdentity::of(&report_a));
+        assert!(!history.project_matches(&root_b));
+        history.sync_project(&root_b);
+        assert!(history.imported.is_empty());
+        assert!(history.live.is_empty());
+        assert!(history.selected_report.is_none());
+        assert!(!history.open);
+    }
+
+    #[test]
+    fn async_load_ticket_stays_valid_across_output_switches_until_close_or_project_change() {
+        let root_a = std::env::temp_dir().join("open-deveco-analysis-ticket-a");
+        let root_b = std::env::temp_dir().join("open-deveco-analysis-ticket-b");
+        let mut history = History::default();
+        history.sync_project(&root_a);
+        history.open = true;
+        history.selected = true;
+        let ticket = LoadTicket {
+            root: root_a.clone(),
+            session_gen: history.session_gen,
+        };
+
+        // Valid while tab stays open or switches to Build Output without closing.
+        assert!(history.accepts_ticket(&root_a, &ticket));
+        history.select_output();
+        assert!(history.accepts_ticket(&root_a, &ticket));
+
+        // Rejected immediately if project switches before closing or reopening.
+        assert!(!history.accepts_ticket(&root_b, &ticket));
+
+        // Rejected permanently if user explicitly closes the Build Analyzer tab mid-load.
+        history.open = false;
+        history.clear_session();
+        history.open = true;
+        assert!(!history.accepts_ticket(&root_a, &ticket));
     }
 
     #[test]
