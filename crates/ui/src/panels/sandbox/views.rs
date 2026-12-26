@@ -318,7 +318,7 @@ pub(super) fn confirm() -> impl IntoElement {
 }
 
 fn pager() -> impl IntoElement {
-    let locked = || busy() || state().with(|s| s.database.is_none());
+    let locked = || busy() || state().with(|s| !s.can_paginate());
     let sizes: Vec<AnyElement> = [20, 50, 100]
         .into_iter()
         .map(|n| {
@@ -332,8 +332,8 @@ fn pager() -> impl IntoElement {
             .into_element()
         })
         .collect();
-    let back = || busy() || state().with(|s| s.current().page == 0);
-    let next = || busy() || state().with(|s| s.current().page + 1 >= s.page_count());
+    let back = move || locked() || state().with(|s| s.current().page == 0);
+    let next = move || locked() || state().with(|s| s.current().page + 1 >= s.page_count());
     row()
         .w_full()
         .flex_wrap()
