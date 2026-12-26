@@ -207,6 +207,8 @@ pub struct IdePreferences {
     pub dismissed_editor_banners: std::collections::BTreeSet<String>,
     /// Show VCS actions alongside matching branches when filtering the Git branches popup.
     pub branch_search_actions: bool,
+    /// Group branches with `/` prefixes into collapsible folders in the Git branches popup.
+    pub branch_group_by_prefix: bool,
 }
 
 impl Default for IdePreferences {
@@ -250,6 +252,7 @@ impl Default for IdePreferences {
             unloaded_modules: BTreeMap::new(),
             dismissed_editor_banners: Default::default(),
             branch_search_actions: true,
+            branch_group_by_prefix: true,
         }
     }
 }
@@ -448,5 +451,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.notifications, prefs.notifications);
+    }
+
+    #[test]
+    fn branch_group_by_prefix_defaults_enabled_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert!(old.branch_group_by_prefix);
+        let mut prefs = IdePreferences::default();
+        assert!(prefs.branch_group_by_prefix);
+        prefs.branch_group_by_prefix = false;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(!restored.branch_group_by_prefix);
     }
 }

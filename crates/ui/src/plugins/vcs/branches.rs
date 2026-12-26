@@ -13,7 +13,7 @@ use crate::{
 use nsh_base::{HandleEdge, PopoverEvent, resize_handle, theme};
 use nsh_core::geometry::{Axis, Point, Points};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 use vcs::{GitRef, RefKind};
@@ -33,8 +33,15 @@ struct PopupSize {
 #[derive(Clone, Copy, Default)]
 struct PopupSizeState(Option<PopupSize>);
 
+#[derive(Clone, Default)]
+struct PrefixCollapseState(BTreeSet<(RefKind, String)>);
+
 fn popup_size_state() -> Signal<PopupSizeState> {
     crate::projects::local::<PopupSizeState>()
+}
+
+fn prefix_collapse_state() -> Signal<PrefixCollapseState> {
+    crate::projects::local::<PrefixCollapseState>()
 }
 
 fn popup_max_width() -> f32 {
@@ -242,9 +249,19 @@ fn chooser(room: Option<Memo<f32>>) -> AnyElement {
     .into_element()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PrefixGroup {
+    kind: RefKind,
+    path: String,
+    segment: String,
+    depth: usize,
+    collapsed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Choice {
     Branch(GitRef),
+    Group(PrefixGroup),
     Action(&'static str),
 }
 impl Choice {
@@ -252,6 +269,14 @@ impl Choice {
         match self {
             Self::Branch(r) if r.kind == RefKind::Remote => (Lucide::Globe, Tone::Neutral),
             Self::Branch(_) => (Lucide::GitBranch, Tone::Accent),
+            Self::Group(g) => (
+                if g.collapsed {
+                    Lucide::Folder
+                } else {
+                    Lucide::FolderOpen
+                },
+                Tone::Neutral,
+            ),
             Self::Action("vcs.conflict_list") => (Lucide::GitMerge, Tone::Warning),
             Self::Action("vcs.abort") => (Lucide::OctagonX, Tone::Error),
             Self::Action("vcs.pull") => (Lucide::ArrowDownToLine, Tone::Neutral),
@@ -270,18 +295,21 @@ impl Choice {
         match self {
             Self::Action("vcs.status") => tr("vcs.commit_tab")(),
             Self::Action(k) => tr(k)(),
+            Self::Group(g) => g.segment.clone().into(),
             Self::Branch(r) => r.name.clone().into(),
         }
     }
     fn section(&self) -> Option<&'static str> {
         match self {
             Self::Branch(r) if r.kind == RefKind::Local => Some("vcs.local"),
-            Self::Branch(_) => Some("vcs.remotes"),
+            Self::Group(g) if g.kind == RefKind::Local => Some("vcs.local"),
+            Self::Branch(_) | Self::Group(_) => Some("vcs.remotes"),
             _ => None,
         }
     }
     fn run(&self, dispatch: impl Fn(Operation)) {
         let op = match self {
+            Self::Group(_) => return,
             Self::Branch(r) if r.kind == RefKind::Remote => Operation::Track {
                 name: r.name.clone(),
             },
@@ -398,6 +426,7 @@ impl CurrentScope {
 struct RowEntry {
     choice: Choice,
     scope: Option<CurrentScope>,
+    depth: usize,
 }
 
 #[derive(Clone)]
@@ -1009,24 +1038,167 @@ fn branch_row_background(selected: bool, hovered: bool, is_current: bool) -> Ada
     }
 }
 
+struct BranchListOptions<'a> {
+    merging: bool,
+    annotated: bool,
+    show_actions: bool,
+    group_by_prefix: bool,
+    collapsed: &'a BTreeSet<(RefKind, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupSortKey {
+    lower: String,
+    exact: String,
+}
+
+#[derive(Default)]
+struct PrefixTreeNode {
+    folders: BTreeMap<GroupSortKey, PrefixTreeNode>,
+    branches: Vec<(GitRef, CurrentScope)>,
+}
+
+fn append_grouped_section(
+    rows: &mut Vec<RowEntry>,
+    kind: RefKind,
+    items: Vec<(GitRef, CurrentScope)>,
+    collapsed: &BTreeSet<(RefKind, String)>,
+) {
+    let mut root = PrefixTreeNode::default();
+    for (branch, scope) in items {
+        let parts: Vec<&str> = branch.name.split('/').collect();
+        if parts.len() > 1 && !parts[..parts.len() - 1].iter().any(|s| s.is_empty()) {
+            let mut cursor = &mut root;
+            for &segment in &parts[..parts.len() - 1] {
+                let key = GroupSortKey {
+                    lower: segment.to_lowercase(),
+                    exact: segment.to_owned(),
+                };
+                cursor = cursor.folders.entry(key).or_default();
+            }
+            cursor.branches.push((branch, scope));
+        } else {
+            root.branches.push((branch, scope));
+        }
+    }
+    flatten_prefix_tree(root, kind, "", 0, collapsed, rows);
+}
+
+fn flatten_prefix_tree(
+    node: PrefixTreeNode,
+    kind: RefKind,
+    prefix: &str,
+    depth: usize,
+    collapsed: &BTreeSet<(RefKind, String)>,
+    rows: &mut Vec<RowEntry>,
+) {
+    for (key, child) in node.folders {
+        let path = if prefix.is_empty() {
+            key.exact.clone()
+        } else {
+            format!("{prefix}/{}", key.exact)
+        };
+        let is_collapsed = collapsed.contains(&(kind, path.clone()));
+        rows.push(RowEntry {
+            choice: Choice::Group(PrefixGroup {
+                kind,
+                path: path.clone(),
+                segment: key.exact,
+                depth,
+                collapsed: is_collapsed,
+            }),
+            scope: None,
+            depth,
+        });
+        if !is_collapsed {
+            flatten_prefix_tree(child, kind, &path, depth + 1, collapsed, rows);
+        }
+    }
+    let mut branches = node.branches;
+    branches.sort_by(|(a, a_scope), (b, b_scope)| {
+        b_scope
+            .is_current_target
+            .cmp(&a_scope.is_current_target)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    for (branch, scope) in branches {
+        rows.push(RowEntry {
+            choice: Choice::Branch(branch),
+            scope: Some(scope),
+            depth,
+        });
+    }
+}
+
+fn resolve_preserved_index(rows: &[RowEntry], target: &Choice) -> Option<usize> {
+    match target {
+        Choice::Action(key) => rows
+            .iter()
+            .position(|entry| entry.choice == Choice::Action(key)),
+        Choice::Group(group) => rows
+            .iter()
+            .position(|entry| {
+                matches!(
+                    &entry.choice,
+                    Choice::Group(other) if other.kind == group.kind && other.path == group.path
+                )
+            })
+            .or_else(|| {
+                let prefix = format!("{}/", group.path);
+                rows.iter().position(|entry| {
+                    matches!(
+                        &entry.choice,
+                        Choice::Branch(branch)
+                            if branch.kind == group.kind && branch.name.starts_with(&prefix)
+                    )
+                })
+            }),
+        Choice::Branch(branch) => {
+            if let Some(pos) = rows
+                .iter()
+                .position(|entry| matches!(&entry.choice, Choice::Branch(b) if b == branch))
+            {
+                return Some(pos);
+            }
+            let mut prefix: &str = &branch.name;
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if let Some(pos) = rows.iter().position(|entry| {
+                    matches!(
+                        &entry.choice,
+                        Choice::Group(group) if group.kind == branch.kind && group.path == parent
+                    )
+                }) {
+                    return Some(pos);
+                }
+                prefix = parent;
+            }
+            None
+        }
+    }
+}
+
+fn row_indent_px(depth: usize) -> f32 {
+    8. + 14. * depth.min(6) as f32
+}
+
 fn build_rows(
     query: &str,
     ctx: &RepoScope,
     refs: Vec<GitRef>,
-    merging: bool,
-    annotated: bool,
-    show_actions: bool,
+    options: &BranchListOptions<'_>,
 ) -> Vec<RowEntry> {
     let q = query.trim().to_lowercase();
     let include_action =
-        |key: &'static str| q.is_empty() || (show_actions && matches_action(key, &q));
+        |key: &'static str| q.is_empty() || (options.show_actions && matches_action(key, &q));
     let mut rows = Vec::new();
-    if merging {
+    if options.merging {
         for key in ["vcs.conflict_list", "vcs.abort"] {
             if include_action(key) {
                 rows.push(RowEntry {
                     choice: Choice::Action(key),
                     scope: None,
+                    depth: 0,
                 });
             }
         }
@@ -1045,41 +1217,48 @@ fn build_rows(
             rows.push(RowEntry {
                 choice: Choice::Action(key),
                 scope: None,
+                depth: 0,
             });
         }
     }
-    let mut current_locals = Vec::new();
-    let mut other_locals = Vec::new();
-    for r in refs
+    let locals: Vec<(GitRef, CurrentScope)> = refs
         .iter()
         .filter(|r| r.kind == RefKind::Local && r.name.to_lowercase().contains(&q))
-    {
-        let scope = branch_scope(r, ctx);
-        let entry = RowEntry {
-            choice: Choice::Branch(r.clone()),
-            scope: Some(scope),
-        };
-        if entry.scope.as_ref().is_some_and(|s| s.is_current_target) {
-            current_locals.push(entry);
-        } else {
-            other_locals.push(entry);
+        .map(|r| (r.clone(), branch_scope(r, ctx)))
+        .collect();
+    let remotes: Vec<(GitRef, CurrentScope)> = refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Remote && r.name.to_lowercase().contains(&q))
+        .map(|r| (r.clone(), branch_scope(r, ctx)))
+        .collect();
+    if options.group_by_prefix {
+        append_grouped_section(&mut rows, RefKind::Local, locals, options.collapsed);
+        append_grouped_section(&mut rows, RefKind::Remote, remotes, options.collapsed);
+    } else {
+        let mut current_locals = Vec::new();
+        let mut other_locals = Vec::new();
+        for (r, scope) in locals {
+            let is_current = scope.is_current_target;
+            let entry = RowEntry {
+                choice: Choice::Branch(r),
+                scope: Some(scope),
+                depth: 0,
+            };
+            if is_current {
+                current_locals.push(entry);
+            } else {
+                other_locals.push(entry);
+            }
         }
+        rows.extend(current_locals);
+        rows.extend(other_locals);
+        rows.extend(remotes.into_iter().map(|(r, scope)| RowEntry {
+            choice: Choice::Branch(r),
+            scope: Some(scope),
+            depth: 0,
+        }));
     }
-    rows.extend(current_locals);
-    rows.extend(other_locals);
-    rows.extend(
-        refs.iter()
-            .filter(|r| r.kind == RefKind::Remote && r.name.to_lowercase().contains(&q))
-            .cloned()
-            .map(|r| {
-                let scope = branch_scope(&r, ctx);
-                RowEntry {
-                    choice: Choice::Branch(r),
-                    scope: Some(scope),
-                }
-            }),
-    );
-    let annotation = if annotated {
+    let annotation = if options.annotated {
         "vcs.hide_annotations"
     } else {
         "vcs.annotate"
@@ -1089,6 +1268,7 @@ fn build_rows(
             rows.push(RowEntry {
                 choice: Choice::Action(key),
                 scope: None,
+                depth: 0,
             });
         }
     }
@@ -1104,6 +1284,28 @@ fn choices(
     annotated: bool,
     show_actions: bool,
 ) -> Vec<Choice> {
+    let empty = BTreeSet::new();
+    choices_grouped(
+        query,
+        current,
+        refs,
+        &BranchListOptions {
+            merging,
+            annotated,
+            show_actions,
+            group_by_prefix: false,
+            collapsed: &empty,
+        },
+    )
+}
+
+#[cfg(test)]
+fn choices_grouped(
+    query: &str,
+    current: &str,
+    refs: Vec<GitRef>,
+    options: &BranchListOptions<'_>,
+) -> Vec<Choice> {
     let ctx = RepoScope {
         multi_roots: false,
         sync_all: false,
@@ -1112,7 +1314,7 @@ fn choices(
         roots: Vec::new(),
         status: BTreeMap::new(),
     };
-    build_rows(query, &ctx, refs, merging, annotated, show_actions)
+    build_rows(query, &ctx, refs, options)
         .into_iter()
         .map(|entry| entry.choice)
         .collect()
@@ -1125,16 +1327,40 @@ fn list(
 ) -> impl IntoElement {
     let query = signal(String::new());
     let creating = signal(false);
+    let collapsed_state = prefix_collapse_state();
+    let search_collapsed: Signal<BTreeSet<(RefKind, String)>> = signal(BTreeSet::new());
+    let toggle_group = move |kind: RefKind, path: String| {
+        let key = (kind, path);
+        if query.with_untracked(|q| !q.trim().is_empty()) {
+            search_collapsed.update(|set| {
+                if !set.remove(&key) {
+                    set.insert(key);
+                }
+            });
+        } else {
+            collapsed_state.update(|state| {
+                if !state.0.remove(&key) {
+                    state.0.insert(key);
+                }
+            });
+        }
+    };
     let rows = computed(move || {
         let scope_ctx = RepoScope::from_store();
-        build_rows(
-            &query.get(),
-            &scope_ctx,
-            refs(),
-            store::git::merging(),
-            store::git::annotated(),
-            store::git::show_search_actions(),
-        )
+        let current_query = query.get();
+        let collapsed = if current_query.trim().is_empty() {
+            collapsed_state.with(|c| c.0.clone())
+        } else {
+            search_collapsed.get()
+        };
+        let options = BranchListOptions {
+            merging: store::git::merging(),
+            annotated: store::git::annotated(),
+            show_actions: store::git::show_search_actions(),
+            group_by_prefix: store::git::group_by_prefix(),
+            collapsed: &collapsed,
+        };
+        build_rows(&current_query, &scope_ctx, refs(), &options)
     });
     let selected = signal(0usize);
     let submenu: Signal<Option<OpenSubmenu>> = signal(None);
@@ -1149,17 +1375,46 @@ fn list(
         let ctx = SubmenuContext::from_store(&repo_scope);
         build_submenu_items(&open.branch, &open.scope, &ctx)
     });
+    let prev_rows: Stored<Vec<RowEntry>> = stored(Vec::new());
+    let prev_query: Stored<String> = stored(String::new());
+    let prev_grouped: Stored<bool> = stored(store::git::group_by_prefix());
     effect(move || {
         let current_rows = rows.get();
+        let current_query = query.get();
+        let current_grouped = store::git::group_by_prefix();
+        let query_changed = prev_query.with(|q| *q != current_query);
+        let grouped_changed = prev_grouped.get() != current_grouped;
+        let old_idx = selected.get_untracked();
+        let old_choice = prev_rows.with(|r| r.get(old_idx).map(|entry| entry.choice.clone()));
         let len = current_rows.len();
-        let current = selected.get_untracked();
-        if len == 0 {
-            if current != 0 {
-                selected.set(0);
+        let next_selected = if len == 0 {
+            0
+        } else if query_changed {
+            if current_query.trim().is_empty() {
+                old_choice
+                    .as_ref()
+                    .and_then(|choice| resolve_preserved_index(&current_rows, choice))
+                    .unwrap_or(0)
+            } else {
+                current_rows
+                    .iter()
+                    .position(|entry| !matches!(entry.choice, Choice::Group(_)))
+                    .unwrap_or(0)
             }
-        } else if current >= len {
-            selected.set(len - 1);
+        } else if grouped_changed || prev_rows.with(|r| *r != current_rows) {
+            old_choice
+                .as_ref()
+                .and_then(|choice| resolve_preserved_index(&current_rows, choice))
+                .unwrap_or_else(|| old_idx.min(len - 1))
+        } else {
+            old_idx.min(len - 1)
+        };
+        if old_idx != next_selected {
+            selected.set(next_selected);
         }
+        prev_query.replace(current_query);
+        prev_grouped.replace(current_grouped);
+        prev_rows.replace(current_rows.clone());
         if let Some(open) = submenu.get_untracked()
             && !current_rows
                 .iter()
@@ -1194,6 +1449,9 @@ fn list(
     });
     let field = element_ref();
     crate::controls::viewport::reveal_field(field);
+    let field_focused = signal(true);
+    field.on_focus_in(move || field_focused.set(true));
+    field.on_focus_out(move || field_focused.set(false));
     let (folder, sync, settings) = (element_ref(), element_ref(), element_ref());
     let (delete_cancel, delete_confirm) = (element_ref(), element_ref());
     let delete_cancel_focused = signal(true);
@@ -1298,20 +1556,93 @@ fn list(
             return;
         }
         let index = selected.get_untracked();
+        if let Some(Choice::Group(group)) =
+            rows.with_untracked(|v| v.get(index).map(|entry| entry.choice.clone()))
+        {
+            if group.collapsed {
+                toggle_group(group.kind, group.path);
+            } else if rows.with_untracked(|v| {
+                v.get(index + 1)
+                    .is_some_and(|next| next.depth > group.depth)
+            }) {
+                selected.set(index + 1);
+            }
+            return;
+        }
         if let Some(target) = row_targets.with(|targets| targets.get(index).and_then(Clone::clone))
         {
             open_submenu(target);
         }
     });
     popup_key("left", move || {
-        if creating.get_untracked()
-            || pending_delete.with_untracked(Option::is_some)
-            || submenu.with_untracked(Option::is_none)
-        {
+        if creating.get_untracked() || pending_delete.with_untracked(Option::is_some) {
             return;
         }
-        submenu.set(None);
-        field.focus();
+        if submenu.with_untracked(Option::is_some) {
+            submenu.set(None);
+            field.focus();
+            return;
+        }
+        let index = selected.get_untracked();
+        let Some(entry) = rows.with_untracked(|v| v.get(index).cloned()) else {
+            return;
+        };
+        match entry.choice {
+            Choice::Group(group) if !group.collapsed => {
+                toggle_group(group.kind, group.path);
+            }
+            _ if entry.depth > 0 => {
+                let parent = rows.with_untracked(|v| {
+                    v[..index].iter().rposition(|candidate| {
+                        matches!(candidate.choice, Choice::Group(_))
+                            && candidate.depth + 1 == entry.depth
+                    })
+                });
+                if let Some(parent_idx) = parent {
+                    selected.set(parent_idx);
+                }
+            }
+            _ => {}
+        }
+    });
+    let space_can_toggle = move || {
+        !creating.get_untracked()
+            && pending_delete.with_untracked(Option::is_none)
+            && submenu.with_untracked(Option::is_none)
+            && (query.with_untracked(|q| q.trim().is_empty()) || !field_focused.get_untracked())
+            && rows.with_untracked(|v| {
+                v.get(selected.get_untracked())
+                    .is_some_and(|entry| matches!(entry.choice, Choice::Group(_)))
+            })
+    };
+    let space_handle = nsh_core::element::on_key_with_handle(
+        "space",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            if !space_can_toggle() {
+                return;
+            }
+            let index = selected.get_untracked();
+            if let Some(Choice::Group(group)) =
+                rows.with_untracked(|v| v.get(index).map(|entry| entry.choice.clone()))
+            {
+                toggle_group(group.kind, group.path);
+            }
+        },
+    );
+    effect(move || {
+        let active = !creating.get()
+            && pending_delete.with(Option::is_none)
+            && submenu.with(Option::is_none)
+            && (query.with(|q| q.trim().is_empty()) || !field_focused.get())
+            && rows.with(|v| {
+                v.get(selected.get())
+                    .is_some_and(|entry| matches!(entry.choice, Choice::Group(_)))
+            });
+        space_handle.set_pass_through(!active);
     });
     let choose = move |index: usize| {
         let Some(entry) = rows.with(|v| v.get(index).cloned()) else {
@@ -1321,6 +1652,11 @@ fn list(
             creating.set(true);
             submenu.set(None);
             pending_delete.set(None);
+            field.focus();
+        } else if let Choice::Group(group) = entry.choice {
+            submenu.set(None);
+            pending_delete.set(None);
+            toggle_group(group.kind, group.path);
             field.focus();
         } else if matches!(entry.choice, Choice::Branch(_))
             && entry.scope.as_ref().is_some_and(|s| s.fully_checked_out)
@@ -1380,6 +1716,16 @@ fn list(
                 || store::git::set_show_search_actions(!store::git::show_search_actions()),
             )
             .test_id("branch.show_actions_in_search"),
+        )
+        .child(
+            crate::controls::context_menu_check_action(
+                store::git::group_by_prefix,
+                tr("vcs.group_by_prefix"),
+                None,
+                || false,
+                || store::git::set_group_by_prefix(!store::git::group_by_prefix()),
+            )
+            .test_id("branch.group_by_prefix"),
         );
     let width_handle = resize_handle()
         .axis(Axis::Horizontal)
@@ -1534,9 +1880,9 @@ fn list(
                             if query.get_untracked() != s {
                                 submenu.set(None);
                                 pending_delete.set(None);
+                                search_collapsed.set(BTreeSet::new());
                             }
                             query.set(s.to_owned());
-                            selected.set(0)
                         })
                         .on_submit(move |value: &str| {
                             if creating.get_untracked() {
@@ -1559,6 +1905,7 @@ fn list(
             move || !creating.get(),
             move || {
                 scroll()
+                    .test_id("branch.list-scroll")
                     .style_when(
                         move || size.with(|s| s.0.is_some()),
                         |s| s.flex_1().min_h(px(0.)),
@@ -1620,10 +1967,104 @@ fn list(
                                     let anchor = element_ref();
                                     effect(move || {
                                         if selected.get() == i {
-                                            anchor.reveal(Default::default())
+                                            nsh_core::element::after_render(move || {
+                                                anchor.reveal(Default::default());
+                                            });
                                         }
                                     });
                                     match row {
+                                        Choice::Group(group) => {
+                                            targets.push(None);
+                                            let group_kind = group.kind;
+                                            let group_path = group.path;
+                                            let toggle_path = group_path.clone();
+                                            let is_collapsed = group.collapsed;
+                                            let chevron = if is_collapsed {
+                                                Lucide::ChevronRight
+                                            } else {
+                                                Lucide::ChevronDown
+                                            };
+                                            let state_label = tr(if is_collapsed {
+                                                "vcs.expand_group"
+                                            } else {
+                                                "vcs.collapse_group"
+                                            })();
+                                            result.push(
+                                                crate::controls::button()
+                                                    .element_ref(&anchor)
+                                                    .test_id(&format!("branch-item-{i}"))
+                                                    .expanded(Some(!is_collapsed))
+                                                    .selected(move || selected.get() == i)
+                                                    .accessibility_label(SharedString::from(
+                                                        format!("{group_path} ({state_label})"),
+                                                    ))
+                                                    .tooltip(hint_tooltip(SharedString::from(
+                                                        group_path,
+                                                    )))
+                                                    .h(px(27.))
+                                                    .w_full()
+                                                    .pl(px(row_indent_px(entry.depth)))
+                                                    .pr_2()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .justify_start()
+                                                    .bg(move || {
+                                                        item_background(selected.get() == i, false)
+                                                    })
+                                                    .hover(move |s| {
+                                                        s.bg(move || {
+                                                            item_background(
+                                                                selected.get() == i,
+                                                                true,
+                                                            )
+                                                        })
+                                                    })
+                                                    .on_press(move || {
+                                                        selected.set(i);
+                                                        submenu.set(None);
+                                                        pending_delete.set(None);
+                                                        toggle_group(
+                                                            group_kind,
+                                                            toggle_path.clone(),
+                                                        );
+                                                        field.focus();
+                                                    })
+                                                    .child(lucide_icon(chevron, 11.5, move || {
+                                                        color(if selected.get() == i {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            theme().muted_foreground
+                                                        })
+                                                    }))
+                                                    .child(lucide_icon(icon, 13.5, move || {
+                                                        color(if selected.get() == i {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            theme().ring
+                                                        })
+                                                    }))
+                                                    .child(
+                                                        text(SharedString::from(group.segment))
+                                                            .min_w(px(0.))
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(move || {
+                                                                if selected.get() == i {
+                                                                    theme()
+                                                                        .sidebar_primary_foreground
+                                                                } else {
+                                                                    theme().popover_foreground
+                                                                }
+                                                            }),
+                                                    )
+                                                    .into_element(),
+                                            );
+                                        }
                                         Choice::Action(_) => {
                                             targets.push(None);
                                             result.push(
@@ -1722,10 +2163,16 @@ fn list(
                                                     .child(
                                                         crate::controls::button()
                                                             .test_id(&row_id)
+                                                            .tooltip(hint_tooltip(
+                                                                SharedString::from(
+                                                                    branch_title.clone(),
+                                                                ),
+                                                            ))
                                                             .flex_1()
                                                             .min_w(px(0.))
                                                             .h_full()
-                                                            .px_2()
+                                                            .pl(px(row_indent_px(entry.depth)))
+                                                            .pr_2()
                                                             .flex_row()
                                                             .items_center()
                                                             .justify_start()
@@ -2228,9 +2675,13 @@ mod tests {
             app.wait_for("id:branch-search")?;
             app.type_text("id:branch-search", "REVIEW")?;
             app.wait_for("origin/review/ui")?;
-            app.press_key("down")?;
+            for _ in 0..3 {
+                app.press_key("down")?;
+            }
             if key == "up" {
-                app.press_key("up")?;
+                for _ in 0..3 {
+                    app.press_key("up")?;
+                }
             }
             app.press_key("enter")?;
             app.wait_for(result)?;
@@ -2302,7 +2753,9 @@ mod tests {
 
         app.type_text("id:branch-search", "REVIEW")?;
         app.wait_for("origin/review/ui")?;
-        app.press_key("down")?;
+        for _ in 0..3 {
+            app.press_key("down")?;
+        }
         let baseline = popup_bounds(&app)?;
 
         open_settings(&mut app)?;
@@ -2841,8 +3294,10 @@ mod tests {
             app.wait_for("origin/feature/push-ui")?;
             assert!(!app.screen().texts().contains(&"Push"));
 
-            // Down highlights origin/feature/push-ui (now index 1) and Enter tracks it cleanly.
-            app.press_key("down")?;
+            // Step down past remote prefix groups to origin/feature/push-ui and Enter tracks it cleanly.
+            for _ in 0..3 {
+                app.press_key("down")?;
+            }
             app.press_key("enter")?;
             app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
             app.wait_for("op=Track origin/feature/push-ui show=false")?;
@@ -3131,7 +3586,7 @@ mod tests {
                 .background_color;
             let remote_bg = app
                 .screen()
-                .view_style("id:branch-item-1")?
+                .view_style("id:branch-item-2")?
                 .unwrap()
                 .background_color;
             assert_ne!(current_bg, remote_bg);
@@ -3407,7 +3862,7 @@ mod tests {
             assert!(ops.lock().unwrap().is_empty());
 
             // Mouse-clicking the non-current local row opens submenu instead of immediate Checkout.
-            app.press("id:branch-item-0")?;
+            app.press("id:branch-item-1")?;
             app.wait_for("id:branch-submenu")?;
             assert!(ops.lock().unwrap().is_empty());
 
@@ -3422,7 +3877,7 @@ mod tests {
             assert!(ops.lock().unwrap().is_empty());
 
             // Reopen submenu, open Delete again, cancel via Cancel button without deleting.
-            app.press("id:branch-item-0")?;
+            app.press("id:branch-item-1")?;
             app.wait_for("id:branch-submenu")?;
             app.press("id:branch-submenu-item-11")?;
             app.wait_for("id:branch-delete-confirm")?;
@@ -3432,7 +3887,7 @@ mod tests {
             assert!(ops.lock().unwrap().is_empty());
 
             // Directional Compare dispatches CompareBranches without modifying HEAD.
-            app.press("id:branch-item-0")?;
+            app.press("id:branch-item-1")?;
             app.wait_for("id:branch-submenu")?;
             app.press("id:branch-submenu-item-3")?;
             app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
@@ -3458,7 +3913,7 @@ mod tests {
             app.wait_for("id:branch-search")?;
             app.type_text("id:branch-search", "feature/ui")?;
             app.wait_for("origin/feature/ui")?;
-            app.press("id:branch-item-0")?;
+            app.press("id:branch-item-1")?;
             app.wait_for("id:branch-submenu")?;
             app.press("id:branch-submenu-item-11")?;
             app.wait_for("id:branch-delete-confirm")?;
@@ -3652,6 +4107,508 @@ mod tests {
             assert!(!app.screen().enabled("id:branch-submenu-item-11")?);
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn prefix_grouping_nests_slashed_branches_preserves_canonical_leaves_and_resolves_selection() {
+        let make = |name: &str, kind| GitRef {
+            name: name.into(),
+            kind,
+        };
+        let refs = vec![
+            make("main", RefKind::Local),
+            make("feature/b", RefKind::Local),
+            make("feature/a", RefKind::Local),
+            make("feature/ui/login", RefKind::Local),
+            make("bugfix/a", RefKind::Local),
+            make("origin/main", RefKind::Remote),
+            make("origin/feature/a", RefKind::Remote),
+            make("origin/bugfix/a", RefKind::Remote),
+        ];
+        let ctx = RepoScope {
+            multi_roots: false,
+            sync_all: false,
+            selected_root: None,
+            selected_branch: Some("main".to_owned()),
+            roots: Vec::new(),
+            status: BTreeMap::new(),
+        };
+        let empty = BTreeSet::new();
+        let grouped = build_rows(
+            "/a",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                group_by_prefix: true,
+                collapsed: &empty,
+            },
+        );
+        let group_item = |kind, path: &str, segment: &str, depth, collapsed| {
+            Choice::Group(PrefixGroup {
+                kind,
+                path: path.to_owned(),
+                segment: segment.to_owned(),
+                depth,
+                collapsed,
+            })
+        };
+        assert_eq!(
+            grouped
+                .iter()
+                .map(|entry| (entry.choice.clone(), entry.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                (group_item(RefKind::Local, "bugfix", "bugfix", 0, false), 0),
+                (Choice::Branch(make("bugfix/a", RefKind::Local)), 1),
+                (
+                    group_item(RefKind::Local, "feature", "feature", 0, false),
+                    0
+                ),
+                (Choice::Branch(make("feature/a", RefKind::Local)), 1),
+                (group_item(RefKind::Remote, "origin", "origin", 0, false), 0),
+                (
+                    group_item(RefKind::Remote, "origin/bugfix", "bugfix", 1, false),
+                    1
+                ),
+                (Choice::Branch(make("origin/bugfix/a", RefKind::Remote)), 2),
+                (
+                    group_item(RefKind::Remote, "origin/feature", "feature", 1, false),
+                    1
+                ),
+                (Choice::Branch(make("origin/feature/a", RefKind::Remote)), 2),
+            ]
+        );
+
+        let full_grouped = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                group_by_prefix: true,
+                collapsed: &empty,
+            },
+        );
+        assert!(full_grouped.iter().any(|e| {
+            e.choice == Choice::Branch(make("feature/ui/login", RefKind::Local)) && e.depth == 2
+        }));
+        assert!(
+            full_grouped.iter().any(|e| {
+                e.choice == Choice::Branch(make("main", RefKind::Local)) && e.depth == 0
+            })
+        );
+
+        let mut folded = BTreeSet::new();
+        folded.insert((RefKind::Local, "feature".to_owned()));
+        let with_folded = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                group_by_prefix: true,
+                collapsed: &folded,
+            },
+        );
+        assert!(
+            with_folded
+                .iter()
+                .any(|e| { e.choice == group_item(RefKind::Local, "feature", "feature", 0, true) })
+        );
+        assert!(!with_folded.iter().any(|e| {
+            matches!(&e.choice, Choice::Branch(b) if b.kind == RefKind::Local && b.name.starts_with("feature/"))
+        }));
+        assert!(
+            with_folded
+                .iter()
+                .any(|e| { e.choice == Choice::Branch(make("bugfix/a", RefKind::Local)) })
+        );
+        assert!(
+            with_folded
+                .iter()
+                .any(|e| { e.choice == Choice::Branch(make("main", RefKind::Local)) })
+        );
+
+        let flat = build_rows(
+            "",
+            &ctx,
+            refs,
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                group_by_prefix: false,
+                collapsed: &empty,
+            },
+        );
+        let preserved_branch =
+            resolve_preserved_index(&flat, &Choice::Branch(make("feature/b", RefKind::Local)));
+        assert_eq!(
+            preserved_branch.map(|i| &flat[i].choice),
+            Some(&Choice::Branch(make("feature/b", RefKind::Local)))
+        );
+        let preserved_from_folder = resolve_preserved_index(
+            &flat,
+            &group_item(RefKind::Local, "feature", "feature", 0, false),
+        );
+        assert_eq!(
+            preserved_from_folder.map(|i| &flat[i].choice),
+            Some(&Choice::Branch(make("feature/b", RefKind::Local)))
+        );
+        let preserved_into_folded = resolve_preserved_index(
+            &with_folded,
+            &Choice::Branch(make("feature/ui/login", RefKind::Local)),
+        );
+        assert_eq!(
+            preserved_into_folded.map(|i| &with_folded[i].choice),
+            Some(&group_item(RefKind::Local, "feature", "feature", 0, true))
+        );
+    }
+
+    #[test]
+    fn prefix_grouping_folds_navigates_distinguishes_leaves_and_expands_on_search_across_themes()
+    -> Result<(), String> {
+        use nsh_core::Checked;
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-305-groups-{}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "main".to_owned());
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs: prefs.clone(),
+                    branches_by_root,
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "feature/a".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "feature/b".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "feature/ui/login".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "bugfix/a".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/feature/a".into(),
+                            kind: RefKind::Remote,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Remote,
+                        },
+                    ],
+                    vcs_ops: ops.clone(),
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app = nsh_testing::Headless::start(config).expect("branch prefix tree");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("feature/a")?;
+            app.wait_for("feature/ui/login")?;
+            app.wait_for("bugfix/a")?;
+            app.wait_for("origin/feature/a")?;
+
+            // Settings -> Group by Prefix is checked by default; Escape closes menu keeping popup.
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.group_by_prefix")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.group_by_prefix")?
+                    .checked,
+                Some(Checked::True)
+            );
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.group_by_prefix", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+
+            // Indentation hierarchy: Local items start after 8 actions (8: bugfix, 9: bugfix/a, 10: feature, 11: feature/ui, 12: feature/ui/login).
+            let folder_x = app
+                .screen()
+                .layout("id:branch-item-10 >> text:feature")?
+                .ok_or_else(|| "missing feature folder label".to_owned())?
+                .bounds
+                .origin
+                .x;
+            let nested_folder_x = app
+                .screen()
+                .layout("id:branch-item-11 >> text:ui")?
+                .ok_or_else(|| "missing nested ui folder label".to_owned())?
+                .bounds
+                .origin
+                .x;
+            let leaf_x = app
+                .screen()
+                .layout("id:branch-item-9 >> text:bugfix/a")?
+                .ok_or_else(|| "missing bugfix/a leaf label".to_owned())?
+                .bounds
+                .origin
+                .x;
+            let nested_leaf_x = app
+                .screen()
+                .layout("id:branch-item-12 >> text:feature/ui/login")?
+                .ok_or_else(|| "missing nested login leaf label".to_owned())?
+                .bounds
+                .origin
+                .x;
+            assert!(nested_folder_x > folder_x);
+            assert!(nested_leaf_x > leaf_x);
+
+            // Clicking prefix folder collapses it without checking out or closing popup.
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch-item-10")?
+                    .expanded,
+                Some(true)
+            );
+            app.press("id:branch-item-10")?;
+            app.wait_for_gone("feature/a", Duration::from_secs(1))?;
+            assert!(!app.screen().texts().contains(&"feature/b"));
+            assert!(!app.screen().texts().contains(&"feature/ui/login"));
+            assert!(app.screen().texts().contains(&"bugfix/a"));
+            assert!(app.screen().texts().contains(&"main"));
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch-item-10")?
+                    .expanded,
+                Some(false)
+            );
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Keyboard Enter, Space, Right, Left expand/collapse folder row without checkout.
+            app.press_key("enter")?;
+            app.wait_for("feature/a")?;
+            app.wait_for("feature/ui/login")?;
+            assert!(ops.lock().unwrap().is_empty());
+
+            app.press_key("space")?;
+            app.wait_for_gone("feature/a", Duration::from_secs(1))?;
+            assert!(ops.lock().unwrap().is_empty());
+
+            app.press_key("right")?;
+            app.wait_for("feature/a")?;
+            app.press_key("left")?;
+            app.wait_for_gone("feature/a", Duration::from_secs(1))?;
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Searching auto-expands matching parent prefix groups and distinguishes identical leaf names.
+            app.type_text("id:branch-search", "/a")?;
+            app.wait_for("feature/a")?;
+            app.wait_for("bugfix/a")?;
+            app.wait_for("origin/feature/a")?;
+            assert!(!app.screen().texts().contains(&"feature/b"));
+            assert!(!app.screen().texts().contains(&"feature/ui/login"));
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Highlighted leaf vs sibling identical leaf open their respective canonical submenus.
+            app.press("bugfix/a")?;
+            app.wait_for("New Branch from 'bugfix/a'…")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+
+            app.press("feature/a")?;
+            app.wait_for("New Branch from 'feature/a'…")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(ops.lock().unwrap().is_empty());
+
+            // Clearing search restores the user's pre-search collapsed state for `feature`.
+            app.clear("id:branch-search")?;
+            app.wait_for_gone("feature/a", Duration::from_secs(1))?;
+            assert!(app.screen().texts().contains(&"bugfix/a"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_group_by_prefix_persists_preference_and_keeps_selection_and_scroll_across_themes()
+    -> Result<(), String> {
+        use nsh_core::Checked;
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-305-scroll-{}",
+                std::process::id()
+            ));
+            let ops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut branches_by_root = BTreeMap::new();
+            branches_by_root.insert(root.clone(), "main".to_owned());
+            let mut refs = vec![GitRef {
+                name: "main".into(),
+                kind: RefKind::Local,
+            }];
+            for i in 1..=8 {
+                refs.push(GitRef {
+                    name: format!("alpha/{i:02}"),
+                    kind: RefKind::Local,
+                });
+                refs.push(GitRef {
+                    name: format!("beta/{i:02}"),
+                    kind: RefKind::Local,
+                });
+            }
+            refs.push(GitRef {
+                name: "feature/target".into(),
+                kind: RefKind::Local,
+            });
+            for i in 1..=8 {
+                refs.push(GitRef {
+                    name: format!("gamma/{i:02}"),
+                    kind: RefKind::Local,
+                });
+            }
+
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(MockPrefsProject {
+                    prefs: prefs.clone(),
+                    branches_by_root,
+                    refs,
+                    vcs_ops: ops,
+                }),
+                ..original
+            });
+
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                BranchMenuWorkspaceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app =
+                nsh_testing::Headless::start(config).expect("branch prefix toggle scroll");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("feature/target")?;
+
+            // Grouped row layout: 8 actions + (alpha + 8) + (beta + 8) + feature = index 26, so feature/target is row 27.
+            let idle_bg = app
+                .screen()
+                .view_style("id:branch-item-27")?
+                .ok_or_else(|| "missing grouped feature/target row".to_owned())?
+                .background_color;
+            for _ in 0..27 {
+                app.press_key("down")?;
+            }
+            let selected_bg = app
+                .screen()
+                .view_style("id:branch-item-27")?
+                .unwrap()
+                .background_color;
+            assert_ne!(selected_bg, idle_bg);
+
+            // Disable Settings -> Group by Prefix: persists preference, keeps feature/target selected and scrolled into view.
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.group_by_prefix")?;
+            app.press("id:branch.group_by_prefix")?;
+            app.wait_for_gone("id:branch.group_by_prefix", Duration::from_secs(1))?;
+            assert!(!prefs.lock().unwrap().branch_group_by_prefix);
+            assert!(!app.screen().texts().contains(&"alpha"));
+
+            // Flat layout: 8 actions + main(8) + alpha/01..08(9..17) + beta/01..08(17..25) => feature/target is row 25.
+            let preserved_bg = app
+                .screen()
+                .view_style("id:branch-item-25")?
+                .ok_or_else(|| "missing flat feature/target row".to_owned())?
+                .background_color;
+            let neighbor_bg = app
+                .screen()
+                .view_style("id:branch-item-24")?
+                .unwrap()
+                .background_color;
+            assert_eq!(preserved_bg, selected_bg);
+            assert_ne!(preserved_bg, neighbor_bg);
+
+            let scroll_bounds = app
+                .screen()
+                .layout("id:branch.list-scroll")?
+                .ok_or_else(|| "missing branch list scroll".to_owned())?
+                .bounds;
+            let target_bounds = app
+                .screen()
+                .layout("id:branch-item-25")?
+                .ok_or_else(|| "missing flat target bounds".to_owned())?
+                .bounds;
+            assert!(target_bounds.origin.y >= scroll_bounds.origin.y);
+            assert!(
+                target_bounds.origin.y + target_bounds.size.height
+                    <= scroll_bounds.origin.y + scroll_bounds.size.height
+            );
+
+            // Right arrow immediately acts on preserved `feature/target` without re-selecting.
+            app.press_key("right")?;
+            app.wait_for("New Branch from 'feature/target'…")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+
+            // Re-enable Settings -> Group by Prefix: restores grouped view and keeps feature/target selected.
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.group_by_prefix")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.group_by_prefix")?
+                    .checked,
+                Some(Checked::False)
+            );
+            app.press("id:branch.group_by_prefix")?;
+            app.wait_for_gone("id:branch.group_by_prefix", Duration::from_secs(1))?;
+            assert!(prefs.lock().unwrap().branch_group_by_prefix);
+            let regrouped_bg = app
+                .screen()
+                .view_style("id:branch-item-27")?
+                .ok_or_else(|| "missing regrouped feature/target row".to_owned())?
+                .background_color;
+            assert_eq!(regrouped_bg, selected_bg);
+        }
         Ok(())
     }
 }
