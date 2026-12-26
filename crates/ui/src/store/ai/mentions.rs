@@ -1476,19 +1476,7 @@ mod tests {
             ));
         }
 
-        let mut ide = IdeState::default();
-        ide.screen = AppScreen::Workspace;
-        ide.project.root = root.clone();
-        ide.project.name = "app".into();
-        ide.project.modules = vec![ModuleInfo {
-            name: "entry".into(),
-            kind: ModuleKind::Entry,
-            root: root.join("entry"),
-            targets: vec![],
-            abilities: vec![],
-            device_types: vec![],
-        }];
-        ide.files = entries
+        let files = entries
             .into_iter()
             .map(
                 |(full_path, rel, content, dirty): (PathBuf, String, String, bool)| FileEntry {
@@ -1507,6 +1495,27 @@ mod tests {
                 },
             )
             .collect();
+        let mut ide = IdeState {
+            screen: AppScreen::Workspace,
+            project: open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "app".into(),
+                root: root.clone(),
+                bundle_name: None,
+                modules: vec![ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                }],
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            },
+            files,
+            ..Default::default()
+        };
         let update_file = |ide: &mut IdeState, rel: &str, text: &str, dirty: bool| {
             if let Some(entry) = ide.files.iter_mut().find(|file| {
                 relative_posix_path(&ide.project.root, &file.full_path).as_deref() == Some(rel)
