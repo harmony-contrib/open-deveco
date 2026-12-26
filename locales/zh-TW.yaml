@@ -3818,6 +3818,7 @@ ai:
   symbol_capped_badge: "已截斷"
   symbol_fallback_hint: "未能解析出精確符號結束位置，目前依受限啟發式範圍截取。"
   symbol_capped_hint: "符號超出單次附加限制（200 行 / 32 KiB），已截斷尾部內容。"
+  symbol_module: "所屬模組：%{name}"
   diagnostic_badge: "診斷"
   tool_result_badge: "MCP"
   thinking: "深度思考"

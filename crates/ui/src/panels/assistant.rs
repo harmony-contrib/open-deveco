@@ -2367,4 +2367,193 @@ mod tests {
         verify_symbol_mentions(nsh_testing::windowed_root::<SymbolMentionsLightHarness>)?;
         verify_symbol_mentions(nsh_testing::windowed_root::<SymbolMentionsDarkHarness>)
     }
+
+    fn cross_module_symbol_body(appearance: Appearance) -> impl IntoElement {
+        use open_deveco_core::{ModuleInfo, ModuleKind, OutlineSymbol};
+        use std::path::PathBuf;
+
+        let make_page = |marker: &str| {
+            let mut lines = (1..=9)
+                .map(|i| format!("// header line {i}"))
+                .collect::<Vec<_>>();
+            lines.extend([
+                "  build() {".to_owned(),
+                "    Column() {".to_owned(),
+                format!("      Text('{marker}')"),
+                "    }".to_owned(),
+                "  }".to_owned(),
+            ]);
+            lines.join("\n")
+        };
+
+        let root = PathBuf::from("/workspace/app");
+        let entry_path = root.join("entry/src/main/ets/pages/Index.ets");
+        let feature_path = root.join("feature/src/main/ets/pages/Index.ets");
+        let make_outline = || {
+            vec![OutlineSymbol {
+                name: "build".into(),
+                kind: "method".into(),
+                line: 10,
+                depth: 1,
+                start_line: Some(10),
+                end_line: Some(14),
+                range_exact: true,
+            }]
+        };
+
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_project_context(
+            root.clone(),
+            "app",
+            vec![
+                ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                },
+                ModuleInfo {
+                    name: "feature".into(),
+                    kind: ModuleKind::Hsp,
+                    root: root.join("feature"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                },
+            ],
+        );
+        ai::mentions::seed_symbol_files(
+            vec![
+                (
+                    entry_path,
+                    "entry/src/main/ets/pages/Index.ets".into(),
+                    make_page("ENTRY_BUILD_BODY_373"),
+                ),
+                (
+                    feature_path,
+                    "feature/src/main/ets/pages/Index.ets".into(),
+                    make_page("FEATURE_BUILD_BODY_373"),
+                ),
+            ],
+            0,
+            make_outline(),
+        );
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        secondary_button("Switch Entry", move || {
+                            ai::mentions::select_symbol_file(0, make_outline());
+                        })
+                        .test_id("assistant-test-switch-entry"),
+                    )
+                    .child(
+                        secondary_button("Switch Feature", move || {
+                            ai::mentions::select_symbol_file(1, make_outline());
+                        })
+                        .test_id("assistant-test-switch-feature"),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(panel()))
+    }
+
+    #[component]
+    fn CrossModuleSymbolsLightHarness() -> impl IntoElement {
+        cross_module_symbol_body(Appearance::Light)
+    }
+
+    #[component]
+    fn CrossModuleSymbolsDarkHarness() -> impl IntoElement {
+        cross_module_symbol_body(Appearance::Dark)
+    }
+
+    fn verify_cross_module_symbol_mentions(root: fn() -> nsh_engine::Root) -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider();
+        let mut cfg = nsh_engine::EngineConfig::new(root());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(640.), px(900.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        let entry_label = "@symbol build · entry/src/main/ets/pages/Index.ets:10-14";
+        let feature_label = "@symbol build · feature/src/main/ets/pages/Index.ets:10-14";
+        ui.wait_for(field)?;
+
+        // 1. Attach `build` from `entry` module.
+        ui.type_text(field, "@symbol build")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for("id:assistant-choice-module-0 >> text:entry")?;
+        ui.wait_for(entry_label)?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.wait_for("id:assistant-attachment-module-0 >> text:entry")?;
+        ui.wait_for(entry_label)?;
+
+        // 2. Switch to `feature` and attach same-named same-line `build`; both stay attached.
+        ui.press("id:assistant-test-switch-feature")?;
+        ui.type_text(field, "@symbol build")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for("id:assistant-choice-module-0 >> text:feature")?;
+        ui.wait_for(feature_label)?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.wait_for("id:assistant-attachment-module-0 >> text:entry")?;
+        ui.wait_for("id:assistant-attachment-module-1 >> text:feature")?;
+        ui.wait_for(entry_label)?;
+        ui.wait_for(feature_label)?;
+
+        // 3. Re-selecting identical symbol in `feature` deduplicates without a 3rd chip.
+        ui.type_text(field, "@symbol build")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-chip-2")?, 0);
+
+        // 4. Open preview on `feature`, then remove `entry`; `feature` chip & preview remain open.
+        ui.press("id:assistant-attachment-inspect-1")?;
+        ui.wait_for("id:assistant-attachment-preview-1 >> text:/FEATURE_BUILD_BODY_373/")?;
+        ui.press("id:assistant-attachment-chip-0")?;
+        ui.wait_for_gone("id:assistant-attachment-chip-1", timeout)?;
+        ui.wait_for("id:assistant-attachment-module-0 >> text:feature")?;
+        ui.wait_for("id:assistant-attachment-preview-0 >> text:/FEATURE_BUILD_BODY_373/")?;
+
+        // 5. Re-attach `entry` alongside `feature` and verify both reach the provider distinctly.
+        ui.press("id:assistant-test-switch-entry")?;
+        ui.type_text(field, "@symbol build")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.type_text(field, "Compare both modules")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("cross-module symbol request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        let reqs = provider.requests.lock().unwrap();
+        let attached = &reqs[0].context.tool_result;
+        assert!(attached.contains(&format!("[feature] {feature_label}")));
+        assert!(attached.contains("FEATURE_BUILD_BODY_373"));
+        assert!(attached.contains(&format!("[entry] {entry_label}")));
+        assert!(attached.contains("ENTRY_BUILD_BODY_373"));
+        Ok(())
+    }
+
+    #[test]
+    fn cross_module_same_named_symbol_attachments_stay_distinct_and_remove_independently_across_themes()
+    -> Result<(), String> {
+        verify_cross_module_symbol_mentions(
+            nsh_testing::windowed_root::<CrossModuleSymbolsLightHarness>,
+        )?;
+        verify_cross_module_symbol_mentions(
+            nsh_testing::windowed_root::<CrossModuleSymbolsDarkHarness>,
+        )
+    }
 }
