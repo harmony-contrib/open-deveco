@@ -46,6 +46,10 @@ struct StartFocus(bool);
 
 const TAB: RightPanelTab = RightPanelTab::QuickStart;
 
+pub(crate) fn focus_panel() {
+    crate::projects::local::<StartFocus>().set(StartFocus(true));
+}
+
 pub(crate) fn open() {
     if store::current_screen() == store::AppScreen::Welcome || store::distraction_free_layout() {
         crate::welcome::show_start();
@@ -54,7 +58,7 @@ pub(crate) fn open() {
     if !TAB.visible() {
         store::select_right_stripe_tab(TAB);
     }
-    crate::projects::local::<StartFocus>().set(StartFocus(true));
+    focus_panel();
 }
 
 fn close() {
@@ -698,6 +702,128 @@ mod tests {
                     .count("id:quick-start.maintenance.check-unavailable")?,
                 0
             );
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn EmptyWorkspaceQuickStartHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        store::close_all_tabs();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Screen:{:?} Tabs:{:?} Active:{:?}",
+                    store::current_screen(),
+                    store::open_tabs(),
+                    store::active_file_index(),
+                )
+            }))
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[component]
+    fn DarkDirtyQuickStartHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::theme::preview(
+            open_deveco_core::ThemeSettings {
+                mode: open_deveco_core::ThemeMode::Dark,
+                ..Default::default()
+            },
+            None,
+        );
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        if !store::LeftToolTab::Project.visible() {
+            store::select_left_stripe_tab(store::LeftToolTab::Project);
+        }
+        store::update_active_content("unsaved".into());
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Screen:{:?} {:?} {:?} {} {}",
+                    store::current_screen(),
+                    store::open_tabs(),
+                    store::active_file_index(),
+                    store::is_tab_dirty(0),
+                    store::active_content(),
+                )
+            }))
+            .child(crate::workspace::workspace_shell())
+    }
+
+    #[test]
+    fn quick_start_opens_from_more_tools_in_empty_and_dirty_workspaces_across_themes()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+
+        // 1. Empty workspace (no modules, no open tabs) opens Quick Start without returning to Welcome.
+        let mut empty_cfg =
+            EngineConfig::new(nsh_testing::windowed_root::<EmptyWorkspaceQuickStartHarness>());
+        empty_cfg.environment.os = nsh_core::platform::Os::MacOs;
+        empty_cfg.viewport = Size::new(px(1160.), px(740.));
+        let mut empty_ui = Headless::start(empty_cfg).unwrap();
+        empty_ui.wait_for("Screen:Workspace Tabs:[] Active:None")?;
+        empty_ui.press("id:stripe.more")?;
+        empty_ui.wait_for("id:stripe.search")?;
+        empty_ui.type_text("id:stripe.search", "Quick Start")?;
+        empty_ui.wait_for("id:stripe.open.learn.start >> Quick Start")?;
+        empty_ui.press_key("enter")?;
+        empty_ui.wait_for_gone("id:stripe.search", timeout)?;
+        empty_ui.wait_for("id:dock.RightTop >> id:quick-start")?;
+        empty_ui
+            .wait_for("Open a project to open its module structure and configuration files.")?;
+        empty_ui.wait_for("Screen:Workspace Tabs:[] Active:None")?;
+        empty_ui.press_key("escape")?;
+        empty_ui.wait_for_gone("id:quick-start", timeout)?;
+        empty_ui.wait_for("Screen:Workspace Tabs:[] Active:None")?;
+
+        // 2. Active dirty buffer preserves edits, screen, and cursor focus across Light & Dark themes.
+        for dark in [false, true] {
+            let root = if dark {
+                nsh_testing::windowed_root::<DarkDirtyQuickStartHarness>()
+            } else {
+                nsh_testing::windowed_root::<Harness>()
+            };
+            let mut cfg = EngineConfig::new(root);
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.viewport = Size::new(px(1160.), px(740.));
+            let mut ui = Headless::start(cfg).unwrap();
+            let initial = if dark {
+                "Screen:Workspace [0, 1] Some(0) true unsaved"
+            } else {
+                BUFFER
+            };
+            let edited = if dark {
+                "Screen:Workspace [0, 1] Some(0) true xunsaved"
+            } else {
+                "[0, 1] Some(0) true xunsaved"
+            };
+            ui.wait_for(initial)?;
+            ui.press("id:stripe.more")?;
+            ui.wait_for("id:stripe.search")?;
+            ui.type_text("id:stripe.search", "Quick Start")?;
+            ui.wait_for("id:stripe.open.learn.start >> Quick Start")?;
+            ui.press_key("enter")?;
+            ui.wait_for_gone("id:stripe.search", timeout)?;
+            ui.wait_for("id:dock.RightTop >> id:quick-start")?;
+            ui.wait_for("id:quick-start.arkts")?;
+            ui.wait_for(initial)?;
+            ui.press_key("escape")?;
+            ui.wait_for_gone("id:quick-start", timeout)?;
+            ui.wait_for(initial)?;
+            ui.press_key("x")?;
+            ui.wait_for(edited)?;
         }
         Ok(())
     }
