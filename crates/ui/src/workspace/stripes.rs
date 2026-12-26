@@ -1,13 +1,8 @@
 //! The two tool window bars and the searchable More Tool Windows popover.
 use super::*;
-use crate::controls::{command_shortcut_label, popup_selection, text_field};
+use crate::controls::{command_shortcut_label, popup_selection};
 use crate::store::dock::{self, Mode, Slot, Tool};
 
-const GROUPS: [&str; 3] = [
-    "stripe.left_tools",
-    "stripe.bottom_tools",
-    "stripe.right_tools",
-];
 const LOCATIONS: [(Slot, &str); 6] = [
     (Slot::LeftTop, "dock.left_top"),
     (Slot::LeftBottom, "dock.left_bottom"),
@@ -307,8 +302,9 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
     });
     let row_view = view()
         .element_ref(&row)
+        .test_id(&format!("stripe.row.{key}"))
         .w_full()
-        .h(px(28.))
+        .h(px(22.))
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -327,10 +323,10 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                 .flex_row()
                 .items_center()
                 .justify_start()
-                .gap_2()
+                .gap_1p5()
                 .cursor_pointer()
                 .on_press(move || popup.open(entry))
-                .child(lucide_icon(entry.icon(), 15., move || {
+                .child(lucide_icon(entry.icon(), 13.5, move || {
                     color(if entry.visible() {
                         theme().ring
                     } else {
@@ -342,15 +338,21 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(px(12.))
                         .text_color(|| theme().popover_foreground),
                 )
                 .child(when(
                     move || !shortcut.get().is_empty(),
                     move || {
-                        text(move || shortcut.get())
-                            .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground)
+                        view()
+                            .test_id(&format!("stripe.shortcut.{key}"))
+                            .flex_shrink_0()
+                            .pl_1()
+                            .child(
+                                text(move || shortcut.get())
+                                    .text_size(px(10.5))
+                                    .text_color(|| theme().muted_foreground),
+                            )
                     },
                 )),
         );
@@ -359,8 +361,9 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
             nsh_base::button()
                 .test_id(&format!("stripe.pin.{key}"))
                 .accessibility_label(move || entry.pin_label())
-                .w(px(24.))
-                .h(px(24.))
+                .w(px(20.))
+                .h(px(20.))
+                .flex_shrink_0()
                 .items_center()
                 .justify_center()
                 .rounded(px(4.))
@@ -369,7 +372,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .tooltip(hint_tooltip(move || entry.pin_label()))
                 .on_press(move || popup.owner.run(|| store::toggle_stripe_pin(key)))
-                .child(lucide_icon(Lucide::Pin, 13.5, move || {
+                .child(lucide_icon(Lucide::Pin, 12.5, move || {
                     color(if store::stripe_tool_pinned(key) {
                         theme().ring
                     } else {
@@ -386,6 +389,7 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
     let query = signal(String::new());
     let results = computed(move || search(&query.get()));
     let selected = popup_selection(move || results.with(Vec::len));
+    let filtering = move || !query.get().is_empty();
     effect(move || {
         let len = results.with(Vec::len);
         let current = selected.get_untracked();
@@ -397,54 +401,45 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
             selected.set(len - 1);
         }
     });
-    view()
-        .w(px(324.))
-        .p_1()
-        .flex_col()
-        .gap_1()
-        .child(
-            view()
+    let search_bar = view()
+        .style_when(
+            move || !filtering(),
+            |s| {
+                s.absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .w(px(1.))
+                    .h(px(1.))
+                    .opacity(0.)
+                    .pointer_events(PointerEvents::None)
+            },
+        )
+        .style_when(filtering, |s| {
+            s.relative()
                 .w_full()
+                .h(px(26.))
                 .px_2()
-                .py_1()
+                .mb_1()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .child(
-                    text(tr("stripe.more_tools"))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    nsh_base::button()
-                        .test_id("stripe.reset")
-                        .on_press(move || popup.owner.run(store::reset_stripe_pins))
-                        .h(px(22.))
-                        .px_1p5()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(|| theme().accent))
-                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .child(lucide_icon(Lucide::RotateCcw, 11.5, || {
-                            color(theme().muted_foreground)
-                        }))
-                        .child(
-                            text(tr("stripe.reset"))
-                                .text_size(px(11.5))
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                ),
-        )
+                .gap_1p5()
+                .rounded(move || theme().radius)
+                .bg(move || theme().background)
+                .border_1()
+                .border_color(move || theme().ring)
+                .opacity(1.)
+        })
+        .child(when(filtering, || {
+            lucide_icon(Lucide::Search, 12.5, || color(theme().muted_foreground))
+        }))
         .child(
-            text_field()
+            crate::controls::inline_input_with_ref(element_ref())
                 .test_id("stripe.search")
                 .auto_focus(true)
-                .w_full()
-                .text_size(px(13.))
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .text_size(px(12.5))
                 .placeholder(crate::i18n::tr_string("stripe.search"))
                 .value(move || query.get())
                 .on_change(move |value: &str| {
@@ -456,18 +451,23 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
                         popup.open(entry);
                     }
                 }),
-        )
+        );
+    view()
+        .test_id("stripe.chooser")
+        .w(px(300.))
+        .p_1()
+        .flex_col()
+        .gap_0p5()
+        .relative()
+        .child(search_bar)
         .child(scroll().max_h(move || px(max_h())).w_full().child(
             view().w_full().flex_col().child(dynamic(move || {
-                let mut children = Vec::new();
-                let mut group = None;
-                for (index, entry) in results.get().into_iter().enumerate() {
-                    if group != Some(entry.group()) {
-                        group = Some(entry.group());
-                        children.push(project_menu_heading(GROUPS[entry.group()]).into_element());
-                    }
-                    children.push(result_row(entry, index, selected, popup).into_element());
-                }
+                let mut children: Vec<AnyElement> = results
+                    .get()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| result_row(entry, index, selected, popup).into_element())
+                    .collect();
                 if children.is_empty() {
                     let message = if query.get().trim().is_empty() {
                         tr("stripe.all_resident")
@@ -476,8 +476,9 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
                     };
                     children.push(
                         text(message)
-                            .p_3()
-                            .text_size(px(13.))
+                            .px_2()
+                            .py_1p5()
+                            .text_size(px(12.))
                             .text_color(|| theme().muted_foreground)
                             .into_element(),
                     );
@@ -485,6 +486,33 @@ fn chooser(popup: Chooser, max_h: impl Fn() -> f32 + Copy + 'static) -> View {
                 children
             })),
         ))
+        .child(menu_divider())
+        .child(
+            nsh_base::button()
+                .test_id("stripe.reset")
+                .on_press(move || popup.owner.run(store::reset_stripe_pins))
+                .w_full()
+                .h(px(22.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap_1p5()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(lucide_icon(Lucide::RotateCcw, 12., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("stripe.reset"))
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
 }
 
 fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
@@ -2143,5 +2171,150 @@ mod tests {
         app.wait_for("id:stripe.open.tabs.bookmarks")?;
         assert_eq!(app.screen().count("所有工具窗口均已位于侧边栏")?, 0);
         escape_more_tools_returns_focus(&mut app)
+    }
+
+    #[test]
+    fn more_tools_matches_compact_dev_eco_density_and_type_to_filter_across_themes_and_locales()
+    -> Result<(), String> {
+        #[component]
+        fn RuProjectHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::Ru);
+            workspace_shell()
+        }
+
+        let timeout = Duration::from_secs(1);
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<RuProjectHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("ru compact more tools");
+
+            app.wait_for("id:stripe.more")?;
+            tab_to_more_tools(&mut app)?;
+            app.press_key("enter")?;
+            app.wait_for("id:stripe.chooser")?;
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            app.wait_for("id:stripe.open.tabs.resource")?;
+            app.wait_for("id:stripe.reset")?;
+
+            // Compact DevEco 26.0 layout: ~300pt width, ~22pt rows, no top header/group chrome,
+            // hidden zero-space search trigger, and first row highlighted at top.
+            let chooser_bounds = app.screen().layout("id:stripe.chooser")?.unwrap().bounds;
+            assert_eq!(chooser_bounds.size.width, px(300.));
+            let first_row = app
+                .screen()
+                .layout("id:stripe.row.tabs.bookmarks")?
+                .unwrap();
+            assert!(!first_row.clipped);
+            assert_eq!(first_row.bounds.size.height, px(22.));
+            assert!(first_row.bounds.origin.y - chooser_bounds.origin.y <= px(6.));
+            let search_idle = app.screen().layout("id:stripe.search")?.unwrap().bounds;
+            assert!(search_idle.size.height <= px(2.));
+            let reset_bounds = app.screen().layout("id:stripe.reset")?.unwrap().bounds;
+            assert_eq!(reset_bounds.size.height, px(22.));
+            assert!(!app.screen().shows("Другие окна инструментов"));
+            assert!(!app.screen().shows("Левая панель"));
+            assert!(!app.screen().shows("Нижняя панель"));
+            assert!(!app.screen().shows("Правая панель"));
+
+            let first_bg = app
+                .screen()
+                .view_style("id:stripe.row.tabs.bookmarks")?
+                .unwrap()
+                .background_color;
+            let second_bg = app
+                .screen()
+                .view_style("id:stripe.row.tabs.resource")?
+                .unwrap()
+                .background_color;
+            assert_ne!(first_bg, second_bg);
+
+            // Shortcut and pin badge remain separated and unclipped even in Russian.
+            let shortcut_layout = app
+                .screen()
+                .layout("id:stripe.shortcut.tabs.bookmarks")?
+                .unwrap();
+            let pin_layout = app
+                .screen()
+                .layout("id:stripe.pin.tabs.bookmarks")?
+                .unwrap();
+            assert!(!shortcut_layout.clipped);
+            assert!(!pin_layout.clipped);
+            assert!(shortcut_layout.bounds.right() <= pin_layout.bounds.left());
+
+            // Pressing Enter immediately activates the default-highlighted first item.
+            app.press_key("enter")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.wait_for("id:bookmarks.panel")?;
+            app.right_click("id:stripe.tool.tabs.bookmarks >> Закладки")?;
+            app.wait_for("Убрать с боковой панели")?;
+            app.press("Убрать с боковой панели")?;
+            app.wait_for_gone("id:stripe.tool.tabs.bookmarks", timeout)?;
+
+            // Reopen and type characters directly (without clicking search): type-to-filter opens
+            // the filter field, filters out resident tools, keeps long Russian rows unclipped,
+            // restores defaults on clearing, and Escape returns focus to More Tools.
+            tab_to_more_tools(&mut app)?;
+            app.press_key("enter")?;
+            app.wait_for("id:stripe.chooser")?;
+            for ch in ["i", "n", "c", "l", "u", "d", "e"] {
+                app.press_key(ch)?;
+            }
+            app.wait_for("id:stripe.open.source.include_hierarchy")?;
+            app.wait_for_gone("id:stripe.open.tabs.bookmarks", timeout)?;
+            let search_active = app.screen().layout("id:stripe.search")?.unwrap().bounds;
+            assert!(search_active.size.height >= px(20.));
+            let long_row = app
+                .screen()
+                .layout("id:stripe.open.source.include_hierarchy")?
+                .unwrap();
+            let long_pin = app
+                .screen()
+                .layout("id:stripe.pin.source.include_hierarchy")?
+                .unwrap();
+            assert!(!long_row.clipped);
+            assert!(!long_pin.clipped);
+            assert!(long_row.bounds.right() <= long_pin.bounds.left());
+            assert!(
+                app.screen()
+                    .layout("id:stripe.open.tabs.project")?
+                    .is_none()
+            );
+            for _ in 0..7 {
+                app.press_key("backspace")?;
+            }
+            app.wait_for("id:stripe.open.tabs.bookmarks")?;
+            let search_cleared = app.screen().layout("id:stripe.search")?.unwrap().bounds;
+            assert!(search_cleared.size.height <= px(2.));
+            escape_more_tools_returns_focus(&mut app)?;
+
+            // Scaled interface layout keeps shortcut & pin controls unclipped; Reset restores defaults.
+            app.set_environment("zoom in", |env| env.ui_scale = 1.35)?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.pin.tabs.bookmarks")?;
+            let scaled_shortcut = app
+                .screen()
+                .layout("id:stripe.shortcut.tabs.bookmarks")?
+                .unwrap();
+            let scaled_pin = app
+                .screen()
+                .layout("id:stripe.pin.tabs.bookmarks")?
+                .unwrap();
+            assert!(!scaled_shortcut.clipped);
+            assert!(!scaled_pin.clipped);
+            assert!(scaled_shortcut.bounds.right() <= scaled_pin.bounds.left());
+            app.press("id:stripe.pin.tabs.resource")?;
+            app.wait_for("id:stripe.tool.tabs.resource")?;
+            app.press("id:stripe.reset")?;
+            app.wait_for_gone("id:stripe.tool.tabs.resource", timeout)?;
+            escape_more_tools_returns_focus(&mut app)?;
+        }
+        Ok(())
     }
 }
