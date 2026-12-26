@@ -2225,7 +2225,7 @@ fn module_config_menu() -> impl IntoElement {
                     .child(project_menu_heading("run_config.quick_actions"))
                     .child(popup_command_action(
                         Lucide::ChartNoAxesColumn,
-                        "testing.with_coverage",
+                        "testing.local_coverage",
                         || !store::testing::can_cover(),
                         menu,
                         store::testing::run_coverage,

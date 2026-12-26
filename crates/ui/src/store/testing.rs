@@ -247,8 +247,32 @@ pub(crate) fn can_run() -> bool {
         && !super::debug_active()
         && tree().with(|t| !t.scanning && !t.suites.is_empty())
 }
+pub(crate) fn has_local_tests() -> bool {
+    tree().with(|t| t.suites.iter().any(|s| s.kind == TestKind::LocalTest))
+}
+
+pub(crate) fn has_instrument_tests() -> bool {
+    tree().with(|t| {
+        t.suites
+            .iter()
+            .any(|s| s.kind == TestKind::OhosInstrumentTest)
+    })
+}
+
+pub(crate) fn local_coverage_tooltip_key() -> &'static str {
+    if tree().with(|t| t.suites.is_empty()) || has_local_tests() {
+        if has_instrument_tests() {
+            "testing.local_coverage_mixed_hint"
+        } else {
+            "testing.local_coverage"
+        }
+    } else {
+        "testing.local_coverage_device_only_hint"
+    }
+}
+
 pub(crate) fn can_cover() -> bool {
-    can_run() && tree().with(|t| t.suites.iter().any(|s| s.kind == TestKind::LocalTest))
+    can_run() && has_local_tests()
 }
 pub(crate) fn can_rerun() -> bool {
     can_run() && tree().with(|t| t.results.values().any(|r| r.status == TestStatus::Failed))
@@ -2287,6 +2311,287 @@ mod tests {
             ui.press("id:hypium.case.entry.Math.B_renamed")?;
             ui.wait_for("Math › B_renamed")?;
             ui.wait_for("entry/src/test/Math.test.ets:6:1")?;
+        }
+        Ok(())
+    }
+
+    struct CoverageScopeRunner {
+        suites: Arc<std::sync::Mutex<Vec<TestSuite>>>,
+        requests: Arc<std::sync::Mutex<Vec<TestRunRequest>>>,
+    }
+
+    impl TestService for CoverageScopeRunner {
+        fn name(&self) -> &'static str {
+            "coverage-scope-fixture"
+        }
+
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok(self.suites.lock().unwrap().clone())
+        }
+
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            self.requests.lock().unwrap().push(req.clone());
+            let mut report = TestRunReport::default();
+            for suite in self.discover(&req.project)? {
+                if req.group.is_none()
+                    && req.targets.is_empty()
+                    && suite.kind == TestKind::OhosInstrumentTest
+                {
+                    continue;
+                }
+                for case in &suite.cases {
+                    let id = suite.id(Some(case));
+                    if !req.targets.is_empty() && !req.targets.contains(&id) {
+                        continue;
+                    }
+                    let row = TestResult {
+                        id,
+                        status: TestStatus::Passed,
+                        duration_ms: Some(3),
+                        message: format!("covered {}", case.name),
+                        location: Some((suite.file.clone(), case.line, 1)),
+                    };
+                    emit(TestEvent::Case(row.clone()));
+                    report.results.push(row);
+                }
+            }
+            Ok(report)
+        }
+    }
+
+    fn local_fixture_suite() -> TestSuite {
+        TestSuite {
+            kind: TestKind::LocalTest,
+            module: "entry".into(),
+            name: "LocalSuite".into(),
+            file: "entry/src/test/LocalSuite.test.ets".into(),
+            line: 1,
+            parents: vec![],
+            skipped: false,
+            cases: vec![TestCase {
+                name: "onLocal".into(),
+                line: 2,
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn instrument_fixture_suite() -> TestSuite {
+        TestSuite {
+            kind: TestKind::OhosInstrumentTest,
+            module: "entry".into(),
+            name: "DeviceSuite".into(),
+            file: "entry/src/ohosTest/DeviceSuite.test.ets".into(),
+            line: 1,
+            parents: vec![],
+            skipped: false,
+            cases: vec![TestCase {
+                name: "onDevice".into(),
+                line: 2,
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[component]
+    fn CoverageScopeHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = std::env::temp_dir().join("open-deveco-coverage-scope");
+        state().update(|s| {
+            s.project.name = "CoverageScope".into();
+            s.project.root = root.clone();
+            s.project.modules = vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: root.join("entry"),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            }];
+            s.files.clear();
+        });
+        open();
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "Scanning: {} Running: {}",
+                    tree().with(|t| t.scanning),
+                    running()
+                )
+            }))
+            .child(
+                crate::controls::button()
+                    .test_id("hypium.test-invoke-run-coverage")
+                    .child(text("Invoke run_coverage"))
+                    .on_press(run_coverage),
+            )
+            .child(panel::panel())
+            .child(crate::controls::floating_context_menu_layer())
+    }
+
+    #[test]
+    fn toolbar_coverage_scopes_to_local_tests_and_explains_device_only_projects()
+    -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let suites = Arc::new(std::sync::Mutex::new(vec![
+            local_fixture_suite(),
+            instrument_fixture_suite(),
+        ]));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        set_app_services(AppServices {
+            tests: Arc::new(CoverageScopeRunner {
+                suites: suites.clone(),
+                requests: requests.clone(),
+            }),
+            ..original
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            *suites.lock().unwrap() = vec![local_fixture_suite(), instrument_fixture_suite()];
+            requests.lock().unwrap().clear();
+
+            let mut cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CoverageScopeHarness>());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.environment.color_scheme = scheme;
+            cfg.viewport = nsh_engine::Size::new(px(1150.), px(620.));
+            let mut ui = Headless::start(cfg).unwrap();
+
+            // 1. Mixed project: toolbar Run Local Tests with Coverage excludes device tests,
+            // while DeviceSuite row retains its explicit Run Instrument Test with Coverage action.
+            ui.wait_for("text:LocalSuite")?;
+            ui.wait_for("text:DeviceSuite")?;
+            ui.wait_for("Scanning: false Running: false")?;
+            assert!(ui.screen().enabled("id:hypium.cover")?);
+            assert!(!ui.screen().layout("id:hypium.cover")?.unwrap().clipped);
+            let mixed_label = ui
+                .screen()
+                .accessibility(Some("id:hypium.cover"))?
+                .and_then(|node| node.label)
+                .unwrap_or_default();
+            assert!(
+                mixed_label.contains("Run Local Tests with Coverage"),
+                "mixed toolbar label={mixed_label}"
+            );
+            assert!(
+                mixed_label.contains("excludes device tests"),
+                "mixed toolbar label={mixed_label}"
+            );
+
+            let local_row_label = ui
+                .screen()
+                .accessibility(Some("id:hypium.cover.suite.entry.LocalSuite"))?
+                .and_then(|node| node.label)
+                .unwrap_or_default();
+            let device_row_label = ui
+                .screen()
+                .accessibility(Some("id:hypium.cover.suite.entry.DeviceSuite"))?
+                .and_then(|node| node.label)
+                .unwrap_or_default();
+            assert_eq!(local_row_label, "Run Tests with Coverage");
+            assert_eq!(device_row_label, "Run Instrument Test with Coverage");
+
+            ui.press("id:hypium.cover")?;
+            ui.wait_until(
+                "mixed local coverage finished",
+                Duration::from_secs(2),
+                |_| requests.lock().unwrap().len() == 1,
+            )?;
+            ui.wait_for("Scanning: false Running: false")?;
+            {
+                let reqs = requests.lock().unwrap();
+                assert!(reqs[0].coverage);
+                assert!(reqs[0].group.is_none());
+                assert!(reqs[0].targets.is_empty());
+            }
+
+            // 2. Local-only project: toolbar Run Local Tests with Coverage stays enabled with local label.
+            *suites.lock().unwrap() = vec![local_fixture_suite()];
+            ui.press("id:hypium.refresh")?;
+            ui.wait_for_gone("text:DeviceSuite", Duration::from_secs(1))?;
+            ui.wait_for("Scanning: false Running: false")?;
+            assert!(ui.screen().enabled("id:hypium.cover")?);
+            let local_only_label = ui
+                .screen()
+                .accessibility(Some("id:hypium.cover"))?
+                .and_then(|node| node.label)
+                .unwrap_or_default();
+            assert_eq!(local_only_label, "Run Local Tests with Coverage");
+
+            ui.press("id:hypium.cover")?;
+            ui.wait_until(
+                "local-only coverage finished",
+                Duration::from_secs(2),
+                |_| requests.lock().unwrap().len() == 2,
+            )?;
+            ui.wait_for("Scanning: false Running: false")?;
+            {
+                let reqs = requests.lock().unwrap();
+                assert!(reqs[1].coverage);
+                assert!(reqs[1].group.is_none());
+                assert!(reqs[1].targets.is_empty());
+            }
+
+            // 3. Device-only project: toolbar is disabled with explicit explanation and never runs/installs,
+            // while InstrumentTest row action remains enabled and dispatches the explicit device target.
+            *suites.lock().unwrap() = vec![instrument_fixture_suite()];
+            ui.press("id:hypium.refresh")?;
+            ui.wait_for("text:DeviceSuite")?;
+            ui.wait_for_gone("text:LocalSuite", Duration::from_secs(1))?;
+            ui.wait_for("Scanning: false Running: false")?;
+            assert!(!ui.screen().enabled("id:hypium.cover")?);
+            let device_only_label = ui
+                .screen()
+                .accessibility(Some("id:hypium.cover"))?
+                .and_then(|node| node.label)
+                .unwrap_or_default();
+            assert_eq!(
+                device_only_label,
+                "Toolbar coverage runs local tests only. Run coverage from an Instrument Test suite or case row instead."
+            );
+
+            assert!(ui.press("id:hypium.cover").is_err());
+            ui.press("id:hypium.test-invoke-run-coverage")?;
+            assert_eq!(
+                requests.lock().unwrap().len(),
+                2,
+                "disabled toolbar coverage must not trigger or install device tests"
+            );
+
+            assert!(
+                ui.screen()
+                    .enabled("id:hypium.cover.case.entry.DeviceSuite.onDevice")?
+            );
+            ui.press("id:hypium.cover.case.entry.DeviceSuite.onDevice")?;
+            ui.wait_until(
+                "explicit device case coverage ran",
+                Duration::from_secs(2),
+                |_| requests.lock().unwrap().len() == 3,
+            )?;
+            ui.wait_for("Scanning: false Running: false")?;
+            {
+                let reqs = requests.lock().unwrap();
+                assert!(reqs[2].coverage);
+                assert_eq!(
+                    reqs[2].targets,
+                    vec![instrument_fixture_suite().id(Some(&instrument_fixture_suite().cases[0]))]
+                );
+            }
         }
         Ok(())
     }

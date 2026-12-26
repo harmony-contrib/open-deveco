@@ -3,7 +3,10 @@ mod history;
 mod tools;
 use super::console::{self, selection::Selection};
 use crate::{
-    controls::{button, hint_tooltip, icon_button, lucide_icon, text_field_with_ref},
+    controls::{
+        button, hint_tooltip, hint_tooltip_dynamic_key, icon_button, lucide_icon,
+        text_field_with_ref,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     store::{
@@ -35,17 +38,37 @@ fn disabled() -> bool {
 }
 fn actions(id: TestId, skipped: bool, suffix: &str, ambiguous: bool) -> View {
     let disabled = move || skipped || !testing::can_run();
+    let (run_id, cover_id) = match id.case.as_deref() {
+        Some(case) => (
+            format!("hypium.run.case.{}.{}.{case}{suffix}", id.module, id.suite),
+            format!(
+                "hypium.cover.case.{}.{}.{case}{suffix}",
+                id.module, id.suite
+            ),
+        ),
+        None => (
+            format!("hypium.run.suite.{}.{}{suffix}", id.module, id.suite),
+            format!("hypium.cover.suite.{}.{}{suffix}", id.module, id.suite),
+        ),
+    };
+    let cover_key = if id.kind == TestKind::OhosInstrumentTest {
+        "testing.instrument_coverage"
+    } else {
+        "testing.with_coverage"
+    };
     let mut actions = row();
     {
         let coverage_id = id.clone();
         actions = actions.child(
             icon_button(
                 Lucide::ChartNoAxesColumn,
-                tr("testing.with_coverage"),
+                tr(cover_key),
                 || false,
                 move || testing::cover(coverage_id.clone()),
             )
-            .disabled(disabled),
+            .disabled(disabled)
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .test_id(&cover_id),
         );
         let target = id.clone();
         actions = actions.child(
@@ -58,10 +81,6 @@ fn actions(id: TestId, skipped: bool, suffix: &str, ambiguous: bool) -> View {
             .disabled(disabled),
         );
     }
-    let run_id = match id.case.as_deref() {
-        Some(case) => format!("hypium.run.case.{}.{}.{case}{suffix}", id.module, id.suite),
-        None => format!("hypium.run.suite.{}.{}{suffix}", id.module, id.suite),
-    };
     let tooltip: SharedString = if ambiguous {
         format!(
             "{} · {}",
@@ -166,11 +185,18 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                 .child(
                     crate::controls::command_button(
                         Lucide::ChartNoAxesColumn,
-                        "testing.with_coverage",
+                        "testing.local_coverage",
                         || false,
                         testing::run_coverage,
                     )
+                    .accessibility_label(|| {
+                        SharedString::from(nsh_core::t!(testing::local_coverage_tooltip_key()))
+                    })
+                    .tooltip(hint_tooltip_dynamic_key(
+                        testing::local_coverage_tooltip_key,
+                    ))
                     .disabled(|| !testing::can_cover())
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .test_id("hypium.cover"),
                 )
                 .child(
