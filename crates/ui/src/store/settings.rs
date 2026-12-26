@@ -1970,6 +1970,11 @@ fn sync_pages(draft: &mut IdePreferences, saved: &IdePreferences, incoming: &Ide
         &incoming.maintenance,
     );
     sync(
+        &mut draft.status_bar,
+        &saved.status_bar,
+        &incoming.status_bar,
+    );
+    sync(
         &mut draft.dismissed_editor_banners,
         &saved.dismissed_editor_banners,
         &incoming.dismissed_editor_banners,
@@ -2090,6 +2095,9 @@ fn sync_windows(reload_sdk: bool) {
                 }
                 if s.pref_draft.font_size == s.preferences.font_size {
                     s.pref_draft.font_size = prefs.font_size;
+                }
+                if s.pref_draft.status_bar == s.preferences.status_bar {
+                    s.pref_draft.status_bar = prefs.status_bar;
                 }
             }
             update_remote_toolchain(s, &tools);

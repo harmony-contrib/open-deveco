@@ -141,6 +141,7 @@ menu:
   nav_bottom: "Снизу"
   nav_hidden: "Не показывать"
   nav_members: "Показывать члены"
+  status_bar: "Строка состояния"
   active_editor: "Активный редактор"
   distraction_free: "Войти в режим без отвлечений"
   exit_distraction_free: "Выйти из режима без отвлечений"

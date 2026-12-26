@@ -133,10 +133,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .text_color(move || theme().foreground)
         .child(menu_bar_row())
         .child(docking::work_area())
-        .child(
-            when(|| !store::distraction_free_layout(), status_bar)
-                .otherwise(tasks::without_status_bar),
-        )
+        .child(when(store::status_bar_visible, status_bar).otherwise(tasks::without_status_bar))
         .child(when(store::editing_symbol, symbol_field))
         .child(when(store::showing_actions, actions_popup))
         .child(when(store::cpp::visible, crate::modals::cpp::dialog))
@@ -3469,7 +3466,7 @@ mod tests {
             .flex_col()
             .child(menu_bar_row())
             .child(view().flex_1())
-            .child(when(|| !store::distraction_free_layout(), status_bar))
+            .child(when(store::status_bar_visible, status_bar))
     }
 
     #[component]
@@ -3856,7 +3853,7 @@ mod tests {
                     .child(show("End", None, Some(DebugSessionStatus::Stopped))),
             )
             .child(crate::panels::logs_panel())
-            .child(when(|| !store::distraction_free_layout(), status_bar))
+            .child(when(store::status_bar_visible, status_bar))
     }
 
     #[test]
@@ -5775,6 +5772,442 @@ mod tests {
             );
             assert_eq!(saves.load(Ordering::Relaxed), 0);
         }
+        Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedStatusBarPrefs {
+        inner: std::sync::Arc<std::sync::Mutex<StatusBarPrefState>>,
+    }
+
+    #[derive(Default)]
+    struct StatusBarPrefState {
+        initial: open_deveco_core::IdePreferences,
+        saved: Vec<(bool, open_deveco_core::BreadcrumbPosition)>,
+    }
+
+    struct StatusBarPrefProject {
+        base: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+        prefs: SharedStatusBarPrefs,
+    }
+
+    impl open_deveco_core::ProjectService for StatusBarPrefProject {
+        fn name(&self) -> &'static str {
+            "status-bar-pref-project"
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.base.detect_project(root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.base.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            project: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_recent_project(project)
+        }
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.base.list_project_files(root)
+        }
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.base.read_project_file(path)
+        }
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.write_project_file(path, content)
+        }
+        fn rename_project_file(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.rename_project_file(from, to)
+        }
+        fn create_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+            dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.create_project_entry(root, path, dir)
+        }
+        fn delete_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.delete_project_entry(root, path)
+        }
+        fn index_resources(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.base.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            path: &std::path::Path,
+            source: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.base.extract_outline(path, source)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.base.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_log_level(level)
+        }
+        fn load_preferences(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::IdePreferences> {
+            Ok(self.prefs.inner.lock().unwrap().initial.clone())
+        }
+        fn save_preferences(
+            &self,
+            prefs: &open_deveco_core::IdePreferences,
+        ) -> open_deveco_core::CoreResult<()> {
+            let mut guard = self.prefs.inner.lock().unwrap();
+            guard.initial = prefs.clone();
+            guard.saved.push((prefs.status_bar, prefs.breadcrumbs));
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            self.base.watch_workspace(root)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.base.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            root: &std::path::Path,
+            expr: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.resolve_resource(root, expr)
+        }
+    }
+
+    static STATUS_BAR_CTX: std::sync::Mutex<
+        Option<(u64, crate::Appearance, SharedStatusBarPrefs)>,
+    > = std::sync::Mutex::new(None);
+
+    #[component]
+    fn StatusBarWorkspaceHarness() -> impl IntoElement {
+        let (window_id, appearance, prefs) = STATUS_BAR_CTX.lock().unwrap().clone().unwrap();
+        let mut services = crate::services::test_services();
+        services.project = std::sync::Arc::new(StatusBarPrefProject {
+            base: services.project.clone(),
+            prefs,
+        });
+        crate::projects::mount_test_panel(
+            window_id,
+            "status-bar-workspace",
+            std::path::PathBuf::from("status-bar-demo"),
+            services,
+            appearance,
+            || {
+                crate::plugins::initialize();
+                crate::workbench::apply_keymap(Default::default());
+                crate::workbench::bind(false);
+                store::seed_plugin_editor_arkts("const alpha = 1;\n\tconst beta = 2;\n");
+                store::set_ui_language(LanguageOption::En);
+                store::toggle_bottom_panel();
+                let probe = |key: &'static str, value: fn() -> String| {
+                    text(move || format!("{key}={}", value()))
+                };
+                view()
+                    .relative()
+                    .size_full()
+                    .flex_col()
+                    .child(crate::theme::display::attach())
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_0p5()
+                            .child(probe("sb-visible", || {
+                                store::status_bar_visible().to_string()
+                            }))
+                            .child(probe("sb-pref", || {
+                                store::status_bar_preference().to_string()
+                            }))
+                            .child(probe("df-mode", || store::distraction_free().to_string()))
+                            .child(probe("sb-enabled", || {
+                                (crate::workbench::action("menu.status_bar").enabled)().to_string()
+                            }))
+                            .child(probe("nav-pos", || {
+                                format!("{:?}", store::breadcrumbs::position())
+                            }))
+                            .child(probe("lang-widget", || {
+                                crate::editor::status::widget_visible(
+                                    crate::editor::status::StatusWidget::Language,
+                                )
+                                .to_string()
+                            }))
+                            .child(probe("presentation-mode", || {
+                                store::presentation_mode_active().to_string()
+                            }))
+                            .child(
+                                crate::controls::secondary_button("Nav", || {
+                                    store::breadcrumbs::set_position(
+                                        crate::store::breadcrumbs::Position::Bottom,
+                                    );
+                                })
+                                .test_id("sb.nav_bottom"),
+                            )
+                            .child(
+                                crate::controls::secondary_button("Jump", || {
+                                    store::navigation::jump(2, 5);
+                                    store::format::set_indent(Some((4, false)));
+                                })
+                                .test_id("sb.move_caret"),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .w_full()
+                            .min_h(px(0.))
+                            .child(workspace_shell()),
+                    )
+                    .child(crate::plugins::plugin_window())
+            },
+        )
+    }
+
+    fn find_bottom_horizontal_splitter(app: &Headless) -> Result<String, String> {
+        let screen = app.screen();
+        for index in 0..screen.count("role:adjustable")? {
+            let selector = format!("role:adjustable >> nth={index}");
+            let Some(handle) = screen.layout(&selector)? else {
+                continue;
+            };
+            let b = handle.bounds;
+            if b.size.height < px(20.) && b.size.width > px(100.) {
+                return Ok(selector);
+            }
+        }
+        Err("missing horizontal bottom splitter".into())
+    }
+
+    #[test]
+    fn status_bar_appearance_toggle_reclaims_space_preserves_state_and_supports_keyboard_palette()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(1);
+        for (idx, appearance) in [crate::Appearance::Light, crate::Appearance::Dark]
+            .into_iter()
+            .enumerate()
+        {
+            let shared = SharedStatusBarPrefs::default();
+            *STATUS_BAR_CTX.lock().unwrap() = Some((4070 + idx as u64, appearance, shared.clone()));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<StatusBarWorkspaceHarness>());
+            config.environment.os = Os::Linux;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.viewport = Size::new(px(1400.), px(900.));
+            let mut app = Headless::start(config).expect("status bar workspace");
+
+            app.wait_for("id:workspace-footer")?;
+            app.wait_for("id:workspace-left")?;
+            app.wait_for("id:workspace-dock")?;
+            app.wait_for("id:status-position >> 1:1")?;
+            app.wait_for("id:status-encoding >> UTF-8")?;
+            app.wait_for("id:status-ending >> LF")?;
+            app.wait_for("sb-visible=true")?;
+
+            // Customize Navigation Bar position & a Status Bar widget before hiding.
+            app.press("id:sb.nav_bottom")?;
+            app.wait_for("nav-pos=Bottom")?;
+            app.press("id:status-customize")?;
+            app.wait_for("Language mode")?;
+            app.press("Language mode")?;
+            app.wait_for("lang-widget=false")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:status-language", timeout)?;
+
+            let editor_before = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+            let dock_before = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+
+            // Toggle Status Bar off via View -> Appearance -> Status Bar.
+            presentation_menu(&mut app, "Status Bar")?;
+            app.wait_for_gone("id:workspace-footer", timeout)?;
+            app.wait_for("sb-visible=false")?;
+            app.wait_for("sb-pref=false")?;
+            app.wait_for("df-mode=false")?;
+            app.wait_for("nav-pos=Bottom")?;
+            assert_eq!(
+                shared.inner.lock().unwrap().saved,
+                vec![
+                    (true, open_deveco_core::BreadcrumbPosition::Bottom),
+                    (false, open_deveco_core::BreadcrumbPosition::Bottom),
+                ]
+            );
+
+            // Escape inside View -> Appearance cancels cleanly without changing visibility.
+            app.press("Main Menu")?;
+            app.press("View")?;
+            app.press("Appearance")?;
+            app.wait_for("Status Bar")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("Status Bar", timeout)?;
+            app.wait_for("sb-visible=false")?;
+            assert!(app.screen().layout("id:workspace-footer")?.is_none());
+
+            // Left sidebar & bottom dock remain mounted (not Distraction Free Mode),
+            // and the editor/center area reclaims vertical height.
+            app.wait_for("id:workspace-left")?;
+            app.wait_for("id:workspace-dock")?;
+            let editor_hidden = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+            assert!(
+                editor_hidden.size.height > editor_before.size.height,
+                "expected editor height {} to exceed {}",
+                editor_hidden.size.height.0,
+                editor_before.size.height.0
+            );
+
+            // Resizing the bottom tool window remains fully functional while Status Bar is hidden.
+            let splitter = find_bottom_horizontal_splitter(&app)?;
+            app.drag(
+                &splitter,
+                nsh_core::geometry::point(px(0.), px(-40.)),
+                Default::default(),
+            )?;
+            let dock_resized = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+            assert!(
+                dock_resized.size.height > dock_before.size.height,
+                "expected resized dock height {} > {}",
+                dock_resized.size.height.0,
+                dock_before.size.height.0
+            );
+
+            // Update cursor position and indent while Status Bar is hidden.
+            app.press("id:sb.move_caret")?;
+
+            // Open Action Palette via Main Menu -> Help -> Find Action…, search "Status Bar", then Escape cancels
+            // without showing the Status Bar.
+            app.press("Main Menu")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Status Bar")?;
+            app.wait_for("id:workbench.result-0 >> Status Bar")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for("sb-visible=false")?;
+            assert!(app.screen().layout("id:workspace-footer")?.is_none());
+
+            // Reopen Action Palette and press Enter to restore Status Bar; live cursor line/col,
+            // encoding, line ending, indentation, widget toggles, and nav bar position render accurately.
+            app.press("Main Menu")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Status Bar")?;
+            app.wait_for("id:workbench.result-0 >> Status Bar")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for("id:workspace-footer")?;
+            app.wait_for("sb-visible=true")?;
+            app.wait_for("sb-pref=true")?;
+            app.wait_for("id:status-position >> 2:5")?;
+            app.wait_for("id:status-encoding >> UTF-8")?;
+            app.wait_for("id:status-ending >> LF")?;
+            app.wait_for("id:status-indent >> Tab width 4")?;
+            app.wait_for("nav-pos=Bottom")?;
+            app.wait_for("lang-widget=false")?;
+            assert!(app.screen().layout("id:status-language")?.is_none());
+            assert_eq!(
+                shared.inner.lock().unwrap().saved,
+                vec![
+                    (true, open_deveco_core::BreadcrumbPosition::Bottom),
+                    (false, open_deveco_core::BreadcrumbPosition::Bottom),
+                    (true, open_deveco_core::BreadcrumbPosition::Bottom),
+                ]
+            );
+
+            // Turn Status Bar OFF, enter Presentation Mode (where toggle is disabled), then exit via Escape:
+            // Status Bar must stay hidden because user preference is preserved.
+            presentation_menu(&mut app, "Status Bar")?;
+            app.wait_for_gone("id:workspace-footer", timeout)?;
+            app.press_key("ctrl+alt+shift+p")?;
+            app.wait_for("presentation-mode=true")?;
+            app.wait_for("sb-enabled=false")?;
+            app.wait_for_gone("id:workspace-left", timeout)?;
+            app.wait_for_gone("id:workspace-footer", timeout)?;
+            app.press_key("escape")?;
+            app.wait_for("presentation-mode=false")?;
+            app.wait_for("sb-enabled=true")?;
+            app.wait_for("id:workspace-left")?;
+            app.wait_for("sb-pref=false")?;
+            app.wait_for("sb-visible=false")?;
+            assert!(app.screen().layout("id:workspace-footer")?.is_none());
+        }
+
+        // Verify persisted preference (`status_bar: false`) keeps Status Bar hidden on reopen.
+        let persisted = SharedStatusBarPrefs::default();
+        persisted.inner.lock().unwrap().initial.status_bar = false;
+        *STATUS_BAR_CTX.lock().unwrap() = Some((4079, crate::Appearance::Dark, persisted.clone()));
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<StatusBarWorkspaceHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).expect("persisted hidden status bar");
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("sb-pref=false")?;
+        app.wait_for("sb-visible=false")?;
+        assert!(app.screen().layout("id:workspace-footer")?.is_none());
+        presentation_menu(&mut app, "Status Bar")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("sb-visible=true")?;
+        assert_eq!(
+            persisted.inner.lock().unwrap().saved,
+            vec![(true, open_deveco_core::BreadcrumbPosition::Top)]
+        );
         Ok(())
     }
 }

@@ -130,6 +130,22 @@ pub(crate) fn toggle_distraction_free() {
     state().update(|s| s.distraction_free = !s.distraction_free);
 }
 
+pub(crate) fn status_bar_preference() -> bool {
+    state().with(|s| s.preferences.status_bar)
+}
+
+pub(crate) fn status_bar_visible() -> bool {
+    state().with(|s| !s.distraction_free && !s.is_presentation_mode() && s.preferences.status_bar)
+}
+
+pub(crate) fn toggle_status_bar() {
+    if distraction_free_layout() {
+        return;
+    }
+    let next = !status_bar_preference();
+    quick_preference(|prefs| prefs.status_bar = next);
+}
+
 pub(crate) fn effective_interface() -> InterfacePreferences {
     state().with(|s| s.effective_interface())
 }
@@ -329,5 +345,45 @@ mod tests {
         assert_eq!(other.preferences.font_size, 14);
         assert_eq!(other.editor_base_size(), 14);
         assert_eq!(other.effective_interface().zoom_percent, 100);
+    }
+
+    #[test]
+    fn status_bar_preference_survives_distraction_free_and_presentation_mode() {
+        let mut s = state_with_file();
+        assert!(s.preferences.status_bar);
+        assert!(!s.distraction_free);
+
+        let visible = |st: &IdeState| {
+            !st.distraction_free && !st.is_presentation_mode() && st.preferences.status_bar
+        };
+
+        assert!(visible(&s));
+
+        // Hiding the status bar does not enable distraction-free mode.
+        s.preferences.status_bar = false;
+        assert!(!s.distraction_free);
+        assert!(!visible(&s));
+
+        // Entering and exiting presentation mode keeps user's hidden status bar choice.
+        s.begin_presentation_mode();
+        assert!(!visible(&s));
+        s.end_presentation_mode();
+        assert!(!visible(&s));
+        assert!(!s.preferences.status_bar);
+
+        // Turning the status bar back on hides temporarily during distraction-free and
+        // presentation mode, then restores visible on exit.
+        s.preferences.status_bar = true;
+        assert!(visible(&s));
+        s.distraction_free = true;
+        assert!(!visible(&s));
+        s.distraction_free = false;
+        assert!(visible(&s));
+
+        s.begin_presentation_mode();
+        assert!(!visible(&s));
+        s.end_presentation_mode();
+        assert!(visible(&s));
+        assert!(s.preferences.status_bar);
     }
 }

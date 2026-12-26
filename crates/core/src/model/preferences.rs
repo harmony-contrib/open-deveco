@@ -168,6 +168,9 @@ pub struct IdePreferences {
     pub customization: super::CustomizationPreferences,
     pub developer_tools: super::DeveloperToolPreferences,
     pub interface: InterfacePreferences,
+    /// Show the workspace status bar along the bottom edge.
+    #[serde(default = "default_true")]
+    pub status_bar: bool,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -230,6 +233,7 @@ impl Default for IdePreferences {
             customization: Default::default(),
             developer_tools: Default::default(),
             interface: InterfacePreferences::default(),
+            status_bar: true,
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),
@@ -499,5 +503,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(restored.branch_show_tags);
+    }
+
+    #[test]
+    fn status_bar_defaults_visible_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str("{}").unwrap();
+        assert!(old.status_bar);
+        let mut prefs = IdePreferences::default();
+        assert!(prefs.status_bar);
+        prefs.status_bar = false;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(!restored.status_bar);
     }
 }

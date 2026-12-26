@@ -141,6 +141,7 @@ menu:
   nav_bottom: "底部"
   nav_hidden: "隐藏"
   nav_members: "显示成员"
+  status_bar: "状态栏"
   active_editor: "当前编辑器"
   distraction_free: "进入免打扰模式"
   exit_distraction_free: "退出免打扰模式"
