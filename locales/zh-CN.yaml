@@ -3764,6 +3764,8 @@ ai:
   accept: "接受"
   reject: "拒绝"
   accept_all: "全部接受"
+  accept_all_conflict_hint: "全部接受前请先处理冲突修改 %{hunks}。"
+  locate_conflict: "定位冲突"
   reject_all: "全部拒绝"
   unchanged: "建议的代码与原文相同。"
   expected_code: "回复中需要一个完整的代码块。请修改指令后重试。"

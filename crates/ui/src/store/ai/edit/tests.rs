@@ -87,6 +87,23 @@ fn Harness() -> impl IntoElement {
             editor().set_selections(vec![EditorSelection::caret(EditorPosition::new(1, 2))]);
             insert("🌟");
         }))
+        .child(secondary_button("Invoke batch accept", || {
+            let id = session().with_untracked(|s| s.id);
+            decide(id, None, true);
+        }))
+        .child(secondary_button("Accept second hunk directly", || {
+            let id = session().with_untracked(|s| s.id);
+            decide(id, Some(1), true);
+        }))
+        .child(text(|| {
+            session().with(|s| {
+                format!(
+                    "ErrorState={:?}:{}",
+                    s.error_hunk,
+                    if s.error.is_empty() { "none" } else { "set" }
+                )
+            })
+        }))
         .child(crate::editor::editor_pane())
         .child({
             let _poll = set_interval(Duration::from_millis(10), crate::store::ai::poll);
@@ -157,18 +174,39 @@ fn accept_all_does_not_partially_apply_a_conflicting_plan() -> Result<(), String
     let mut app = start_editor()?;
     app.press("Review changes")?;
     app.wait_for("id:ai-accept-1")?;
+    assert!(app.screen().enabled("id:ai-accept-all-0")?);
+    assert!(app.screen().enabled("id:ai-accept-all-1")?);
     app.press("Change last line")?;
     app.wait_for("Buffer one|two|local")?;
     assert!(!app.screen().enabled("id:ai-accept-1")?);
-    app.press("id:ai-accept-all-0")?;
+    assert!(app.screen().enabled("id:ai-accept-0")?);
+    assert!(!app.screen().enabled("id:ai-accept-all-0")?);
+    assert!(!app.screen().enabled("id:ai-accept-all-1")?);
+    app.wait_for("id:ai-conflict-hint-0")?;
+    app.wait_for("id:ai-locate-conflict-0")?;
+    assert_eq!(
+        app.screen()
+            .count("id:ai-review-0 >> text:/The target changed/")?,
+        0
+    );
+    app.wait_for("id:ai-review-1 >> text:/The target changed/")?;
+    app.press("Invoke batch accept")?;
     app.wait_for("Buffer one|two|local")?;
+    app.wait_for("ErrorState=None:none")?;
+    assert_eq!(
+        app.screen()
+            .count("id:ai-review-0 >> text:/The target changed/")?,
+        0
+    );
     app.press("id:ai-accept-0")?;
     app.wait_for("Buffer ONE|two|local")?;
     // The buffer can update before the editor moves the remaining hunk to slot 0.
     app.wait_for("1 / 1")?;
     app.wait_for_gone("id:ai-review-1", Duration::from_secs(1))?;
     app.press("id:ai-reject-0")?;
-    app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))
+    app.wait_for_gone("id:ai-review-0", Duration::from_secs(1))?;
+    app.press_key("mod+z")?;
+    app.wait_for("Buffer one|two|local")
 }
 
 #[test]
@@ -386,4 +424,157 @@ fn inline_edit_preserves_embedded_backticks_four_ticks_and_rejects_unclosed() ->
     app.press("id:ai-close")?;
     app.wait_for_gone("id:ai-instruction", Duration::from_secs(1))?;
     app.wait_for("Buffer ```ets|const nested = 4;|```")
+}
+
+#[component]
+fn MultiHunkConflictHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    store::seed_plugin_editor_arkts("alpha\nkeep1\nbeta\nkeep2\ngamma");
+    crate::workbench::bind(false);
+    view()
+        .size_full()
+        .flex_col()
+        .child(text(|| {
+            format!("Buffer {}", store::active_content().replace('\n', "|"))
+        }))
+        .child(text(|| {
+            session().with(|s| format!("Selected={}", s.selected))
+        }))
+        .child(text(|| {
+            session().with(|s| {
+                format!(
+                    "ErrorState={:?}:{}",
+                    s.error_hunk,
+                    if s.error.is_empty() { "none" } else { "set" }
+                )
+            })
+        }))
+        .child(secondary_button("Focus editor", || {
+            editor().focus();
+        }))
+        .child(secondary_button("Review three changes", || {
+            let api = editor();
+            api.set_selections(vec![EditorSelection::new(
+                EditorPosition::new(0, 0),
+                EditorPosition::new(4, 5),
+            )]);
+            let snapshot = Snapshot::capture().unwrap();
+            api.set_selections(vec![EditorSelection::caret(EditorPosition::new(0, 0))]);
+            snapshot.preview("ALPHA\nkeep1\nBETA\nkeep2\nGAMMA", false);
+        }))
+        .child(secondary_button("Edit middle hunk", || {
+            editor().edit(vec![EditorEdit::new(
+                EditorRange::new(EditorPosition::new(2, 0), EditorPosition::new(2, 4)),
+                "local".to_owned(),
+            )]);
+        }))
+        .child(secondary_button("Invoke batch accept", || {
+            let id = session().with_untracked(|s| s.id);
+            decide(id, None, true);
+        }))
+        .child(secondary_button("Accept hunk two directly", || {
+            let id = session().with_untracked(|s| s.id);
+            decide(id, Some(1), true);
+        }))
+        .child(crate::editor::editor_pane())
+        .child({
+            let _poll = set_interval(Duration::from_millis(10), crate::store::ai::poll);
+            view()
+        })
+}
+
+#[test]
+fn partial_conflict_disables_all_accept_all_isolates_errors_and_recovers_across_themes()
+-> Result<(), String> {
+    let gone = Duration::from_secs(1);
+    for scheme in [
+        nsh_core::platform::ColorScheme::Light,
+        nsh_core::platform::ColorScheme::Dark,
+    ] {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MultiHunkConflictHarness>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.color_scheme = scheme;
+        config.viewport = nsh_engine::Size::new(px(1100.), px(900.));
+        let mut app = nsh_testing::Headless::start(config).expect("multi-hunk conflict workspace");
+        app.wait_for("Buffer alpha|keep1|beta|keep2|gamma")?;
+
+        app.press("Review three changes")?;
+        app.wait_for("id:ai-accept-2")?;
+        for idx in 0..3 {
+            assert!(app.screen().enabled(&format!("id:ai-accept-{idx}"))?);
+            assert!(app.screen().enabled(&format!("id:ai-accept-all-{idx}"))?);
+        }
+
+        // Edit the middle hunk so only hunk #2 (index 1) conflicts.
+        app.press("Edit middle hunk")?;
+        app.wait_for("Buffer alpha|keep1|local|keep2|gamma")?;
+        app.wait_for("id:ai-conflict-hint-0")?;
+        app.wait_for("id:ai-conflict-hint-2")?;
+        for idx in 0..3 {
+            assert!(
+                !app.screen().enabled(&format!("id:ai-accept-all-{idx}"))?,
+                "expected id:ai-accept-all-{idx} disabled on {scheme:?}"
+            );
+        }
+        assert!(app.screen().enabled("id:ai-accept-0")?);
+        assert!(!app.screen().enabled("id:ai-accept-1")?);
+        assert!(app.screen().enabled("id:ai-reject-1")?);
+        assert!(app.screen().enabled("id:ai-accept-2")?);
+
+        // Healthy hunks show the conflict hint/locator naming #2 without any false ai.stale error.
+        assert_eq!(
+            app.screen()
+                .count("id:ai-review-0 >> text:/The target changed/")?,
+            0
+        );
+        assert_eq!(
+            app.screen()
+                .count("id:ai-review-2 >> text:/The target changed/")?,
+            0
+        );
+        app.wait_for("id:ai-review-1 >> text:/The target changed/")?;
+        app.wait_for("id:ai-conflict-hint-0 >> text:/#2/")?;
+
+        // Locate Conflict selects the conflicting hunk; defense-in-depth batch and mod+enter
+        // calls neither mutate the buffer nor show false ai.stale on healthy hunks.
+        app.press("id:ai-locate-conflict-0")?;
+        app.wait_for("Selected=1")?;
+        app.press("Invoke batch accept")?;
+        app.press("Accept hunk two directly")?;
+        app.wait_for("ErrorState=Some(1):set")?;
+        app.press("Focus editor")?;
+        app.press_key("mod+enter")?;
+        app.wait_for("Buffer alpha|keep1|local|keep2|gamma")?;
+        assert_eq!(
+            app.screen()
+                .count("id:ai-review-0 >> text:/The target changed/")?,
+            0
+        );
+        assert_eq!(
+            app.screen()
+                .count("id:ai-review-2 >> text:/The target changed/")?,
+            0
+        );
+
+        // Rejecting the conflicting hunk clears the conflict and re-enables Accept All for the
+        // remaining healthy hunks, which then apply in one undoable transaction.
+        app.press("id:ai-reject-1")?;
+        app.wait_for("ErrorState=None:none")?;
+        app.wait_for_gone("id:ai-review-2", gone)?;
+        app.wait_for_gone("id:ai-conflict-hint-0", gone)?;
+        assert!(app.screen().enabled("id:ai-accept-all-0")?);
+        assert!(app.screen().enabled("id:ai-accept-all-1")?);
+        assert_eq!(app.screen().count("text:/The target changed/")?, 0);
+
+        app.press("id:ai-accept-all-0")?;
+        app.wait_for("Buffer ALPHA|keep1|local|keep2|GAMMA")?;
+        app.wait_for_gone("id:ai-review-0", gone)?;
+
+        app.press_key("mod+z")?;
+        app.wait_for("Buffer alpha|keep1|local|keep2|gamma")?;
+    }
+    Ok(())
 }

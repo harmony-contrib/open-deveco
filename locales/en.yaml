@@ -3764,6 +3764,8 @@ ai:
   accept: "Accept"
   reject: "Reject"
   accept_all: "Accept All"
+  accept_all_conflict_hint: "Resolve conflicts in change %{hunks} before accepting all."
+  locate_conflict: "Locate Conflict"
   reject_all: "Reject All"
   unchanged: "The suggestion makes no changes."
   expected_code: "Expected one complete code block. Adjust the prompt and retry."
