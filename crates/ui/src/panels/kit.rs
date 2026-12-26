@@ -484,23 +484,122 @@ fn empty_details_key(data: &KitCatalog, matched: &[MatchedGroup<'_>]) -> &'stati
     }
 }
 
-fn tree(
-    query: Signal<String>,
-    expanded: Signal<BTreeSet<usize>>,
-    selected: Selected,
-) -> AnyElement {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FilteredFold {
+    matched: BTreeSet<usize>,
+    open: BTreeSet<usize>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct FoldState {
+    browsed: BTreeSet<usize>,
+    filtered: Option<FilteredFold>,
+}
+
+fn expandable_matched_groups(matched: &[MatchedGroup<'_>]) -> BTreeSet<usize> {
+    matched
+        .iter()
+        .filter(|entry| !entry.snippets.is_empty())
+        .map(|entry| entry.group_index)
+        .collect()
+}
+
+impl FoldState {
+    fn open_set(&self, raw_query: &str) -> Option<&BTreeSet<usize>> {
+        if normalized_query(raw_query).is_empty() {
+            Some(&self.browsed)
+        } else {
+            self.filtered.as_ref().map(|filtered| &filtered.open)
+        }
+    }
+
+    fn is_open(&self, raw_query: &str, group_index: usize) -> bool {
+        self.open_set(raw_query)
+            .is_some_and(|open| open.contains(&group_index))
+    }
+
+    fn sync_query(&mut self, data: &KitCatalog, raw_query: &str) {
+        if normalized_query(raw_query).is_empty() {
+            self.filtered = None;
+            return;
+        }
+        let matched = expandable_matched_groups(&matched_groups(data, raw_query));
+        let unchanged = self
+            .filtered
+            .as_ref()
+            .is_some_and(|prev| prev.matched == matched);
+        if !unchanged {
+            self.filtered = Some(FilteredFold {
+                open: matched.clone(),
+                matched,
+            });
+        }
+    }
+
+    fn toggle(&mut self, raw_query: &str, group_index: usize) {
+        let target = if normalized_query(raw_query).is_empty() {
+            &mut self.browsed
+        } else if let Some(filtered) = &mut self.filtered {
+            &mut filtered.open
+        } else {
+            return;
+        };
+        if !target.remove(&group_index) {
+            target.insert(group_index);
+        }
+    }
+
+    fn expand_all(&mut self, data: &KitCatalog, raw_query: &str) {
+        let matched = expandable_matched_groups(&matched_groups(data, raw_query));
+        if normalized_query(raw_query).is_empty() {
+            self.browsed = matched;
+        } else if let Some(filtered) = &mut self.filtered {
+            filtered.open = matched;
+        }
+    }
+
+    fn collapse_all(&mut self, raw_query: &str) {
+        if normalized_query(raw_query).is_empty() {
+            self.browsed.clear();
+        } else if let Some(filtered) = &mut self.filtered {
+            filtered.open.clear();
+        }
+    }
+
+    fn can_expand_all(&self, data: &KitCatalog, raw_query: &str) -> bool {
+        let matched = expandable_matched_groups(&matched_groups(data, raw_query));
+        !matched.is_empty()
+            && self
+                .open_set(raw_query)
+                .is_some_and(|open| !matched.is_subset(open))
+    }
+
+    fn can_collapse_all(&self, data: &KitCatalog, raw_query: &str) -> bool {
+        let matched = expandable_matched_groups(&matched_groups(data, raw_query));
+        self.open_set(raw_query)
+            .is_some_and(|open| !matched.is_disjoint(open))
+    }
+
+    fn reset(&mut self, data: &KitCatalog, raw_query: &str) {
+        self.browsed.clear();
+        self.filtered = None;
+        self.sync_query(data, raw_query);
+    }
+}
+
+fn tree(query: Signal<String>, fold: Signal<FoldState>, selected: Selected) -> AnyElement {
     let data = kit::catalog();
     let raw_query = query.get();
-    let search = normalized_query(&raw_query);
     let matched = matched_groups(&data, &raw_query);
     let mut tree = view().w_full().flex_col().gap_1();
     let active = resolved_selection(&matched, selected.get());
-    let open = expanded.get();
+    let fold_state = fold.get();
     for entry in &matched {
         let i = entry.group_index;
         let group = entry.group;
-        let visible = open.contains(&i) || !search.is_empty();
-        let icon = if group.snippets.is_empty() {
+        let has_children = !entry.snippets.is_empty();
+        let visible = has_children && fold_state.is_open(&raw_query, i);
+        let icon = if !has_children {
             Lucide::Folder
         } else if visible {
             Lucide::ChevronDown
@@ -514,14 +613,13 @@ fn tree(
                 active == Some((i, None)),
                 move || {
                     kit::dismiss();
-                    expanded.update(|s| {
-                        if !s.remove(&i) {
-                            s.insert(i);
-                        }
-                    });
+                    if has_children {
+                        fold.update(|f| f.toggle(&query.get_untracked(), i));
+                    }
                     selected.set(Some((i, None)));
                 },
             )
+            .expanded(has_children.then_some(visible))
             .test_id(&format!("kit-group.{i}")),
         );
         if visible {
@@ -624,16 +722,20 @@ fn split(navigation: impl IntoElement, details: impl IntoElement) -> View {
 
 pub(crate) fn panel() -> impl IntoElement {
     let query = signal(String::new());
-    let expanded = signal(BTreeSet::<usize>::new());
+    let fold = signal(FoldState::default());
     let selected = signal(None::<(usize, Option<usize>)>);
     let purpose = signal(None);
     let unified = signal(false);
     let reset = move || {
         selected.set(None);
-        expanded.set(BTreeSet::new());
+        fold.update(|f| f.reset(&kit::catalog(), &query.get_untracked()));
         purpose.set(None);
     };
     kit::watch_catalog(reset);
+    effect(move || {
+        let data = kit::catalog();
+        fold.update(|f| f.sync_query(&data, &query.get_untracked()));
+    });
     view()
         .w_full()
         .h_full()
@@ -646,18 +748,28 @@ pub(crate) fn panel() -> impl IntoElement {
             )
             .child(tool_title(Lucide::Puzzle, tr("kit.title")).flex_1())
             .child(undo_button())
-            .child(icon_button(
-                Lucide::ChevronsUpDown,
-                tr("kit.expand"),
-                || false,
-                move || expanded.set((0..kit::catalog().groups.len()).collect()),
-            ))
-            .child(icon_button(
-                Lucide::ChevronsDownUp,
-                tr("kit.collapse"),
-                || false,
-                move || expanded.set(BTreeSet::new()),
-            ))
+            .child(
+                icon_button(
+                    Lucide::ChevronsUpDown,
+                    tr("kit.expand"),
+                    || false,
+                    move || fold.update(|f| f.expand_all(&kit::catalog(), &query.get_untracked())),
+                )
+                .test_id("kit-expand-all")
+                .disabled(move || !fold.with(|f| f.can_expand_all(&kit::catalog(), &query.get()))),
+            )
+            .child(
+                icon_button(
+                    Lucide::ChevronsDownUp,
+                    tr("kit.collapse"),
+                    || false,
+                    move || fold.update(|f| f.collapse_all(&query.get_untracked())),
+                )
+                .test_id("kit-collapse-all")
+                .disabled(move || {
+                    !fold.with(|f| f.can_collapse_all(&kit::catalog(), &query.get()))
+                }),
+            )
             .child(icon_button(
                 Lucide::RefreshCw,
                 tr("kit.refresh"),
@@ -700,6 +812,7 @@ pub(crate) fn panel() -> impl IntoElement {
                         .value(move || query.get())
                         .on_change(move |s: &str| {
                             query.set(s.into());
+                            fold.update(|f| f.sync_query(&kit::catalog(), s));
                             selected.set(None);
                             kit::dismiss();
                         }),
@@ -709,7 +822,7 @@ pub(crate) fn panel() -> impl IntoElement {
                         .w_full()
                         .flex_1()
                         .min_h(px(0.))
-                        .child(dynamic(move || vec![tree(query, expanded, selected)])),
+                        .child(dynamic(move || vec![tree(query, fold, selected)])),
                 ),
             scroll()
                 .test_id("kit-details")
@@ -983,6 +1096,119 @@ mod tests {
         app.set_viewport(Size::new(px(780.), px(410.)))?;
         assert_eq!(width(&app)?, after);
         assert!(!app.screen().layout("id:kit-details")?.unwrap().clipped);
+        Ok(())
+    }
+
+    #[test]
+    fn fold_state_isolates_search_toggles_and_restores_pre_search_expansion() {
+        let catalog = test_catalog();
+        let mut fold = FoldState::default();
+
+        // Pre-search browsing expands only LocationKit (1).
+        fold.toggle("", 1);
+        assert!(fold.is_open("", 1));
+        assert!(!fold.is_open("", 2));
+        assert!(fold.can_expand_all(&catalog, ""));
+        assert!(fold.can_collapse_all(&catalog, ""));
+
+        // Entering search auto-expands matching ArkUI (2) while keeping pre-search state.
+        fold.sync_query(&catalog, "ArkUI");
+        assert!(fold.is_open("ArkUI", 2));
+        assert!(!fold.can_expand_all(&catalog, "ArkUI"));
+        assert!(fold.can_collapse_all(&catalog, "ArkUI"));
+
+        // Single-group toggle and Collapse All / Expand All act immediately during search.
+        fold.toggle("ArkUI", 2);
+        assert!(!fold.is_open("ArkUI", 2));
+        assert!(fold.can_expand_all(&catalog, "ArkUI"));
+        assert!(!fold.can_collapse_all(&catalog, "ArkUI"));
+
+        // Whitespace edit keeping the same matched groups preserves the collapsed state.
+        fold.sync_query(&catalog, "  ArkUI  ");
+        assert!(!fold.is_open("  ArkUI  ", 2));
+
+        fold.expand_all(&catalog, "ArkUI");
+        assert!(fold.is_open("ArkUI", 2));
+        fold.collapse_all("ArkUI");
+        assert!(!fold.is_open("ArkUI", 2));
+
+        // Switching query to another group seeds expansion for the newly matched group.
+        fold.sync_query(&catalog, "LocationKit");
+        assert!(fold.is_open("LocationKit", 1));
+
+        // Clearing search restores the untouched pre-search state cleanly.
+        fold.sync_query(&catalog, "");
+        assert!(fold.is_open("", 1));
+        assert!(!fold.is_open("", 2));
+    }
+
+    #[test]
+    fn search_collapse_expand_actions_respond_immediately_and_restore_pre_search_tree()
+    -> Result<(), String> {
+        let gone = std::time::Duration::from_secs(1);
+        let mut active_bgs = Vec::new();
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let mut app = start_search_harness(scheme);
+            app.wait_for("id:kit-search")?;
+            app.wait_for("id:kit-group.1")?;
+            assert!(app.screen().enabled("id:kit-expand-all")?);
+            assert!(!app.screen().enabled("id:kit-collapse-all")?);
+
+            // Pre-search: expand LocationKit (1) and leave ArkUI (2) collapsed.
+            app.press("id:kit-group.1")?;
+            app.wait_for("id:kit-snippet.1.0")?;
+            assert!(!app.screen().matches("id:kit-snippet.2.0")?);
+            assert!(app.screen().enabled("id:kit-collapse-all")?);
+            assert!(app.screen().enabled("id:kit-expand-all")?);
+
+            let active_bg = app
+                .screen()
+                .view_style("id:kit-group.1")?
+                .unwrap()
+                .background_color;
+            assert!(active_bg.is_some());
+            active_bgs.push(active_bg);
+
+            // Searching ArkUI auto-expands ArkUI immediately.
+            set_query(&mut app, "ArkUI")?;
+            app.wait_for("id:kit-snippet.2.0")?;
+            assert!(app.screen().enabled("id:kit-collapse-all")?);
+            assert!(!app.screen().enabled("id:kit-expand-all")?);
+
+            // Single-group click collapses ArkUI immediately while search stays active.
+            app.press("id:kit-group.2")?;
+            app.wait_for_gone("id:kit-snippet.2.0", gone)?;
+            assert!(app.screen().matches("id:kit-group.2")?);
+            assert!(!app.screen().enabled("id:kit-collapse-all")?);
+            assert!(app.screen().enabled("id:kit-expand-all")?);
+
+            // Clicking the single group again expands ArkUI immediately while filtered.
+            app.press("id:kit-group.2")?;
+            app.wait_for("id:kit-snippet.2.0")?;
+            assert!(app.screen().enabled("id:kit-collapse-all")?);
+            assert!(!app.screen().enabled("id:kit-expand-all")?);
+
+            // Collapse All and Expand All respond immediately during search.
+            app.press("id:kit-collapse-all")?;
+            app.wait_for_gone("id:kit-snippet.2.0", gone)?;
+            assert!(!app.screen().enabled("id:kit-collapse-all")?);
+            assert!(app.screen().enabled("id:kit-expand-all")?);
+
+            app.press("id:kit-expand-all")?;
+            app.wait_for("id:kit-snippet.2.0")?;
+            assert!(app.screen().enabled("id:kit-collapse-all")?);
+            assert!(!app.screen().enabled("id:kit-expand-all")?);
+
+            // Collapse during search, then clear search: pre-search tree restores cleanly.
+            app.press("id:kit-collapse-all")?;
+            app.wait_for_gone("id:kit-snippet.2.0", gone)?;
+            set_query(&mut app, "")?;
+            app.wait_for("id:kit-snippet.1.0")?;
+            assert!(!app.screen().matches("id:kit-snippet.2.0")?);
+            assert!(app.screen().enabled("id:kit-collapse-all")?);
+            assert!(app.screen().enabled("id:kit-expand-all")?);
+        }
+        assert_ne!(active_bgs[0], active_bgs[1]);
         Ok(())
     }
 }
