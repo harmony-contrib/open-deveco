@@ -2556,4 +2556,359 @@ mod tests {
             nsh_testing::windowed_root::<CrossModuleSymbolsDarkHarness>,
         )
     }
+
+    static FILE_MENTIONS_TEST_ROOT: std::sync::Mutex<Option<std::path::PathBuf>> =
+        std::sync::Mutex::new(None);
+
+    struct FileGateAgent {
+        root: std::path::PathBuf,
+        read_paths: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl open_deveco_core::mcp::AgentSession for FileGateAgent {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            Vec::new()
+        }
+
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            let args: serde_json::Value = serde_json::from_str(arguments)
+                .map_err(|e| open_deveco_core::CoreError::InvalidInput(e.to_string()))?;
+            let rel = args["path"].as_str().unwrap_or("");
+            if name == "read_file" {
+                self.read_paths.lock().unwrap().push(rel.to_owned());
+                if !ai::mentions::workspace_read_allowed(&self.root, rel) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Invalid or protected relative file path".into(),
+                    ));
+                }
+                let text = std::fs::read_to_string(self.root.join(rel))
+                    .map_err(|e| open_deveco_core::CoreError::ProcessFailed(e.to_string()))?;
+                return Ok(serde_json::json!({"text": text}).to_string());
+            }
+            Err(open_deveco_core::CoreError::NotImplemented("tool"))
+        }
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+
+        fn decide(&self, _: u64, _: bool) {}
+
+        fn stop(&self) {}
+    }
+
+    struct FileGateMcpService {
+        root: std::path::PathBuf,
+        read_paths: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl open_deveco_core::mcp::Service for FileGateMcpService {
+        fn agent(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: std::collections::BTreeSet<String>,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::AgentSession>>
+        {
+            Ok(std::sync::Arc::new(FileGateAgent {
+                root: self.root.clone(),
+                read_paths: self.read_paths.clone(),
+            }))
+        }
+
+        fn clients(&self) -> Vec<&'static str> {
+            Vec::new()
+        }
+
+        fn tools(&self) -> Vec<open_deveco_core::mcp::Tool> {
+            Vec::new()
+        }
+
+        fn start(
+            &self,
+            _: open_deveco_core::ProjectInfo,
+            _: open_deveco_core::mcp::Settings,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::mcp::Session>>
+        {
+            Err(open_deveco_core::CoreError::NotImplemented("server"))
+        }
+    }
+
+    fn unsaved_file_mentions_body(appearance: Appearance) -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        let root = FILE_MENTIONS_TEST_ROOT.lock().unwrap().clone().unwrap();
+        let mut entries = vec![
+            (
+                root.join("entry/src/Index.ets"),
+                "entry/src/Index.ets".to_owned(),
+                "DISK_SAVED_374".to_owned(),
+                false,
+            ),
+            (
+                root.join(".env"),
+                ".env".to_owned(),
+                "DOTENV_DIRTY_SECRET_374".to_owned(),
+                true,
+            ),
+            (
+                root.join("local.properties"),
+                "local.properties".to_owned(),
+                "LOCAL_PROPS_DIRTY_SECRET_374".to_owned(),
+                true,
+            ),
+        ];
+        #[cfg(unix)]
+        entries.push((
+            root.join("entry/escape.ets"),
+            "entry/escape.ets".to_owned(),
+            "SYMLINK_DIRTY_SECRET_374".to_owned(),
+            true,
+        ));
+        ai::mentions::seed_file_workspace(root, entries);
+        ai::new_chat(None);
+        crate::workbench::bind(false);
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                row()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        secondary_button("Edit Initial", || {
+                            ai::mentions::set_file_buffer_state(
+                                "entry/src/Index.ets",
+                                "DIRTY_INITIAL_374",
+                                true,
+                            );
+                        })
+                        .test_id("assistant-test-edit-initial"),
+                    )
+                    .child(
+                        secondary_button("Edit Updated", || {
+                            ai::mentions::set_file_buffer_state(
+                                "entry/src/Index.ets",
+                                "DIRTY_UPDATED_374",
+                                true,
+                            );
+                        })
+                        .test_id("assistant-test-edit-updated"),
+                    )
+                    .child(
+                        secondary_button("Save Clean", || {
+                            ai::mentions::set_file_buffer_state(
+                                "entry/src/Index.ets",
+                                "DISK_SAVED_374",
+                                false,
+                            );
+                        })
+                        .test_id("assistant-test-save-clean"),
+                    )
+                    .child(
+                        secondary_button("Attach Env", || {
+                            ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                "@file .env",
+                                ai::mentions::Source::File(".env".into()),
+                            ));
+                        })
+                        .test_id("assistant-test-attach-dotenv"),
+                    )
+                    .child(
+                        secondary_button("Attach Link", || {
+                            ai::mentions::attach_for_test(ai::mentions::Item::new(
+                                "@file entry/escape.ets",
+                                ai::mentions::Source::File("entry/escape.ets".into()),
+                            ));
+                        })
+                        .test_id("assistant-test-attach-symlink"),
+                    )
+                    .child(
+                        secondary_button("Clear Env", || {
+                            ai::new_chat(None);
+                        })
+                        .test_id("assistant-test-clear-chat"),
+                    ),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(panel()))
+    }
+
+    #[component]
+    fn UnsavedFileMentionsLightHarness() -> impl IntoElement {
+        unsaved_file_mentions_body(Appearance::Light)
+    }
+
+    #[component]
+    fn UnsavedFileMentionsDarkHarness() -> impl IntoElement {
+        unsaved_file_mentions_body(Appearance::Dark)
+    }
+
+    fn verify_unsaved_file_mentions(root_view: fn() -> nsh_engine::Root) -> Result<(), String> {
+        let holder = tempfile::tempdir().unwrap();
+        let root = holder.path().join("workspace");
+        let outside = holder.path().join("outside");
+        std::fs::create_dir_all(root.join("entry/src")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("entry/src/Index.ets"), "DISK_SAVED_374").unwrap();
+        std::fs::write(root.join(".env"), "DOTENV_DISK_374").unwrap();
+        std::fs::write(root.join("local.properties"), "sdk.dir=/secret").unwrap();
+        let outside_secret = outside.join("secret.txt");
+        std::fs::write(&outside_secret, "OUTSIDE_SECRET_374").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_secret, root.join("entry/escape.ets")).unwrap();
+
+        *FILE_MENTIONS_TEST_ROOT.lock().unwrap() = Some(root.clone());
+        let (_restore, provider) = setup_mock_provider();
+        let read_paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            FileGateMcpService {
+                root: root.clone(),
+                read_paths: read_paths.clone(),
+            },
+        ));
+
+        let mut cfg = nsh_engine::EngineConfig::new(root_view());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(680.), px(920.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+
+        // 1. Picker filters out protected/symlinked files and omits unsaved badge while clean.
+        ui.type_text(field, "@file ")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for("@file entry/src/Index.ets")?;
+        assert_eq!(ui.screen().count("id:assistant-choice-unsaved-0")?, 0);
+        assert_eq!(ui.screen().count("@file .env")?, 0);
+        assert_eq!(ui.screen().count("@file local.properties")?, 0);
+        assert_eq!(ui.screen().count("@file entry/escape.ets")?, 0);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.clear(field)?;
+
+        // 2. Edit without saving -> Add Context and @file picker show Unsaved badge; inspect card & send get live edits.
+        ui.press("id:assistant-test-edit-initial")?;
+        ui.press("id:assistant-context")?;
+        ui.wait_for("id:assistant-context-menu")?;
+        ui.press_key("right")?;
+        ui.wait_for("id:assistant-context-search")?;
+        ui.wait_for("id:assistant-context-unsaved-@file entry/src/Index.ets >> text:Unsaved")?;
+        assert_eq!(ui.screen().count("id:assistant-context-@file .env")?, 0);
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+
+        ui.type_text(field, "@file Index")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for("id:assistant-choice-unsaved-0 >> text:Unsaved")?;
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.wait_for("id:assistant-attachment-unsaved-0 >> text:Unsaved")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-attachment-unsaved-0")?
+                .unwrap()
+                .clipped
+        );
+
+        // Edit AGAIN after attaching @file; live preview and send must reflect the latest buffer.
+        ui.press("id:assistant-test-edit-updated")?;
+        ui.press("id:assistant-attachment-inspect-0")?;
+        ui.wait_for("id:assistant-attachment-preview-unsaved-0")?;
+        ui.wait_for("id:assistant-attachment-preview-0 >> text:/DIRTY_UPDATED_374/")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-attachment-preview-0")?
+                .unwrap()
+                .clipped
+        );
+
+        ui.type_text(field, "review modified")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("unsaved file request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert!(reqs[0].context.tool_result.contains("DIRTY_UPDATED_374"));
+            assert!(!reqs[0].context.tool_result.contains("DISK_SAVED_374"));
+            assert!(!reqs[0].context.tool_result.contains("DIRTY_INITIAL_374"));
+            assert!(
+                read_paths
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p == "entry/src/Index.ets")
+            );
+        }
+
+        // 3. Save/clean file -> unsaved badge disappears and send uses saved disk content.
+        ui.press("id:assistant-test-save-clean")?;
+        ui.type_text(field, "@file Index")?;
+        ui.wait_for("id:assistant-choices")?;
+        assert_eq!(ui.screen().count("id:assistant-choice-unsaved-0")?, 0);
+        ui.press_key("enter")?;
+        ui.wait_for_gone("id:assistant-choices", timeout)?;
+        ui.wait_for("@file entry/src/Index.ets")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-unsaved-0")?, 0);
+
+        ui.type_text(field, "review saved")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("saved file request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 2
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert!(reqs[1].context.tool_result.contains("DISK_SAVED_374"));
+            assert!(!reqs[1].context.tool_result.contains("DIRTY_UPDATED_374"));
+        }
+
+        // 4. Forced protected/symlinked dirty attachments never leak preview or send to provider.
+        ui.press("id:assistant-test-attach-dotenv")?;
+        ui.wait_for("@file .env")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-unsaved-0")?, 0);
+        assert_eq!(ui.screen().count("id:assistant-attachment-inspect-0")?, 0);
+        ui.type_text(field, "blocked dotenv")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error")?;
+        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+
+        #[cfg(unix)]
+        {
+            ui.press("id:assistant-test-clear-chat")?;
+            ui.wait_for_gone("id:assistant-error", timeout)?;
+            ui.press("id:assistant-test-attach-symlink")?;
+            ui.wait_for("@file entry/escape.ets")?;
+            assert_eq!(ui.screen().count("id:assistant-attachment-unsaved-0")?, 0);
+            assert_eq!(ui.screen().count("id:assistant-attachment-inspect-0")?, 0);
+            ui.type_text(field, "blocked symlink")?;
+            ui.press("id:assistant-send")?;
+            ui.wait_for("id:assistant-error")?;
+            assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        }
+
+        *FILE_MENTIONS_TEST_ROOT.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[test]
+    fn unsaved_file_mentions_show_badge_preview_and_enforce_protection_across_themes()
+    -> Result<(), String> {
+        verify_unsaved_file_mentions(
+            nsh_testing::windowed_root::<UnsavedFileMentionsLightHarness>,
+        )?;
+        verify_unsaved_file_mentions(nsh_testing::windowed_root::<UnsavedFileMentionsDarkHarness>)
+    }
 }

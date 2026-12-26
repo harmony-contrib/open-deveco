@@ -548,6 +548,7 @@ pub(crate) fn send() {
     });
     history::save();
     let services = app_services();
+    let live_buffers = mentions::capture_live_buffers(&attachments);
     let too_large = nsh_core::t!("agent.too_large");
     let denied = nsh_core::t!("agent.denied");
     let cancelled = nsh_core::t!("agent.cancelled");
@@ -565,11 +566,14 @@ pub(crate) fn send() {
         let result = mentions::resolve(
             &mut req,
             attachments,
-            runner.local.as_ref(),
-            &services,
-            &runner.cancel,
-            &too_large,
-            &unavailable,
+            &mentions::ResolveEnv {
+                local: runner.local.as_ref(),
+                live_buffers: &live_buffers,
+                services: &services,
+                cancel: &runner.cancel,
+                too_large: &too_large,
+                unavailable: &unavailable,
+            },
         )
         .and_then(|()| {
             if runner.cancel.load(Ordering::Acquire) {

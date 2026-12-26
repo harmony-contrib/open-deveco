@@ -1,6 +1,6 @@
 use super::*;
 use crate::controls::{icon_button, popup_key, popup_selection};
-use ai::mentions::{self as model, Choice, Source, SymbolNotice};
+use ai::mentions::{self as model, Choice, LiveBuffer, Source, SymbolNotice};
 
 const ROW_HEIGHT: f32 = 26.;
 // Fit all seven @ categories, including the gaps, padding and border.
@@ -53,7 +53,29 @@ fn warning_pill(test_id: String, notice: SymbolNotice) -> Text {
         .text_color(|| theme().destructive)
 }
 
-fn item_tooltip_text(item: &model::Item) -> Option<String> {
+fn unsaved_pill(test_id: String, active: impl Fn() -> bool + 'static) -> View {
+    view()
+        .test_id(&test_id)
+        .flex_shrink_0()
+        .px_1()
+        .py_0p5()
+        .rounded(px(3.))
+        .bg(move || {
+            if active() {
+                theme().background.opacity(0.92)
+            } else {
+                crate::theme::warning().opacity(0.14)
+            }
+        })
+        .child(
+            text(tr("ai.unsaved_buffer_badge"))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(crate::theme::warning),
+        )
+}
+
+fn item_tooltip_text(item: &model::Item, live: Option<&LiveBuffer>) -> Option<String> {
     let mut sections = Vec::new();
     if let Some(module) = &item.module {
         sections.push(format!(
@@ -64,6 +86,24 @@ fn item_tooltip_text(item: &model::Item) -> Option<String> {
     }
     if let Some(notice) = item.notice {
         sections.push(warning_hint_text(notice));
+    }
+    match live {
+        Some(LiveBuffer::Ready(snippet)) => {
+            sections.push(nsh_core::t!("ai.unsaved_buffer_hint"));
+            let preview = snippet.lines().take(12).collect::<Vec<_>>().join("\n");
+            if !preview.is_empty() {
+                sections.push(preview);
+            }
+        }
+        Some(LiveBuffer::TooLarge) => {
+            sections.push(nsh_core::t!("ai.unsaved_buffer_hint"));
+            sections.push(nsh_core::t!("agent.too_large"));
+        }
+        Some(LiveBuffer::Invalid) => {
+            sections.push(nsh_core::t!("ai.unsaved_buffer_hint"));
+            sections.push(nsh_core::t!("agent.unavailable"));
+        }
+        None => {}
     }
     if let Source::Text(snippet) = &item.source {
         let preview = snippet.lines().take(12).collect::<Vec<_>>().join("\n");
@@ -84,20 +124,34 @@ pub(super) fn attachments() -> impl IntoElement {
         }
         let expanded = expanded_id.get();
         let mut chips = row().w_full().flex_wrap().gap_1();
-        let mut active_preview: Option<(usize, model::Item, String)> = None;
+        let mut active_preview: Option<(usize, model::Item, String, bool)> = None;
         for (i, item) in entries.into_iter().enumerate() {
             let item_id = item.id.clone();
             let title = item.title.clone();
             let remove_id = item_id.clone();
+            let live_state = match &item.source {
+                Source::File(path) => model::live_file_state(path),
+                _ => None,
+            };
+            let is_unsaved = live_state.is_some();
+            let live_issue = match &live_state {
+                Some(LiveBuffer::TooLarge) => Some("agent.too_large"),
+                Some(LiveBuffer::Invalid) => Some("agent.unavailable"),
+                _ => None,
+            };
             let preview_text = match &item.source {
                 Source::Text(snippet) => Some(snippet.clone()),
+                Source::File(_) => match &live_state {
+                    Some(LiveBuffer::Ready(snippet)) => Some(snippet.clone()),
+                    _ => None,
+                },
                 _ => None,
             };
             let is_expanded = expanded.as_deref() == Some(item_id.as_str());
             if is_expanded && let Some(snippet) = &preview_text {
-                active_preview = Some((i, item.clone(), snippet.clone()));
+                active_preview = Some((i, item.clone(), snippet.clone(), is_unsaved));
             }
-            let tip = item_tooltip_text(&item);
+            let tip = item_tooltip_text(&item, live_state.as_ref());
             let mut chip_btn = button()
                 .test_id(&format!("assistant-attachment-chip-{i}"))
                 .accessibility_label(title.clone())
@@ -144,6 +198,25 @@ pub(super) fn attachments() -> impl IntoElement {
                     notice,
                 ));
             }
+            if is_unsaved {
+                chip_btn = chip_btn.child(unsaved_pill(
+                    format!("assistant-attachment-unsaved-{i}"),
+                    || false,
+                ));
+            }
+            if let Some(issue_key) = live_issue {
+                chip_btn = chip_btn.child(
+                    text(tr(issue_key))
+                        .test_id(&format!("assistant-attachment-live-error-{i}"))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(|| theme().destructive.opacity(0.12))
+                        .text_size(px(10.5))
+                        .text_color(|| theme().destructive),
+                );
+            }
             chip_btn = chip_btn.child(lucide_icon(Lucide::X, 12., || {
                 color(theme().muted_foreground)
             }));
@@ -177,7 +250,7 @@ pub(super) fn attachments() -> impl IntoElement {
             chips = chips.child(entry_row);
         }
         let mut container = col().w_full().gap_1().child(chips);
-        if let Some((i, item, snippet)) = active_preview {
+        if let Some((i, item, snippet, is_unsaved)) = active_preview {
             let mut header_row = row().w_full().items_center().gap_1();
             if let Some(module_name) = item.module.clone() {
                 header_row = header_row.child(module_pill(
@@ -216,6 +289,32 @@ pub(super) fn attachments() -> impl IntoElement {
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
                 .child(header_row);
+            if is_unsaved {
+                preview_card = preview_card.child(
+                    row()
+                        .test_id(&format!("assistant-attachment-preview-unsaved-{i}"))
+                        .w_full()
+                        .items_start()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(|| crate::theme::warning().opacity(0.35))
+                        .bg(|| crate::theme::warning().opacity(0.10))
+                        .child(lucide_icon(Lucide::Pencil, 12., || {
+                            color(crate::theme::warning())
+                        }))
+                        .child(
+                            text(tr("ai.unsaved_buffer_hint"))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .whitespace_normal()
+                                .text_size(px(11.))
+                                .text_color(crate::theme::warning),
+                        ),
+                );
+            }
             if let Some(notice) = item.notice {
                 preview_card = preview_card.child(
                     row()
@@ -301,8 +400,8 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
         popup_key("tab", move || choose(selected.get_untracked()));
         let mut menu = col().gap_0p5().p_1();
         for (i, choice) in choices.with(|items| items.clone()).into_iter().enumerate() {
-            let (title, module, notice, tip) = match choice {
-                Choice::Category(kind) => (format!("@{kind}"), None, None, None),
+            let (title, module, notice, is_unsaved, tip) = match choice {
+                Choice::Category(kind) => (format!("@{kind}"), None, None, false, None),
                 Choice::Command(task) => (
                     model::COMMANDS
                         .into_iter()
@@ -312,11 +411,16 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                         .to_owned(),
                     None,
                     None,
+                    false,
                     None,
                 ),
                 Choice::Attach(item) => {
-                    let tip = item_tooltip_text(&item);
-                    (item.title, item.module, item.notice, tip)
+                    let live = match &item.source {
+                        Source::File(path) => model::live_file_state(path),
+                        _ => None,
+                    };
+                    let tip = item_tooltip_text(&item, live.as_ref());
+                    (item.title, item.module, item.notice, live.is_some(), tip)
                 }
             };
             let item = element_ref();
@@ -372,6 +476,12 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                 row_btn = row_btn.child(warning_pill(
                     format!("assistant-choice-warning-{i}"),
                     notice,
+                ));
+            }
+            if is_unsaved {
+                row_btn = row_btn.child(unsaved_pill(
+                    format!("assistant-choice-unsaved-{i}"),
+                    move || i == selected.get(),
                 ));
             }
             menu = menu.child(row_btn);

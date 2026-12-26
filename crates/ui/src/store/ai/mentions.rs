@@ -1,7 +1,10 @@
 //! Explicit chat attachments. Resolve only chosen sources and keep them
 //! separate from the conversation transcript.
 use super::*;
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
 
 pub(crate) const COMMANDS: [(&str, Task); 4] = [
     ("/explain", Task::Explain),
@@ -23,6 +26,13 @@ const MAX_BYTES: usize = 256 * 1024;
 pub(crate) const SYMBOL_FALLBACK_LINES: usize = 20;
 pub(crate) const SYMBOL_MAX_LINES: usize = 200;
 pub(crate) const SYMBOL_MAX_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LiveBuffer {
+    Ready(String),
+    TooLarge,
+    Invalid,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SymbolNotice {
@@ -115,6 +125,233 @@ fn relative_files() -> impl Iterator<Item = (String, PathBuf)> {
         let name = open_deveco_core::path::to_posix_rel_path(&root, &file)?;
         Some((name, file))
     })
+}
+
+fn allowed_component(s: &str) -> bool {
+    if s.is_empty()
+        || s.len() > 255
+        || s.starts_with('.')
+        || s.ends_with([' ', '.'])
+        || s.contains(['\\', ':', '<', '>', '|', '?', '*', '"', '~'])
+        || s.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or("").trim_end();
+    !matches!(
+        stem,
+        "con"
+            | "conin$"
+            | "conout$"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "credentials"
+            | "secrets"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+    ) && !["com", "lpt"].iter().any(|p| {
+        stem.strip_prefix(p)
+            .is_some_and(|rest| rest.chars().count() == 1 && rest.chars().all(char::is_numeric))
+    }) && !matches!(
+        lower.as_str(),
+        "target"
+            | "build"
+            | "node_modules"
+            | "oh_modules"
+            | "local.properties"
+            | "key.properties"
+            | "build-profile.json5"
+            | "signing-configs.json5"
+    ) && !matches!(
+        lower.rsplit('.').next(),
+        Some(
+            "pem"
+                | "p12"
+                | "pfx"
+                | "key"
+                | "jks"
+                | "keystore"
+                | "cer"
+                | "crt"
+                | "p7b"
+                | "p8"
+                | "db"
+                | "sqlite"
+        )
+    )
+}
+
+fn allowed_workspace_path(rel_path: &str) -> bool {
+    !rel_path.is_empty()
+        && rel_path.len() <= 1024
+        && rel_path.split('/').count() <= 32
+        && rel_path.split('/').all(allowed_component)
+}
+
+fn is_module_profile_rel(s: &IdeState, rel_path: &str) -> bool {
+    let Some(folder) = rel_path.strip_suffix("/build-profile.json5") else {
+        return false;
+    };
+    !folder.is_empty()
+        && allowed_workspace_path(folder)
+        && s.project
+            .modules
+            .iter()
+            .any(|m| relative_posix_path(&s.project.root, &m.root).as_deref() == Some(folder))
+}
+
+fn allowed_file_or_module_profile(rel_path: &str) -> bool {
+    allowed_workspace_path(rel_path)
+        || rel_path
+            .strip_suffix("/build-profile.json5")
+            .is_some_and(|folder| !folder.is_empty() && allowed_workspace_path(folder))
+}
+
+fn home_dir_path() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn verified_on_disk_workspace_file(root: &Path, rel_path: &str) -> bool {
+    let Ok(canon_root) = open_deveco_core::path::canonicalize_clean(root) else {
+        return false;
+    };
+    if home_dir_path()
+        .and_then(|home| open_deveco_core::path::canonicalize_clean(&home).ok())
+        .is_some_and(|canon_home| canon_root == canon_home)
+    {
+        return false;
+    }
+    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
+        return false;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return false;
+    }
+    let mut cur = root.to_path_buf();
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        cur.push(part);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return false;
+                }
+                if idx + 1 < parts.len() {
+                    if !meta.file_type().is_dir() {
+                        return false;
+                    }
+                } else {
+                    if !meta.file_type().is_file() || meta.len() > MAX_BYTES as u64 {
+                        return false;
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if meta.nlink() != 1 {
+                            return false;
+                        }
+                    }
+                }
+            }
+            // Allow synthetic in-memory workspace files (e.g. unit-test fixtures)
+            // as long as no existing ancestor is a symlink and the normalized path
+            // stays inside canonical workspace root; real sends still verify disk
+            // reads via MCP `read_file`.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return open_deveco_core::path::normalize_workspace_path(&cur)
+                    .starts_with(&canon_root);
+            }
+            Err(_) => return false,
+        }
+    }
+    open_deveco_core::path::canonicalize_clean(&cur)
+        .is_ok_and(|canon_file| canon_file.starts_with(&canon_root))
+}
+
+fn workspace_file_allowed_in_state(s: &IdeState, rel_path: &str, full_path: &Path) -> bool {
+    if !(allowed_workspace_path(rel_path) || is_module_profile_rel(s, rel_path))
+        || super::source::blocked(s, full_path)
+        || super::tree_view::readonly(s, full_path)
+        || !super::format::is_text(full_path)
+    {
+        return false;
+    }
+    if !s.project.root.as_os_str().is_empty()
+        && std::fs::symlink_metadata(&s.project.root).is_ok()
+        && !verified_on_disk_workspace_file(&s.project.root, rel_path)
+    {
+        return false;
+    }
+    true
+}
+
+fn inspect_live_buffer(s: &IdeState, rel_path: &str) -> Option<LiveBuffer> {
+    if !allowed_workspace_path(rel_path) {
+        return None;
+    }
+    let file = s.files.iter().find(|file| {
+        relative_posix_path(&s.project.root, &file.full_path).as_deref() == Some(rel_path)
+    })?;
+    if !file.dirty
+        || super::source::blocked(s, &file.full_path)
+        || super::tree_view::readonly(s, &file.full_path)
+        || !super::format::is_text(&file.full_path)
+    {
+        return None;
+    }
+    if !s.project.root.as_os_str().is_empty()
+        && std::fs::symlink_metadata(&s.project.root).is_ok()
+        && !verified_on_disk_workspace_file(&s.project.root, rel_path)
+    {
+        return None;
+    }
+    let raw = file.content.as_ref()?.clone();
+    let text = super::format::display(raw);
+    if text.len() > MAX_BYTES {
+        return Some(LiveBuffer::TooLarge);
+    }
+    if text.contains('\0') {
+        return Some(LiveBuffer::Invalid);
+    }
+    Some(LiveBuffer::Ready(text.to_string()))
+}
+
+pub(crate) fn live_file_state(rel_path: &str) -> Option<LiveBuffer> {
+    state().with(|s| inspect_live_buffer(s, rel_path))
+}
+
+fn capture_live_buffers_in_state(s: &IdeState, items: &[Item]) -> HashMap<String, LiveBuffer> {
+    let mut buffers = HashMap::new();
+    for item in items {
+        if let Source::File(path) = &item.source
+            && !buffers.contains_key(path)
+            && let Some(live) = inspect_live_buffer(s, path)
+        {
+            buffers.insert(path.clone(), live);
+        }
+    }
+    buffers
+}
+
+pub(crate) fn capture_live_buffers(items: &[Item]) -> HashMap<String, LiveBuffer> {
+    state().with_untracked(|s| capture_live_buffers_in_state(s, items))
+}
+
+fn unwrap_read_file_text(raw: String) -> String {
+    if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&raw)
+        && map.len() == 1
+        && let Some(serde_json::Value::String(text)) = map.remove("text")
+    {
+        return text;
+    }
+    raw
 }
 
 fn text_item(kind: &str, data: String) -> Choice {
@@ -247,7 +484,13 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
         "file" | "git-diff" => {
             for (name, path) in relative_files()
                 .filter(|(name, _)| fuzzy(name, query))
-                .filter(|(_, path)| kind == "file" || git::path_status(path).is_some())
+                .filter(|(name, path)| {
+                    if kind == "file" {
+                        state().with_untracked(|s| workspace_file_allowed_in_state(s, name, path))
+                    } else {
+                        git::path_status(path).is_some()
+                    }
+                })
                 .take(12)
             {
                 if kind == "file" {
@@ -262,7 +505,7 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
             for (name, _) in relative_files() {
                 let mut parent = name.as_str();
                 while let Some((folder, _)) = parent.rsplit_once('/') {
-                    if fuzzy(folder, query) {
+                    if allowed_workspace_path(folder) && fuzzy(folder, query) {
                         unique.insert(folder.to_owned());
                     }
                     parent = folder;
@@ -413,16 +656,29 @@ pub(crate) fn pick(choice: &Choice) {
     })
 }
 
+pub(super) struct ResolveEnv<'a> {
+    pub local: Option<&'a agent::Local>,
+    pub live_buffers: &'a HashMap<String, LiveBuffer>,
+    pub services: &'a open_deveco_core::AppServices,
+    pub cancel: &'a AtomicBool,
+    pub too_large: &'a str,
+    pub unavailable: &'a str,
+}
+
 pub(super) fn resolve(
     request: &mut AiRequest,
     items: Vec<Item>,
-    local: Option<&agent::Local>,
-    services: &open_deveco_core::AppServices,
-    cancel: &AtomicBool,
-    too_large: &str,
-    unavailable: &str,
+    env: &ResolveEnv<'_>,
 ) -> Result<(), String> {
     use std::fmt::Write;
+    let ResolveEnv {
+        local,
+        live_buffers,
+        services,
+        cancel,
+        too_large,
+        unavailable,
+    } = *env;
     let mut data = String::new();
     for item in items {
         if cancel.load(Ordering::Acquire) {
@@ -447,16 +703,32 @@ pub(super) fn resolve(
                     Some(base64::engine::general_purpose::STANDARD.encode(&screen.png));
                 continue;
             }
-            Source::File(_) | Source::Folder(_) => {
-                let (tool, path) = match item.source {
-                    Source::File(p) => ("read_file", p),
-                    Source::Folder(p) => ("list_directory_tree", p),
-                    _ => unreachable!(),
-                };
-                let params = serde_json::json!({"path":path}).to_string();
+            Source::File(path) => {
+                if !allowed_file_or_module_profile(&path) {
+                    return Err(format!("{unavailable} · {header}"));
+                }
+                let params = serde_json::json!({"path": path}).to_string();
+                let disk = local
+                    .ok_or_else(|| unavailable.to_owned())?
+                    .call("read_file", &params, cancel)
+                    .map_err(|e| e.to_string())?;
+                match live_buffers.get(&path) {
+                    Some(LiveBuffer::Ready(text)) if allowed_workspace_path(&path) => text.clone(),
+                    Some(LiveBuffer::TooLarge) => return Err(too_large.to_owned()),
+                    Some(LiveBuffer::Invalid) | Some(LiveBuffer::Ready(_)) => {
+                        return Err(format!("{unavailable} · {header}"));
+                    }
+                    None => unwrap_read_file_text(disk),
+                }
+            }
+            Source::Folder(path) => {
+                if !allowed_workspace_path(&path) {
+                    return Err(format!("{unavailable} · {header}"));
+                }
+                let params = serde_json::json!({"path": path}).to_string();
                 local
                     .ok_or_else(|| unavailable.to_owned())?
-                    .call(tool, &params, cancel)
+                    .call("list_directory_tree", &params, cancel)
                     .map_err(|e| e.to_string())?
             }
             Source::Patch(root, rel) => services
@@ -536,6 +808,67 @@ pub(crate) fn select_symbol_file(active: usize, outline: Vec<open_deveco_core::O
         s.active_file_index = Some(active);
         s.outline = outline;
     });
+}
+
+#[cfg(test)]
+pub(crate) fn workspace_read_allowed(root: &Path, rel_path: &str) -> bool {
+    allowed_file_or_module_profile(rel_path) && verified_on_disk_workspace_file(root, rel_path)
+}
+
+#[cfg(test)]
+pub(crate) fn seed_file_workspace(root: PathBuf, entries: Vec<(PathBuf, String, String, bool)>) {
+    use open_deveco_core::{LanguageId, ModuleInfo, ModuleKind};
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.root = root.clone();
+        s.project.name = "app".into();
+        s.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: root.join("entry"),
+            targets: vec![],
+            abilities: vec![],
+            device_types: vec![],
+        }];
+        let len = entries.len();
+        s.files = entries
+            .into_iter()
+            .map(|(full_path, rel, content, dirty)| FileEntry {
+                display_name: full_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+                full_path,
+                path: rel.into(),
+                language: LanguageId::ArkTs,
+                content: Some(content.into()),
+                dirty,
+                pinned: false,
+            })
+            .collect();
+        s.open_tabs = (0..len).collect();
+        s.active_file_index = (len > 0).then_some(0);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn set_file_buffer_state(rel: &str, content: &str, dirty: bool) {
+    let text: SharedString = content.to_owned().into();
+    state().update(|s| {
+        if let Some(entry) = s.files.iter_mut().find(|file| {
+            relative_posix_path(&s.project.root, &file.full_path).as_deref() == Some(rel)
+        }) {
+            entry.content = Some(text);
+            entry.dirty = dirty;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn attach_for_test(item: Item) {
+    chat().update(|c| attach(c, item));
 }
 
 #[cfg(test)]
@@ -724,17 +1057,16 @@ mod tests {
         ];
         let mut req = AiRequest::default();
         req.context.tool_result = "prior".into();
-        let attach = |req: &mut AiRequest| {
-            resolve(
-                req,
-                items.clone(),
-                Some(&local),
-                &services,
-                &cancel,
-                "limit",
-                "absent",
-            )
+        let empty_buffers = HashMap::new();
+        let env = ResolveEnv {
+            local: Some(&local),
+            live_buffers: &empty_buffers,
+            services: &services,
+            cancel: &cancel,
+            too_large: "limit",
+            unavailable: "absent",
         };
+        let attach = |req: &mut AiRequest| resolve(req, items.clone(), &env);
         req.context.code = "a".repeat(MAX_BYTES - 45);
         assert_eq!(attach(&mut req).unwrap_err(), "limit");
         assert_eq!(req.context.tool_result, "prior");
@@ -960,14 +1292,18 @@ mod tests {
         let services = crate::services::default_services();
         let cancel = AtomicBool::new(false);
         let mut req = AiRequest::default();
+        let empty_buffers = HashMap::new();
         resolve(
             &mut req,
             chat.attachments.clone(),
-            None,
-            &services,
-            &cancel,
-            "limit",
-            "absent",
+            &ResolveEnv {
+                local: None,
+                live_buffers: &empty_buffers,
+                services: &services,
+                cancel: &cancel,
+                too_large: "limit",
+                unavailable: "absent",
+            },
         )
         .unwrap();
         assert!(
@@ -983,5 +1319,380 @@ mod tests {
 
         chat.attachments.retain(|a| a.id != entry_item.id);
         assert_eq!(chat.attachments, vec![feature_item]);
+    }
+
+    struct WorkspaceGateFiles {
+        root: PathBuf,
+        read_paths: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl open_deveco_core::mcp::AgentSession for WorkspaceGateFiles {
+        fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+            vec![]
+        }
+
+        fn call(
+            &self,
+            name: &str,
+            arguments: &str,
+            cancel: &AtomicBool,
+        ) -> open_deveco_core::CoreResult<String> {
+            assert!(!cancel.load(Ordering::Acquire));
+            assert_eq!(name, "read_file");
+            let args: serde_json::Value = serde_json::from_str(arguments).unwrap();
+            let rel = args["path"].as_str().unwrap_or("");
+            self.read_paths.lock().unwrap().push(rel.to_owned());
+            if !workspace_read_allowed(&self.root, rel) {
+                return Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Invalid or protected relative file path".into(),
+                ));
+            }
+            let disk = std::fs::read_to_string(self.root.join(rel))
+                .map_err(|e| open_deveco_core::CoreError::ProcessFailed(e.to_string()))?;
+            if disk.contains('\0') {
+                return Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Not a supported text document".into(),
+                ));
+            }
+            Ok(serde_json::json!({"text": disk}).to_string())
+        }
+
+        fn poll(
+            &self,
+            _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+        ) -> Option<open_deveco_core::mcp::Approval> {
+            None
+        }
+
+        fn decide(&self, _: u64, _: bool) {
+            panic!("unexpected permission request")
+        }
+
+        fn stop(&self) {}
+    }
+
+    #[test]
+    fn unsaved_file_mentions_prefer_live_buffers_clean_reads_disk_and_protected_fail() {
+        use open_deveco_core::{LanguageId, ModuleInfo, ModuleKind};
+
+        let holder = tempfile::tempdir().unwrap();
+        let root = holder.path().join("workspace");
+        let outside = holder.path().join("outside");
+        std::fs::create_dir_all(root.join("entry/src")).unwrap();
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let disk_source = root.join("entry/src/Index.ets");
+        let dotenv_path = root.join(".env");
+        let local_props_path = root.join("local.properties");
+        let signing_path = root.join("signing-configs.json5");
+        let secret_path = root.join("secrets/token.txt");
+        let pem_path = root.join("cert.pem");
+        let nm_path = root.join("node_modules/pkg/index.js");
+        let root_profile_path = root.join("build-profile.json5");
+        let module_profile_path = root.join("entry/build-profile.json5");
+        let outside_secret = outside.join("secret_outside.txt");
+
+        std::fs::write(&disk_source, "DISK_SAVED_V1").unwrap();
+        std::fs::write(&dotenv_path, "DOTENV_DISK_SECRET").unwrap();
+        std::fs::write(&local_props_path, "sdk.dir=/secret").unwrap();
+        std::fs::write(&signing_path, r#"{"password":"secret"}"#).unwrap();
+        std::fs::write(&secret_path, "API_SECRET").unwrap();
+        std::fs::write(&pem_path, "PRIVATE_PEM").unwrap();
+        std::fs::write(&nm_path, "PKG_CODE").unwrap();
+        std::fs::write(&root_profile_path, r#"{"app":{}}"#).unwrap();
+        std::fs::write(&module_profile_path, r#"{"apiType":"stageMode"}"#).unwrap();
+        std::fs::write(&outside_secret, "OUTSIDE_SECRET").unwrap();
+
+        let mut entries = vec![
+            (
+                disk_source.clone(),
+                "entry/src/Index.ets".into(),
+                "DISK_SAVED_V1".into(),
+                false,
+            ),
+            (
+                dotenv_path,
+                ".env".into(),
+                "DIRTY_SECRET_DOTENV".into(),
+                true,
+            ),
+            (
+                local_props_path,
+                "local.properties".into(),
+                "DIRTY_SECRET_PROPS".into(),
+                true,
+            ),
+            (
+                signing_path,
+                "signing-configs.json5".into(),
+                "DIRTY_SECRET_SIGNING".into(),
+                true,
+            ),
+            (
+                secret_path,
+                "secrets/token.txt".into(),
+                "DIRTY_SECRET_TOKEN".into(),
+                true,
+            ),
+            (pem_path, "cert.pem".into(), "DIRTY_SECRET_PEM".into(), true),
+            (
+                nm_path,
+                "node_modules/pkg/index.js".into(),
+                "DIRTY_SECRET_NM".into(),
+                true,
+            ),
+            (
+                root_profile_path,
+                "build-profile.json5".into(),
+                "DIRTY_SECRET_ROOT_PROFILE".into(),
+                true,
+            ),
+            (
+                module_profile_path,
+                "entry/build-profile.json5".into(),
+                "// DIRTY_SECRET_COMMENT\n{\"signing\":{\"password\":\"leak\"}}".into(),
+                true,
+            ),
+            (
+                outside_secret.clone(),
+                "../outside/secret_outside.txt".into(),
+                "DIRTY_SECRET_OUTSIDE".into(),
+                true,
+            ),
+        ];
+
+        #[cfg(unix)]
+        let symlink_path = root.join("entry/leak.ets");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_secret, &symlink_path).unwrap();
+            entries.push((
+                symlink_path,
+                "entry/leak.ets".into(),
+                "DIRTY_SECRET_SYMLINK".into(),
+                true,
+            ));
+        }
+
+        let mut ide = IdeState::default();
+        ide.screen = AppScreen::Workspace;
+        ide.project.root = root.clone();
+        ide.project.name = "app".into();
+        ide.project.modules = vec![ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: root.join("entry"),
+            targets: vec![],
+            abilities: vec![],
+            device_types: vec![],
+        }];
+        ide.files = entries
+            .into_iter()
+            .map(
+                |(full_path, rel, content, dirty): (PathBuf, String, String, bool)| FileEntry {
+                    display_name: full_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                        .into(),
+                    full_path,
+                    path: rel.into(),
+                    language: LanguageId::ArkTs,
+                    content: Some(content.into()),
+                    dirty,
+                    pinned: false,
+                },
+            )
+            .collect();
+        let update_file = |ide: &mut IdeState, rel: &str, text: &str, dirty: bool| {
+            if let Some(entry) = ide.files.iter_mut().find(|file| {
+                relative_posix_path(&ide.project.root, &file.full_path).as_deref() == Some(rel)
+            }) {
+                entry.content = Some(text.to_owned().into());
+                entry.dirty = dirty;
+            }
+        };
+
+        // 1. Workspace file filter never surfaces protected, hidden, secret, or symlinked files.
+        let offered: Vec<String> = ide
+            .files
+            .iter()
+            .filter_map(|file| {
+                let rel = relative_posix_path(&ide.project.root, &file.full_path)?;
+                workspace_file_allowed_in_state(&ide, &rel, &file.full_path).then_some(rel)
+            })
+            .collect();
+        assert!(offered.contains(&"entry/src/Index.ets".to_owned()));
+        assert!(offered.contains(&"entry/build-profile.json5".to_owned()));
+        for blocked in [
+            ".env",
+            "local.properties",
+            "signing-configs.json5",
+            "secrets/token.txt",
+            "cert.pem",
+            "node_modules/pkg/index.js",
+            "build-profile.json5",
+            "../outside/secret_outside.txt",
+            "entry/leak.ets",
+        ] {
+            assert!(!offered.contains(&blocked.to_owned()), "leaked {blocked}");
+        }
+
+        let services = crate::services::default_services();
+        let cancel = AtomicBool::new(false);
+        let gate = Arc::new(WorkspaceGateFiles {
+            root: root.clone(),
+            read_paths: Default::default(),
+        });
+        let local: agent::Local = gate.clone();
+
+        // 2. Clean file reads saved disk content.
+        assert_eq!(inspect_live_buffer(&ide, "entry/src/Index.ets"), None);
+        let attachment = vec![Item::new(
+            "@file entry/src/Index.ets",
+            Source::File("entry/src/Index.ets".into()),
+        )];
+        let live_clean = capture_live_buffers_in_state(&ide, &attachment);
+        assert!(live_clean.is_empty());
+        let mut req = AiRequest::default();
+        let resolve_with =
+            |req: &mut AiRequest, items: Vec<Item>, live_buffers: &HashMap<String, LiveBuffer>| {
+                resolve(
+                    req,
+                    items,
+                    &ResolveEnv {
+                        local: Some(&local),
+                        live_buffers,
+                        services: &services,
+                        cancel: &cancel,
+                        too_large: "too large",
+                        unavailable: "unavailable",
+                    },
+                )
+            };
+        resolve_with(&mut req, attachment.clone(), &live_clean).unwrap();
+        assert!(req.context.tool_result.contains("DISK_SAVED_V1"));
+
+        // 3. Unsaved dirty edits (including edits made AFTER creating attachment) are preferred over disk.
+        update_file(&mut ide, "entry/src/Index.ets", "LIVE_BUFFER_V2", true);
+        assert_eq!(
+            inspect_live_buffer(&ide, "entry/src/Index.ets"),
+            Some(LiveBuffer::Ready("LIVE_BUFFER_V2".into()))
+        );
+        update_file(&mut ide, "entry/src/Index.ets", "LIVE_BUFFER_V3", true);
+        let live_dirty = capture_live_buffers_in_state(&ide, &attachment);
+        let mut req = AiRequest::default();
+        resolve_with(&mut req, attachment.clone(), &live_dirty).unwrap();
+        assert!(req.context.tool_result.contains("LIVE_BUFFER_V3"));
+        assert!(!req.context.tool_result.contains("DISK_SAVED_V1"));
+        assert!(!req.context.tool_result.contains("LIVE_BUFFER_V2"));
+        assert!(
+            gate.read_paths
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.as_str() == "entry/src/Index.ets")
+                .count()
+                >= 2
+        );
+
+        // 4. Saving cleans the buffer and resumes reading from disk.
+        std::fs::write(&disk_source, "DISK_SAVED_V4").unwrap();
+        update_file(&mut ide, "entry/src/Index.ets", "DISK_SAVED_V4", false);
+        assert_eq!(inspect_live_buffer(&ide, "entry/src/Index.ets"), None);
+        let live_saved = capture_live_buffers_in_state(&ide, &attachment);
+        let mut req = AiRequest::default();
+        resolve_with(&mut req, attachment.clone(), &live_saved).unwrap();
+        assert!(req.context.tool_result.contains("DISK_SAVED_V4"));
+
+        // 5. Oversized, NUL-binary, or whitespace dirty buffers fail instead of silently falling back to disk.
+        update_file(
+            &mut ide,
+            "entry/src/Index.ets",
+            &"X".repeat(MAX_BYTES + 1),
+            true,
+        );
+        assert_eq!(
+            inspect_live_buffer(&ide, "entry/src/Index.ets"),
+            Some(LiveBuffer::TooLarge)
+        );
+        let err = resolve_with(
+            &mut AiRequest::default(),
+            attachment.clone(),
+            &capture_live_buffers_in_state(&ide, &attachment),
+        )
+        .unwrap_err();
+        assert_eq!(err, "too large");
+
+        update_file(&mut ide, "entry/src/Index.ets", "bad\0binary", true);
+        assert_eq!(
+            inspect_live_buffer(&ide, "entry/src/Index.ets"),
+            Some(LiveBuffer::Invalid)
+        );
+        assert!(
+            resolve_with(
+                &mut AiRequest::default(),
+                attachment.clone(),
+                &capture_live_buffers_in_state(&ide, &attachment),
+            )
+            .is_err()
+        );
+
+        update_file(&mut ide, "entry/src/Index.ets", "   \n  ", true);
+        assert!(
+            resolve_with(
+                &mut AiRequest::default(),
+                attachment.clone(),
+                &capture_live_buffers_in_state(&ide, &attachment),
+            )
+            .is_err()
+        );
+
+        // 6. Protected, secret, hidden, and symlink dirty buffers NEVER bypass workspace protection.
+        for protected in [
+            ".env",
+            "local.properties",
+            "signing-configs.json5",
+            "secrets/token.txt",
+            "cert.pem",
+            "node_modules/pkg/index.js",
+            "build-profile.json5",
+            "../outside/secret_outside.txt",
+            "entry/leak.ets",
+        ] {
+            assert_eq!(inspect_live_buffer(&ide, protected), None, "{protected}");
+            let items = vec![Item::new(
+                format!("@file {protected}"),
+                Source::File(protected.into()),
+            )];
+            let captured = capture_live_buffers_in_state(&ide, &items);
+            assert!(captured.is_empty(), "{protected}");
+            let mut req = AiRequest::default();
+            assert!(
+                resolve_with(&mut req, items, &captured).is_err(),
+                "{protected}"
+            );
+            assert!(!req.context.tool_result.contains("DIRTY_SECRET_"));
+        }
+
+        // Dirty module build-profile.json5 never overrides MCP sanitization with raw dirty secrets/comments.
+        assert_eq!(inspect_live_buffer(&ide, "entry/build-profile.json5"), None);
+        let profile_items = vec![Item::new(
+            "@file entry/build-profile.json5",
+            Source::File("entry/build-profile.json5".into()),
+        )];
+        let mut req = AiRequest::default();
+        resolve_with(
+            &mut req,
+            profile_items.clone(),
+            &capture_live_buffers_in_state(&ide, &profile_items),
+        )
+        .unwrap();
+        assert!(!req.context.tool_result.contains("DIRTY_SECRET_COMMENT"));
+        assert!(!req.context.tool_result.contains("leak"));
+        assert!(req.context.tool_result.contains("stageMode"));
     }
 }
