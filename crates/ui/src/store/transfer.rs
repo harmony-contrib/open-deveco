@@ -462,13 +462,20 @@ mod tests {
         let scope_file = root.join("AppScope/resources/base/element/string.json");
         let zip_out = vec![PathBuf::from("/tmp/entry.zip")];
         let info = ProjectInfo {
+            arkui_x: None,
+            name: "demo".into(),
             root: root.clone(),
+            bundle_name: None,
             modules: vec![open_deveco_core::ModuleInfo {
                 name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
                 root: root.join("entry"),
-                ..Default::default()
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
             }],
-            ..Default::default()
+            products: Vec::new(),
+            build_modes: Vec::new(),
         };
 
         let files_dirty_entry = vec![
