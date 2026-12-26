@@ -6,12 +6,12 @@ const FULL_WIDTH: f32 = 920.;
 const MENU_BUTTON_WIDTH: f32 = 30.;
 
 type Action = (Lucide, &'static str, fn());
-const UTILITIES: [Action; 3] = [
-    (
-        Lucide::FolderCog,
-        "signing.structure",
-        crate::windows::signing::open_structure,
-    ),
+const LEADING_UTILITIES: [Action; 1] = [(
+    Lucide::FolderCog,
+    "signing.structure",
+    crate::windows::signing::open_structure,
+)];
+const TRAILING_UTILITIES: [Action; 2] = [
     (
         Lucide::Search,
         "workbench.everywhere",
@@ -162,7 +162,12 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                 .gap_1()
                                 .child(separator())
                                 .children(
-                                    UTILITIES
+                                    LEADING_UTILITIES
+                                        .map(|(icon, key, run)| toolbar_action(icon, key, run)),
+                                )
+                                .child(account_menu())
+                                .children(
+                                    TRAILING_UTILITIES
                                         .map(|(icon, key, run)| toolbar_action(icon, key, run)),
                                 )
                         },
@@ -170,6 +175,631 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                     .otherwise(move || overflow(compact, plugins)),
                 ),
         )
+}
+
+fn account_status_badge(
+    status: &store::cloud::AccountStatus,
+) -> (
+    Lucide,
+    AdaptiveColor,
+    AdaptiveColor,
+    SharedString,
+    SharedString,
+) {
+    match status {
+        store::cloud::AccountStatus::Unconfigured => (
+            Lucide::User,
+            theme().muted_foreground,
+            theme().border,
+            tr("cloud.account_unconfigured")(),
+            if store::cloud::has_adapter_slot() {
+                tr("cloud.setup")()
+            } else {
+                tr("agc.desktop")()
+            },
+        ),
+        store::cloud::AccountStatus::Disconnected { .. } => (
+            Lucide::CircleUser,
+            theme().sidebar_foreground,
+            theme().muted_foreground,
+            tr("cloud.account_disconnected")(),
+            tr("cloud.account_disconnected_hint")(),
+        ),
+        store::cloud::AccountStatus::Connected { account, .. } => (
+            Lucide::UserCheck,
+            crate::theme::success(),
+            crate::theme::success(),
+            SharedString::from(format!("{}: {account}", tr("cloud.account_connected")())),
+            tr("cloud.account_connected_hint")(),
+        ),
+        store::cloud::AccountStatus::ExpiredOrFailed { reason, .. } => (
+            Lucide::UserX,
+            theme().destructive,
+            theme().destructive,
+            tr("cloud.account_attention")(),
+            SharedString::from(reason.clone()),
+        ),
+    }
+}
+
+fn account_summary_identity(status: &store::cloud::AccountStatus) -> Option<SharedString> {
+    match status {
+        store::cloud::AccountStatus::Connected { account, .. } => {
+            Some(SharedString::from(account.clone()))
+        }
+        store::cloud::AccountStatus::ExpiredOrFailed {
+            account: Some(account),
+            ..
+        } => Some(SharedString::from(account.clone())),
+        _ => None,
+    }
+}
+
+fn account_summary_endpoint(status: &store::cloud::AccountStatus) -> Option<SharedString> {
+    match status {
+        store::cloud::AccountStatus::Unconfigured => None,
+        store::cloud::AccountStatus::Disconnected { endpoint }
+        | store::cloud::AccountStatus::Connected { endpoint, .. }
+        | store::cloud::AccountStatus::ExpiredOrFailed { endpoint, .. } => endpoint
+            .as_ref()
+            .map(|path| SharedString::from(format!("{}: {path}", tr("cloud.account_endpoint")()))),
+    }
+}
+
+fn account_tooltip_text() -> SharedString {
+    let status = store::cloud::account_status();
+    let (_, _, _, state_label, detail) = account_status_badge(&status);
+    let mut lines = vec![format!("{}: {state_label}", tr("toolbar.account")())];
+    if let Some(endpoint) = account_summary_endpoint(&status) {
+        lines.push(endpoint.to_string());
+    }
+    if !detail.is_empty() {
+        lines.push(detail.to_string());
+    }
+    SharedString::from(lines.join("\n"))
+}
+
+struct AccountActionSpec {
+    id: &'static str,
+    overflow_id: &'static str,
+    icon: Lucide,
+    tint: fn() -> AdaptiveColor,
+    label_key: &'static str,
+    disabled: bool,
+    run: fn(),
+}
+
+fn account_action_specs(status: &store::cloud::AccountStatus) -> Vec<AccountActionSpec> {
+    let busy = store::cloud::busy();
+    let has_adapter = store::cloud::has_adapter_slot();
+    let configured = store::cloud::configured();
+    let mut actions = Vec::new();
+    match status {
+        store::cloud::AccountStatus::Unconfigured => {
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.configure",
+                overflow_id: "toolbar.overflow.account.configure",
+                icon: Lucide::SlidersHorizontal,
+                tint: || theme().muted_foreground,
+                label_key: "agc.configure",
+                disabled: false,
+                run: store::cloud::open_settings,
+            });
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.open_cloud",
+                overflow_id: "toolbar.overflow.account.open_cloud",
+                icon: Lucide::Cloud,
+                tint: || theme().muted_foreground,
+                label_key: "cloud.open_cloud",
+                disabled: false,
+                run: store::cloud::open_panel,
+            });
+        }
+        store::cloud::AccountStatus::Disconnected { .. } => {
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.connect",
+                overflow_id: "toolbar.overflow.account.connect",
+                icon: Lucide::LogIn,
+                tint: crate::theme::success,
+                label_key: "cloud.connect",
+                disabled: busy,
+                run: store::cloud::connect,
+            });
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.open_cloud",
+                overflow_id: "toolbar.overflow.account.open_cloud",
+                icon: Lucide::Cloud,
+                tint: || theme().muted_foreground,
+                label_key: "cloud.open_cloud",
+                disabled: false,
+                run: store::cloud::open_panel,
+            });
+            if has_adapter {
+                actions.push(AccountActionSpec {
+                    id: "toolbar.account.configure",
+                    overflow_id: "toolbar.overflow.account.configure",
+                    icon: Lucide::SlidersHorizontal,
+                    tint: || theme().muted_foreground,
+                    label_key: "agc.configure",
+                    disabled: false,
+                    run: store::cloud::open_settings,
+                });
+            }
+        }
+        store::cloud::AccountStatus::Connected { .. } => {
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.open_cloud",
+                overflow_id: "toolbar.overflow.account.open_cloud",
+                icon: Lucide::Cloud,
+                tint: || theme().muted_foreground,
+                label_key: "cloud.open_cloud",
+                disabled: false,
+                run: store::cloud::open_panel,
+            });
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.refresh",
+                overflow_id: "toolbar.overflow.account.refresh",
+                icon: Lucide::RefreshCw,
+                tint: || theme().muted_foreground,
+                label_key: "cloud.check_connection",
+                disabled: busy,
+                run: store::cloud::refresh_account,
+            });
+            if has_adapter {
+                actions.push(AccountActionSpec {
+                    id: "toolbar.account.configure",
+                    overflow_id: "toolbar.overflow.account.configure",
+                    icon: Lucide::SlidersHorizontal,
+                    tint: || theme().muted_foreground,
+                    label_key: "agc.configure",
+                    disabled: false,
+                    run: store::cloud::open_settings,
+                });
+            }
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.sign_out",
+                overflow_id: "toolbar.overflow.account.sign_out",
+                icon: Lucide::LogOut,
+                tint: || theme().destructive,
+                label_key: "cloud.disconnect",
+                disabled: busy,
+                run: store::cloud::disconnect,
+            });
+        }
+        store::cloud::AccountStatus::ExpiredOrFailed { account, .. } => {
+            if configured {
+                actions.push(AccountActionSpec {
+                    id: "toolbar.account.connect",
+                    overflow_id: "toolbar.overflow.account.connect",
+                    icon: Lucide::LogIn,
+                    tint: || theme().destructive,
+                    label_key: "cloud.reconnect",
+                    disabled: busy,
+                    run: store::cloud::connect,
+                });
+            }
+            if has_adapter || !configured {
+                actions.push(AccountActionSpec {
+                    id: "toolbar.account.configure",
+                    overflow_id: "toolbar.overflow.account.configure",
+                    icon: Lucide::SlidersHorizontal,
+                    tint: || theme().muted_foreground,
+                    label_key: "agc.configure",
+                    disabled: false,
+                    run: store::cloud::open_settings,
+                });
+            }
+            actions.push(AccountActionSpec {
+                id: "toolbar.account.open_cloud",
+                overflow_id: "toolbar.overflow.account.open_cloud",
+                icon: Lucide::Cloud,
+                tint: || theme().muted_foreground,
+                label_key: "cloud.open_cloud",
+                disabled: false,
+                run: store::cloud::open_panel,
+            });
+            if account.is_some() && configured {
+                actions.push(AccountActionSpec {
+                    id: "toolbar.account.sign_out",
+                    overflow_id: "toolbar.overflow.account.sign_out",
+                    icon: Lucide::LogOut,
+                    tint: || theme().destructive,
+                    label_key: "cloud.disconnect",
+                    disabled: busy,
+                    run: store::cloud::disconnect,
+                });
+            }
+        }
+    }
+    actions
+}
+
+fn account_popover_action(
+    spec: AccountActionSpec,
+    btn_ref: ElementRef,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let label = tr(spec.label_key);
+    let a11y = label;
+    let disabled = spec.disabled;
+    crate::controls::button()
+        .test_id(spec.id)
+        .element_ref(&btn_ref)
+        .accessibility_label(move || Some(a11y()))
+        .disabled(move || disabled)
+        .on_press(on_press)
+        .min_h(px(28.))
+        .w_full()
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .style_when(move || disabled, |s| s.opacity(0.45))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| {
+            s.bg(|| theme().accent)
+                .outline(px(2.))
+                .outline_color(|| theme().ring)
+        })
+        .child(
+            view()
+                .w(px(15.))
+                .h(px(15.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(spec.icon, 13.5, move || color((spec.tint)()))),
+        )
+        .child(
+            text(label)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().popover_foreground),
+        )
+}
+
+fn account_menu() -> impl IntoElement {
+    let shown = signal(false);
+    let trigger_focused = signal(false);
+    let pointer_opening = stored(false);
+    let pending_focus = signal(false);
+    let action_refs = stored(Vec::<(ElementRef, bool)>::new());
+    let focused_action = signal(None::<usize>);
+    let status = computed(store::cloud::account_status);
+
+    let focus_first_enabled = move || {
+        if !pending_focus.get_untracked() {
+            return;
+        }
+        let target = action_refs.with(|items| {
+            items
+                .iter()
+                .find(|(_, disabled)| !*disabled)
+                .map(|(elem, _)| *elem)
+        });
+        if let Some(elem) = target {
+            pending_focus.set(false);
+            elem.focus();
+        }
+    };
+
+    effect(move || {
+        if !trigger_focused.get() || shown.get() {
+            return;
+        }
+        for key in ["down", "up"] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::NotEditing,
+                    repeat: false,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| {
+                    pending_focus.set(true);
+                    shown.set(true);
+                },
+            );
+        }
+    });
+
+    effect(move || {
+        if !shown.get() {
+            focused_action.set(None);
+            pending_focus.set(false);
+            action_refs.replace(Vec::new());
+            return;
+        }
+        for (key, forward, edge_first) in [
+            ("down", Some(true), true),
+            ("up", Some(false), false),
+            ("home", None, true),
+            ("end", None, false),
+        ] {
+            nsh_core::element::on_key_with(
+                key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::NotEditing,
+                    repeat: matches!(key, "up" | "down"),
+                    ..Default::default()
+                },
+                move |_| {
+                    let next = action_refs.with(|items| {
+                        let enabled: Vec<(usize, ElementRef)> = items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (_, disabled))| !*disabled)
+                            .map(|(i, (elem, _))| (i, *elem))
+                            .collect();
+                        if enabled.is_empty() {
+                            return None;
+                        }
+                        let current = focused_action
+                            .get_untracked()
+                            .and_then(|pos| enabled.iter().position(|(i, _)| *i == pos));
+                        let idx = match forward {
+                            Some(true) => current.map_or(0, |p| (p + 1) % enabled.len()),
+                            Some(false) => current.map_or(enabled.len() - 1, |p| {
+                                (p + enabled.len() - 1) % enabled.len()
+                            }),
+                            None => {
+                                if edge_first {
+                                    0
+                                } else {
+                                    enabled.len() - 1
+                                }
+                            }
+                        };
+                        Some(enabled[idx].1)
+                    });
+                    if let Some(elem) = next {
+                        elem.focus();
+                    }
+                },
+            );
+        }
+    });
+
+    let close_and = move |action: fn()| {
+        shown.set(false);
+        action();
+    };
+
+    popup(Placement::Bottom)
+        .align(Align::End)
+        .open(move || Some(shown.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(value, _) = event {
+                let was_pointer = pointer_opening.replace(false);
+                shown.set(*value);
+                if *value && !was_pointer && trigger_focused.get_untracked() {
+                    pending_focus.set(true);
+                }
+            }
+        })
+        .on_open(focus_first_enabled)
+        .trigger(
+            view()
+                .test_id("toolbar.account")
+                .accessible(true)
+                .focusable(true)
+                .role(nsh_core::AccessibilityRole::Button)
+                .label(move || {
+                    let s = status.get();
+                    let (_, _, _, label, _) = account_status_badge(&s);
+                    SharedString::from(format!("{}: {label}", tr("toolbar.account")()))
+                })
+                .tooltip(hint_tooltip(account_tooltip_text))
+                .cursor_pointer()
+                .relative()
+                .w(px(30.))
+                .h(px(30.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| {
+                    s.bg(|| theme().accent)
+                        .outline(px(2.))
+                        .outline_color(|| theme().ring)
+                })
+                .on_focus(move || trigger_focused.set(true))
+                .on_blur(move || trigger_focused.set(false))
+                .on_press_down(move |event: &nsh_core::PressEvent| {
+                    pointer_opening.replace(event.clicks > 0);
+                })
+                .child(lucide_icon(
+                    move || account_status_badge(&status.get()).0,
+                    17.,
+                    move || color(account_status_badge(&status.get()).1),
+                ))
+                .child(
+                    view()
+                        .test_id("toolbar.account.status")
+                        .absolute()
+                        .bottom(px(3.))
+                        .right(px(3.))
+                        .size(px(7.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(|| theme().sidebar)
+                        .bg(move || account_status_badge(&status.get()).2),
+                ),
+        )
+        .child(when(
+            move || shown.get(),
+            move || {
+                view()
+                    .test_id("toolbar.account.popover")
+                    .w(px(292.))
+                    .p_2()
+                    .rounded(|| theme().radius)
+                    .bg(|| theme().popover)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .shadow_md()
+                    .flex_col()
+                    .gap_1p5()
+                    .child({
+                        let snapshot = status;
+                        view()
+                            .test_id("toolbar.account.summary")
+                            .w_full()
+                            .px_2()
+                            .py_1p5()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(lucide_icon(
+                                        move || account_status_badge(&snapshot.get()).0,
+                                        14.,
+                                        move || color(account_status_badge(&snapshot.get()).1),
+                                    ))
+                                    .child(
+                                        text(move || account_status_badge(&snapshot.get()).3)
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(|| theme().popover_foreground),
+                                    ),
+                            )
+                            .child(when(
+                                move || account_summary_identity(&snapshot.get()).is_some(),
+                                move || {
+                                    text(move || {
+                                        account_summary_identity(&snapshot.get())
+                                            .unwrap_or_default()
+                                    })
+                                    .test_id("toolbar.account.identity")
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().popover_foreground)
+                                },
+                            ))
+                            .child(when(
+                                move || account_summary_endpoint(&snapshot.get()).is_some(),
+                                move || {
+                                    text(move || {
+                                        account_summary_endpoint(&snapshot.get())
+                                            .unwrap_or_default()
+                                    })
+                                    .test_id("toolbar.account.endpoint")
+                                    .text_size(px(11.))
+                                    .text_color(|| theme().muted_foreground)
+                                },
+                            ))
+                            .child(
+                                text(move || account_status_badge(&snapshot.get()).4)
+                                    .test_id("toolbar.account.detail")
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || {
+                                        if matches!(
+                                            snapshot.get(),
+                                            store::cloud::AccountStatus::ExpiredOrFailed { .. }
+                                        ) {
+                                            theme().destructive
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    }),
+                            )
+                    })
+                    .child(menu_divider())
+                    .child(
+                        view()
+                            .test_id("toolbar.account.actions")
+                            .w_full()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(dynamic(move || {
+                                let current = status.get();
+                                let specs = account_action_specs(&current);
+                                let mut refs = Vec::with_capacity(specs.len());
+                                let mut entries = Vec::with_capacity(specs.len());
+                                for (idx, spec) in specs.into_iter().enumerate() {
+                                    let btn_ref = element_ref();
+                                    btn_ref.on_focus_in(move || focused_action.set(Some(idx)));
+                                    btn_ref.on_focus_out(move || {
+                                        if focused_action.get_untracked() == Some(idx) {
+                                            focused_action.set(None);
+                                        }
+                                    });
+                                    refs.push((btn_ref, spec.disabled));
+                                    let run = spec.run;
+                                    entries.push(
+                                        account_popover_action(spec, btn_ref, move || {
+                                            close_and(run)
+                                        })
+                                        .into_element(),
+                                    );
+                                }
+                                action_refs.replace(refs);
+                                if pending_focus.get_untracked() {
+                                    crate::projects::after_render(focus_first_enabled);
+                                }
+                                entries
+                            })),
+                    )
+            },
+        ))
+}
+
+fn account_overflow_submenu() -> impl IntoElement {
+    let summary_label = || {
+        let status = store::cloud::account_status();
+        let (_, _, _, state_label, _) = account_status_badge(&status);
+        SharedString::from(format!("{} — {state_label}", tr("toolbar.account")()))
+    };
+    context_submenu(
+        Some(Lucide::User),
+        summary_label,
+        [dynamic(|| {
+            let current = store::cloud::account_status();
+            let (_, _, _, status_label, detail) = account_status_badge(&current);
+            let mut items = vec![config_menu_section_header(status_label).into_element()];
+            if !detail.is_empty() {
+                items.push(
+                    view()
+                        .px_2()
+                        .py_0p5()
+                        .child(
+                            text(detail)
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground)
+                                .max_w(px(220.)),
+                        )
+                        .into_element(),
+                );
+            }
+            items.push(menu_divider().into_element());
+            for spec in account_action_specs(&current) {
+                let disabled = spec.disabled;
+                items.push(
+                    icon_menu_action(Some(spec.icon), tr(spec.label_key), None, spec.run)
+                        .test_id(spec.overflow_id)
+                        .disabled(move || disabled)
+                        .into_element(),
+                );
+            }
+            items
+        })
+        .into_element()],
+    )
 }
 
 fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
@@ -195,7 +825,13 @@ fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
                 })),
         )
         .child(when(move || compact.get(), compact_items))
-        .children(UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)))
+        .children(
+            LEADING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
+        )
+        .child(account_overflow_submenu())
+        .children(
+            TRAILING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
+        )
         .child(when(
             move || !plugins.get(),
             || {
@@ -1873,6 +2509,464 @@ mod tests {
             assert!(!app.screen().enabled("id:toolbar.config-more.edit")?);
             assert!(!app.screen().enabled("id:toolbar.config-more.delete")?);
             app.press_key("escape")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn account_entry_positions_between_structure_and_everywhere_and_mirrors_overflow()
+    -> Result<(), String> {
+        for os in [Os::MacOs, Os::Windows, Os::Linux] {
+            let mut app = toolbar(os, 1160.);
+            app.wait_for("id:signing.structure")?;
+            app.wait_for("id:toolbar.account")?;
+            app.wait_for("id:workbench.everywhere")?;
+
+            let structure = app.screen().layout("id:signing.structure")?.unwrap();
+            let account = app.screen().layout("id:toolbar.account")?.unwrap();
+            let everywhere = app.screen().layout("id:workbench.everywhere")?.unwrap();
+            for item in [structure, account, everywhere] {
+                assert!(!item.clipped, "{os:?} utility button clipped");
+                assert!(item.bounds.right() <= px(1160.));
+            }
+            assert!(structure.bounds.right() <= account.bounds.origin.x);
+            assert!(account.bounds.right() <= everywhere.bounds.origin.x);
+
+            app.set_viewport(Size::new(px(490.), px(610.)))?;
+            app.wait_for("id:toolbar.overflow")?;
+            assert!(app.screen().layout("id:toolbar.account")?.is_none());
+
+            app.press("id:toolbar.overflow")?;
+            app.wait_for("text:/项目账号/")?;
+            app.press("text:/项目账号/")?;
+            app.wait_for("id:toolbar.overflow.account.configure")?;
+            app.wait_for("id:toolbar.overflow.account.open_cloud")?;
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn account_entry_distinguishes_all_states_and_keeps_session_on_cancel_across_themes()
+    -> Result<(), String> {
+        use open_deveco_core::{
+            BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, SignatureVerification,
+            SigningConfig, SigningProvider, SigningSettings,
+            cloud::{
+                AgcAdapter, AgcUpdate, ApmProvider, App, AppDistributionProvider, CloudProvider,
+                CloudRuntime, CredentialStore, Fault, Inspector, Invocation, Metric, Resource,
+            },
+        };
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+
+        struct ControlledCloud {
+            active_adapter: Mutex<Option<std::path::PathBuf>>,
+            account_name: Mutex<Option<String>>,
+            fail_account: AtomicBool,
+            fail_sign_in: AtomicBool,
+            sign_in_calls: AtomicUsize,
+            sign_out_calls: AtomicUsize,
+        }
+
+        impl ControlledCloud {
+            fn new() -> Self {
+                Self {
+                    active_adapter: Mutex::new(None),
+                    account_name: Mutex::new(None),
+                    fail_account: AtomicBool::new(false),
+                    fail_sign_in: AtomicBool::new(false),
+                    sign_in_calls: AtomicUsize::new(0),
+                    sign_out_calls: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl AgcAdapter for ControlledCloud {
+            fn validate(&self, value: &str, _: &std::path::Path) -> CoreResult<()> {
+                if value.is_empty() || value.ends_with("alpha") {
+                    Ok(())
+                } else {
+                    Err(CoreError::InvalidInput("invalid adapter".into()))
+                }
+            }
+            fn prepare(&self, value: &str, _: &std::path::Path) -> CoreResult<AgcUpdate<'_>> {
+                let path = (!value.is_empty()).then(|| std::path::PathBuf::from(value));
+                Ok(AgcUpdate {
+                    path: path.clone(),
+                    apply: Box::new(move || *self.active_adapter.lock().unwrap() = path),
+                })
+            }
+            fn active_path(&self) -> Option<std::path::PathBuf> {
+                self.active_adapter.lock().unwrap().clone()
+            }
+        }
+
+        impl CloudRuntime for ControlledCloud {
+            fn invoke(
+                &self,
+                _: &Invocation,
+                _: Arc<AtomicBool>,
+                _: &mut dyn FnMut(Inspector) -> CoreResult<()>,
+            ) -> CoreResult<String> {
+                Ok("ok".into())
+            }
+            fn provider(&self) -> Option<&dyn open_deveco_core::cloud::Agc> {
+                self.active_adapter
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|_| self as &dyn open_deveco_core::cloud::Agc)
+            }
+        }
+
+        impl CredentialStore for ControlledCloud {
+            fn account(&self, _: &AtomicBool) -> CoreResult<Option<String>> {
+                if self.fail_account.load(Ordering::Acquire) {
+                    return Err(CoreError::ProcessFailed("token expired".into()));
+                }
+                Ok(self.account_name.lock().unwrap().clone())
+            }
+            fn sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
+                if self.fail_sign_in.load(Ordering::Acquire) {
+                    return Err(CoreError::ProcessFailed("invalid credentials".into()));
+                }
+                self.sign_in_calls.fetch_add(1, Ordering::AcqRel);
+                let acct = "dev@harmony.example".to_owned();
+                *self.account_name.lock().unwrap() = Some(acct.clone());
+                Ok(acct)
+            }
+            fn sign_out(&self, _: &AtomicBool) -> CoreResult<()> {
+                self.sign_out_calls.fetch_add(1, Ordering::AcqRel);
+                *self.account_name.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        impl CloudProvider for ControlledCloud {
+            fn projects(&self, _: &AtomicBool) -> CoreResult<Vec<App>> {
+                Ok(vec![App {
+                    id: "sample".into(),
+                    name: "Demo".into(),
+                    bundle: "org.demo".into(),
+                }])
+            }
+            fn deploy(
+                &self,
+                _: &App,
+                _: &std::path::Path,
+                _: &Resource,
+                _: &AtomicBool,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn sync_schema(&self, _: &App, _: &std::path::Path, _: &AtomicBool) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        impl ApmProvider for ControlledCloud {
+            fn faults(&self, _: &App, _: u16, _: &AtomicBool) -> CoreResult<Vec<Fault>> {
+                Ok(Vec::new())
+            }
+            fn metrics(&self, _: &App, _: u16, _: &AtomicBool) -> CoreResult<Vec<Metric>> {
+                Ok(Vec::new())
+            }
+            fn upload_mapping(
+                &self,
+                _: &App,
+                _: &std::path::Path,
+                _: &AtomicBool,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        impl AppDistributionProvider for ControlledCloud {
+            fn upload(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &AtomicBool,
+                _: &mut dyn FnMut(u8),
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn review_status(&self, _: &App, _: &AtomicBool) -> CoreResult<String> {
+                Ok("ok".into())
+            }
+        }
+
+        impl SigningProvider for ControlledCloud {
+            fn settings(&self, _: &std::path::Path) -> CoreResult<SigningSettings> {
+                unreachable!()
+            }
+            fn save(
+                &self,
+                _: &std::path::Path,
+                _: &SigningSettings,
+            ) -> CoreResult<SigningSettings> {
+                unreachable!()
+            }
+            fn generate_key_and_csr(&self, _: &open_deveco_core::KeyRequest) -> CoreResult<()> {
+                unreachable!()
+            }
+            fn generate_debug(&self, _: &str, _: &str) -> CoreResult<SigningConfig> {
+                unreachable!()
+            }
+            fn certificate(
+                &self,
+                _: &std::path::Path,
+            ) -> CoreResult<open_deveco_core::CertificateInfo> {
+                unreachable!()
+            }
+            fn verify(&self, _: &std::path::Path) -> CoreResult<SignatureVerification> {
+                unreachable!()
+            }
+        }
+
+        impl BuildService for ControlledCloud {
+            fn name(&self) -> &'static str {
+                "controlled-cloud"
+            }
+            fn build(
+                &self,
+                _: &std::path::Path,
+                _: BuildTarget,
+                _: bool,
+            ) -> CoreResult<BuildArtifact> {
+                unreachable!()
+            }
+            fn sync_project(&self, _: &std::path::Path) -> CoreResult<()> {
+                unreachable!()
+            }
+            fn agc_adapter(&self) -> Option<&dyn AgcAdapter> {
+                Some(self)
+            }
+            fn cloud_runtime(&self) -> Option<&dyn CloudRuntime> {
+                Some(self)
+            }
+        }
+
+        struct RestoreBuild(open_deveco_core::AppServices);
+        impl Drop for RestoreBuild {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let backend = Arc::new(ControlledCloud::new());
+            let mut services = crate::services::test_services();
+            let _restore = RestoreBuild(crate::services::app_services());
+            services.build = backend.clone();
+            crate::services::set_app_services(services);
+
+            #[component]
+            fn AccountToolbarHarness() -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::store::seed_plugin_editor();
+                crate::workbench::apply_keymap(Default::default());
+                let _timer = nsh_core::element::set_interval(
+                    std::time::Duration::from_millis(20),
+                    store::poll_runtime_streams,
+                );
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(menu_bar_row())
+                    .child(text(|| {
+                        format!("acct={:?}", store::cloud::account_status())
+                    }))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(crate::controls::secondary_button(
+                                "Configure Provider",
+                                || {
+                                    let adapter_path =
+                                        std::env::temp_dir().join("open-deveco-test-agc-alpha");
+                                    let path_str = adapter_path.to_string_lossy().into_owned();
+                                    store::cloud::seed_adapter_for_test(&path_str, &path_str);
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Simulate Invalid Adapter",
+                                || {
+                                    store::cloud::seed_adapter_for_test("", "/nonexistent/agc");
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Outside Click Target",
+                                || {},
+                            )),
+                    )
+                    .child(crate::windows::settings_window())
+                    .child(when(
+                        || store::active_left_tab() == LeftToolTab::Cloud,
+                        crate::panels::cloud::sidebar,
+                    ))
+            }
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<AccountToolbarHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(760.));
+            let mut app = Headless::start(config).expect("account toolbar harness");
+            let gone = Duration::from_secs(1);
+
+            app.wait_for("id:toolbar.account")?;
+            app.wait_for("id:toolbar.account.status")?;
+            app.wait_for("acct=Unconfigured")?;
+            let unconfigured_bg = app
+                .screen()
+                .view_style("id:toolbar.account.status")?
+                .unwrap()
+                .background_color;
+
+            // 1. Unconfigured -> tooltip + popover points straight to Build / AGC settings.
+            app.hover("id:toolbar.account")?;
+            app.wait_for("Project Account: Not configured")?;
+            app.press("id:toolbar.account")?;
+            app.wait_for("id:toolbar.account.popover")?;
+            app.wait_for("id:toolbar.account.configure")?;
+            app.press("id:toolbar.account.configure")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            app.wait_for("id:agc.path")?;
+            app.press("Cancel")?;
+            app.wait_for_gone("id:agc.path", gone)?;
+
+            // 2. Disconnected -> distinct status badge, endpoint visible, Sign In connects cleanly.
+            app.press("Configure Provider")?;
+            app.wait_for("text:/acct=Disconnected/")?;
+            let disconnected_bg = app
+                .screen()
+                .view_style("id:toolbar.account.status")?
+                .unwrap()
+                .background_color;
+            assert_ne!(disconnected_bg, unconfigured_bg);
+
+            app.press("id:toolbar.account")?;
+            app.wait_for("Not signed in")?;
+            app.wait_for("id:toolbar.account.endpoint")?;
+            app.press("id:toolbar.account.connect")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+
+            app.wait_for("text:/acct=Connected .*dev@harmony\\.example/")?;
+            let connected_bg = app
+                .screen()
+                .view_style("id:toolbar.account.status")?
+                .unwrap()
+                .background_color;
+            assert_ne!(connected_bg, unconfigured_bg);
+            assert_ne!(connected_bg, disconnected_bg);
+
+            // 3. Connected -> keyboard focus entry (Tab -> Down), Tab/Down nav, Esc cancel keeps session & restores trigger focus.
+            // Move hover off toolbar triggers before sampling idle background so Tab focus change is isolated.
+            app.hover("Outside Click Target")?;
+            let account_unfocused_bg = app
+                .screen()
+                .view_style("id:toolbar.account")?
+                .unwrap()
+                .background_color;
+            let mut focused_trigger = false;
+            for _ in 0..40 {
+                app.press_key("tab")?;
+                if app
+                    .screen()
+                    .view_style("id:toolbar.account")?
+                    .is_some_and(|s| s.background_color != account_unfocused_bg)
+                {
+                    focused_trigger = true;
+                    break;
+                }
+            }
+            assert!(focused_trigger, "expected Tab to focus id:toolbar.account");
+            app.press_key("down")?;
+            app.wait_for("id:toolbar.account.popover")?;
+            app.wait_for("id:toolbar.account.identity")?;
+            app.wait_for("dev@harmony.example")?;
+            app.press_key("down")?;
+            app.press_key("tab")?;
+            app.press_key("up")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            assert_eq!(backend.sign_out_calls.load(Ordering::Acquire), 0);
+            app.wait_for("text:/acct=Connected .*dev@harmony\\.example/")?;
+
+            // Focus returned to id:toolbar.account after Esc -> Return re-opens popover, click outside preserves session.
+            app.press_key("return")?;
+            app.wait_for("id:toolbar.account.popover")?;
+            app.press("Outside Click Target")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            assert_eq!(backend.sign_out_calls.load(Ordering::Acquire), 0);
+            app.wait_for("text:/acct=Connected .*dev@harmony\\.example/")?;
+
+            // Open CloudDev account panel from Connected menu.
+            app.press("id:toolbar.account")?;
+            app.wait_for("id:toolbar.account.open_cloud")?;
+            app.press("id:toolbar.account.open_cloud")?;
+            app.wait_for("id:cloud.explorer")?;
+
+            // 4. Expired / Failed -> check connection fails -> warning/error state + distinct badge + Reconnect recovers.
+            backend.fail_account.store(true, Ordering::Release);
+            app.press("id:toolbar.account")?;
+            app.wait_for("id:toolbar.account.refresh")?;
+            app.press("id:toolbar.account.refresh")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            app.wait_for("id:cloud.account-error")?;
+            app.wait_for("text:/acct=ExpiredOrFailed/")?;
+            let expired_bg = app
+                .screen()
+                .view_style("id:toolbar.account.status")?
+                .unwrap()
+                .background_color;
+            assert_ne!(expired_bg, unconfigured_bg);
+            assert_ne!(expired_bg, disconnected_bg);
+            assert_ne!(expired_bg, connected_bg);
+
+            app.press("id:toolbar.account")?;
+            app.wait_for("Session expired or invalid")?;
+            app.wait_for("process failed: token expired")?;
+            app.wait_for("Reconnect to AGC")?;
+
+            // Simulate provider session having actually expired (`provider.account() == None`) while UI holds
+            // `ExpiredOrFailed { account: Some(..), .. }`, verifying one-click Reconnect invokes `sign_in`.
+            backend.fail_account.store(false, Ordering::Release);
+            *backend.account_name.lock().unwrap() = None;
+            let sign_ins_before = backend.sign_in_calls.load(Ordering::Acquire);
+            app.press("id:toolbar.account.connect")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            app.wait_for_gone("id:cloud.account-error", gone)?;
+            app.wait_for("text:/acct=Connected .*dev@harmony\\.example/")?;
+            assert_eq!(
+                backend.sign_in_calls.load(Ordering::Acquire),
+                sign_ins_before + 1
+            );
+            app.press("id:toolbar.account")?;
+            app.wait_for("id:toolbar.account.sign_out")?;
+            app.press("id:toolbar.account.sign_out")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
+            app.wait_for("id:cloud.connect")?;
+            app.wait_for("text:/acct=Disconnected/")?;
+
+            app.press("Simulate Invalid Adapter")?;
+            app.wait_for("text:/acct=ExpiredOrFailed/")?;
+            app.press("id:toolbar.account")?;
+            app.wait_for("Session expired or invalid")?;
+            app.wait_for("id:toolbar.account.configure")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.account.popover", gone)?;
         }
         Ok(())
     }

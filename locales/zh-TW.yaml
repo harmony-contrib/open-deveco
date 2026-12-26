@@ -215,6 +215,7 @@ toolbar:
   debug: "偵錯"
   profile: "效能分析"
   lint: "檢查"
+  account: "專案帳號"
 
   vcs_update: "更新專案"
   vcs_commit: "提交變更"
@@ -4893,6 +4894,17 @@ cloud:
   time_range: "時間範圍"
   function_busy: "雲端或本機操作正在執行，完成後可切換雲端函式。"
   app_busy: "雲端或本機操作正在執行，完成後可切換應用。"
+  account_unconfigured: "未設定"
+  account_disconnected: "未登入"
+  account_connected: "已連線"
+  account_attention: "工作階段已過期或連線無效"
+  account_disconnected_hint: "透過已設定的 AGC 配接器登入，以使用端雲整合服務。"
+  account_connected_hint: "目前工作階段已連線，可用於端雲整合開發與分發。"
+  account_expired: "帳號工作階段已過期或已變更，請重新登入。"
+  open_cloud: "開啟 CloudDev"
+  reconnect: "重新連線 AGC"
+  check_connection: "檢查連線狀態"
+  account_endpoint: "配接器"
 
 cpp:
   close_hierarchy: "關閉包含階層"

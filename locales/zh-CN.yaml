@@ -215,6 +215,7 @@ toolbar:
   debug: "调试"
   profile: "性能分析"
   lint: "检查"
+  account: "项目账号"
 
   vcs_update: "更新项目"
   vcs_commit: "提交变更"
@@ -4893,6 +4894,17 @@ cloud:
   time_range: "时间范围"
   function_busy: "云端或本地操作正在运行，完成后可切换云函数。"
   app_busy: "云端或本地操作正在运行，完成后可切换应用。"
+  account_unconfigured: "未配置"
+  account_disconnected: "未登录"
+  account_connected: "已连接"
+  account_attention: "会话已过期或连接失效"
+  account_disconnected_hint: "通过已配置的 AGC 适配器登录，以使用端云一体化服务。"
+  account_connected_hint: "当前会话已连接，可用于端云一体化开发与分发。"
+  account_expired: "账号会话已过期或已变更，请重新登录。"
+  open_cloud: "打开 CloudDev"
+  reconnect: "重新连接 AGC"
+  check_connection: "检查连接状态"
+  account_endpoint: "适配器"
 
 cpp:
   close_hierarchy: "关闭包含层次结构"

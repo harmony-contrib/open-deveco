@@ -98,6 +98,7 @@ pub(crate) struct State {
     pub requestor_notice: Option<RequestorNotice>,
     pub requestor_error: Option<String>,
     pub account: Option<String>,
+    pub account_error: Option<String>,
     pub apps: Vec<App>,
     pub app: Option<App>,
     pub category: usize,
@@ -121,11 +122,30 @@ pub(crate) struct State {
     session_id: Option<String>,
     operation: Option<Operation>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AccountStatus {
+    Unconfigured,
+    Disconnected {
+        endpoint: Option<String>,
+    },
+    Connected {
+        account: String,
+        endpoint: Option<String>,
+    },
+    ExpiredOrFailed {
+        account: Option<String>,
+        endpoint: Option<String>,
+        reason: String,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Job {
     Local,
     Create,
     Account,
+    AccountCheck,
+    Disconnect,
     Report,
     Debug,
     AutomaticMapping,
@@ -142,7 +162,9 @@ enum Event {
     MissingArchive,
     Debug(Box<DebugSessionSnapshot>),
     Connected(String, Vec<App>),
+    AccountVerified(String),
     SignedOut,
+    DisconnectedChecked,
     Files(Inventory, Vec<PathBuf>),
     Published(Inventory),
     Response(String, Result<String, String>),
@@ -213,6 +235,69 @@ fn adapter_changed() {
     edit(State::adapter_changed);
 }
 
+#[cfg(test)]
+pub(crate) fn seed_adapter_for_test(active_path: &str, saved_pref: &str) {
+    let _ = configure_adapter(active_path, || {
+        state().update(|s| s.preferences.agc_cli = saved_pref.to_owned());
+        Ok(())
+    });
+}
+
+pub(crate) fn has_adapter_slot() -> bool {
+    app_services().build.agc_adapter().is_some()
+}
+
+pub(crate) fn account_status() -> AccountStatus {
+    let services = app_services();
+    let provider_ready = services
+        .build
+        .cloud_runtime()
+        .and_then(|runtime| runtime.provider())
+        .is_some();
+    let active_endpoint = services
+        .build
+        .agc_adapter()
+        .and_then(|adapter| adapter.active_path())
+        .map(|path| open_deveco_core::path::display_path(&path));
+    state().with(|s| {
+        let saved_cli = s.preferences.agc_cli.trim();
+        let account = s.cloud.account.clone();
+        let account_error = s.cloud.account_error.clone();
+        let endpoint = active_endpoint.or_else(|| {
+            (!saved_cli.is_empty())
+                .then(|| open_deveco_core::path::display_path(std::path::Path::new(saved_cli)))
+        });
+        if !provider_ready {
+            if let Some(reason) = account_error {
+                return AccountStatus::ExpiredOrFailed {
+                    account,
+                    endpoint,
+                    reason,
+                };
+            }
+            if !saved_cli.is_empty() {
+                return AccountStatus::ExpiredOrFailed {
+                    account: None,
+                    endpoint,
+                    reason: nsh_core::t!("agc.invalid"),
+                };
+            }
+            return AccountStatus::Unconfigured;
+        }
+        if let Some(reason) = account_error {
+            return AccountStatus::ExpiredOrFailed {
+                account,
+                endpoint,
+                reason,
+            };
+        }
+        match account {
+            Some(account) => AccountStatus::Connected { account, endpoint },
+            None => AccountStatus::Disconnected { endpoint },
+        }
+    })
+}
+
 pub(crate) fn configured() -> bool {
     // The provider itself is held by the host, outside NSH's reactive state.
     state().with(|_| {
@@ -279,15 +364,21 @@ impl State {
     fn adapter_changed(&mut self) {
         // Discard callbacks carrying the previous account. Local function
         // requests, inventory scans and debugging have no AGC dependency.
-        if self
-            .operation
-            .as_ref()
-            .is_some_and(|op| matches!(op.kind, Job::Account | Job::Report | Job::AutomaticMapping))
-            && let Some(op) = self.operation.take()
+        if self.operation.as_ref().is_some_and(|op| {
+            matches!(
+                op.kind,
+                Job::Account
+                    | Job::AccountCheck
+                    | Job::Disconnect
+                    | Job::Report
+                    | Job::AutomaticMapping
+            )
+        }) && let Some(op) = self.operation.take()
         {
             op.cancel.store(true, Ordering::Release);
         }
         self.account = None;
+        self.account_error = None;
         self.apps.clear();
         self.select_app(None);
         self.select_mapping(None);
@@ -654,7 +745,11 @@ pub(super) fn poll() {
             match op.kind {
                 Job::Report => Event::Failed(nsh_core::t!("cloud.interrupted")),
                 Job::Local | Job::Debug => Event::Interrupted,
-                Job::Account | Job::Create | Job::AutomaticMapping => event,
+                Job::Account
+                | Job::AccountCheck
+                | Job::Disconnect
+                | Job::Create
+                | Job::AutomaticMapping => event,
             }
         } else {
             event
@@ -664,13 +759,29 @@ pub(super) fn poll() {
             Event::MissingArchive => c.missing_archive(),
             Event::Connected(account, apps) => {
                 c.account = Some(account);
+                c.account_error = None;
                 c.select_app(apps.iter().find(|app| app.bundle == bundle).cloned());
                 c.apps = apps;
+            }
+            Event::AccountVerified(account) => {
+                c.account = Some(account);
+                c.account_error = None;
             }
             Event::SignedOut => {
                 c.account = None;
                 c.apps.clear();
                 c.select_app(None);
+                if op.kind == Job::Disconnect {
+                    c.account_error = None;
+                } else {
+                    let message = nsh_core::t!("cloud.account_expired");
+                    c.account_error = Some(message.clone());
+                    c.status = message;
+                }
+            }
+            Event::DisconnectedChecked => {
+                c.account = None;
+                c.account_error = None;
             }
             Event::Published(files) => {
                 notice = c.update_inventory(files, None);
@@ -738,6 +849,12 @@ pub(super) fn poll() {
                 }
             }
             Event::Failed(message) if op.kind == Job::Create => c.draft_error = message,
+            Event::Failed(message)
+                if matches!(op.kind, Job::Account | Job::AccountCheck | Job::Disconnect) =>
+            {
+                c.account_error = Some(message.clone());
+                c.status = message;
+            }
             Event::Note(note) | Event::Failed(note) => c.status = note,
             Event::Done => c.status = nsh_core::t!("cloud.done"),
             Event::Debug(_) => unreachable!(),
@@ -805,6 +922,14 @@ pub(crate) fn begin_draft(kind: Kind) {
         .into()
     });
     show_cloud_tab();
+}
+
+pub(crate) fn open_panel() {
+    show_cloud_tab();
+}
+
+pub(crate) fn open_settings() {
+    crate::store::select_settings_page(crate::store::SettingsPage::Build);
 }
 
 fn show_cloud_tab() {
@@ -1084,18 +1209,61 @@ fn remote_with_report(
     })
 }
 pub(crate) fn connect() {
-    remote(Job::Account, |provider, cancel| {
-        let account = match provider.account(cancel)? {
+    if !configured() {
+        edit(|s| s.status = nsh_core::t!("cloud.setup"));
+        return;
+    }
+    // `connect()` must not abort via `remote`'s stale-account check when the
+    // cached UI account is stale/expired and `provider.account()` now returns `None`,
+    // so Reconnect calls `provider.sign_in()` in one click.
+    start_with_report(Job::Account, None, move |svc, cancel, _| {
+        let provider = svc
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .ok_or(CoreError::NotImplemented("AGC"))?;
+        let account = match provider.account(&cancel)? {
             Some(name) => name,
-            None => provider.sign_in(cancel)?,
+            None => provider.sign_in(&cancel)?,
         };
-        Ok(Event::Connected(account, provider.projects(cancel)?))
+        Ok(Event::Connected(account, provider.projects(&cancel)?))
     })
 }
 pub(crate) fn disconnect() {
-    remote(Job::Account, |provider, cancel| {
+    remote(Job::Disconnect, |provider, cancel| {
         provider.sign_out(cancel).map(|()| Event::SignedOut)
     })
+}
+
+pub(crate) fn refresh_account() {
+    if !configured() {
+        edit(|s| s.account = None);
+        return;
+    }
+    let previous = get(|s| s.account.clone());
+    start_with_report(Job::AccountCheck, None, move |svc, cancel, _| {
+        let provider = svc
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .ok_or(CoreError::NotImplemented("AGC"))?;
+        match provider.account(&cancel)? {
+            Some(account) => {
+                if previous.as_ref() == Some(&account) {
+                    Ok(Event::AccountVerified(account))
+                } else {
+                    Ok(Event::Connected(account, provider.projects(&cancel)?))
+                }
+            }
+            None => {
+                if previous.is_some() {
+                    Ok(Event::SignedOut)
+                } else {
+                    Ok(Event::DisconnectedChecked)
+                }
+            }
+        }
+    });
 }
 pub(crate) fn reports() {
     if busy() {
