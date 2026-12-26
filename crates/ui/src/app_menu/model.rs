@@ -2559,4 +2559,95 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn ViewToolWindowsOhpmHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(crate::controls::secondary_button("Lang En", || {
+                        store::set_ui_language(LanguageOption::En);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhCn", || {
+                        store::set_ui_language(LanguageOption::ZhCn);
+                    }))
+                    .child(crate::controls::secondary_button("Lang ZhTw", || {
+                        store::set_ui_language(LanguageOption::ZhTw);
+                    }))
+                    .child(crate::controls::secondary_button("Lang Ru", || {
+                        store::set_ui_language(LanguageOption::Ru);
+                    })),
+            )
+            .child(text(|| {
+                let items = menus(false)();
+                let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                let tool_windows = view_group
+                    .children
+                    .iter()
+                    .find(|g| g.key == Some("menu.tool_windows"))
+                    .unwrap();
+                let expected = nsh_core::t!("tabs.ohpm_index");
+                let count = tool_windows
+                    .children
+                    .iter()
+                    .filter(|item| item.label == expected || item.label == "Ohpm Index")
+                    .count();
+                format!("OHPM:{expected}:{count}")
+            }))
+            .child(text(|| format!("Active:{:?}", store::active_left_tab())))
+            .child(crate::controls::secondary_button(
+                "Open OHPM Tool Window",
+                || {
+                    let items = menus(false)();
+                    let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                    let tool_windows = view_group
+                        .children
+                        .iter()
+                        .find(|g| g.key == Some("menu.tool_windows"))
+                        .unwrap();
+                    let ohpm = tool_windows
+                        .children
+                        .iter()
+                        .find(|item| item.label == nsh_core::t!("tabs.ohpm_index"))
+                        .expect("single OHPM Index entry in View -> Tool Windows");
+                    (ohpm.run.as_ref().expect("ohpm tool window action"))();
+                },
+            ))
+    }
+
+    #[test]
+    fn view_tool_windows_has_single_consistent_ohpm_index_entry_across_locales()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<ViewToolWindowsOhpmHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(720.));
+        let mut ui = Headless::start(config).expect("view tool windows ohpm harness");
+        ui.wait_for("Lang En")?;
+
+        for (button, expected) in [
+            ("Lang En", "OHPM Index"),
+            ("Lang ZhCn", "OHPM 索引"),
+            ("Lang ZhTw", "OHPM 索引"),
+            ("Lang Ru", "Индекс OHPM"),
+        ] {
+            ui.press(button)?;
+            ui.wait_for(&format!("OHPM:{expected}:1"))?;
+        }
+
+        ui.press("Lang En")?;
+        ui.wait_for("OHPM:OHPM Index:1")?;
+        ui.press("Open OHPM Tool Window")?;
+        ui.wait_for("Active:OhpmIndex")
+    }
 }
