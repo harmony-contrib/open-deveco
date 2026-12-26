@@ -75,8 +75,15 @@ fn unsaved_pill(test_id: String, active: impl Fn() -> bool + 'static) -> View {
         )
 }
 
-fn item_tooltip_text(item: &model::Item, live: Option<&LiveBuffer>) -> Option<String> {
+fn item_tooltip_text(
+    item: &model::Item,
+    live: Option<&LiveBuffer>,
+    is_failed: bool,
+) -> Option<String> {
     let mut sections = Vec::new();
+    if is_failed {
+        sections.push(nsh_core::t!("ai.attachment_failed_hint"));
+    }
     if let Some(module) = &item.module {
         sections.push(format!(
             "{}\n{}",
@@ -115,10 +122,11 @@ fn item_tooltip_text(item: &model::Item, live: Option<&LiveBuffer>) -> Option<St
 }
 
 pub(super) fn attachments() -> impl IntoElement {
-    let items = computed(|| chat().with(|s| s.attachments.clone()));
+    let items =
+        computed(|| chat().with(|s| (s.attachments.clone(), s.failed_attachment_id.clone())));
     let expanded_id: Signal<Option<String>> = signal(None);
     dynamic(move || {
-        let entries = items.get();
+        let (entries, failed_id) = items.get();
         if entries.is_empty() {
             return vec![];
         }
@@ -139,6 +147,8 @@ pub(super) fn attachments() -> impl IntoElement {
                 Some(LiveBuffer::Invalid) => Some("agent.unavailable"),
                 _ => None,
             };
+            let is_failed = failed_id.as_deref() == Some(item_id.as_str());
+            let has_error = is_failed || live_issue.is_some();
             let preview_text = match &item.source {
                 Source::Text(snippet) => Some(snippet.clone()),
                 Source::File(_) => match &live_state {
@@ -151,7 +161,7 @@ pub(super) fn attachments() -> impl IntoElement {
             if is_expanded && let Some(snippet) = &preview_text {
                 active_preview = Some((i, item.clone(), snippet.clone(), is_unsaved));
             }
-            let tip = item_tooltip_text(&item, live_state.as_ref());
+            let tip = item_tooltip_text(&item, live_state.as_ref(), is_failed);
             let mut chip_btn = button()
                 .test_id(&format!("assistant-attachment-chip-{i}"))
                 .accessibility_label(title.clone())
@@ -159,7 +169,13 @@ pub(super) fn attachments() -> impl IntoElement {
                     if expanded_id.with_untracked(|cur| cur.as_deref() == Some(&remove_id)) {
                         expanded_id.set(None);
                     }
-                    chat().update(|s| s.attachments.retain(|entry| entry.id != remove_id));
+                    chat().update(|s| {
+                        s.attachments.retain(|entry| entry.id != remove_id);
+                        if s.failed_attachment_id.as_deref() == Some(&remove_id) {
+                            s.failed_attachment_id = None;
+                            s.error.clear();
+                        }
+                    });
                 })
                 .max_w(relative(1.))
                 .min_w(px(0.))
@@ -170,9 +186,30 @@ pub(super) fn attachments() -> impl IntoElement {
                 .px_2()
                 .py_1()
                 .rounded(px(6.))
-                .bg(|| theme().muted)
+                .border_1()
+                .border_color(move || {
+                    if has_error {
+                        theme().destructive.opacity(0.65)
+                    } else {
+                        theme().border.opacity(0.0)
+                    }
+                })
+                .bg(move || {
+                    if has_error {
+                        theme().destructive.opacity(0.12)
+                    } else {
+                        theme().muted
+                    }
+                })
                 .cursor_pointer()
-                .hover(|s| s.bg(|| theme().accent));
+                .disabled(ai::busy)
+                .hover(move |s| {
+                    if has_error {
+                        s.bg(|| theme().destructive.opacity(0.20))
+                    } else {
+                        s.bg(|| theme().accent)
+                    }
+                });
             if let Some(module_name) = item.module.clone() {
                 chip_btn = chip_btn.child(module_pill(
                     format!("assistant-attachment-module-{i}"),
@@ -214,6 +251,19 @@ pub(super) fn attachments() -> impl IntoElement {
                         .rounded(px(3.))
                         .bg(|| theme().destructive.opacity(0.12))
                         .text_size(px(10.5))
+                        .text_color(|| theme().destructive),
+                );
+            } else if is_failed {
+                chip_btn = chip_btn.child(
+                    text(tr("agent.failed"))
+                        .test_id(&format!("assistant-attachment-failed-{i}"))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(|| theme().destructive.opacity(0.14))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(|| theme().destructive),
                 );
             }
@@ -419,7 +469,7 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                         Source::File(path) => model::live_file_state(path),
                         _ => None,
                     };
-                    let tip = item_tooltip_text(&item, live.as_ref());
+                    let tip = item_tooltip_text(&item, live.as_ref(), false);
                     (item.title, item.module, item.notice, live.is_some(), tip)
                 }
             };
