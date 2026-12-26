@@ -27,6 +27,7 @@ mod ui;
 mod workspace_settings;
 pub use workspace_settings::path as workspace_settings_path;
 mod windows;
+pub mod zed_runtime;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -75,6 +76,7 @@ pub struct PluginHost {
     tasks: Arc<tasks::TaskHub>,
     secrets: RwLock<Option<Arc<dyn SecretVault>>>,
     dev_watch: Mutex<Option<dev_watch::Handle>>,
+    zed_callbacks: RwLock<zed_runtime::ZedHostCallbacks>,
 }
 
 impl PluginHost {
@@ -206,6 +208,7 @@ impl PluginHost {
             tasks: Arc::default(),
             secrets: RwLock::new(None),
             dev_watch: Mutex::new(None),
+            zed_callbacks: RwLock::default(),
         })
     }
 
@@ -260,6 +263,353 @@ impl PluginHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(secrets::system)
+    }
+
+    fn zed_callbacks(&self) -> zed_runtime::ZedHostCallbacks {
+        self.zed_callbacks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn sync_active_zed_callbacks(&self, callbacks: &zed_runtime::ZedHostCallbacks) {
+        let snapshot = self.snapshot();
+        for entry in snapshot.entries.values() {
+            if let Some(Ok(runtime::Compiled::Zed(ext))) = entry.compiled.get() {
+                ext.set_callbacks(callbacks.clone());
+            }
+        }
+    }
+
+    /// Install an explicit host approval policy callback for sensitive Zed
+    /// extension capabilities (downloads, HTTP, GitHub, npm installs, commands).
+    pub fn set_zed_approval_callback(&self, callback: zed_runtime::ZedApprovalCallback) {
+        let mut guard = self
+            .zed_callbacks
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.approval = Some(callback);
+        let cloned = guard.clone();
+        drop(guard);
+        self.sync_active_zed_callbacks(&cloned);
+    }
+
+    /// Replace full host callback configuration for Zed extensions.
+    pub fn set_zed_host_callbacks(&self, callbacks: zed_runtime::ZedHostCallbacks) {
+        *self
+            .zed_callbacks
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = callbacks.clone();
+        self.sync_active_zed_callbacks(&callbacks);
+    }
+
+    /// Access (and lazily compile) the singleton Zed extension instance for `id`.
+    pub fn zed_extension(
+        &self,
+        id: &str,
+    ) -> Result<Arc<zed_runtime::ZedExtensionInstance>, String> {
+        let snapshot = self.snapshot();
+        if !snapshot
+            .catalog
+            .plugins
+            .iter()
+            .any(|p| p.id == id && p.enabled)
+        {
+            return Err(format!(
+                "Zed extension '{id}' is missing, disabled, or not approved in the current workspace"
+            ));
+        }
+        snapshot
+            .entries
+            .get(id)
+            .ok_or_else(|| format!("Unknown Zed extension '{id}'"))?;
+        Ok(self.compiled(&snapshot, id)?.zed()?.clone())
+    }
+
+    /// Inspect runtime status, API track, and captured stdio for an installed Zed extension.
+    pub fn zed_extension_status(
+        &self,
+        id: &str,
+    ) -> Result<zed_runtime::ZedExtensionStatus, String> {
+        Ok(self.zed_extension(id)?.status())
+    }
+
+    /// Invoke `init-extension` once on an active Zed extension singleton.
+    pub fn zed_init_extension(&self, id: &str) -> Result<(), String> {
+        self.zed_extension(id)?
+            .init_extension(zed_runtime::ZedCallKind::Background)
+    }
+
+    pub fn zed_language_server_command(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<zed_runtime::ZedCommand, String> {
+        self.zed_extension(id)?.language_server_command(
+            language_server_id,
+            worktree,
+            zed_runtime::ZedCallKind::Background,
+        )
+    }
+
+    pub fn zed_language_server_initialization_options(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_initialization_options(
+                language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_language_server_workspace_configuration(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_workspace_configuration(
+                language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_language_server_initialization_options_schema(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_initialization_options_schema(
+                language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_language_server_workspace_configuration_schema(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_workspace_configuration_schema(
+                language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_language_server_additional_initialization_options(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        target_language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_additional_initialization_options(
+                language_server_id,
+                target_language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_language_server_additional_workspace_configuration(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        target_language_server_id: &str,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<Option<String>, String> {
+        self.zed_extension(id)?
+            .language_server_additional_workspace_configuration(
+                language_server_id,
+                target_language_server_id,
+                worktree,
+                zed_runtime::ZedCallKind::Interactive,
+            )
+    }
+
+    pub fn zed_labels_for_completions(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        completions: &[zed_runtime::ZedCompletion],
+    ) -> Result<Vec<Option<zed_runtime::ZedCodeLabel>>, String> {
+        self.zed_extension(id)?.labels_for_completions(
+            language_server_id,
+            completions,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_labels_for_symbols(
+        &self,
+        id: &str,
+        language_server_id: &str,
+        symbols: &[zed_runtime::ZedSymbol],
+    ) -> Result<Vec<Option<zed_runtime::ZedCodeLabel>>, String> {
+        self.zed_extension(id)?.labels_for_symbols(
+            language_server_id,
+            symbols,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_complete_slash_command_argument(
+        &self,
+        id: &str,
+        command: &zed_runtime::ZedSlashCommand,
+        args: &[String],
+    ) -> Result<Vec<zed_runtime::ZedSlashCommandCompletion>, String> {
+        self.zed_extension(id)?.complete_slash_command_argument(
+            command,
+            args,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_run_slash_command(
+        &self,
+        id: &str,
+        command: &zed_runtime::ZedSlashCommand,
+        args: &[String],
+        worktree: Option<&zed_runtime::ZedWorktreeSnapshot>,
+    ) -> Result<zed_runtime::ZedSlashCommandOutput, String> {
+        self.zed_extension(id)?.run_slash_command(
+            command,
+            args,
+            worktree,
+            zed_runtime::ZedCallKind::Background,
+        )
+    }
+
+    pub fn zed_context_server_command(
+        &self,
+        id: &str,
+        context_server_id: &str,
+        project: &zed_runtime::ZedProjectSnapshot,
+    ) -> Result<zed_runtime::ZedCommand, String> {
+        self.zed_extension(id)?.context_server_command(
+            context_server_id,
+            project,
+            zed_runtime::ZedCallKind::Background,
+        )
+    }
+
+    pub fn zed_context_server_configuration(
+        &self,
+        id: &str,
+        context_server_id: &str,
+        project: &zed_runtime::ZedProjectSnapshot,
+    ) -> Result<Option<zed_runtime::ZedContextServerConfig>, String> {
+        self.zed_extension(id)?.context_server_configuration(
+            context_server_id,
+            project,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_suggest_docs_packages(
+        &self,
+        id: &str,
+        provider_name: &str,
+    ) -> Result<Vec<String>, String> {
+        self.zed_extension(id)?
+            .suggest_docs_packages(provider_name, zed_runtime::ZedCallKind::Interactive)
+    }
+
+    pub fn zed_index_docs(
+        &self,
+        id: &str,
+        provider_name: &str,
+        package_name: &str,
+    ) -> Result<BTreeMap<String, String>, String> {
+        self.zed_extension(id)?.index_docs(
+            provider_name,
+            package_name,
+            zed_runtime::ZedCallKind::Background,
+        )
+    }
+
+    pub fn zed_get_dap_binary(
+        &self,
+        id: &str,
+        adapter_name: &str,
+        config: &zed_runtime::ZedDebugTaskDefinition,
+        user_installed_path: Option<&str>,
+        worktree: &zed_runtime::ZedWorktreeSnapshot,
+    ) -> Result<zed_runtime::ZedDebugAdapterBinary, String> {
+        self.zed_extension(id)?.get_dap_binary(
+            adapter_name,
+            config,
+            user_installed_path,
+            worktree,
+            zed_runtime::ZedCallKind::Background,
+        )
+    }
+
+    pub fn zed_dap_request_kind(
+        &self,
+        id: &str,
+        adapter_name: &str,
+        config: &str,
+    ) -> Result<zed_runtime::ZedDebugStartRequest, String> {
+        self.zed_extension(id)?.dap_request_kind(
+            adapter_name,
+            config,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_dap_config_to_scenario(
+        &self,
+        id: &str,
+        config: &zed_runtime::ZedDebugConfig,
+    ) -> Result<zed_runtime::ZedDebugScenario, String> {
+        self.zed_extension(id)?
+            .dap_config_to_scenario(config, zed_runtime::ZedCallKind::Interactive)
+    }
+
+    pub fn zed_dap_locator_create_scenario(
+        &self,
+        id: &str,
+        locator_name: &str,
+        build_config_template: &zed_runtime::ZedTaskTemplate,
+        resolved_label: &str,
+        debug_adapter_name: &str,
+    ) -> Result<Option<zed_runtime::ZedDebugScenario>, String> {
+        self.zed_extension(id)?.dap_locator_create_scenario(
+            locator_name,
+            build_config_template,
+            resolved_label,
+            debug_adapter_name,
+            zed_runtime::ZedCallKind::Interactive,
+        )
+    }
+
+    pub fn zed_run_dap_locator(
+        &self,
+        id: &str,
+        locator_name: &str,
+        config: &zed_runtime::ZedTaskTemplate,
+    ) -> Result<zed_runtime::ZedDebugRequest, String> {
+        self.zed_extension(id)?.run_dap_locator(
+            locator_name,
+            config,
+            zed_runtime::ZedCallKind::Interactive,
+        )
     }
 
     /// Run a command on the cancellable background task channel. Background
@@ -404,6 +754,9 @@ impl PluginHost {
                 let record = &previous.index.records[id];
                 if !next.entries.contains_key(id) {
                     cleanup = storage::remove(&self.dir, id, record);
+                    if let Err(err) = zed_runtime::remove_workdir(&self.dir, id) {
+                        cleanup = cleanup.and(Err(err));
+                    }
                 }
                 for digest in
                     std::iter::once(&record.digest).chain(record.previous().map(|p| &p.digest))
@@ -552,7 +905,13 @@ impl PluginHost {
                     return Err("Package fingerprint mismatch".into());
                 }
                 if package.manifest.format == api::PackageFormat::Zed {
-                    return Err("Zed Wasm extension runtime is not yet enabled".into());
+                    let instance = self.runtime()?.compile_zed(
+                        &self.dir,
+                        id,
+                        package.component().ok_or("Missing Zed Wasm component")?,
+                        self.zed_callbacks(),
+                    )?;
+                    return Ok(runtime::Compiled::Zed(instance));
                 }
                 let result = self
                     .runtime()?

@@ -64,7 +64,7 @@
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
 | **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
-| **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
+| **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception）、`wasmtime-wasi` 48.0.7（`p2`，Apache-2.0 WITH LLVM-exception）、`wasmparser` 0.254.2（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Native 插件沿用纯 `Component Model + Cranelift` 不挂载 WASI；Zed 兼容运行时复用 `wasmtime-wasi` WASI 0.2（仅预挂载单扩展工作目录 `<data_dir>/plugins/zed-work/<ext-id>/`，禁用宿主机环境变量/套接字直连）并内嵌 Apache-2.0 授权的 Zed WIT 接口规范（见 `crates/plugin/src/zed_runtime/wit/LICENSE-APACHE`），归档解压复用工作区 `tar` / `flate2` / `zip` |
 | **设备文件下载** | 复用 `cap-std`、`cap-fs-ext` 4.0.3、`libc` 0.2（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std) | 在所选目录内逐层打开文件，禁止跟随链接和静默覆盖。 |
 | **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
 | **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以固定的 Ed25519 公钥验证离线发布包、插件市场索引与发布包 |
