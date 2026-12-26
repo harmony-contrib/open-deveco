@@ -283,15 +283,47 @@ pub fn ohpm_active_module() -> Option<OhpmModuleDeps> {
     })
 }
 
+fn match_module_index(modules: &[OhpmModuleDeps], target_manifest: &Path) -> Option<usize> {
+    modules
+        .iter()
+        .position(|m| m.oh_package_path == target_manifest)
+}
+
+fn resolve_partner_target(
+    expected_root: &Path,
+    current_root: &Path,
+    target_manifest: &Path,
+    refreshed: Result<Vec<OhpmModuleDeps>, String>,
+) -> Result<(Vec<OhpmModuleDeps>, usize), String> {
+    if expected_root != current_root {
+        return Err("Active project changed before installing partner SDK".into());
+    }
+    let mods = refreshed?;
+    let idx = match_module_index(&mods, target_manifest).ok_or_else(|| {
+        "Selected module is no longer available; please select it again".to_owned()
+    })?;
+    Ok((mods, idx))
+}
+
 pub fn refresh_ohpm_modules() {
     let services = app_services();
-    let root = state().with(|s| s.project.root.clone());
+    let (root, prev_manifest) = state().with(|s| {
+        let prev = s
+            .ohpm_modules
+            .get(s.ohpm_selected_module)
+            .map(|m| m.oh_package_path.clone());
+        (s.project.root.clone(), prev)
+    });
     if let Ok(mods) = services.project.list_ohpm_modules(&root) {
         state().update(|s| {
-            s.ohpm_modules = mods;
-            if s.ohpm_selected_module >= s.ohpm_modules.len() {
-                s.ohpm_selected_module = 0;
+            if s.project.root != root {
+                return;
             }
+            s.ohpm_selected_module = prev_manifest
+                .as_deref()
+                .and_then(|manifest| match_module_index(&mods, manifest))
+                .unwrap_or(0);
+            s.ohpm_modules = mods;
         });
     }
 }
@@ -1368,31 +1400,71 @@ fn resolve_registry(add: bool) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn add_partner(item: &open_deveco_core::kit::PartnerSdk) {
+    let root = current_project_root();
+    let manifest = ohpm_active_module().map(|m| m.oh_package_path);
+    add_partner_to(item, root, manifest);
+}
+
+pub(crate) fn add_partner_to(
+    item: &open_deveco_core::kit::PartnerSdk,
+    expected_root: PathBuf,
+    target_manifest: Option<PathBuf>,
+) {
     // Closing the native partner window disposes its action owner. Resolve
     // the module and open OHPM on the originating project throughout.
     crate::plugins::app_owner().run(|| {
         kit::set_partners(false);
-        add_partner_dependency(item);
+        add_partner_dependency(item, expected_root, target_manifest);
     })
 }
 
-fn add_partner_dependency(item: &open_deveco_core::kit::PartnerSdk) {
+fn add_partner_dependency(
+    item: &open_deveco_core::kit::PartnerSdk,
+    expected_root: PathBuf,
+    target_manifest: Option<PathBuf>,
+) {
     // Opening the window mounts the package search view. Resolve the
     // selected SDK first, so the initial search cannot occupy the same
     // package job or replace a repository confirmation or error.
-    refresh_ohpm_modules();
-    state().update(|s| s.ohpm_auto_loaded_root = Some(s.project.root.clone()));
-    install_from(
-        OhpmOperation::Add {
-            scope: OhpmDepScope::Dependencies,
-            name: item.package.clone(),
-            version: item.version.clone(),
-        },
-        item.registry.clone(),
-        false,
-    );
-    reveal_ohpm_tool();
+    let Some(manifest_path) = target_manifest else {
+        state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into()));
+        reveal_ohpm_tool();
+        return;
+    };
+    let services = app_services();
+    let current_root = current_project_root();
+    let refreshed = services
+        .project
+        .list_ohpm_modules(&expected_root)
+        .map_err(|e| e.to_string());
+    match resolve_partner_target(&expected_root, &current_root, &manifest_path, refreshed) {
+        Ok((mods, idx)) => {
+            state().update(|s| {
+                s.ohpm_modules = mods;
+                s.ohpm_selected_module = idx;
+                s.ohpm_auto_loaded_root = Some(s.project.root.clone());
+            });
+            install_from(
+                OhpmOperation::Add {
+                    scope: OhpmDepScope::Dependencies,
+                    name: item.package.clone(),
+                    version: item.version.clone(),
+                },
+                item.registry.clone(),
+                false,
+            );
+            reveal_ohpm_tool();
+        }
+        Err(message) => {
+            state().update(|s| {
+                s.ohpm_auto_loaded_root = Some(s.project.root.clone());
+                s.ohpm_notice = Some(message.into());
+            });
+            reveal_ohpm_tool();
+        }
+    }
 }
 
 fn package_operation(op: OhpmOperation) {
@@ -3616,5 +3688,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn partner_target_re_matches_by_manifest_path_and_never_falls_back() {
+        let make = |name: &str, path: &str| OhpmModuleDeps {
+            module_name: name.into(),
+            package_dir: PathBuf::from(path),
+            oh_package_path: PathBuf::from(path).join("oh-package.json5"),
+            local_dependency_roots: Vec::new(),
+            dependencies: Vec::new(),
+            dev_dependencies: Vec::new(),
+            dynamic_dependencies: Vec::new(),
+        };
+        let root_dir = Path::new("/workspace/demo");
+        let other_dir = Path::new("/workspace/other");
+        let root_mod = make("root", "/workspace/demo");
+        let mod_a = make("A", "/workspace/demo/A");
+        let mod_b = make("B", "/workspace/demo/B");
+        let target_a = mod_a.oh_package_path.clone();
+
+        // Reordered [root, A, B] -> [root, B, A]: still resolves to A (index 2), never B (index 1).
+        let reordered = vec![root_mod.clone(), mod_b.clone(), mod_a.clone()];
+        let (mods, idx) =
+            resolve_partner_target(root_dir, root_dir, &target_a, Ok(reordered)).unwrap();
+        assert_eq!(idx, 2);
+        assert_eq!(mods[idx].module_name, "A");
+        assert_eq!(mods[idx].oh_package_path, target_a);
+
+        // Module removed -> returns Err, never silently falls back to root or B.
+        let without_a = vec![root_mod.clone(), mod_b.clone()];
+        assert!(resolve_partner_target(root_dir, root_dir, &target_a, Ok(without_a)).is_err());
+
+        // Listing failed -> returns Err, never falls back.
+        assert!(resolve_partner_target(root_dir, root_dir, &target_a, Err("boom".into())).is_err());
+
+        // Project switched -> returns Err, never writes to the new project.
+        let same_list = vec![root_mod, mod_a, mod_b];
+        assert!(resolve_partner_target(root_dir, other_dir, &target_a, Ok(same_list)).is_err());
     }
 }

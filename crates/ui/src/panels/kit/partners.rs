@@ -124,7 +124,11 @@ fn details(
                         } else {
                             "kit.add_project"
                         }),
-                        move || store::add_partner(&copy),
+                        move || {
+                            let root = store::current_project_root();
+                            let manifest = store::ohpm_active_module().map(|m| m.oh_package_path);
+                            store::add_partner_to(&copy, root, manifest);
+                        },
                     )
                     .disabled(move || {
                         installed
