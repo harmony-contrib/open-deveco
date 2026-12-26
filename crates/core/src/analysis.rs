@@ -275,8 +275,7 @@ fn bare_task_matches(clean: &str, target: &BuildTaskTiming) -> bool {
                 && is_task_ident_byte(bytes[start - 2])
                 && (target.module.is_empty()
                     || !clean[..start - 1].ends_with(&target.module)
-                    || clean[..start - 1 - target.module.len()]
-                        .as_bytes()
+                    || bytes[..start - 1 - target.module.len()]
                         .last()
                         .copied()
                         .is_some_and(is_task_ident_byte));
