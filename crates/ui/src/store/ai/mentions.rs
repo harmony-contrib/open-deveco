@@ -41,9 +41,31 @@ pub(crate) enum Source {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
+    pub id: String,
     pub title: String,
     pub source: Source,
+    pub module: Option<String>,
     pub notice: Option<SymbolNotice>,
+}
+
+impl Item {
+    pub(crate) fn new(title: impl Into<String>, source: Source) -> Self {
+        let title = title.into();
+        Self {
+            id: title.clone(),
+            title,
+            source,
+            module: None,
+            notice: None,
+        }
+    }
+
+    pub(crate) fn prompt_header(&self) -> String {
+        match &self.module {
+            Some(module) => format!("[{module}] {}", self.title),
+            None => self.title.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -96,11 +118,47 @@ fn relative_files() -> impl Iterator<Item = (String, PathBuf)> {
 }
 
 fn text_item(kind: &str, data: String) -> Choice {
-    Choice::Attach(Item {
-        title: format!("@{kind}"),
-        source: Source::Text(data),
-        notice: None,
-    })
+    Choice::Attach(Item::new(format!("@{kind}"), Source::Text(data)))
+}
+
+fn relative_posix_path(base: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    if let Some(rel) = open_deveco_core::path::to_posix_rel_path(base, path) {
+        return Some(rel);
+    }
+    if base.is_absolute() || path.is_absolute() {
+        let norm_base = open_deveco_core::path::normalize_workspace_path(base);
+        let norm_path = open_deveco_core::path::normalize_workspace_path(path);
+        return open_deveco_core::path::to_posix_rel_path(&norm_base, &norm_path);
+    }
+    None
+}
+
+fn resolve_symbol_location(
+    path: &std::path::Path,
+    project: &open_deveco_core::ProjectInfo,
+) -> (Option<String>, String, String) {
+    let rel_or_norm = if let Some(rel) = relative_posix_path(&project.root, path) {
+        rel
+    } else if path.is_relative() {
+        open_deveco_core::path::to_posix_rel_path(std::path::Path::new(""), path)
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"))
+    } else {
+        open_deveco_core::path::normalize_workspace_path(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let module = project
+        .modules
+        .iter()
+        .filter(|m| !m.name.is_empty() && !m.root.as_os_str().is_empty())
+        .filter_map(|m| {
+            let inside = relative_posix_path(&m.root, path)?;
+            let depth_score = m.root.to_string_lossy().len();
+            Some((depth_score, inside.len(), m.name.clone()))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
+        .map(|(_, _, name)| name);
+    (module, rel_or_norm.clone(), rel_or_norm)
 }
 
 fn slice_symbol_span(
@@ -179,14 +237,12 @@ fn slice_symbol_span(
 
 fn targets(kind: &str, query: &str) -> Vec<Choice> {
     let mut out = Vec::new();
-    let mut attach_with = |value: &str, source: Source, notice: Option<SymbolNotice>| {
-        out.push(Choice::Attach(Item {
-            title: format!("@{kind} {value}"),
+    let mut attach = |value: &str, source: Source| {
+        out.push(Choice::Attach(Item::new(
+            format!("@{kind} {value}"),
             source,
-            notice,
-        }))
+        )))
     };
-    let mut attach = |value: &str, source: Source| attach_with(value, source, None);
     match kind {
         "file" | "git-diff" => {
             for (name, path) in relative_files()
@@ -221,17 +277,27 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
         }
         "symbol" => {
             if let Some((path, text)) = active_file_snapshot() {
-                let label = path.file_name().unwrap_or_default().to_string_lossy();
+                let project_info = project::project_info();
+                let (module, display_path, canonical_path) =
+                    resolve_symbol_location(&path, &project_info);
                 let all = project::outline_symbols();
                 for symbol in all.iter().filter(|s| fuzzy(&s.name, query)).take(12) {
                     if let Some((start_1, end_1, block, notice)) =
                         slice_symbol_span(&text, symbol, &all)
                     {
-                        attach_with(
-                            &format!("{} · {label}:{start_1}-{end_1}", symbol.name),
-                            Source::Text(block),
+                        out.push(Choice::Attach(Item {
+                            id: format!(
+                                "symbol:{canonical_path}#{}:{}:{}:{start_1}-{end_1}",
+                                symbol.kind, symbol.name, symbol.line
+                            ),
+                            title: format!(
+                                "@symbol {} · {display_path}:{start_1}-{end_1}",
+                                symbol.name
+                            ),
+                            source: Source::Text(block),
+                            module: module.clone(),
                             notice,
-                        )
+                        }));
                     }
                 }
             }
@@ -287,7 +353,9 @@ pub(crate) fn context_items(docs: bool, query: &str) -> Vec<Item> {
 }
 
 pub(crate) fn attach(c: &mut Chat, item: Item) {
-    if !c.attachments.iter().any(|m| m.title == item.title) {
+    if let Some(existing) = c.attachments.iter_mut().find(|m| m.id == item.id) {
+        *existing = item;
+    } else {
         c.attachments.push(item);
     }
     c.error.clear();
@@ -360,6 +428,7 @@ pub(super) fn resolve(
         if cancel.load(Ordering::Acquire) {
             return Err(unavailable.to_owned());
         }
+        let header = item.prompt_header();
         let value = match item.source {
             Source::Text(text) => text,
             Source::Screenshot(device) => {
@@ -410,22 +479,63 @@ pub(super) fn resolve(
                 .join("\n"),
         };
         if value.trim().is_empty() {
-            return Err(format!("{unavailable} · {}", item.title));
+            return Err(format!("{unavailable} · {header}"));
         }
         if request.context.code.len()
             + request.context.tool_result.len()
             + data.len()
-            + item.title.len()
+            + header.len()
             + value.len()
             + 3
             > MAX_BYTES
         {
             return Err(too_large.to_owned());
         }
-        writeln!(&mut data, "\n{}\n{}", item.title, value).expect("writing to a string");
+        writeln!(&mut data, "\n{}\n{}", header, value).expect("writing to a string");
     }
     request.context.tool_result.push_str(&data);
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn seed_symbol_files(
+    files: Vec<(PathBuf, String, String)>,
+    active: usize,
+    outline: Vec<open_deveco_core::OutlineSymbol>,
+) {
+    use open_deveco_core::LanguageId;
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        let len = files.len();
+        s.files = files
+            .into_iter()
+            .map(|(full_path, rel, content)| FileEntry {
+                display_name: full_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+                full_path,
+                path: rel.into(),
+                language: LanguageId::Plugin,
+                content: Some(content.into()),
+                dirty: false,
+                pinned: false,
+            })
+            .collect();
+        s.open_tabs = (0..len).collect();
+        s.active_file_index = Some(active);
+        s.outline = outline;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn select_symbol_file(active: usize, outline: Vec<open_deveco_core::OutlineSymbol>) {
+    state().update(|s| {
+        s.active_file_index = Some(active);
+        s.outline = outline;
+    });
 }
 
 #[cfg(test)]
@@ -605,21 +715,12 @@ mod tests {
         let local: agent::Local = Arc::new(Files);
         let cancel = AtomicBool::new(false);
         let items = vec![
-            Item {
-                title: "@folder entry".into(),
-                source: Source::Folder("entry".into()),
-                notice: None,
-            },
-            Item {
-                title: "@file entry/main.ets".into(),
-                source: Source::File("entry/main.ets".into()),
-                notice: None,
-            },
-            Item {
-                title: "@problems".into(),
-                source: Source::Text("missing symbol".into()),
-                notice: None,
-            },
+            Item::new("@folder entry", Source::Folder("entry".into())),
+            Item::new(
+                "@file entry/main.ets",
+                Source::File("entry/main.ets".into()),
+            ),
+            Item::new("@problems", Source::Text("missing symbol".into())),
         ];
         let mut req = AiRequest::default();
         req.context.tool_result = "prior".into();
@@ -766,5 +867,121 @@ mod tests {
             })
         );
         assert!(fallback.2.contains("EOF_FALLBACK_LINE"));
+    }
+
+    #[test]
+    fn canonical_symbol_identity_separates_modules_deduplicates_exact_and_normalizes_external() {
+        use open_deveco_core::{ModuleInfo, ModuleKind, ProjectInfo};
+
+        let project = ProjectInfo {
+            arkui_x: None,
+            name: "app".into(),
+            root: PathBuf::from("/ws/app"),
+            bundle_name: None,
+            modules: vec![
+                ModuleInfo {
+                    name: "app".into(),
+                    kind: ModuleKind::Entry,
+                    root: PathBuf::from("/ws/app"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                },
+                ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: PathBuf::from("/ws/app/entry"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                },
+                ModuleInfo {
+                    name: "feature".into(),
+                    kind: ModuleKind::Hsp,
+                    root: PathBuf::from("/ws/app/feature"),
+                    targets: vec![],
+                    abilities: vec![],
+                    device_types: vec![],
+                },
+            ],
+            products: vec![],
+            build_modes: vec![],
+        };
+
+        let (entry_mod, entry_disp, entry_canon) = resolve_symbol_location(
+            std::path::Path::new("/ws/app/entry/src/main/ets/pages/Index.ets"),
+            &project,
+        );
+        assert_eq!(entry_mod.as_deref(), Some("entry"));
+        assert_eq!(entry_disp, "entry/src/main/ets/pages/Index.ets");
+        assert_eq!(entry_canon, "entry/src/main/ets/pages/Index.ets");
+
+        let (feat_mod, feat_disp, feat_canon) = resolve_symbol_location(
+            std::path::Path::new("/ws/app/feature/src/main/ets/pages/Index.ets"),
+            &project,
+        );
+        assert_eq!(feat_mod.as_deref(), Some("feature"));
+        assert_eq!(feat_disp, "feature/src/main/ets/pages/Index.ets");
+        assert_eq!(feat_canon, "feature/src/main/ets/pages/Index.ets");
+
+        let (ext_mod, ext_disp, ext_canon) =
+            resolve_symbol_location(std::path::Path::new("/external/shared/Index.ets"), &project);
+        assert_eq!(ext_mod, None);
+        assert_eq!(ext_disp, "/external/shared/Index.ets");
+        assert_eq!(ext_canon, "/external/shared/Index.ets");
+
+        let mut chat = Chat::default();
+        let entry_item = Item {
+            id: format!("symbol:{entry_canon}#method:build:10:10-14"),
+            title: format!("@symbol build · {entry_disp}:10-14"),
+            source: Source::Text("build() { ENTRY_373 }".into()),
+            module: entry_mod,
+            notice: None,
+        };
+        let feature_item = Item {
+            id: format!("symbol:{feat_canon}#method:build:10:10-14"),
+            title: format!("@symbol build · {feat_disp}:10-14"),
+            source: Source::Text("build() { FEATURE_373 }".into()),
+            module: feat_mod,
+            notice: None,
+        };
+        let mut entry_refresh = entry_item.clone();
+        entry_refresh.source = Source::Text("build() { ENTRY_REFRESHED_373 }".into());
+
+        attach(&mut chat, entry_item.clone());
+        attach(&mut chat, feature_item.clone());
+        attach(&mut chat, entry_refresh);
+        assert_eq!(chat.attachments.len(), 2);
+        assert_eq!(
+            chat.attachments[0].source,
+            Source::Text("build() { ENTRY_REFRESHED_373 }".into())
+        );
+
+        let services = crate::services::default_services();
+        let cancel = AtomicBool::new(false);
+        let mut req = AiRequest::default();
+        resolve(
+            &mut req,
+            chat.attachments.clone(),
+            None,
+            &services,
+            &cancel,
+            "limit",
+            "absent",
+        )
+        .unwrap();
+        assert!(
+            req.context
+                .tool_result
+                .contains("[entry] @symbol build · entry/src/main/ets/pages/Index.ets:10-14\nbuild() { ENTRY_REFRESHED_373 }")
+        );
+        assert!(
+            req.context
+                .tool_result
+                .contains("[feature] @symbol build · feature/src/main/ets/pages/Index.ets:10-14\nbuild() { FEATURE_373 }")
+        );
+
+        chat.attachments.retain(|a| a.id != entry_item.id);
+        assert_eq!(chat.attachments, vec![feature_item]);
     }
 }

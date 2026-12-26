@@ -3820,6 +3820,7 @@ ai:
   symbol_capped_badge: "Truncated"
   symbol_fallback_hint: "Exact symbol end could not be resolved; showing a bounded heuristic range."
   symbol_capped_hint: "Symbol exceeded the attachment limit (200 lines / 32 KiB) and was truncated."
+  symbol_module: "Module: %{name}"
   diagnostic_badge: "Diagnostic"
   tool_result_badge: "MCP"
   thinking: "Deep Thinking"

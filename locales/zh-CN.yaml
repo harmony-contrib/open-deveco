@@ -3820,6 +3820,7 @@ ai:
   symbol_capped_badge: "已截断"
   symbol_fallback_hint: "未能解析出精确符号结束位置，当前按受限启发式范围截取。"
   symbol_capped_hint: "符号超出单次附加限制（200 行 / 32 KiB），已截断尾部内容。"
+  symbol_module: "所属模块：%{name}"
   diagnostic_badge: "诊断"
   tool_result_badge: "MCP"
   thinking: "深度思考"
