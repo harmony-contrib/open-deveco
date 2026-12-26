@@ -1396,6 +1396,9 @@ fn dispatch_breakpoint_sync(
     native_change: Option<(bool, bool)>,
     has_native_session: bool,
 ) {
+    if nsh_core::element::try_global::<()>().is_none() {
+        return;
+    }
     let groups = collect_sync_groups(&old, &new, &force_files);
     if groups.is_empty() && change.is_none() && (!has_native_session || native_change.is_none()) {
         return;
