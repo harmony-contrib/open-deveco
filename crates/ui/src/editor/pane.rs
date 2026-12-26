@@ -110,6 +110,7 @@ pub fn editor_pane() -> impl IntoElement {
                     )
             },
         ))
+        .child(when(super::conflict::is_open, super::conflict::dialog))
 }
 
 /// Render the recursive split tree. Weights are read reactively by each
@@ -657,6 +658,7 @@ struct ConditionEditors(usize);
 
 pub(crate) fn condition_open() -> bool {
     crate::projects::local::<ConditionEditors>().with(|open| open.0 != 0)
+        || super::conflict::is_open()
 }
 
 fn apply_condition_draft(
@@ -1945,6 +1947,8 @@ mod debug_gutter_tests {
             std::collections::HashMap<std::path::PathBuf, open_deveco_core::DebugBreakpoints>,
         >,
         todo_files: std::sync::Mutex<Vec<std::path::PathBuf>>,
+        workspace_files: std::sync::Mutex<Vec<open_deveco_core::ProjectTreeItem>>,
+        workspace_changes: std::sync::Mutex<Option<Vec<std::path::PathBuf>>>,
     }
 
     impl MockMigrationProject {
@@ -2025,7 +2029,7 @@ mod debug_gutter_tests {
             &self,
             _: &std::path::Path,
         ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
-            Ok(Vec::new())
+            Ok(self.workspace_files.lock().unwrap().clone())
         }
 
         fn write_project_file(
@@ -2130,6 +2134,10 @@ mod debug_gutter_tests {
 
         fn take_workspace_changed(&self) -> bool {
             false
+        }
+
+        fn take_workspace_changes(&self) -> Option<Vec<std::path::PathBuf>> {
+            self.workspace_changes.lock().unwrap().take()
         }
 
         fn resolve_resource(
@@ -2761,6 +2769,365 @@ mod debug_gutter_tests {
             app.wait_for("StaleDecos 0")?;
         }
 
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct DiskUiCtx {
+        root: std::path::PathBuf,
+        a_path: std::path::PathBuf,
+    }
+
+    static DISK_UI_CTX: std::sync::Mutex<Option<DiskUiCtx>> = std::sync::Mutex::new(None);
+
+    #[derive(Default)]
+    struct DiskRecordingLsp {
+        changes: std::sync::Mutex<Vec<(std::path::PathBuf, String)>>,
+        saves: std::sync::Mutex<Vec<(std::path::PathBuf, String)>>,
+    }
+
+    impl open_deveco_core::LspService for DiskRecordingLsp {
+        fn name(&self) -> &'static str {
+            "disk-recording-lsp"
+        }
+
+        fn open_document(
+            &self,
+            _path: &std::path::Path,
+            _language: open_deveco_core::LanguageId,
+            _content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn change_document(
+            &self,
+            path: &std::path::Path,
+            _language: open_deveco_core::LanguageId,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.changes
+                .lock()
+                .unwrap()
+                .push((path.to_path_buf(), content.to_owned()));
+            Ok(())
+        }
+
+        fn did_save(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.saves
+                .lock()
+                .unwrap()
+                .push((path.to_path_buf(), content.to_owned()));
+            Ok(())
+        }
+
+        fn lint_document(
+            &self,
+            _path: &std::path::Path,
+            _content: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(Vec::new())
+        }
+
+        fn format_document(
+            &self,
+            _path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<String> {
+            Ok(content.to_owned())
+        }
+    }
+
+    #[component]
+    fn DiskConflictHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        let ctx = DISK_UI_CTX.lock().unwrap().clone().unwrap();
+        store::open_here(vec![ctx.root]);
+        store::split_tab(0, store::SplitDirection::Right);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        let a_edit = ctx.a_path.clone();
+        let inspected = signal(String::new());
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(crate::controls::secondary_button("Poll Changes", || {
+                        store::poll_workspace_fs_changes();
+                    }))
+                    .child(crate::controls::secondary_button("Refresh Tree", || {
+                        store::refresh_workspace_tree();
+                    }))
+                    .child(crate::controls::secondary_button("Open B", || {
+                        store::select_file(1);
+                    }))
+                    .child(crate::controls::secondary_button("Open A", || {
+                        store::select_file(0);
+                    }))
+                    .child(crate::controls::secondary_button("Edit A Local", {
+                        let a_edit = a_edit.clone();
+                        move || {
+                            let idx = store::search_file_index(&a_edit).unwrap();
+                            store::update_file_content(idx, "local-edit\nline2".into());
+                        }
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Edit A Kept",
+                        move || {
+                            let idx = store::search_file_index(&a_edit).unwrap();
+                            store::update_file_content(idx, "kept-local\nfinal".into());
+                        },
+                    ))
+                    .child(crate::controls::secondary_button("Close Compare", || {
+                        crate::editor::compare::close_active(store::split_focused());
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Inspect Panes",
+                        move || {
+                            let ep = EditorTarget::Primary
+                                .api()
+                                .map(|(_, api)| api.value().replace('\n', "|"))
+                                .unwrap_or_default();
+                            let es = EditorTarget::from_group(GroupId::SPLIT)
+                                .api()
+                                .map(|(_, api)| api.value().replace('\n', "|"))
+                                .unwrap_or_default();
+                            inspected.set(format!("EP=[{ep}] ES=[{es}]"));
+                        },
+                    )),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(text(move || inspected.get()))
+                    .child(text(|| {
+                        let p = store::pane_content(GroupId::PRIMARY).replace('\n', "|");
+                        let s = store::pane_content(GroupId::SPLIT).replace('\n', "|");
+                        let dirty = store::is_tab_dirty(0);
+                        let modal = crate::modals::is_open();
+                        format!("P=[{p}] S=[{s}] dirty={dirty} modal={modal}")
+                    })),
+            )
+            .child(view().flex_1().w_full().min_h(px(0.)).child(editor_pane()))
+    }
+
+    #[test]
+    fn external_disk_changes_reload_clean_splits_and_resolve_save_conflicts_across_themes()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, ProjectTreeItem};
+        use std::sync::Arc;
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+                *DISK_UI_CTX.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let a_path = root.join("A.ets");
+        let b_path = root.join("B.ets");
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MockMigrationProject::default());
+        *project.workspace_files.lock().unwrap() = vec![
+            ProjectTreeItem {
+                relative_path: "A.ets".into(),
+                name: "A.ets".into(),
+                parent_relative_path: None,
+                depth: 0,
+                is_dir: false,
+                language: None,
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
+            },
+            ProjectTreeItem {
+                relative_path: "B.ets".into(),
+                name: "B.ets".into(),
+                parent_relative_path: None,
+                depth: 0,
+                is_dir: false,
+                language: None,
+                directory_role: None,
+                module_kind: None,
+                modified_ms: None,
+            },
+        ];
+        let lsp = Arc::new(DiskRecordingLsp::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            lsp: lsp.clone(),
+            ..original
+        });
+        *DISK_UI_CTX.lock().unwrap() = Some(DiskUiCtx {
+            root: root.clone(),
+            a_path: a_path.clone(),
+        });
+
+        let timeout = Duration::from_secs(2);
+        let mut light_dialog_bg = None;
+        let mut dark_dialog_bg = None;
+        let mut light_banner_bg = None;
+        let mut dark_banner_bg = None;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            std::fs::write(&a_path, "v1\nline2").unwrap();
+            std::fs::write(&b_path, "b1").unwrap();
+            project.workspace_changes.lock().unwrap().take();
+            lsp.changes.lock().unwrap().clear();
+            lsp.saves.lock().unwrap().clear();
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DiskConflictHarness>());
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(1280.), px(780.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+
+            app.wait_for("P=[v1|line2] S=[v1|line2] dirty=false modal=false")?;
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for("id:split-editor")?;
+
+            // 1. Watcher / tree refresh updates both primary & split panes and LSP for clean tabs.
+            std::fs::write(&a_path, "v2\nchanged").unwrap();
+            *project.workspace_changes.lock().unwrap() = Some(vec![a_path.clone()]);
+            app.press("Poll Changes")?;
+            app.wait_for("P=[v2|changed] S=[v2|changed] dirty=false modal=false")?;
+            app.press("Inspect Panes")?;
+            app.wait_for("EP=[v2|changed] ES=[v2|changed]")?;
+            assert!(
+                lsp.changes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(p, c)| p == &a_path && c == "v2\nchanged")
+            );
+
+            // 2. Reactivating a clean already-open tab checks disk too.
+            app.press("Open B")?;
+            std::fs::write(&a_path, "v3\nreactivated").unwrap();
+            app.press("Open A")?;
+            app.wait_for("P=[v3|reactivated] S=[v3|reactivated] dirty=false modal=false")?;
+            assert!(
+                lsp.changes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(p, c)| p == &a_path && c == "v3\nreactivated")
+            );
+
+            // 3. External edit BEFORE refresh + local edit + Save blocks overwrite and pops conflict modal.
+            std::fs::write(&a_path, "v4\ndisk-before-refresh").unwrap();
+            app.press("Edit A Local")?;
+            app.wait_for("P=[local-edit|line2] S=[local-edit|line2] dirty=true modal=false")?;
+            app.press_key("mod+s")?;
+            app.wait_for("id:disk-conflict-dialog")?;
+            app.wait_for("P=[local-edit|line2] S=[local-edit|line2] dirty=true modal=true")?;
+            assert_eq!(
+                std::fs::read_to_string(&a_path).unwrap(),
+                "v4\ndisk-before-refresh"
+            );
+            assert!(lsp.saves.lock().unwrap().is_empty());
+
+            let dialog_bg = app
+                .screen()
+                .view_style("id:disk-conflict-dialog")?
+                .and_then(|s| s.background_color);
+            assert!(dialog_bg.is_some());
+            if scheme == nsh_core::platform::ColorScheme::Light {
+                light_dialog_bg = dialog_bg;
+            } else {
+                dark_dialog_bg = dialog_bg;
+            }
+
+            // 4. Escape cancels dialog cleanly without clobbering disk or memory; banner shows in both panes.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:disk-conflict-dialog", timeout)?;
+            app.wait_for("id:editor-banners >> id:editor-banner.disk-conflict")?;
+            app.wait_for("id:editor-banners.split >> id:editor-banner.disk-conflict")?;
+            let banner_bg = app
+                .screen()
+                .view_style("id:editor-banners >> id:editor-banner.disk-conflict")?
+                .and_then(|s| s.background_color);
+            assert!(banner_bg.is_some());
+            if scheme == nsh_core::platform::ColorScheme::Light {
+                light_banner_bg = banner_bg;
+            } else {
+                dark_banner_bg = banner_bg;
+            }
+
+            // Keyboard Tab cycles compare -> reload -> cancel -> keep_memory (Tab x2 lands on Cancel).
+            app.press_key("mod+s")?;
+            app.wait_for("id:conflict-compare")?;
+            app.press_key("tab")?;
+            app.press_key("tab")?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:disk-conflict-dialog", timeout)?;
+
+            // 5. Conflict modal Compare opens Memory vs Disk diff and preserves both versions until resolved.
+            app.press_key("mod+s")?;
+            app.wait_for("id:conflict-compare")?;
+            app.press("id:conflict-compare")?;
+            app.wait_for_gone("id:disk-conflict-dialog", timeout)?;
+            app.wait_for("id:compare-editor-left")?;
+            app.wait_for("id:compare-editor-right")?;
+            app.press("Close Compare")?;
+            app.wait_for_gone("id:compare-editor-left", timeout)?;
+
+            // 6. Reload action from banner discards conflict, updates both split panes and LSP.
+            app.press("id:editor-banners >> id:editor-banner.disk-conflict.reload")?;
+            app.wait_for_gone("id:editor-banner.disk-conflict", timeout)?;
+            app.wait_for(
+                "P=[v4|disk-before-refresh] S=[v4|disk-before-refresh] dirty=false modal=false",
+            )?;
+            app.press("Inspect Panes")?;
+            app.wait_for("EP=[v4|disk-before-refresh] ES=[v4|disk-before-refresh]")?;
+
+            // 7. Keep Memory Changes explicitly writes memory over disk and clears conflict cleanly.
+            app.press("Edit A Kept")?;
+            std::fs::write(&a_path, "v5\nother").unwrap();
+            app.press_key("mod+s")?;
+            app.wait_for("id:conflict-overwrite")?;
+            app.press("id:conflict-overwrite")?;
+            app.wait_for_gone("id:disk-conflict-dialog", timeout)?;
+            app.wait_for("P=[kept-local|final] S=[kept-local|final] dirty=false modal=false")?;
+            assert_eq!(
+                std::fs::read_to_string(&a_path).unwrap(),
+                "kept-local\nfinal"
+            );
+            assert!(
+                lsp.saves
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(p, c)| p == &a_path && c == "kept-local\nfinal")
+            );
+        }
+
+        assert_ne!(light_dialog_bg, dark_dialog_bg);
+        assert_ne!(light_banner_bg, dark_banner_bg);
         Ok(())
     }
 }

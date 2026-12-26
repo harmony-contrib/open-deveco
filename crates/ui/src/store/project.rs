@@ -566,6 +566,17 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
+        super::editor::clear_disk_sync();
+        for &idx in &s.open_tabs {
+            if let Some(entry) = s.files.get(idx)
+                && !entry.dirty
+                && super::format::is_text(&entry.full_path)
+                && !analysis::is_package(&entry.full_path)
+                && let Some(text) = &entry.content
+            {
+                super::editor::record_disk_baseline(entry.full_path.clone(), text.clone());
+            }
+        }
         s.groups = Default::default();
         s.active_file_index = active_file_index;
         reveal_active_ancestors(s);
@@ -1255,6 +1266,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.binding_edit = None;
         s.showing_actions = false;
         s.reference_results.clear();
+        super::editor::clear_disk_sync();
     });
 }
 
@@ -1559,7 +1571,8 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
                         log::warn!("LSP refresh after edit: {err}");
                     }
                     migrated = Some((file.content.clone(), value.clone()));
-                    file.content = Some(value.into());
+                    file.content = Some(value.clone().into());
+                    super::editor::record_disk_baseline(path.clone(), value.into());
                 }
                 if let Some((Some(old), next)) = migrated
                     && let Some(sync) =
@@ -1717,7 +1730,8 @@ pub(crate) fn refresh_after_branch_switches(roots: &[PathBuf]) {
                             log::warn!("LSP checkout refresh failed: {err}");
                         }
                         migrated = Some((file.content.clone(), text.clone()));
-                        file.content = Some(text.into());
+                        file.content = Some(text.clone().into());
+                        super::editor::record_disk_baseline(path.clone(), text.into());
                     }
                     if let Some((Some(old), next)) = migrated
                         && let Some(sync) =
@@ -1766,8 +1780,33 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
     };
     let resources = services.project.index_resources(&root).unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
+    let disk_candidates: Vec<(PathBuf, open_deveco_core::FileEncoding)> =
+        state().with_untracked(|s| {
+            s.open_tabs
+                .iter()
+                .filter_map(|&idx| s.files.get(idx))
+                .filter(|file| {
+                    super::format::is_text(&file.full_path)
+                        && !analysis::is_package(&file.full_path)
+                        && super::editor::has_disk_baseline(&file.full_path)
+                })
+                .map(|file| {
+                    (
+                        file.full_path.clone(),
+                        super::format::encoding_for(s, &file.full_path),
+                    )
+                })
+                .collect()
+        });
+    let mut disk_reads = Vec::new();
+    for (path, encoding) in disk_candidates {
+        if let Ok(text) = super::editor::read_disk_text_with_encoding(&services, encoding, &path) {
+            disk_reads.push((path, text));
+        }
+    }
 
     let mut pruned_breakpoints = None;
+    let mut disk_bp_syncs = Vec::new();
     state().update(|s| {
         s.sync_focused_group();
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
@@ -1865,6 +1904,22 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         s.navigation
             .retain_files(new_files.iter().map(|file| file.full_path.as_path()));
         s.files = new_files;
+        s.open_tabs = next_tabs;
+        restore_active_tabs(s, next_active, next_split, active_slot);
+        let mut reloaded_any = false;
+        for (path, disk_text) in disk_reads {
+            if let Some(idx) = s.files.iter().position(|f| f.full_path == path)
+                && s.open_tabs.contains(&idx)
+            {
+                let (reloaded, sync) =
+                    super::editor::reconcile_disk_file(s, &services, idx, disk_text);
+                reloaded_any |= reloaded;
+                if let Some(sync) = sync {
+                    disk_bp_syncs.push(sync);
+                }
+            }
+        }
+        super::editor::retain_disk_paths(s);
         pruned_breakpoints = super::debug::reconcile_live_breakpoints(s);
         if s.plugin_undo
             .as_mut()
@@ -1872,9 +1927,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         {
             s.plugin_undo = None;
         }
-        s.open_tabs = next_tabs;
-        restore_active_tabs(s, next_active, next_split, active_slot);
-        if old_active.is_some() && next_active.is_none() {
+        if reloaded_any || (old_active.is_some() && next_active.is_none()) {
             reveal_active_ancestors(s);
             refresh_active_lsp_analysis(&services, s);
         }
@@ -1892,6 +1945,7 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
         push_log(s, log_owned);
     });
     crate::editor::media::invalidate_paths(paths);
+    super::debug::apply_breakpoint_edit_syncs(disk_bp_syncs);
     super::navigation::flush();
     if let Some((missing_files, data)) = pruned_breakpoints {
         super::debug::persist_breakpoints_for(&root, &data);
@@ -2773,5 +2827,250 @@ mod tests {
         ui.press("Test Phone")?;
         ui.wait_for_gone("刷新设备", timeout)?;
         ui.wait_for("Test Phone [phone]")
+    }
+
+    #[test]
+    fn watcher_and_tree_refresh_reload_clean_splits_and_flag_dirty_conflicts() -> Result<(), String>
+    {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId, ProjectTreeItem};
+        use std::sync::{Arc, Mutex};
+
+        struct WatcherProject {
+            changes: Mutex<Option<Vec<PathBuf>>>,
+        }
+        impl open_deveco_core::ProjectService for WatcherProject {
+            fn name(&self) -> &'static str {
+                "watcher-sync-test-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+                Ok(ProjectInfo {
+                    arkui_x: None,
+                    name: "watcher-sync".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(vec![ProjectTreeItem {
+                    relative_path: "A.ets".into(),
+                    name: "A.ets".into(),
+                    parent_relative_path: None,
+                    depth: 0,
+                    is_dir: false,
+                    language: Some(LanguageId::ArkTs),
+                    directory_role: None,
+                    module_kind: None,
+                    modified_ms: None,
+                }])
+            }
+            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+                std::fs::read_to_string(path)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+                std::fs::write(path, content)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+                self.changes.lock().unwrap().take()
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Default)]
+        struct WatcherLsp {
+            changes: Mutex<Vec<(PathBuf, String)>>,
+        }
+        impl open_deveco_core::LspService for WatcherLsp {
+            fn name(&self) -> &'static str {
+                "watcher-sync-test-lsp"
+            }
+            fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn change_document(&self, path: &Path, _: LanguageId, content: &str) -> CoreResult<()> {
+                self.changes
+                    .lock()
+                    .unwrap()
+                    .push((path.to_path_buf(), content.to_owned()));
+                Ok(())
+            }
+            fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+                Ok(content.to_owned())
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        use nsh_core::prelude::*;
+
+        #[derive(Clone)]
+        struct TestCtx {
+            root: PathBuf,
+            file: PathBuf,
+            project: Arc<WatcherProject>,
+            lsp: Arc<WatcherLsp>,
+        }
+        static CTX: Mutex<Option<TestCtx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("A.ets");
+        std::fs::write(&file, "clean_v1").unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(WatcherProject {
+            changes: Mutex::new(None),
+        });
+        let lsp = Arc::new(WatcherLsp::default());
+        set_app_services(AppServices {
+            project: project.clone(),
+            lsp: lsp.clone(),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some(TestCtx {
+            root,
+            file,
+            project,
+            lsp,
+        });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            open_here(vec![ctx.root]);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Watcher Sync Check",
+                    move || {
+                        let file = ctx.file.clone();
+                        let project = ctx.project.clone();
+                        let lsp = ctx.lsp.clone();
+
+                        split_tab(0, SplitDirection::Right);
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v1");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v1");
+
+                        // External write + watcher refresh updates both split panes and LSP.
+                        std::fs::write(&file, "clean_v2").unwrap();
+                        *project.changes.lock().unwrap() = Some(vec![file.clone()]);
+                        poll_workspace_fs_changes();
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "clean_v2");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "clean_v2");
+                        assert!(!is_tab_dirty(0));
+                        assert!(
+                            lsp.changes
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|(p, c)| p == &file && c == "clean_v2")
+                        );
+
+                        // Tree refresh while dirty preserves local buffer and records disk conflict banner state.
+                        update_active_content("dirty_local".into());
+                        std::fs::write(&file, "external_while_dirty").unwrap();
+                        refresh_workspace_tree();
+                        assert_eq!(pane_content(GroupId::PRIMARY).as_str(), "dirty_local");
+                        assert_eq!(pane_content(GroupId::SPLIT).as_str(), "dirty_local");
+                        assert!(is_tab_dirty(0));
+                        assert_eq!(
+                            pane_disk_conflict(GroupId::PRIMARY),
+                            Some((file.clone(), "external_while_dirty".into()))
+                        );
+                        assert_eq!(
+                            pane_disk_conflict(GroupId::SPLIT),
+                            Some((file, "external_while_dirty".into()))
+                        );
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("watcher-sync-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Watcher Sync Check")?;
+        app.press("Run Watcher Sync Check")?;
+        app.wait_for("watcher-sync-ok")?;
+        Ok(())
     }
 }

@@ -50,6 +50,7 @@ impl BannerLevel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BannerProvider {
+    DiskConflict,
     CompileError,
     ConfigFileChanged,
     PackageLockChanged,
@@ -69,6 +70,7 @@ pub(crate) enum BannerProvider {
 impl BannerProvider {
     pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::DiskConflict => "disk-conflict",
             Self::CompileError => "compile-error",
             Self::ConfigFileChanged => "config-file-changed",
             Self::PackageLockChanged => "package-lock-changed",
@@ -88,6 +90,7 @@ impl BannerProvider {
 
     fn priority(self) -> u8 {
         match self {
+            Self::DiskConflict => 5,
             Self::CompileError => 10,
             Self::CppAttachSources => 15,
             Self::ConfigFileChanged => 20,
@@ -838,13 +841,20 @@ pub(crate) fn evaluate(ctx: &ProviderContext) -> BannerStack {
 pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement {
     let split = split.into();
     let stack = computed(move || crate::store::banners::for_pane(split));
+    let conflict = computed(move || crate::store::pane_disk_conflict(split));
     when(
-        move || !stack.get().banners.is_empty(),
+        move || conflict.get().is_some() || !stack.get().banners.is_empty(),
         move || {
-            let current = stack.get();
-            let hidden = current.hidden;
-            let len = current.banners.len();
-            view()
+            let mut current = stack.get();
+            let active_conflict = conflict.get();
+            let has_conflict = active_conflict.is_some();
+            let mut hidden = current.hidden;
+            if has_conflict && current.banners.len() >= MAX_STACKED {
+                hidden += current.banners.len() + 1 - MAX_STACKED;
+                current.banners.truncate(MAX_STACKED - 1);
+            }
+            let len = current.banners.len() + usize::from(has_conflict);
+            let mut container = view()
                 .test_id(if split.is_primary() {
                     "editor-banners"
                 } else {
@@ -853,32 +863,103 @@ pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement 
                 .w_full()
                 .min_w(px(0.))
                 .flex_col()
-                .flex_shrink_0()
-                .children(
-                    current
-                        .banners
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(index, banner)| {
-                            row(
-                                split,
-                                banner,
-                                hidden,
-                                len > 0 && index + 1 == len && hidden > 0,
-                            )
-                        }),
-                )
+                .flex_shrink_0();
+            if let Some((path, _)) = active_conflict {
+                container =
+                    container.child(disk_conflict_row(path, hidden, len == 1 && hidden > 0));
+            }
+            container.children(current.banners.into_iter().enumerate().map(
+                move |(index, banner)| {
+                    let slot_idx = index + usize::from(has_conflict);
+                    row(
+                        split,
+                        banner,
+                        hidden,
+                        len > 0 && slot_idx + 1 == len && hidden > 0,
+                    )
+                },
+            ))
         },
+    )
+}
+
+fn disk_conflict_row(path: PathBuf, hidden: usize, show_more: bool) -> View {
+    let reload_path = path.clone();
+    let compare_path = path.clone();
+    let keep_path = path.clone();
+    let dismiss_path = path;
+    render_banner_row(
+        BannerProvider::DiskConflict.id(),
+        BannerLevel::Warning,
+        move || SharedString::from(nsh_core::t!("editor.banner.disk_conflict").to_string()),
+        vec![
+            (
+                "editor-banner.disk-conflict.reload".to_owned(),
+                "editor.banner.reload_disk",
+                std::rc::Rc::new(move || crate::store::resolve_disk_conflict_reload(&reload_path)),
+            ),
+            (
+                "editor-banner.disk-conflict.compare".to_owned(),
+                "editor.banner.compare_disk",
+                std::rc::Rc::new(move || crate::store::open_disk_conflict_compare(&compare_path)),
+            ),
+            (
+                "editor-banner.disk-conflict.keep-memory".to_owned(),
+                "editor.banner.keep_memory",
+                std::rc::Rc::new(move || crate::store::resolve_disk_conflict_overwrite(&keep_path)),
+            ),
+        ],
+        std::rc::Rc::new(move || crate::store::dismiss_disk_conflict_banner(&dismiss_path)),
+        None,
+        hidden,
+        show_more,
     )
 }
 
 fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: bool) -> View {
     let provider = banner.provider.id();
-    let level = banner.level;
     let message = banner.message;
-    let id = banner.id;
-    let dismiss_id = id.clone();
-    let persistent_id = id;
+    let dismiss_id = banner.id.clone();
+    let persistent_id = banner.id;
+    let actions = banner
+        .actions
+        .into_iter()
+        .map(|action| {
+            let action_id = format!("editor-banner.{provider}.{}", action.id);
+            let kind = action.kind;
+            let on_press: std::rc::Rc<dyn Fn()> =
+                std::rc::Rc::new(move || crate::store::banners::perform(split, kind.clone()));
+            (action_id, action.label_key, on_press)
+        })
+        .collect();
+    let on_persist: Option<std::rc::Rc<dyn Fn()>> = banner.persistent_dismiss.then(|| {
+        let on: std::rc::Rc<dyn Fn()> =
+            std::rc::Rc::new(move || crate::store::banners::dismiss_persistent(&persistent_id));
+        on
+    });
+    render_banner_row(
+        provider,
+        banner.level,
+        move || message.resolve(),
+        actions,
+        std::rc::Rc::new(move || crate::store::banners::dismiss_session(&dismiss_id)),
+        on_persist,
+        hidden,
+        show_more,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_banner_row(
+    provider: &'static str,
+    level: BannerLevel,
+    message: impl Fn() -> SharedString + Clone + 'static,
+    actions: Vec<(String, &'static str, std::rc::Rc<dyn Fn()>)>,
+    on_dismiss: std::rc::Rc<dyn Fn()>,
+    on_persist: Option<std::rc::Rc<dyn Fn()>>,
+    hidden: usize,
+    show_more: bool,
+) -> View {
     let mut actions_row = view().flex_row().items_center().gap_1().flex_shrink_0();
     if show_more {
         let tooltip = move || {
@@ -897,10 +978,7 @@ fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: b
                 .tooltip(hint_tooltip(tooltip)),
         );
     }
-    for action in banner.actions {
-        let action_id = format!("editor-banner.{provider}.{}", action.id);
-        let kind = action.kind;
-        let label = action.label_key;
+    for (action_id, label, on_press) in actions {
         actions_row = actions_row.child(
             button()
                 .test_id(&action_id)
@@ -911,7 +989,7 @@ fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: b
                 .flex_shrink_0()
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .on_press(move || crate::store::banners::perform(split, kind.clone()))
+                .on_press(move || on_press())
                 .child(
                     text(tr(label))
                         .text_size(px(12.))
@@ -926,17 +1004,17 @@ fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: b
             Lucide::X,
             tr("editor.banner.dismiss"),
             || false,
-            move || crate::store::banners::dismiss_session(&dismiss_id),
+            move || on_dismiss(),
         )
         .test_id(&format!("editor-banner.{provider}.dismiss")),
     );
-    if banner.persistent_dismiss {
+    if let Some(persist) = on_persist {
         actions_row = actions_row.child(
             icon_button(
                 Lucide::Ban,
                 tr("editor.banner.dont_show_again"),
                 || false,
-                move || crate::store::banners::dismiss_persistent(&persistent_id),
+                move || persist(),
             )
             .test_id(&format!("editor-banner.{provider}.persist")),
         );
@@ -958,14 +1036,14 @@ fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: b
             color(crate::theme::role(level.role()))
         }))
         .child(
-            text(move || message.resolve())
+            text(move || message())
                 .min_w(px(0.))
                 .flex_1()
                 .truncate()
                 .text_size(px(12.))
                 .line_height(LineHeight::Normal)
                 .text_color(|| theme().foreground)
-                .tooltip(hint_tooltip(move || message_hint.resolve())),
+                .tooltip(hint_tooltip(move || message_hint())),
         )
         .child(actions_row)
 }

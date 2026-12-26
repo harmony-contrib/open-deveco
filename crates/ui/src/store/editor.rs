@@ -95,6 +95,439 @@ pub(crate) enum TabTarget {
     GitReview,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiskConflict {
+    pub(crate) path: PathBuf,
+    pub(crate) label: String,
+    pub(crate) memory_text: SharedString,
+    pub(crate) disk_text: SharedString,
+    pub(crate) error: Option<String>,
+    pub(crate) notice: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct DiskSyncState {
+    baselines: std::collections::HashMap<PathBuf, SharedString>,
+    conflicts: std::collections::HashMap<PathBuf, SharedString>,
+    dismissed_banners: std::collections::HashMap<PathBuf, SharedString>,
+    dialog: Option<DiskConflict>,
+}
+
+fn disk_sync() -> Option<Signal<DiskSyncState>> {
+    nsh_core::prelude::try_global::<()>()?;
+    Some(crate::projects::local::<DiskSyncState>())
+}
+
+pub(crate) fn disk_conflict() -> Option<DiskConflict> {
+    disk_sync().and_then(|d| d.with(|d| d.dialog.clone()))
+}
+
+pub(crate) fn disk_conflict_open() -> bool {
+    disk_sync().is_some_and(|d| d.with(|d| d.dialog.is_some()))
+}
+
+pub(crate) fn close_disk_conflict() {
+    if let Some(d) = disk_sync() {
+        d.update(|d| d.dialog = None);
+    }
+}
+
+pub(crate) fn has_disk_baseline(path: &Path) -> bool {
+    disk_sync().is_some_and(|d| d.with_untracked(|d| d.baselines.contains_key(path)))
+}
+
+pub(crate) fn pane_disk_conflict(split: impl Into<GroupId>) -> Option<(PathBuf, SharedString)> {
+    let group = split.into();
+    let (path, dirty) = state().with(|s| {
+        s.pane_index(group)
+            .and_then(|i| s.files.get(i))
+            .map(|f| (f.full_path.clone(), f.dirty))
+    })?;
+    if !dirty {
+        return None;
+    }
+    disk_sync().and_then(|d| {
+        d.with(|d| {
+            let disk_text = d.conflicts.get(&path)?;
+            if d.dismissed_banners.get(&path) == Some(disk_text) {
+                return None;
+            }
+            Some((path, disk_text.clone()))
+        })
+    })
+}
+
+pub(crate) fn dismiss_disk_conflict_banner(path: &Path) {
+    if let Some(d) = disk_sync() {
+        d.update(|d| {
+            if let Some(text) = d.conflicts.get(path).cloned() {
+                d.dismissed_banners.insert(path.to_path_buf(), text);
+            }
+        });
+    }
+}
+
+pub(super) fn clear_disk_sync() {
+    if let Some(d) = disk_sync() {
+        d.set(DiskSyncState::default());
+    }
+}
+
+pub(super) fn record_disk_baseline(path: PathBuf, text: SharedString) {
+    if let Some(d) = disk_sync() {
+        d.update(|d| {
+            d.baselines.insert(path.clone(), text);
+            d.conflicts.remove(&path);
+            d.dismissed_banners.remove(&path);
+            if d.dialog.as_ref().is_some_and(|c| c.path == path) {
+                d.dialog = None;
+            }
+        });
+    }
+}
+
+fn record_disk_conflict(path: PathBuf, disk_text: SharedString) {
+    if let Some(d) = disk_sync() {
+        d.update(|d| {
+            if d.conflicts.get(&path) != Some(&disk_text) {
+                d.dismissed_banners.remove(&path);
+                d.conflicts.insert(path, disk_text);
+            }
+        });
+    }
+}
+
+pub(super) fn clear_disk_path(path: &Path) {
+    if let Some(d) = disk_sync() {
+        d.update(|d| {
+            d.baselines.remove(path);
+            d.conflicts.remove(path);
+            d.dismissed_banners.remove(path);
+            if d.dialog.as_ref().is_some_and(|c| c.path == path) {
+                d.dialog = None;
+            }
+        });
+    }
+}
+
+pub(super) fn retain_disk_paths(s: &IdeState) {
+    let keep: std::collections::HashSet<&PathBuf> = s
+        .open_tabs
+        .iter()
+        .filter_map(|&idx| s.files.get(idx).map(|f| &f.full_path))
+        .collect();
+    if let Some(d) = disk_sync() {
+        d.update(|d| {
+            d.baselines.retain(|path, _| keep.contains(path));
+            d.conflicts.retain(|path, _| keep.contains(path));
+            d.dismissed_banners.retain(|path, _| keep.contains(path));
+            if d.dialog.as_ref().is_some_and(|c| !keep.contains(&c.path)) {
+                d.dialog = None;
+            }
+        });
+    }
+}
+
+pub(super) fn read_disk_text_with_encoding(
+    services: &open_deveco_core::AppServices,
+    encoding: open_deveco_core::FileEncoding,
+    path: &Path,
+) -> open_deveco_core::CoreResult<String> {
+    if matches!(
+        encoding,
+        open_deveco_core::FileEncoding::Utf8 | open_deveco_core::FileEncoding::Utf8Bom
+    ) {
+        services.project.read_project_file(path)
+    } else {
+        std::fs::read(path)
+            .map(|bytes| super::format::decode_bytes(&bytes, encoding))
+            .map_err(|err| open_deveco_core::CoreError::Internal(err.to_string()))
+    }
+}
+
+pub(super) fn apply_disk_reload(
+    s: &mut IdeState,
+    services: &open_deveco_core::AppServices,
+    idx: usize,
+    disk_text: String,
+) -> Option<super::debug::BreakpointEditSync> {
+    let Some(file) = s.files.get_mut(idx) else {
+        return None;
+    };
+    let path = file.full_path.clone();
+    let language = file.language;
+    let prev = file.content.clone();
+    let next_shared: SharedString = disk_text.clone().into();
+    file.content = Some(next_shared.clone());
+    file.dirty = false;
+    let media =
+        open_deveco_core::MediaKind::from_path(&path).is_some() || analysis::is_package(&path);
+    if !media && let Err(err) = services.lsp.change_document(&path, language, &disk_text) {
+        log::warn!("LSP document reload ({}): {err}", path.display());
+    }
+    if s.plugin_undo
+        .as_ref()
+        .is_some_and(|undo| undo.contains(&path))
+    {
+        s.plugin_undo = None;
+    }
+    record_disk_baseline(path.clone(), next_shared);
+    prev.and_then(|old| {
+        super::debug::migrate_breakpoints_on_edit(s, &path, &old, &disk_text, false)
+    })
+}
+
+pub(super) fn reconcile_disk_file(
+    s: &mut IdeState,
+    services: &open_deveco_core::AppServices,
+    idx: usize,
+    disk_text: String,
+) -> (bool, Option<super::debug::BreakpointEditSync>) {
+    let Some(file) = s.files.get(idx) else {
+        return (false, None);
+    };
+    if !super::format::is_text(&file.full_path) || analysis::is_package(&file.full_path) {
+        return (false, None);
+    }
+    let path = file.full_path.clone();
+    let Some(baseline) =
+        disk_sync().and_then(|d| d.with_untracked(|d| d.baselines.get(&path).cloned()))
+    else {
+        return (false, None);
+    };
+    if disk_text == baseline.as_str() {
+        if let Some(d) = disk_sync() {
+            d.update(|d| {
+                d.conflicts.remove(&path);
+                d.dismissed_banners.remove(&path);
+            });
+        }
+        return (false, None);
+    }
+    if !file.dirty {
+        return (true, apply_disk_reload(s, services, idx, disk_text));
+    }
+    if file.content.as_deref() == Some(disk_text.as_str()) {
+        if let Some(f) = s.files.get_mut(idx) {
+            f.dirty = false;
+        }
+        record_disk_baseline(path, disk_text.into());
+        return (false, None);
+    }
+    record_disk_conflict(path, disk_text.into());
+    (false, None)
+}
+
+fn prepare_save_conflict(idx: usize, requested: Option<&SharedString>) -> Option<DiskConflict> {
+    let services = app_services();
+    let (full_path, label, encoding, baseline, memory_text) = state().with_untracked(|s| {
+        let file = s.files.get(idx)?;
+        if analysis::is_package(&file.full_path)
+            || super::tree_view::readonly(s, &file.full_path)
+            || open_deveco_core::MediaKind::from_path(&file.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+        {
+            return None;
+        }
+        let content = file.content.as_ref()?;
+        let baseline = disk_sync()
+            .and_then(|d| d.with_untracked(|d| d.baselines.get(&file.full_path).cloned()))?;
+        let memory_text = requested.cloned().unwrap_or_else(|| content.clone());
+        Some((
+            file.full_path.clone(),
+            file.path.to_string(),
+            super::format::encoding_for(s, &file.full_path),
+            baseline,
+            memory_text,
+        ))
+    })?;
+    let Ok(disk_text) = read_disk_text_with_encoding(&services, encoding, &full_path) else {
+        return None;
+    };
+    if disk_text == baseline.as_str() || disk_text == memory_text.as_str() {
+        return None;
+    }
+    let disk_shared: SharedString = disk_text.into();
+    record_disk_conflict(full_path.clone(), disk_shared.clone());
+    let conflict = DiskConflict {
+        path: full_path,
+        label,
+        memory_text,
+        disk_text: disk_shared,
+        error: None,
+        notice: None,
+    };
+    if let Some(d) = disk_sync() {
+        d.update(|d| d.dialog = Some(conflict.clone()));
+    }
+    Some(conflict)
+}
+
+pub(crate) fn resolve_disk_conflict_reload(path: &Path) {
+    let services = app_services();
+    let encoding = state().with_untracked(|s| super::format::encoding_for(s, path));
+    let disk_text = match read_disk_text_with_encoding(&services, encoding, path) {
+        Ok(text) => text,
+        Err(err) => {
+            let message = err.to_string();
+            if let Some(d) = disk_sync() {
+                d.update(|d| {
+                    if let Some(dialog) = d.dialog.as_mut()
+                        && dialog.path == path
+                    {
+                        dialog.error = Some(message.clone());
+                    }
+                });
+            }
+            set_status_custom(message);
+            return;
+        }
+    };
+    let mut bp_sync = None;
+    let mut reloaded_label = None;
+    state().update(|s| {
+        let Some(idx) = s.files.iter().position(|f| f.full_path == path) else {
+            clear_disk_path(path);
+            return;
+        };
+        reloaded_label = Some(s.files[idx].path.clone());
+        bp_sync = apply_disk_reload(s, &services, idx, disk_text);
+        if s.open_tabs.contains(&idx) {
+            refresh_active_lsp_analysis(&services, s);
+        }
+        if let Some(rel) = &reloaded_label {
+            let msg = format!("{}{rel}", nsh_core::t!("editor.conflict.reloaded"));
+            s.status_message = StatusText::Custom(msg.clone().into());
+            push_log(s, format!("[fs] {msg}"));
+        }
+    });
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
+    crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+}
+
+pub(crate) fn resolve_disk_conflict_overwrite(path: &Path) {
+    let services = app_services();
+    let modal_info = disk_sync().and_then(|d| {
+        d.with_untracked(|d| {
+            d.dialog
+                .as_ref()
+                .filter(|c| c.path == path)
+                .map(|c| (c.memory_text.clone(), c.disk_text.clone()))
+                .or_else(|| {
+                    d.conflicts
+                        .get(path)
+                        .map(|disk| (SharedString::default(), disk.clone()))
+                })
+        })
+    });
+    let Some((idx, label, memory_text, encoding, expected_disk)) = state().with_untracked(|s| {
+        let idx = s.files.iter().position(|f| f.full_path == path)?;
+        let file = &s.files[idx];
+        let encoding = super::format::encoding_for(s, path);
+        let memory = modal_info
+            .as_ref()
+            .filter(|(m, _)| !m.is_empty() || file.content.is_none())
+            .map(|(m, _)| m.clone())
+            .or_else(|| file.content.clone())?;
+        let expected = modal_info.map(|(_, d)| d);
+        Some((idx, file.path.to_string(), memory, encoding, expected))
+    }) else {
+        close_disk_conflict();
+        return;
+    };
+    if let Some(expected) = expected_disk
+        && let Ok(fresh_disk) = read_disk_text_with_encoding(&services, encoding, path)
+        && fresh_disk != expected.as_str()
+        && fresh_disk != memory_text.as_str()
+    {
+        let fresh_shared: SharedString = fresh_disk.into();
+        record_disk_conflict(path.to_path_buf(), fresh_shared.clone());
+        if let Some(d) = disk_sync() {
+            d.update(|d| {
+                let notice = Some(nsh_core::t!("editor.conflict.updated").to_string());
+                if let Some(dialog) = d.dialog.as_mut()
+                    && dialog.path == path
+                {
+                    dialog.disk_text = fresh_shared.clone();
+                    dialog.notice = notice;
+                    dialog.error = None;
+                } else {
+                    d.dialog = Some(DiskConflict {
+                        path: path.to_path_buf(),
+                        label,
+                        memory_text,
+                        disk_text: fresh_shared.clone(),
+                        error: None,
+                        notice,
+                    });
+                }
+            });
+        }
+        return;
+    }
+    let ok = write_file_inner(idx, Some(memory_text.clone()), true);
+    if ok {
+        if let Some(d) = disk_sync() {
+            d.update(|d| {
+                d.conflicts.remove(path);
+                d.dismissed_banners.remove(path);
+                if d.dialog.as_ref().is_some_and(|c| c.path == path) {
+                    d.dialog = None;
+                }
+            });
+        }
+        crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
+    } else {
+        let err = status_message().to_string();
+        if let Some(d) = disk_sync() {
+            d.update(|d| {
+                if let Some(dialog) = d.dialog.as_mut()
+                    && dialog.path == path
+                {
+                    dialog.error = Some(err);
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn open_disk_conflict_compare(path: &Path) {
+    let services = app_services();
+    let (memory_text, encoding, fallback_disk) = state().with_untracked(|s| {
+        let file = s.files.iter().find(|f| f.full_path == path);
+        let mem = disk_sync()
+            .and_then(|d| {
+                d.with_untracked(|d| {
+                    d.dialog
+                        .as_ref()
+                        .filter(|c| c.path == path)
+                        .map(|c| c.memory_text.to_string())
+                })
+            })
+            .or_else(|| {
+                file.and_then(|f| f.content.as_ref())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_default();
+        let disk = disk_sync()
+            .and_then(|d| {
+                d.with_untracked(|d| {
+                    d.dialog
+                        .as_ref()
+                        .filter(|c| c.path == path)
+                        .map(|c| c.disk_text.to_string())
+                        .or_else(|| d.conflicts.get(path).map(ToString::to_string))
+                })
+            })
+            .unwrap_or_default();
+        (mem, super::format::encoding_for(s, path), disk)
+    });
+    let disk_text =
+        read_disk_text_with_encoding(&services, encoding, path).unwrap_or(fallback_disk);
+    close_disk_conflict();
+    crate::editor::compare::compare_memory_with_disk(path.to_path_buf(), memory_text, disk_text);
+}
+
 pub(crate) fn can_close_target_other_tabs(split: impl Into<GroupId>, target: TabTarget) -> bool {
     let group = split.into();
     let git = crate::plugins::vcs::diff_tabs::group_tabs(group.legacy_split());
@@ -519,6 +952,35 @@ pub(super) fn select(index: usize, record: bool) {
         return;
     }
     let services = app_services();
+    let pre_check = state().with_untracked(|s| {
+        let entry = s.files.get(index)?;
+        if analysis::is_package(&entry.full_path)
+            || open_deveco_core::MediaKind::from_path(&entry.full_path)
+                == Some(open_deveco_core::MediaKind::Raster)
+            || !super::format::is_text(&entry.full_path)
+        {
+            return None;
+        }
+        let needs_load = entry.content.is_none()
+            || (!s.open_tabs.contains(&index)
+                && !entry.dirty
+                && super::lsp::plugin_target(entry, &services.plugins.catalog()));
+        if !needs_load && !has_disk_baseline(&entry.full_path) {
+            return None;
+        }
+        Some((
+            entry.full_path.clone(),
+            super::format::encoding_for(s, &entry.full_path),
+            needs_load,
+        ))
+    });
+    let pre_disk = pre_check.as_ref().map(|(path, encoding, _)| {
+        (
+            path.clone(),
+            read_disk_text_with_encoding(&services, *encoding, path),
+        )
+    });
+    let mut bp_sync = None;
     state().update(|s| {
         s.dismiss_side();
         let (full_path, rel_path, language, loaded_text, media) = {
@@ -539,6 +1001,7 @@ pub(super) fn select(index: usize, record: bool) {
             let media = open_deveco_core::MediaKind::from_path(&entry.full_path).is_some();
             let raster = open_deveco_core::MediaKind::from_path(&entry.full_path)
                 == Some(open_deveco_core::MediaKind::Raster);
+            let mut loaded_from_disk = false;
             if raster {
                 if entry.content.is_none() {
                     entry.content = Some(SharedString::default());
@@ -548,9 +1011,16 @@ pub(super) fn select(index: usize, record: bool) {
                     && !entry.dirty
                     && super::lsp::plugin_target(entry, &services.plugins.catalog()))
             {
-                match services.project.read_project_file(&entry.full_path) {
+                let disk_res = match &pre_disk {
+                    Some((p, res)) if p == &entry.full_path => res.clone(),
+                    _ => services.project.read_project_file(&entry.full_path),
+                };
+                match disk_res {
                     Ok(text) => {
-                        entry.content = Some(text.into());
+                        let shared: SharedString = text.into();
+                        entry.content = Some(shared.clone());
+                        record_disk_baseline(entry.full_path.clone(), shared);
+                        loaded_from_disk = true;
                     }
                     Err(err) => {
                         let msg = format!(
@@ -564,6 +1034,18 @@ pub(super) fn select(index: usize, record: bool) {
                     }
                 }
             }
+            let entry_path = entry.full_path.clone();
+            if !raster
+                && !loaded_from_disk
+                && let Some((checked_path, Ok(disk_text))) = &pre_disk
+                && checked_path == &entry_path
+            {
+                let (_, sync) = reconcile_disk_file(s, &services, index, disk_text.clone());
+                bp_sync = sync;
+            }
+            let Some(entry) = s.files.get(index) else {
+                return;
+            };
             (
                 entry.full_path.clone(),
                 entry.path.clone(),
@@ -610,6 +1092,7 @@ pub(super) fn select(index: usize, record: bool) {
         s.status_message =
             StatusText::Custom(format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into());
     });
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
 }
 
 // The cap is per physical group. Pinned and unsaved documents never become
@@ -807,17 +1290,23 @@ fn remove_tab(s: &mut IdeState, index: usize, group: impl Into<GroupId>, record:
     };
     s.groups.presentation.remove(&file.full_path);
     file.pinned = false;
+    let removed_path = file.full_path.clone();
+    let keep_cached = !has_disk_baseline(&removed_path) || file.dirty;
+    if !keep_cached {
+        file.content = None;
+    }
     if s.plugin_undo
         .as_ref()
-        .is_some_and(|undo| undo.contains(&file.full_path))
+        .is_some_and(|undo| undo.contains(&removed_path))
     {
         s.plugin_undo = None;
     }
     s.workspace_symbol_results
-        .retain(|symbol| symbol.file != file.full_path);
-    if let Err(err) = app_services().lsp.close_document(&file.full_path) {
+        .retain(|symbol| symbol.file != removed_path);
+    if let Err(err) = app_services().lsp.close_document(&removed_path) {
         log::warn!("LSP close: {err}");
     }
+    clear_disk_path(&removed_path);
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1026,9 +1515,11 @@ impl ClosePlan {
                     let file = &mut s.files[index];
                     // Force the next open through ProjectService instead of
                     // resurrecting the discarded contents from the cache.
+                    let discarded_path = file.full_path.clone();
                     file.content = None;
                     file.dirty = false;
-                    super::format::discard_encoding(&mut s.formats, &file.full_path);
+                    super::format::discard_encoding(&mut s.formats, &discarded_path);
+                    clear_disk_path(&discarded_path);
                 }
             }
             let previous = s.active_file_index;
@@ -1415,7 +1906,11 @@ fn split_into(
                 entry.content = Some(SharedString::default());
             } else if entry.content.is_none() {
                 match services.project.read_project_file(&entry.full_path) {
-                    Ok(text) => entry.content = Some(text.into()),
+                    Ok(text) => {
+                        let shared: SharedString = text.into();
+                        entry.content = Some(shared.clone());
+                        record_disk_baseline(entry.full_path.clone(), shared);
+                    }
                     Err(err) => {
                         let msg = format!(
                             "{}: {} ({err})",
@@ -2134,6 +2629,11 @@ pub fn save_active_file() {
     if !crate::editor::manifest::apply_if_open() {
         return;
     }
+    if let Some(index) = active_file_index()
+        && prepare_save_conflict(index, None).is_some()
+    {
+        return;
+    }
     super::lsp::save::save();
 }
 
@@ -2147,6 +2647,13 @@ pub(super) fn write_active_file() {
 /// A user can keep typing while optional save actions run. In that case
 /// persist the revision they saved and keep subsequent edits dirty.
 pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
+    let _ = write_file_inner(idx, requested, false);
+}
+
+fn write_file_inner(idx: usize, requested: Option<SharedString>, force: bool) -> bool {
+    if !force && prepare_save_conflict(idx, requested.as_ref()).is_some() {
+        return false;
+    }
     let mut profile = false;
     let mut written = None;
     let services = app_services();
@@ -2161,8 +2668,8 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             .files
             .get(idx)
             .and_then(|file| history_owner(s, &file.full_path));
+        let encoding = super::format::encoding_for(s, &s.files[idx].full_path);
         let (full_path, rel_path, snapshot, write_res) = {
-            let encoding = super::format::encoding_for(s, &s.files[idx].full_path);
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
@@ -2221,7 +2728,7 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
                 push_log(s, format!("[fs] {}", s.status_message.resolve()));
-                written = Some((full_path, snapshot));
+                written = Some((full_path, snapshot, encoding));
             }
             Err(err) => {
                 log::error!("Failed to save active file {rel_path}: {err}");
@@ -2238,7 +2745,15 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             }
         }
     });
-    if let Some((path, snapshot)) = written {
+    if let Some((path, snapshot, encoding)) = written {
+        if has_disk_baseline(&path)
+            || read_disk_text_with_encoding(&services, encoding, &path)
+                .ok()
+                .as_deref()
+                == Some(snapshot.as_str())
+        {
+            record_disk_baseline(path.clone(), snapshot.clone());
+        }
         if let Err(e) = services
             .lsp
             .did_save(&path, &super::format::display(snapshot))
@@ -2252,12 +2767,19 @@ pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
             crate::plugins::vcs::diff_tabs::refresh_path(&root, &relative);
             super::git::refresh();
         }
+        super::testing::saved();
+        super::inspection::changed();
+        if profile {
+            super::migration::profile_changed();
+        }
+        return true;
     }
     super::testing::saved();
     super::inspection::changed();
     if profile {
         super::migration::profile_changed();
     }
+    false
 }
 
 /// Accept only an unambiguous source already indexed by the open project.
@@ -2293,6 +2815,7 @@ pub(crate) fn reload_clean_path(path: &Path) {
             && !file.dirty
         {
             file.content = None;
+            clear_disk_path(path);
         }
     });
 }
@@ -2357,6 +2880,9 @@ pub fn try_open_diagnostic_location(file: PathBuf, line: u32, column: u32) -> bo
             s.join_group(idx, group);
             s.active_file_index = Some(idx);
             super::navigation::request(s, line, column);
+            if !raster {
+                record_disk_baseline(file.clone(), text.clone().into());
+            }
             if !media {
                 let _ = services.lsp.open_document(&file, language, &text);
                 refresh_active_lsp_analysis(&services, s);
@@ -2614,12 +3140,17 @@ pub(crate) fn set_sticky_lines_max(lines: u8) {
 }
 
 pub fn reload_all_from_disk() {
+    let services = app_services();
     let paths: Vec<(usize, std::path::PathBuf, open_deveco_core::FileEncoding)> = state()
         .with_untracked(|s| {
             s.files
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| !f.dirty && super::format::is_text(&f.full_path))
+                .filter(|(i, f)| {
+                    !f.dirty
+                        && super::format::is_text(&f.full_path)
+                        && (s.open_tabs.contains(i) || f.content.is_some())
+                })
                 .map(|(i, f)| {
                     (
                         i,
@@ -2632,29 +3163,20 @@ pub fn reload_all_from_disk() {
     let mut reloaded = 0usize;
     let mut bp_syncs = Vec::new();
     for (idx, path, encoding) in paths {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let decoded = super::format::decode_bytes(&bytes, encoding);
-            let mut sync = None;
+        if let Ok(decoded) = read_disk_text_with_encoding(&services, encoding, &path) {
             state().update(|s| {
-                let prev = if let Some(file) = s.files.get_mut(idx) {
-                    let prev = file.content.clone();
-                    file.content = Some(decoded.clone().into());
-                    prev
-                } else {
-                    None
-                };
-                sync = prev.and_then(|old| {
-                    super::debug::migrate_breakpoints_on_edit(s, &path, &old, &decoded, false)
-                });
+                if let Some(sync) = apply_disk_reload(s, &services, idx, decoded) {
+                    bp_syncs.push(sync);
+                }
             });
-            if let Some(sync) = sync {
-                bp_syncs.push(sync);
-            }
             reloaded += 1;
         }
     }
     super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     state().update(|s| {
+        if reloaded > 0 {
+            refresh_active_lsp_analysis(&services, s);
+        }
         s.status_message = StatusText::DebugNotice(
             format!("{} ({reloaded})", nsh_core::t!("menu.reload_all")).into(),
         );
@@ -3272,5 +3794,271 @@ mod tab_tests {
         app.wait_for("id:close-discard")?;
         app.press("id:close-discard")?;
         app.wait_for("State A [0, 1] false B [3] true")
+    }
+
+    #[test]
+    fn save_conflict_blocks_overwrite_and_reconciles_reload_overwrite_and_disk_race()
+    -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{AppServices, CoreResult, Diagnostic, LanguageId, ProjectTreeItem};
+        use std::sync::{Arc, Mutex};
+
+        struct DiskProject(Mutex<Option<Vec<PathBuf>>>);
+        impl open_deveco_core::ProjectService for DiskProject {
+            fn name(&self) -> &'static str {
+                "disk-conflict-test-project"
+            }
+            fn detect_project(&self, root: &Path) -> CoreResult<open_deveco_core::ProjectInfo> {
+                Ok(open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "disk-conflict".into(),
+                    root: root.to_path_buf(),
+                    bundle_name: None,
+                    modules: Vec::new(),
+                    products: Vec::new(),
+                    build_modes: Vec::new(),
+                })
+            }
+            fn list_recent_projects(
+                &self,
+            ) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(&self, _: &open_deveco_core::ProjectInfo) -> CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+                Ok(vec![ProjectTreeItem {
+                    relative_path: "A.ets".into(),
+                    name: "A.ets".into(),
+                    parent_relative_path: None,
+                    depth: 0,
+                    is_dir: false,
+                    language: Some(LanguageId::ArkTs),
+                    directory_role: None,
+                    module_kind: None,
+                    modified_ms: None,
+                }])
+            }
+            fn read_project_file(&self, path: &Path) -> CoreResult<String> {
+                std::fs::read_to_string(path)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn write_project_file(&self, path: &Path, content: &str) -> CoreResult<()> {
+                std::fs::write(path, content)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))
+            }
+            fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(
+                &self,
+                _: &Path,
+            ) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(
+                &self,
+                _: &Path,
+                _: &str,
+            ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn save_toolchain_settings(
+                &self,
+                _: &open_deveco_core::ToolchainSettings,
+            ) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(Default::default())
+            }
+            fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn take_workspace_changes(&self) -> Option<Vec<PathBuf>> {
+                self.0.lock().unwrap().take()
+            }
+            fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Default)]
+        struct DiskLsp {
+            changes: Mutex<Vec<String>>,
+            saves: Mutex<Vec<String>>,
+        }
+        impl open_deveco_core::LspService for DiskLsp {
+            fn name(&self) -> &'static str {
+                "disk-conflict-test-lsp"
+            }
+            fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+                Ok(())
+            }
+            fn change_document(&self, _: &Path, _: LanguageId, content: &str) -> CoreResult<()> {
+                self.changes.lock().unwrap().push(content.to_owned());
+                Ok(())
+            }
+            fn did_save(&self, _: &Path, content: &str) -> CoreResult<()> {
+                self.saves.lock().unwrap().push(content.to_owned());
+                Ok(())
+            }
+            fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+                Ok(Vec::new())
+            }
+            fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
+                Ok(content.to_owned())
+            }
+        }
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+            }
+        }
+
+        use nsh_core::prelude::*;
+
+        #[derive(Clone)]
+        struct TestCtx {
+            root: PathBuf,
+            file: PathBuf,
+            lsp: Arc<DiskLsp>,
+        }
+        static CTX: Mutex<Option<TestCtx>> = Mutex::new(None);
+        struct ClearCtx;
+        impl Drop for ClearCtx {
+            fn drop(&mut self) {
+                *CTX.lock().unwrap() = None;
+            }
+        }
+        let _clear = ClearCtx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file = root.join("A.ets");
+        std::fs::write(&file, "v1").unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let lsp = Arc::new(DiskLsp::default());
+        set_app_services(AppServices {
+            project: Arc::new(DiskProject(Mutex::new(None))),
+            lsp: lsp.clone(),
+            ..original
+        });
+        *CTX.lock().unwrap() = Some(TestCtx { root, file, lsp });
+
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            let done = signal(false);
+            let ctx = CTX.lock().unwrap().clone().unwrap();
+            super::project::open_here(vec![ctx.root]);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(crate::controls::secondary_button(
+                    "Run Disk Conflict Store Check",
+                    move || {
+                        let file = ctx.file.clone();
+                        let lsp = ctx.lsp.clone();
+
+                        // External disk edit before refresh + local edit + Save blocks overwrite cleanly.
+                        std::fs::write(&file, "external_v2").unwrap();
+                        update_active_content("local_v1".into());
+                        save_active_file();
+                        assert_eq!(std::fs::read_to_string(&file).unwrap(), "external_v2");
+                        assert!(is_tab_dirty(0));
+                        assert!(lsp.saves.lock().unwrap().is_empty());
+                        assert_eq!(disk_conflict().unwrap().disk_text.as_str(), "external_v2");
+                        assert!(pane_disk_conflict(GroupId::PRIMARY).is_some());
+
+                        // External disk changes a 2nd time while modal is open -> overwrite guard refreshes dialog instead of clobbering.
+                        std::fs::write(&file, "external_v3").unwrap();
+                        resolve_disk_conflict_overwrite(&file);
+                        assert_eq!(std::fs::read_to_string(&file).unwrap(), "external_v3");
+                        let refreshed = disk_conflict().unwrap();
+                        assert_eq!(refreshed.disk_text.as_str(), "external_v3");
+                        assert!(refreshed.notice.is_some());
+
+                        // Confirming overwrite against latest disk snapshot writes local content and updates baseline.
+                        resolve_disk_conflict_overwrite(&file);
+                        assert_eq!(std::fs::read_to_string(&file).unwrap(), "local_v1");
+                        assert!(!is_tab_dirty(0));
+                        assert!(disk_conflict().is_none());
+                        assert!(pane_disk_conflict(GroupId::PRIMARY).is_none());
+                        assert_eq!(lsp.saves.lock().unwrap().as_slice(), ["local_v1"]);
+
+                        // External change + Reload from Disk replaces buffer cleanly and updates LSP + reload_all_from_disk.
+                        std::fs::write(&file, "external_v4").unwrap();
+                        update_active_content("local_v2".into());
+                        save_active_file();
+                        assert!(disk_conflict().is_some());
+                        resolve_disk_conflict_reload(&file);
+                        assert_eq!(active_content().as_str(), "external_v4");
+                        assert!(!is_tab_dirty(0));
+                        assert!(disk_conflict().is_none());
+                        assert!(
+                            lsp.changes
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|c| c == "external_v4")
+                        );
+
+                        std::fs::write(&file, "external_v5").unwrap();
+                        reload_all_from_disk();
+                        assert_eq!(active_content().as_str(), "external_v5");
+                        assert!(
+                            lsp.changes
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|c| c == "external_v5")
+                        );
+                        done.set(true);
+                    },
+                ))
+                .child(when(move || done.get(), || text("disk-store-ok")))
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(900.), px(600.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Run Disk Conflict Store Check")?;
+        app.press("Run Disk Conflict Store Check")?;
+        app.wait_for("disk-store-ok")?;
+        Ok(())
     }
 }

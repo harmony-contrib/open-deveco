@@ -221,6 +221,9 @@ enum TabRequest {
         left: PathBuf,
         right: PathBuf,
     },
+    DiskConflict {
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -510,6 +513,13 @@ fn title_for(request: &TabRequest) -> SharedString {
             name(right)
         )
         .into(),
+        TabRequest::DiskConflict { path } => format!(
+            "{} ({} ↔ {})",
+            name(path),
+            nsh_core::t!("editor.conflict.memory_side"),
+            nsh_core::t!("editor.conflict.disk_side")
+        )
+        .into(),
     }
 }
 
@@ -649,6 +659,17 @@ fn build_file_sides(
             virtual_side("", Origin::Value, left_text),
             virtual_side("", Origin::Value, right_text),
         ),
+        TabRequest::DiskConflict { path } => {
+            let mut left = file_side(path.clone(), left_text, true);
+            left.label = nsh_core::t!("editor.conflict.memory_side").into();
+            let mut right = virtual_side(
+                &nsh_core::t!("editor.conflict.disk_side"),
+                Origin::Value,
+                right_text,
+            );
+            right.language = language_for(path);
+            (left, right)
+        }
     }
 }
 
@@ -683,6 +704,19 @@ fn spawn_file_load(owner: Owner, data: Signal<CompareTab>, serial: u64, request:
                     )
                 }
                 TabRequest::Directory { .. } => return,
+                TabRequest::DiskConflict { path } => {
+                    let mem = store::search_file_index(path)
+                        .and_then(store::plugin_file)
+                        .and_then(|file| file.content)
+                        .map(|text| Source::Buffer(text.to_string()))
+                        .unwrap_or_else(|| Source::Disk(path.clone()));
+                    (
+                        mem,
+                        Source::Disk(path.clone()),
+                        nsh_core::t!("editor.conflict.memory_side").to_string(),
+                        nsh_core::t!("editor.conflict.disk_side").to_string(),
+                    )
+                }
             };
             let binary = nsh_core::t!("compare.binary").to_string();
             let result = blocking(move || {
@@ -751,6 +785,28 @@ fn open_file_compare(left: PathBuf, right: Option<PathBuf>) {
 
 pub(crate) fn compare_paths(left: PathBuf, right: PathBuf) {
     open_file_compare(left, Some(right));
+}
+
+pub(crate) fn compare_memory_with_disk(path: PathBuf, memory_text: String, disk_text: String) {
+    let request = TabRequest::DiskConflict { path };
+    let title = title_for(&request);
+    let split = store::split_focused();
+    let (_id, _owner, data) = open_tab(split, request.clone(), title.clone());
+    let left_text = store::format::display(SharedString::from(memory_text)).to_string();
+    let right_text = store::format::display(SharedString::from(disk_text)).to_string();
+    let (left, right) = build_file_sides(&request, left_text, right_text);
+    data.update(|tab| {
+        tab.title = title.clone();
+        tab.serial = tab.serial.wrapping_add(1);
+        let mut pair = PairState {
+            left,
+            right,
+            ..Default::default()
+        };
+        pair.recompute();
+        tab.pair = Some(pair);
+        tab.status = Status::Ready;
+    });
 }
 
 fn compare(left: PathBuf, right: Option<PathBuf>) {
