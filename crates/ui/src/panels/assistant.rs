@@ -1023,7 +1023,16 @@ mod tests {
             emit: &mut dyn FnMut(&str),
         ) -> open_deveco_core::CoreResult<()> {
             self.requests.lock().unwrap().push(request.clone());
-            emit("OK");
+            let reply = if request.prompt.contains("[fences:embedded]") {
+                "Here is the snippet:\n```ets\nconst s = \"```\";\n/*\n * ```\n */\nconst after = 42;\n```\nDone."
+            } else if request.prompt.contains("[fences:four]") {
+                "````markdown\n```ets\nconst inner = 4;\n```\n````\n"
+            } else if request.prompt.contains("[fences:unclosed]") {
+                "Header\n```ets\nconst trap = \"```\";\nconst unclosed = 1;"
+            } else {
+                "OK"
+            };
+            emit(reply);
             Ok(())
         }
         fn tools(
@@ -1526,5 +1535,118 @@ mod tests {
         assert!(reqs[0].context.tool_result.is_empty());
         assert!(reqs[0].context.diagnostic.contains("DIAG_PROBLEM_MARKER"));
         Ok(())
+    }
+
+    fn fence_chat_body(appearance: Appearance) -> impl IntoElement {
+        let body = scoped_chat_body();
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || format!("Buf={}", store::active_content().replace('\n', "|")))
+                    .test_id("assistant-test-buffer"),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(body))
+    }
+
+    #[component]
+    fn FenceChatLightHarness() -> impl IntoElement {
+        fence_chat_body(Appearance::Light)
+    }
+
+    #[component]
+    fn FenceChatDarkHarness() -> impl IntoElement {
+        fence_chat_body(Appearance::Dark)
+    }
+
+    fn verify_assistant_fences(root: fn() -> nsh_engine::Root) -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider();
+        let mut cfg = nsh_engine::EngineConfig::new(root());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        let context = "id:assistant-context";
+        ui.wait_for(field)?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+
+        // 1. Embedded triple backticks in string/comment: Copy, Review, and inline apply share exact full text.
+        ui.press(context)?;
+        ui.press("id:ai.file")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.type_text(field, "[fences:embedded]")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("embedded reply completed", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("id:assistant-copy-code-0-1")?;
+        ui.wait_for("id:assistant-review-0-1")?;
+        ui.wait_for("id:assistant-insert-0-1")?;
+        ui.wait_for("id:assistant-create-0-1")?;
+        ui.press("id:assistant-copy-code-0-1")?;
+        let expected_embedded = "const s = \"```\";\n/*\n * ```\n */\nconst after = 42;";
+        assert_eq!(ui.screen().clipboard(), Some(expected_embedded));
+
+        ui.press("id:assistant-review-0-1")?;
+        ui.wait_for("id:ai-accept-0")?;
+        ui.press("id:ai-accept-0")?;
+        ui.wait_for("Buf=const s = \"```\";|/*| * ```| */|const after = 42;")?;
+
+        // 2. Outer four-backtick fence: Copy and Insert preserve inner triple-backtick fences intact.
+        ui.press(context)?;
+        ui.press("id:ai.file")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.type_text(field, "[fences:four]")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("four-backtick reply completed", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 2
+        })?;
+        ui.wait_for("id:assistant-copy-code-1-0")?;
+        ui.press("id:assistant-copy-code-1-0")?;
+        assert_eq!(
+            ui.screen().clipboard(),
+            Some("```ets\nconst inner = 4;\n```")
+        );
+        ui.press("id:assistant-insert-1-0")?;
+        ui.wait_until("inserted four-backtick block", timeout, |s| {
+            s.texts()
+                .iter()
+                .any(|t| t.starts_with("Buf=") && t.contains("```ets|const inner = 4;|```"))
+        })?;
+
+        // 3. Unclosed fence containing inline backticks renders only plain text with zero action buttons.
+        ui.press(context)?;
+        ui.press("id:ai.file")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+        ui.type_text(field, "[fences:unclosed]")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("unclosed reply completed", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 3
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        ui.wait_for("id:assistant-copy-reply-2")?;
+        ui.wait_for("Header\n```ets\nconst trap = \"```\";\nconst unclosed = 1;")?;
+        for button_id in [
+            "id:assistant-copy-code-2-0",
+            "id:assistant-copy-code-2-1",
+            "id:assistant-review-2-0",
+            "id:assistant-review-2-1",
+            "id:assistant-insert-2-0",
+            "id:assistant-insert-2-1",
+            "id:assistant-create-2-0",
+            "id:assistant-create-2-1",
+        ] {
+            assert_eq!(ui.screen().count(button_id)?, 0, "{button_id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn assistant_fences_preserve_embedded_backticks_match_inline_review_and_suppress_unclosed_actions_across_themes()
+    -> Result<(), String> {
+        verify_assistant_fences(nsh_testing::windowed_root::<FenceChatLightHarness>)?;
+        verify_assistant_fences(nsh_testing::windowed_root::<FenceChatDarkHarness>)
     }
 }
