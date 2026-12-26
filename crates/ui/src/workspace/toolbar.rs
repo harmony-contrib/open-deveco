@@ -464,7 +464,11 @@ fn apply_menu() -> impl IntoElement {
         )
 }
 
-fn active_config_section_header() -> impl IntoElement {
+pub(super) fn config_menu_section_header(
+    name: impl IntoReactive<SharedString>,
+) -> impl IntoElement {
+    let name = name.into_reactive();
+    let has_name = name.clone().map(|s| !s.is_empty());
     view()
         .px_2()
         .py_1()
@@ -478,8 +482,8 @@ fn active_config_section_header() -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(|| theme().muted_foreground),
         )
-        .child(when(profiles::has_active, || {
-            text(profiles::active_name)
+        .child(when(has_name, move || {
+            text(name.clone())
                 .text_size(px(11.5))
                 .text_color(|| theme().popover_foreground)
                 .max_w(px(160.))
@@ -487,42 +491,64 @@ fn active_config_section_header() -> impl IntoElement {
         }))
 }
 
-fn active_config_edit_action(id: &'static str) -> nsh_base::MenuItemElement {
+pub(super) fn config_menu_edit_action(
+    id: impl Into<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let id: SharedString = id.into();
     crate::controls::icon_menu_action(
         Some(Lucide::Pencil),
         tr("run_config.edit_active"),
         None,
-        profiles::edit_active,
+        on_select,
     )
-    .test_id(id)
-    .disabled(|| !profiles::can_edit_active())
+    .test_id(id.as_ref())
+    .disabled(disabled)
 }
 
-fn active_config_delete_detail() -> SharedString {
-    match profiles::delete_disabled_reason() {
+fn config_delete_detail_for(
+    reason: &std::sync::Arc<dyn Fn() -> Option<&'static str>>,
+) -> SharedString {
+    match reason() {
         Some(key) => nsh_core::t!(key).into(),
         None => SharedString::default(),
     }
 }
 
-fn active_config_delete_action(id: &'static str) -> impl IntoElement {
+pub(super) fn config_menu_delete_action(
+    id: impl Into<SharedString>,
+    reason: impl Fn() -> Option<&'static str> + 'static,
+    can_delete: impl Fn() -> bool + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let detail_id = id.clone();
+    let reason: std::sync::Arc<dyn Fn() -> Option<&'static str>> = std::sync::Arc::new(reason);
+    let reason_check = reason.clone();
+    let can_delete = computed(can_delete);
+    let select_disabled = std::sync::Arc::new(on_select);
+    let select_enabled = select_disabled.clone();
     when(
-        || profiles::delete_disabled_reason().is_some(),
+        move || reason_check().is_some(),
         move || {
+            let on_disabled = select_disabled.clone();
+            let reason_detail = reason.clone();
             crate::controls::icon_menu_action_detail(
                 Some(Lucide::Trash),
                 tr("run_config.delete"),
-                active_config_delete_detail,
-                profiles::request_delete_active,
+                move || config_delete_detail_for(&reason_detail),
+                move || on_disabled(),
             )
-            .test_id(id)
+            .test_id(detail_id.as_ref())
             .disabled(|| true)
         },
     )
     .otherwise(move || {
+        let on_enabled = select_enabled.clone();
         crate::controls::menu_action_row(
-            lucide_icon(Lucide::Trash, 13.0, || {
-                if profiles::can_delete_active() {
+            lucide_icon(Lucide::Trash, 13.0, move || {
+                if can_delete.get() {
                     color(theme().destructive)
                 } else {
                     color(theme().muted_foreground)
@@ -530,11 +556,28 @@ fn active_config_delete_action(id: &'static str) -> impl IntoElement {
             }),
             tr("run_config.delete"),
             "",
-            profiles::request_delete_active,
+            move || on_enabled(),
         )
-        .test_id(id)
-        .disabled(|| !profiles::can_delete_active())
+        .test_id(id.as_ref())
+        .disabled(move || !can_delete.get())
     })
+}
+
+fn active_config_section_header() -> impl IntoElement {
+    config_menu_section_header(|| SharedString::from(profiles::active_name()))
+}
+
+fn active_config_edit_action(id: &'static str) -> nsh_base::MenuItemElement {
+    config_menu_edit_action(id, || !profiles::can_edit_active(), profiles::edit_active)
+}
+
+fn active_config_delete_action(id: &'static str) -> impl IntoElement {
+    config_menu_delete_action(
+        id,
+        profiles::delete_disabled_reason,
+        profiles::can_delete_active,
+        profiles::request_delete_active,
+    )
 }
 
 fn config_more_menu() -> impl IntoElement {
