@@ -275,6 +275,7 @@ impl Choice {
     fn icon(&self) -> (Lucide, Tone) {
         match self {
             Self::Branch(r) if r.kind == RefKind::Remote => (Lucide::Globe, Tone::Neutral),
+            Self::Branch(r) if r.kind == RefKind::Tag => (Lucide::Tag, Tone::Neutral),
             Self::Recent(_) | Self::Branch(_) => (Lucide::GitBranch, Tone::Accent),
             Self::Group(g) => (
                 if g.collapsed {
@@ -311,7 +312,9 @@ impl Choice {
             Self::Recent(_) => Some("vcs.recent"),
             Self::Branch(r) if r.kind == RefKind::Local => Some("vcs.local"),
             Self::Group(g) if g.kind == RefKind::Local => Some("vcs.local"),
-            Self::Branch(_) | Self::Group(_) => Some("vcs.remotes"),
+            Self::Branch(r) if r.kind == RefKind::Remote => Some("vcs.remotes"),
+            Self::Group(g) if g.kind == RefKind::Remote => Some("vcs.remotes"),
+            Self::Branch(_) | Self::Group(_) => Some("vcs.tags"),
             _ => None,
         }
     }
@@ -321,6 +324,11 @@ impl Choice {
             Self::Branch(r) if r.kind == RefKind::Remote => Operation::Track {
                 name: r.name.clone(),
             },
+            Self::Branch(r) if r.kind == RefKind::Tag => {
+                Operation::Workflow(vcs::Workflow::Checkout {
+                    id: format!("refs/tags/{}", r.name),
+                })
+            }
             Self::Recent(r) | Self::Branch(r) => Operation::SwitchBranch {
                 name: r.name.clone(),
             },
@@ -514,6 +522,8 @@ enum SubmenuActionKind {
     Rename,
     Delete,
     DeleteRemote,
+    PushTag,
+    DeleteTag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -657,6 +667,19 @@ fn submenu_kinds(branch: &GitRef, scope: &CurrentScope) -> Vec<SubmenuActionKind
             SubmenuActionKind::Rename,
         ];
     }
+    if branch.kind == RefKind::Tag {
+        return vec![
+            SubmenuActionKind::Checkout,
+            SubmenuActionKind::NewBranchFrom,
+            SubmenuActionKind::CompareWithCurrent,
+            SubmenuActionKind::ShowDiffWithWorkingTree,
+            SubmenuActionKind::RebaseCurrentOnto,
+            SubmenuActionKind::MergeIntoCurrent,
+            SubmenuActionKind::NewWorktreeFrom,
+            SubmenuActionKind::PushTag,
+            SubmenuActionKind::DeleteTag,
+        ];
+    }
     let mut kinds = Vec::new();
     if !scope.fully_checked_out {
         kinds.push(SubmenuActionKind::Checkout);
@@ -717,7 +740,11 @@ fn build_submenu_items(
             SubmenuActionKind::Checkout => SubmenuItem {
                 kind,
                 icon: Lucide::ArrowRight,
-                label: tr("vcs.checkout_branch")(),
+                label: tr(if branch.kind == RefKind::Tag {
+                    "vcs.checkout"
+                } else {
+                    "vcs.checkout_branch"
+                })(),
                 disabled_reason: worktree_guard(),
                 separator_before: false,
             },
@@ -889,6 +916,20 @@ fn build_submenu_items(
                 },
                 separator_before: true,
             },
+            SubmenuActionKind::PushTag => SubmenuItem {
+                kind,
+                icon: Lucide::ArrowUpFromLine,
+                label: tr("vcs.push_tag")(),
+                disabled_reason: repo_guard(),
+                separator_before: true,
+            },
+            SubmenuActionKind::DeleteTag => SubmenuItem {
+                kind,
+                icon: Lucide::Trash,
+                label: tr("vcs.delete_tag")(),
+                disabled_reason: busy_guard(),
+                separator_before: false,
+            },
         })
         .collect()
 }
@@ -909,14 +950,14 @@ fn run_submenu_item(
             if writing() {
                 return;
             }
-            let op = if branch.kind == RefKind::Remote {
-                Operation::Track {
+            let op = match branch.kind {
+                RefKind::Local => Operation::SwitchBranch {
                     name: branch.name.clone(),
-                }
-            } else {
-                Operation::SwitchBranch {
+                },
+                RefKind::Remote => Operation::Track {
                     name: branch.name.clone(),
-                }
+                },
+                RefKind::Tag => Operation::Workflow(vcs::Workflow::Checkout { id: source_ref }),
             };
             dispatch(op);
         }
@@ -966,7 +1007,11 @@ fn run_submenu_item(
                 return;
             }
             dispatch(Operation::Workflow(vcs::Workflow::Rebase {
-                base: branch.name.clone(),
+                base: if branch.kind == RefKind::Tag {
+                    source_ref
+                } else {
+                    branch.name.clone()
+                },
                 steps: None,
             }));
         }
@@ -977,15 +1022,18 @@ fn run_submenu_item(
             if writing() {
                 return;
             }
-            let op = if branch.kind == RefKind::Remote {
-                Operation::Workflow(vcs::Workflow::MergeRef {
+            let op = match branch.kind {
+                RefKind::Remote => Operation::Workflow(vcs::Workflow::MergeRef {
                     source: branch.name.clone(),
                     target: current,
-                })
-            } else {
-                Operation::Merge {
+                }),
+                RefKind::Tag => Operation::Workflow(vcs::Workflow::MergeRef {
+                    source: source_ref,
+                    target: current,
+                }),
+                RefKind::Local => Operation::Merge {
                     name: branch.name.clone(),
-                }
+                },
             };
             dispatch(op);
         }
@@ -1033,6 +1081,17 @@ fn run_submenu_item(
                 }));
             }
         }
+        SubmenuActionKind::PushTag => {
+            workflows::at(workflows::Dialog::PushTag, branch.name.clone());
+        }
+        SubmenuActionKind::DeleteTag => {
+            if writing() {
+                return;
+            }
+            dispatch(Operation::Workflow(vcs::Workflow::DeleteTag {
+                name: branch.name.clone(),
+            }));
+        }
     }
 }
 
@@ -1051,6 +1110,7 @@ struct BranchListOptions<'a> {
     annotated: bool,
     show_actions: bool,
     show_recent: bool,
+    show_tags: bool,
     group_by_prefix: bool,
     recent: &'a [String],
     collapsed: &'a BTreeSet<(RefKind, String)>,
@@ -1265,9 +1325,20 @@ fn build_rows(
         .filter(|r| r.kind == RefKind::Remote && r.name.to_lowercase().contains(&q))
         .map(|r| (r.clone(), branch_scope(r, ctx)))
         .collect();
+    let tags: Vec<(GitRef, CurrentScope)> = if options.show_tags {
+        refs.iter()
+            .filter(|r| r.kind == RefKind::Tag && r.name.to_lowercase().contains(&q))
+            .map(|r| (r.clone(), branch_scope(r, ctx)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if options.group_by_prefix {
         append_grouped_section(&mut rows, RefKind::Local, locals, options.collapsed);
         append_grouped_section(&mut rows, RefKind::Remote, remotes, options.collapsed);
+        if options.show_tags {
+            append_grouped_section(&mut rows, RefKind::Tag, tags, options.collapsed);
+        }
     } else {
         let mut current_locals = Vec::new();
         let mut other_locals = Vec::new();
@@ -1287,6 +1358,11 @@ fn build_rows(
         rows.extend(current_locals);
         rows.extend(other_locals);
         rows.extend(remotes.into_iter().map(|(r, scope)| RowEntry {
+            choice: Choice::Branch(r),
+            scope: Some(scope),
+            depth: 0,
+        }));
+        rows.extend(tags.into_iter().map(|(r, scope)| RowEntry {
             choice: Choice::Branch(r),
             scope: Some(scope),
             depth: 0,
@@ -1328,6 +1404,7 @@ fn choices(
             annotated,
             show_actions,
             show_recent: false,
+            show_tags: false,
             group_by_prefix: false,
             recent: &[],
             collapsed: &empty,
@@ -1395,6 +1472,7 @@ fn list(
             annotated: store::git::annotated(),
             show_actions: store::git::show_search_actions(),
             show_recent: store::git::show_recent_branches(),
+            show_tags: store::git::show_tags(),
             group_by_prefix: store::git::group_by_prefix(),
             recent: &recent,
             collapsed: &collapsed,
@@ -1540,7 +1618,7 @@ fn list(
             return;
         }
         match item.kind {
-            SubmenuActionKind::Delete => {
+            SubmenuActionKind::Delete | SubmenuActionKind::DeleteTag => {
                 submenu.set(None);
                 pending_delete.set(Some(PendingDelete {
                     branch: open.branch,
@@ -1755,6 +1833,16 @@ fn list(
                 || store::git::set_show_recent_branches(!store::git::show_recent_branches()),
             )
             .test_id("branch.show_recent"),
+        )
+        .child(
+            crate::controls::context_menu_check_action(
+                store::git::show_tags,
+                tr("vcs.show_tags"),
+                None,
+                || false,
+                || store::git::set_show_tags(!store::git::show_tags()),
+            )
+            .test_id("branch.show_tags"),
         )
         .child(
             crate::controls::context_menu_check_action(
@@ -2477,7 +2565,9 @@ fn list(
                                 };
                                 let destructive = matches!(
                                     kind,
-                                    SubmenuActionKind::Delete | SubmenuActionKind::DeleteRemote
+                                    SubmenuActionKind::Delete
+                                        | SubmenuActionKind::DeleteRemote
+                                        | SubmenuActionKind::DeleteTag
                                 );
                                 let text_col = if let Some(why) = reason.clone() {
                                     view()
@@ -2585,27 +2675,35 @@ fn list(
             let Some(pending) = pending_delete.get() else {
                 return Vec::new();
             };
-            let prompt = if pending.remote_parts.is_some() {
-                SharedString::from(nsh_core::t!(
-                    "vcs.confirm_delete_remote_branch",
-                    branch = pending.branch.name.clone()
-                ))
-            } else {
-                SharedString::from(nsh_core::t!(
-                    "vcs.confirm_delete_branch",
-                    branch = pending.branch.name.clone()
-                ))
-            };
-            let delete_op = match pending.remote_parts {
-                Some((remote, target_branch)) => Operation::Workflow(
-                    vcs::Workflow::DeleteRemoteBranch {
+            let (prompt, delete_op) = match (&pending.branch.kind, pending.remote_parts) {
+                (_, Some((remote, target_branch))) => (
+                    SharedString::from(nsh_core::t!(
+                        "vcs.confirm_delete_remote_branch",
+                        branch = pending.branch.name.clone()
+                    )),
+                    Operation::Workflow(vcs::Workflow::DeleteRemoteBranch {
                         remote,
                         branch: target_branch,
+                    }),
+                ),
+                (RefKind::Tag, None) => (
+                    SharedString::from(nsh_core::t!(
+                        "vcs.confirm_delete_tag",
+                        tag = pending.branch.name.clone()
+                    )),
+                    Operation::Workflow(vcs::Workflow::DeleteTag {
+                        name: pending.branch.name,
+                    }),
+                ),
+                (_, None) => (
+                    SharedString::from(nsh_core::t!(
+                        "vcs.confirm_delete_branch",
+                        branch = pending.branch.name.clone()
+                    )),
+                    Operation::DeleteBranch {
+                        name: pending.branch.name,
                     },
                 ),
-                None => Operation::DeleteBranch {
-                    name: pending.branch.name,
-                },
             };
             let cancel = move || {
                 pending_delete.set(None);
@@ -4197,6 +4295,7 @@ mod tests {
                 annotated: false,
                 show_actions: false,
                 show_recent: false,
+                show_tags: false,
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
@@ -4247,6 +4346,7 @@ mod tests {
                 annotated: false,
                 show_actions: false,
                 show_recent: false,
+                show_tags: false,
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
@@ -4272,6 +4372,7 @@ mod tests {
                 annotated: false,
                 show_actions: false,
                 show_recent: false,
+                show_tags: false,
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &folded,
@@ -4305,6 +4406,7 @@ mod tests {
                 annotated: false,
                 show_actions: false,
                 show_recent: false,
+                show_tags: false,
                 group_by_prefix: false,
                 recent: &[],
                 collapsed: &empty,
@@ -4947,6 +5049,29 @@ mod tests {
                         summary: String::new(),
                     })
                 }
+                Operation::Workflow(vcs::Workflow::Checkout { id }) => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("Checkout:{id}")));
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        repo.branch = "HEAD (detached)".to_owned();
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+                Operation::Workflow(vcs::Workflow::DeleteTag { name }) => {
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("DeleteTag:{name}")));
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        repo.refs
+                            .retain(|r| !(r.kind == RefKind::Tag && r.name == *name));
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
                 other => {
                     state
                         .ops
@@ -5000,6 +5125,7 @@ mod tests {
                 annotated: false,
                 show_actions: true,
                 show_recent: true,
+                show_tags: false,
                 group_by_prefix: true,
                 recent: &recent,
                 collapsed: &empty,
@@ -5044,6 +5170,7 @@ mod tests {
                 annotated: false,
                 show_actions: false,
                 show_recent: true,
+                show_tags: false,
                 group_by_prefix: false,
                 recent: &recent,
                 collapsed: &empty,
@@ -5069,6 +5196,7 @@ mod tests {
                 annotated: false,
                 show_actions: true,
                 show_recent: false,
+                show_tags: false,
                 group_by_prefix: true,
                 recent: &recent,
                 collapsed: &folded,
@@ -5533,6 +5661,438 @@ mod tests {
             }
             app.wait_for("only-a")?;
             app.wait_for("Recent")?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn TagRowsProbe() -> impl IntoElement {
+        crate::projects::test_scope();
+        let make = |name: &str, kind| GitRef {
+            kind,
+            name: name.to_owned(),
+        };
+        let refs = vec![
+            make("main", RefKind::Local),
+            make("v1.0", RefKind::Local),
+            make("origin/main", RefKind::Remote),
+            make("v1.0", RefKind::Tag),
+            make("release/v2.0", RefKind::Tag),
+            make("release/v2.1", RefKind::Tag),
+        ];
+        let ctx = RepoScope {
+            multi_roots: false,
+            sync_all: false,
+            selected_root: None,
+            selected_branch: Some("main".to_owned()),
+            roots: Vec::new(),
+            status: BTreeMap::new(),
+        };
+        let empty = BTreeSet::new();
+
+        // When Show Tags is off, tags are hidden and excluded from exact search.
+        let hidden = build_rows(
+            "release/v2.0",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: false,
+                show_tags: false,
+                group_by_prefix: true,
+                recent: &[],
+                collapsed: &empty,
+            },
+        );
+        assert!(hidden.is_empty());
+
+        // When Show Tags is on with Group by Prefix, Tags renders below Remote and groups slashed tags.
+        let grouped = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: false,
+                show_tags: true,
+                group_by_prefix: true,
+                recent: &[],
+                collapsed: &empty,
+            },
+        );
+        let last_remote_idx = grouped
+            .iter()
+            .rposition(|e| e.choice.section() == Some("vcs.remotes"))
+            .unwrap();
+        let first_tag_idx = grouped
+            .iter()
+            .position(|e| e.choice.section() == Some("vcs.tags"))
+            .unwrap();
+        assert!(first_tag_idx > last_remote_idx);
+        assert!(grouped.iter().any(|e| {
+            e.choice
+                == Choice::Group(PrefixGroup {
+                    kind: RefKind::Tag,
+                    path: "release".to_owned(),
+                    segment: "release".to_owned(),
+                    depth: 0,
+                    collapsed: false,
+                })
+        }));
+        assert!(grouped.iter().any(|e| {
+            e.choice == Choice::Branch(make("release/v2.0", RefKind::Tag)) && e.depth == 1
+        }));
+
+        // Same short name `v1.0` keeps distinct Local and Tag rows, icons, selection preservation, and actions.
+        let tag_ref = make("v1.0", RefKind::Tag);
+        let local_ref = make("v1.0", RefKind::Local);
+        assert_eq!(
+            Choice::Branch(tag_ref.clone()).icon(),
+            (Lucide::Tag, Tone::Neutral)
+        );
+        assert_eq!(Choice::Branch(tag_ref.clone()).section(), Some("vcs.tags"));
+        assert_ne!(
+            resolve_preserved_index(&grouped, &Choice::Branch(tag_ref.clone())),
+            resolve_preserved_index(&grouped, &Choice::Branch(local_ref.clone()))
+        );
+
+        let dispatched_tag = std::cell::RefCell::new(Vec::new());
+        Choice::Branch(tag_ref.clone()).run(|op| dispatched_tag.borrow_mut().push(op));
+        assert_eq!(
+            *dispatched_tag.borrow(),
+            vec![Operation::Workflow(vcs::Workflow::Checkout {
+                id: "refs/tags/v1.0".to_owned(),
+            })]
+        );
+
+        let dispatched_local = std::cell::RefCell::new(Vec::new());
+        Choice::Branch(local_ref.clone()).run(|op| dispatched_local.borrow_mut().push(op));
+        assert_eq!(
+            *dispatched_local.borrow(),
+            vec![Operation::SwitchBranch {
+                name: "v1.0".to_owned(),
+            }]
+        );
+
+        // Tag submenu excludes branch-only CheckoutAndRebase/Update/Rename and uses Tag checkout/delete/push.
+        let scope = branch_scope(&tag_ref, &ctx);
+        let kinds = submenu_kinds(&tag_ref, &scope);
+        assert!(!kinds.contains(&SubmenuActionKind::CheckoutAndRebase));
+        assert!(!kinds.contains(&SubmenuActionKind::Update));
+        assert!(!kinds.contains(&SubmenuActionKind::Rename));
+        assert!(kinds.contains(&SubmenuActionKind::Checkout));
+        assert!(kinds.contains(&SubmenuActionKind::PushTag));
+        assert!(kinds.contains(&SubmenuActionKind::DeleteTag));
+
+        let tag_sub_ops = std::cell::RefCell::new(Vec::new());
+        run_submenu_item(
+            SubmenuActionKind::Checkout,
+            &tag_ref,
+            Some("main".to_owned()),
+            |op| tag_sub_ops.borrow_mut().push(op),
+        );
+        run_submenu_item(
+            SubmenuActionKind::RebaseCurrentOnto,
+            &tag_ref,
+            Some("main".to_owned()),
+            |op| tag_sub_ops.borrow_mut().push(op),
+        );
+        run_submenu_item(
+            SubmenuActionKind::MergeIntoCurrent,
+            &tag_ref,
+            Some("main".to_owned()),
+            |op| tag_sub_ops.borrow_mut().push(op),
+        );
+        run_submenu_item(
+            SubmenuActionKind::DeleteTag,
+            &tag_ref,
+            Some("main".to_owned()),
+            |op| tag_sub_ops.borrow_mut().push(op),
+        );
+        assert_eq!(
+            *tag_sub_ops.borrow(),
+            vec![
+                Operation::Workflow(vcs::Workflow::Checkout {
+                    id: "refs/tags/v1.0".to_owned(),
+                }),
+                Operation::Workflow(vcs::Workflow::Rebase {
+                    base: "refs/tags/v1.0".to_owned(),
+                    steps: None,
+                }),
+                Operation::Workflow(vcs::Workflow::MergeRef {
+                    source: "refs/tags/v1.0".to_owned(),
+                    target: "main".to_owned(),
+                }),
+                Operation::Workflow(vcs::Workflow::DeleteTag {
+                    name: "v1.0".to_owned(),
+                }),
+            ]
+        );
+
+        // Unfiltered flat layout places Tags below Remote as flat rows cleanly.
+        let flat = build_rows(
+            "",
+            &ctx,
+            refs,
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: false,
+                show_tags: true,
+                group_by_prefix: false,
+                recent: &[],
+                collapsed: &empty,
+            },
+        );
+        assert!(flat.iter().any(|e| {
+            e.choice == Choice::Branch(make("release/v2.0", RefKind::Tag)) && e.depth == 0
+        }));
+        text("tag-rows-ok")
+    }
+
+    #[test]
+    fn tags_section_builds_below_remote_groups_by_prefix_and_disambiguates_same_named_branch()
+    -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TagRowsProbe>());
+        let mut app = nsh_testing::Headless::start(config).expect("tag rows probe");
+        app.wait_for("tag-rows-ok")
+    }
+
+    #[test]
+    fn show_tags_toggle_filters_navigates_and_disambiguates_same_named_branch_across_themes()
+    -> Result<(), String> {
+        use nsh_core::Checked;
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-307-tags-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut repos = BTreeMap::new();
+            repos.insert(
+                root.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "v1.0".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Remote,
+                        },
+                        GitRef {
+                            name: "v1.0".into(),
+                            kind: RefKind::Tag,
+                        },
+                        GitRef {
+                            name: "release/v2.0".into(),
+                            kind: RefKind::Tag,
+                        },
+                    ],
+                },
+            );
+            let vcs_state = std::sync::Arc::new(std::sync::Mutex::new(StatefulVcsData {
+                repos,
+                fail_switches_for: BTreeSet::new(),
+                ops: Vec::new(),
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(StatefulBranchProject::new(
+                    prefs.clone(),
+                    vcs_state.clone(),
+                )),
+                ..original
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app = nsh_testing::Headless::start(config).expect("show tags menu");
+
+            // Show Tags defaults to false: Tags section is hidden and tag-only query finds nothing.
+            assert!(!prefs.lock().unwrap().branch_show_tags);
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Current")?;
+            assert!(!app.screen().texts().contains(&"Tags"));
+
+            app.type_text("id:branch-search", "release/v2.0")?;
+            app.wait_for("No matching branches or actions")?;
+            for _ in 0..12 {
+                app.press_key("backspace")?;
+            }
+            app.wait_for("origin/main")?;
+
+            // Select Local branch `v1.0` (row 9), then enable Settings -> Show Tags: persists and preserves selection.
+            let local_idle_bg = app
+                .screen()
+                .view_style("id:branch-item-9")?
+                .unwrap()
+                .background_color;
+            for _ in 0..9 {
+                app.press_key("down")?;
+            }
+            let local_selected_bg = app
+                .screen()
+                .view_style("id:branch-item-9")?
+                .unwrap()
+                .background_color;
+            assert_ne!(local_selected_bg, local_idle_bg);
+
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.show_tags")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.show_tags")?
+                    .checked,
+                Some(Checked::False)
+            );
+            app.press("id:branch.show_tags")?;
+            app.wait_for_gone("id:branch.show_tags", Duration::from_secs(1))?;
+            assert!(prefs.lock().unwrap().branch_show_tags);
+            app.wait_for("Tags")?;
+            app.wait_for("release")?;
+            assert_eq!(
+                app.screen()
+                    .view_style("id:branch-item-9")?
+                    .unwrap()
+                    .background_color,
+                local_selected_bg
+            );
+
+            // Search `v1.0`: shows distinct Local (item 0) and Tags (item 1) rows.
+            app.type_text("id:branch-search", "v1.0")?;
+            app.wait_for("Tags")?;
+            app.wait_for_gone("id:branch-item-2", Duration::from_secs(1))?;
+            let local_v1_y = app
+                .screen()
+                .layout("id:branch-item-0")?
+                .ok_or_else(|| "missing local v1.0 row".to_owned())?
+                .bounds
+                .origin
+                .y;
+            let tag_v1_y = app
+                .screen()
+                .layout("id:branch-item-1")?
+                .ok_or_else(|| "missing tag v1.0 row".to_owned())?
+                .bounds
+                .origin
+                .y;
+            assert!(local_v1_y < tag_v1_y);
+
+            // Move selection from Local `v1.0` (0) to Tag `v1.0` (1): highlights ONLY Tag row.
+            let tag_idle_bg = app
+                .screen()
+                .view_style("id:branch-item-1")?
+                .unwrap()
+                .background_color;
+            app.press_key("down")?;
+            let tag_selected_bg = app
+                .screen()
+                .view_style("id:branch-item-1")?
+                .unwrap()
+                .background_color;
+            assert_ne!(tag_selected_bg, tag_idle_bg);
+            assert_eq!(
+                app.screen()
+                    .view_style("id:branch-item-0")?
+                    .unwrap()
+                    .background_color,
+                tag_idle_bg
+            );
+
+            // Open Tag `v1.0` submenu via Right and cancel Escape without mutating HEAD; then verify Delete Tag confirmation + Esc cancel.
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.wait_for("Checkout Revision…")?;
+            app.wait_for("New Branch from 'v1.0'…")?;
+            app.wait_for("Push Tag")?;
+            app.wait_for("Delete Tag")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-submenu", Duration::from_secs(1))?;
+            assert!(vcs_state.lock().unwrap().ops.is_empty());
+
+            app.press_key("right")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press_key("up")?;
+            app.press_key("enter")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.wait_for(
+                "Delete tag 'v1.0'? This removes the tag reference from the local repository.",
+            )?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch-delete-confirm", Duration::from_secs(1))?;
+            assert!(
+                vcs_state.lock().unwrap().repos[&root]
+                    .refs
+                    .iter()
+                    .any(|r| r.kind == RefKind::Tag && r.name == "v1.0")
+            );
+
+            // Press Enter on Tag `v1.0`: dispatches detached tag checkout, never SwitchBranch/Track, and never pollutes Recent.
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("HEAD (detached)")?;
+            {
+                let ops = &vcs_state.lock().unwrap().ops;
+                assert!(ops.iter().any(|(_, op)| op == "Checkout:refs/tags/v1.0"));
+                assert!(
+                    !ops.iter()
+                        .any(|(_, op)| op.starts_with("Switch:") || op.starts_with("Track:"))
+                );
+            }
+
+            // Reopen popup: Recent is still absent, prefixed tag `release/v2.0` is searchable, and disabling Show Tags hides it again.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Tags")?;
+            assert!(!app.screen().texts().contains(&"Recent"));
+            app.type_text("id:branch-search", "release/v2.0")?;
+            app.wait_for("release/v2.0")?;
+
+            app.press("id:branch.settings")?;
+            app.wait_for("id:branch.show_tags")?;
+            assert_eq!(
+                app.screen()
+                    .accessibility_state("id:branch.show_tags")?
+                    .checked,
+                Some(Checked::True)
+            );
+            app.press("id:branch.show_tags")?;
+            app.wait_for_gone("id:branch.show_tags", Duration::from_secs(1))?;
+            assert!(!prefs.lock().unwrap().branch_show_tags);
+            app.wait_for("No matching branches or actions")?;
+            assert!(!app.screen().texts().contains(&"Tags"));
+
+            // Escape closes cleanly without altering detached HEAD.
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            assert_eq!(
+                vcs_state.lock().unwrap().repos[&root].branch,
+                "HEAD (detached)"
+            );
         }
         Ok(())
     }

@@ -210,6 +210,9 @@ pub struct IdePreferences {
     /// Show recently visited branches above the local section in the Git branches popup.
     #[serde(default = "default_true")]
     pub branch_show_recent: bool,
+    /// Show Git tags in a dedicated section in the Git branches popup.
+    #[serde(default)]
+    pub branch_show_tags: bool,
     /// Group branches with `/` prefixes into collapsible folders in the Git branches popup.
     pub branch_group_by_prefix: bool,
 }
@@ -256,6 +259,7 @@ impl Default for IdePreferences {
             dismissed_editor_banners: Default::default(),
             branch_search_actions: true,
             branch_show_recent: true,
+            branch_show_tags: false,
             branch_group_by_prefix: true,
         }
     }
@@ -483,5 +487,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(!restored.branch_show_recent);
+    }
+
+    #[test]
+    fn branch_show_tags_defaults_disabled_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.branch_show_tags);
+        let mut prefs = IdePreferences::default();
+        assert!(!prefs.branch_show_tags);
+        prefs.branch_show_tags = true;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.branch_show_tags);
     }
 }
