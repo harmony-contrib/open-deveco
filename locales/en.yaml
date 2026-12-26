@@ -1930,7 +1930,7 @@ panels:
   profiler_peak: "Peak"
   profiler_no_report: "Record a running app or import a CPU profile, heap snapshot or HiTrace file."
   ohpm_update_module: "Update All"
-  ohpm_dirty: "Save oh-package.json5 first."
+  ohpm_dirty: "Save %{file} first."
   ohpm_duplicate_scope: "This package occurs in multiple scopes. Remove the intended entry in the manifest."
   profiler_lane_time: "Time"
   profiler_lane_thread: "Thread"

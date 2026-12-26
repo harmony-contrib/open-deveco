@@ -1930,7 +1930,7 @@ panels:
   profiler_peak: "Пик"
   profiler_no_report: "Запишите профиль приложения или откройте профиль ЦП, снимок кучи или файл HiTrace."
   ohpm_update_module: "Обновить все"
-  ohpm_dirty: "Сначала сохраните oh-package.json5."
+  ohpm_dirty: "Сначала сохраните %{file}."
   ohpm_duplicate_scope: "Пакет есть в нескольких разделах. Удалите нужную запись в манифесте."
   profiler_lane_time: "Время"
   profiler_lane_thread: "Поток"

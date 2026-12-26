@@ -480,7 +480,7 @@ pub fn poll_runtime_streams() {
         run_output::finish(Some(&nsh_core::t!("status.task_lost")));
     }
     if let Some(op) = &ohpm_op_done {
-        super::ohpm::sync_open_file_from_disk(&op.manifest);
+        super::ohpm::sync_open_package_files(&op.dir, &op.manifest, op.project_scope);
         let root = current_project_root();
         if op.report.as_ref().is_ok_and(|r| r.success)
             && let Ok(project) = app_services().project.detect_project(&root)

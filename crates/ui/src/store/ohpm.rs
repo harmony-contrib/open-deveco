@@ -899,6 +899,116 @@ pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
     package_operation(OhpmOperation::Remove { name: pkg_name });
 }
 
+fn same_package_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (
+                open_deveco_core::path::canonicalize_clean(a),
+                open_deveco_core::path::canonicalize_clean(b),
+            ),
+            (Ok(ca), Ok(cb)) if ca == cb
+        )
+}
+
+fn path_starts_with_dir(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir)
+        || matches!(
+            (
+                open_deveco_core::path::canonicalize_clean(path),
+                open_deveco_core::path::canonicalize_clean(dir),
+            ),
+            (Ok(cp), Ok(cd)) if cp.starts_with(&cd)
+        )
+}
+
+fn is_ohpm_package_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, "oh-package.json5" | "oh-package-lock.json5"))
+}
+
+fn relative_slash_path(dir: &Path, target: &Path) -> Option<String> {
+    let format_rel = |rel: &Path| -> Option<String> {
+        let joined = rel
+            .components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        (!joined.is_empty()).then_some(joined)
+    };
+    if let Ok(rel) = target.strip_prefix(dir) {
+        return format_rel(rel);
+    }
+    let cp = open_deveco_core::path::canonicalize_clean(target).ok()?;
+    let cd = open_deveco_core::path::canonicalize_clean(dir).ok()?;
+    format_rel(cp.strip_prefix(cd).ok()?)
+}
+
+fn blocking_dirty_ohpm_file(dir: &Path, manifest: &Path, project_scope: bool) -> Option<String> {
+    let lockfile = dir.join("oh-package-lock.json5");
+    if has_dirty_path(|path| same_package_path(path, manifest)) {
+        return Some(
+            manifest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("oh-package.json5")
+                .to_owned(),
+        );
+    }
+    if has_dirty_path(|path| same_package_path(path, &lockfile)) {
+        return Some("oh-package-lock.json5".to_owned());
+    }
+    if !project_scope {
+        return None;
+    }
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|file| {
+                file.dirty
+                    && path_starts_with_dir(&file.full_path, dir)
+                    && is_ohpm_package_file(&file.full_path)
+            })
+            .map(|file| {
+                relative_slash_path(dir, &file.full_path).unwrap_or_else(|| {
+                    file.full_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("oh-package.json5")
+                        .to_owned()
+                })
+            })
+    })
+}
+
+pub(super) fn sync_open_package_files(dir: &Path, manifest: &Path, project_scope: bool) {
+    let mut targets = vec![manifest.to_path_buf(), dir.join("oh-package-lock.json5")];
+    if project_scope {
+        let extra = state().with_untracked(|s| {
+            s.files
+                .iter()
+                .filter(|file| {
+                    !file.dirty
+                        && path_starts_with_dir(&file.full_path, dir)
+                        && is_ohpm_package_file(&file.full_path)
+                })
+                .map(|file| file.full_path.clone())
+                .collect::<Vec<_>>()
+        });
+        targets.extend(extra);
+    }
+    let mut synced: Vec<PathBuf> = Vec::new();
+    for path in targets {
+        if !synced
+            .iter()
+            .any(|existing| same_package_path(existing, &path))
+        {
+            sync_open_file_from_disk(&path);
+            synced.push(path);
+        }
+    }
+}
+
 pub(super) fn sync_open_file_from_disk(path: &Path) {
     let services = app_services();
     let Ok(disk_text) = services.project.read_project_file(path) else {
@@ -1318,6 +1428,7 @@ fn run_package(
     if !confirm && state().with(|s| s.ohpm_confirmation.is_some()) {
         return;
     }
+    let project_scope = pin.is_some() || matches!(op, OhpmOperation::InstallAll);
     let (dir, manifest, label) = if let Some((conflict, _)) = &pin {
         let dir = current_project_root();
         (
@@ -1325,21 +1436,25 @@ fn run_package(
             dir.join("oh-package.json5"),
             conflict.name.clone(),
         )
+    } else if project_scope {
+        let dir = current_project_root();
+        let label = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("root")
+            .to_owned();
+        (dir.clone(), dir.join("oh-package.json5"), label)
     } else if let Some(m) = ohpm_active_module() {
         (m.package_dir, m.oh_package_path, m.module_name)
     } else {
         state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into()));
         return;
     };
-    if has_dirty_path(|path| {
-        path == manifest
-            || (pin.is_some()
-                && path.starts_with(&dir)
-                && path
-                    .file_name()
-                    .is_some_and(|n| n == "oh-package.json5" || n == "oh-package-lock.json5"))
-    }) {
-        state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_dirty").into()));
+    if let Some(dirty_file) = blocking_dirty_ohpm_file(&dir, &manifest, project_scope) {
+        state().update(|s| {
+            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_dirty", file = dirty_file).into());
+        });
         return;
     }
     let pkg_name = match &op {
@@ -1358,7 +1473,7 @@ fn run_package(
             .unwrap_or("https://ohpm.openharmony.cn/ohpm/")
             .to_owned();
         let rc = root.join(".ohpmrc");
-        if state().with(|s| s.files.iter().any(|f| f.full_path == rc && f.dirty)) {
+        if has_dirty_path(|path| same_package_path(path, &rc)) {
             state().update(|s| s.ohpm_notice = Some(nsh_core::t!("kit.dirty").into()));
             return;
         }
@@ -1404,6 +1519,7 @@ fn run_package(
         s.status_message = StatusText::Custom(msg.into());
     });
     let services = app_services();
+    let outcome_dir = dir.clone();
     std::thread::spawn(move || {
         let report = (|| {
             cancel.check()?;
@@ -1423,8 +1539,10 @@ fn run_package(
         .map_err(|e| e.to_string());
         let _ = tx.send(OhpmOpOutcome {
             root,
-            pkg_name,
+            dir: outcome_dir,
             manifest,
+            project_scope,
+            pkg_name,
             report,
         });
     });
@@ -1618,6 +1736,79 @@ pub fn poll_ohpm_streams() {
         });
         request_search(1);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_project_and_open_files_for_test(
+    root: PathBuf,
+    modules: Vec<OhpmModuleDeps>,
+    selected: usize,
+    open_files: Vec<(PathBuf, &str, bool)>,
+) {
+    state().update(|s| {
+        s.project.root = root.clone();
+        s.ohpm_auto_loaded_root = Some(root.clone());
+        s.ohpm_modules = modules;
+        s.ohpm_selected_module = selected;
+        s.ohpm_notice = None;
+        s.ohpm_busy = false;
+        s.ohpm_confirmation = None;
+        s.files = open_files
+            .into_iter()
+            .map(|(full_path, text, dirty)| {
+                let rel = full_path
+                    .strip_prefix(&root)
+                    .unwrap_or(&full_path)
+                    .to_string_lossy()
+                    .into_owned();
+                let name = full_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("oh-package-lock.json5")
+                    .to_owned();
+                FileEntry {
+                    full_path,
+                    path: rel.into(),
+                    display_name: name.into(),
+                    language: LanguageId::Json5,
+                    content: Some(text.to_owned().into()),
+                    dirty,
+                    pinned: false,
+                }
+            })
+            .collect();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn set_open_file_dirty_for_test(path: &Path, dirty: bool, content: Option<&str>) {
+    state().update(|s| {
+        if let Some(entry) = s
+            .files
+            .iter_mut()
+            .find(|entry| same_package_path(&entry.full_path, path))
+        {
+            entry.dirty = dirty;
+            if let Some(text) = content {
+                entry.content = Some(text.to_owned().into());
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn open_file_snapshot_for_test(path: &Path) -> Option<(bool, Option<String>)> {
+    state().with(|s| {
+        s.files
+            .iter()
+            .find(|entry| same_package_path(&entry.full_path, path))
+            .map(|entry| {
+                (
+                    entry.dirty,
+                    entry.content.as_ref().map(|c| c.as_ref().to_owned()),
+                )
+            })
+    })
 }
 
 #[cfg(test)]
@@ -2995,6 +3186,435 @@ mod tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct LockGuardHarnessState {
+        root: PathBuf,
+        modules: Vec<OhpmModuleDeps>,
+        runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        ops: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, OhpmOperation)>>>,
+        pins: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, String, String)>>>,
+    }
+
+    struct LockGuardProjectStub(LockGuardHarnessState);
+    impl open_deveco_core::ProjectService for LockGuardProjectStub {
+        fn name(&self) -> &'static str {
+            "ohpm-lock-guard-project"
+        }
+        fn detect_project(
+            &self,
+            root: &Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            Ok(open_deveco_core::ProjectInfo {
+                arkui_x: None,
+                name: "LockGuard".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(
+            &self,
+            _: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, path: &Path) -> open_deveco_core::CoreResult<String> {
+            std::fs::read_to_string(path)
+                .map_err(|e| open_deveco_core::CoreError::ProcessFailed(e.to_string()))
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(
+            &self,
+            _: &Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(
+            &self,
+            _: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(open_deveco_core::ToolchainSettings::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn ohpm_repository(
+            &self,
+            _: &Path,
+            _: &str,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<bool> {
+            Ok(true)
+        }
+        fn list_ohpm_modules(&self, _: &Path) -> open_deveco_core::CoreResult<Vec<OhpmModuleDeps>> {
+            Ok(self.0.modules.clone())
+        }
+        fn pin_ohpm_version(
+            &self,
+            root: &Path,
+            conflict: &open_deveco_core::OhpmVersionConflict,
+            version: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.0.pins.lock().unwrap().push((
+                root.to_path_buf(),
+                conflict.name.clone(),
+                version.to_owned(),
+            ));
+            let _ = std::fs::write(
+                root.join("oh-package.json5"),
+                format!(r#"{{"overrides":{{"{}":"{version}"}}}}"#, conflict.name),
+            );
+            Ok(())
+        }
+    }
+
+    struct LockGuardBuildStub(LockGuardHarnessState);
+    impl open_deveco_core::BuildService for LockGuardBuildStub {
+        fn name(&self) -> &'static str {
+            "ohpm-lock-guard-build"
+        }
+        fn sync_project(&self, _: &Path) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn build(
+            &self,
+            _: &Path,
+            _: open_deveco_core::BuildTarget,
+            _: bool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildArtifact> {
+            Err(open_deveco_core::CoreError::NotImplemented("build"))
+        }
+        fn run_ohpm_with_proxy(
+            &self,
+            project_root: &Path,
+            operation: &OhpmOperation,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::BuildReport> {
+            self.0
+                .ops
+                .lock()
+                .unwrap()
+                .push((project_root.to_path_buf(), operation.clone()));
+            let count = self
+                .0
+                .runs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            let _ = std::fs::write(
+                project_root.join("oh-package-lock.json5"),
+                format!(r#"{{"lockfileVersion":"3.0","run":{count}}}"#),
+            );
+            if matches!(operation, OhpmOperation::InstallAll) {
+                for module in &self.0.modules {
+                    let _ = std::fs::write(
+                        module.package_dir.join("oh-package-lock.json5"),
+                        format!(
+                            r#"{{"lockfileVersion":"3.0","module":"{}","run":{count}}}"#,
+                            module.module_name
+                        ),
+                    );
+                }
+            }
+            Ok(open_deveco_core::BuildReport {
+                success: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    static LOCK_GUARD_STATE: std::sync::OnceLock<LockGuardHarnessState> =
+        std::sync::OnceLock::new();
+
+    #[component]
+    fn LockfileGuardStoreState() -> impl IntoElement {
+        let shared = LOCK_GUARD_STATE.get().unwrap().clone();
+        let entry_dir = shared.root.join("entry");
+        let lib_dir = shared.root.join("lib");
+        let root_lock = shared.root.join("oh-package-lock.json5");
+        let entry_lock = entry_dir.join("oh-package-lock.json5");
+        let lib_manifest = lib_dir.join("oh-package.json5");
+        let lib_lock = lib_dir.join("oh-package-lock.json5");
+
+        let init_root = shared.root.clone();
+        let init_modules = shared.modules.clone();
+        let init_root_lock = root_lock.clone();
+        let init_entry_lock = entry_lock.clone();
+        let init_lib_manifest = lib_manifest.clone();
+        let init_lib_lock = lib_lock.clone();
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_project_and_open_files_for_test(
+                init_root,
+                init_modules,
+                1,
+                vec![
+                    (init_root_lock, "root-lock-unsaved", true),
+                    (init_entry_lock, "entry-lock-v0", true),
+                    (init_lib_manifest, "lib-manifest-unsaved", true),
+                    (init_lib_lock, "lib-lock-unsaved", true),
+                ],
+            );
+        });
+        let _poll = set_interval(std::time::Duration::from_millis(15), poll_runtime_streams);
+
+        let snap_entry_for_text = entry_lock.clone();
+        let snap_lib_for_text = lib_lock.clone();
+        let snap_root_for_text = root_lock.clone();
+        let save_entry_lock = entry_lock.clone();
+        let save_root_for_pin = root_lock.clone();
+        let save_lib_manifest = lib_manifest.clone();
+        let save_lib_lock = lib_lock.clone();
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(move || {
+                format!(
+                    "runs={} busy={}",
+                    shared.runs.load(std::sync::atomic::Ordering::SeqCst),
+                    ohpm_busy()
+                )
+            }))
+            .child(text(move || ohpm_notice().unwrap_or_default()))
+            .child(text(move || {
+                let entry_buf = open_file_snapshot_for_test(&snap_entry_for_text)
+                    .map(|(d, c)| format!("{d}:{}", c.unwrap_or_default()))
+                    .unwrap_or_default();
+                format!("entry={entry_buf}")
+            }))
+            .child(text(move || {
+                let lib_buf = open_file_snapshot_for_test(&snap_lib_for_text)
+                    .map(|(d, c)| format!("{d}:{}", c.unwrap_or_default()))
+                    .unwrap_or_default();
+                format!("lib={lib_buf}")
+            }))
+            .child(text(move || {
+                let root_buf = open_file_snapshot_for_test(&snap_root_for_text)
+                    .map(|(d, c)| format!("{d}:{}", c.unwrap_or_default()))
+                    .unwrap_or_default();
+                format!("root={root_buf}")
+            }))
+            .child(primary_button("Install Entry", ohpm_run_install_active))
+            .child(primary_button("Update Entry", ohpm_update_active))
+            .child(primary_button("Add Entry Dep", || {
+                ohpm_install_or_update_scoped(
+                    OhpmDepScope::Dependencies,
+                    "@ohos/new".into(),
+                    "1.0.0".into(),
+                );
+            }))
+            .child(primary_button("Remove Entry Dep", || {
+                ohpm_remove_dependency_scoped(OhpmDepScope::Dependencies, "@ohos/old".into());
+            }))
+            .child(primary_button("Save Entry Lock", move || {
+                set_open_file_dirty_for_test(&save_entry_lock, false, Some("entry-lock-v0"));
+            }))
+            .child(primary_button("Pin Conflict", || {
+                pin_ohpm_version(
+                    open_deveco_core::OhpmVersionConflict {
+                        name: "@ohos/shared".into(),
+                        versions: vec!["1.0.0".into(), "2.0.0".into()],
+                        modules: vec!["entry".into(), "lib".into()],
+                        current_override: None,
+                        can_override: true,
+                    },
+                    "2.0.0".into(),
+                );
+            }))
+            .child(primary_button("Save Root Lock", move || {
+                set_open_file_dirty_for_test(&save_root_for_pin, false, Some("root-lock-v0"));
+            }))
+            .child(primary_button("Save Lib Files", move || {
+                set_open_file_dirty_for_test(&save_lib_manifest, false, Some("lib-manifest-v0"));
+                set_open_file_dirty_for_test(&save_lib_lock, false, Some("lib-lock-v0"));
+            }))
+    }
+
+    #[test]
+    fn dirty_lockfile_blocks_single_module_operations_while_unrelated_module_runs_and_syncs()
+    -> Result<(), String> {
+        let root = std::env::temp_dir().join("open-deveco-ohpm-lockfile-guard-store-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let entry_dir = root.join("entry");
+        let lib_dir = root.join("lib");
+        std::fs::create_dir_all(&entry_dir).unwrap();
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::write(root.join("oh-package.json5"), r#"{"name":"root"}"#).unwrap();
+        std::fs::write(root.join("oh-package-lock.json5"), "root-lock-v0").unwrap();
+        std::fs::write(entry_dir.join("oh-package.json5"), r#"{"name":"entry"}"#).unwrap();
+        std::fs::write(entry_dir.join("oh-package-lock.json5"), "entry-lock-v0").unwrap();
+        std::fs::write(lib_dir.join("oh-package.json5"), r#"{"name":"lib"}"#).unwrap();
+        std::fs::write(lib_dir.join("oh-package-lock.json5"), "lib-lock-v0").unwrap();
+
+        let modules = vec![
+            OhpmModuleDeps {
+                module_name: "root".into(),
+                oh_package_path: root.join("oh-package.json5"),
+                package_dir: root.clone(),
+                ..Default::default()
+            },
+            OhpmModuleDeps {
+                module_name: "entry".into(),
+                oh_package_path: entry_dir.join("oh-package.json5"),
+                package_dir: entry_dir.clone(),
+                dependencies: vec![("@ohos/old".into(), "1.0.0".into())],
+                ..Default::default()
+            },
+            OhpmModuleDeps {
+                module_name: "lib".into(),
+                oh_package_path: lib_dir.join("oh-package.json5"),
+                package_dir: lib_dir.clone(),
+                ..Default::default()
+            },
+        ];
+
+        let state_handle = LockGuardHarnessState {
+            root: root.clone(),
+            modules,
+            runs: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            ops: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            pins: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let _ = LOCK_GUARD_STATE.set(state_handle);
+        let shared = LOCK_GUARD_STATE.get().unwrap().clone();
+        shared.runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        shared.ops.lock().unwrap().clear();
+        shared.pins.lock().unwrap().clear();
+
+        let original = crate::services::app_services();
+        let _restore = RestoreStoreServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(LockGuardProjectStub(shared.clone())),
+            build: std::sync::Arc::new(LockGuardBuildStub(shared.clone())),
+            ..original
+        });
+
+        let mut app = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            LockfileGuardStoreState,
+        >()))
+        .unwrap();
+        app.wait_for("text:runs=0 busy=false")?;
+
+        // All lockfile-mutating operations on `entry` must block when `entry/oh-package-lock.json5` is dirty.
+        for label in [
+            "Install Entry",
+            "Update Entry",
+            "Add Entry Dep",
+            "Remove Entry Dep",
+        ] {
+            app.press(label)?;
+            app.wait_for("text:Save oh-package-lock.json5 first.")?;
+            assert_eq!(shared.runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+
+        // Saving `entry/oh-package-lock.json5` unblocks `entry` even while `lib` and `root` lockfiles remain dirty.
+        app.press("Save Entry Lock")?;
+        app.wait_for("text:entry=false:entry-lock-v0")?;
+        app.press("Install Entry")?;
+        app.wait_for("text:runs=1 busy=false")?;
+        app.wait_for(r#"text:entry=false:{"lockfileVersion":"3.0","run":1}"#)?;
+        app.wait_for("text:lib=true:lib-lock-unsaved")?;
+        app.wait_for("text:root=true:root-lock-unsaved")?;
+
+        // Project-scoped `InstallAll` (`pin_ohpm_version`) must still block on dirty root/sibling files.
+        app.press("Pin Conflict")?;
+        app.wait_for("text:Save oh-package-lock.json5 first.")?;
+        assert_eq!(shared.runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Once root is saved, dirty child `lib/oh-package.json5` still blocks project-wide `InstallAll` cleanly.
+        app.press("Save Root Lock")?;
+        app.wait_for("text:root=false:root-lock-v0")?;
+        app.press("Pin Conflict")?;
+        app.wait_for("text:Save lib/oh-package.json5 first.")?;
+        assert_eq!(shared.runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        app.press("Save Lib Files")?;
+        app.wait_for("text:lib=false:lib-lock-v0")?;
+        app.press("Pin Conflict")?;
+        app.wait_for("text:runs=2 busy=false")?;
+        app.wait_for(r#"text:entry=false:{"lockfileVersion":"3.0","module":"entry","run":2}"#)?;
+        app.wait_for(r#"text:lib=false:{"lockfileVersion":"3.0","module":"lib","run":2}"#)?;
+        app.wait_for(r#"text:root=false:{"lockfileVersion":"3.0","module":"root","run":2}"#)?;
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }
