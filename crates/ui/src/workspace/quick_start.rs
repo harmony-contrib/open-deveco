@@ -169,12 +169,13 @@ fn tutorial() -> ButtonElement {
 fn project_structure() -> View {
     let root = computed(store::current_project_root);
     let modules = computed(store::project_modules);
+    let project = computed(store::project_name);
     card("learn.project_structure")
         .w_full()
         .child(dynamic(move || {
             let root = root.get();
             let modules = modules.get();
-            let project = store::project_name();
+            let project = project.get();
             let mut body = view().w_full().flex_col().gap_2();
             body = body.child(
                 text(move || {

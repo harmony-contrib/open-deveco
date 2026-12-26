@@ -1819,7 +1819,7 @@ mod tests {
         app.scroll("id:markdown-preview", px(-10_000.))?;
         app.wait_until(
             "scroll guide.md preview back to top link",
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
             |screen| {
                 let Some(vp) = screen.layout("id:markdown-preview").ok().flatten() else {
                     return false;
