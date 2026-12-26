@@ -1215,6 +1215,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.ohpm_selected_result = None;
         s.ohpm_search_query.clear();
         s.ohpm_result_query.clear();
+        s.ohpm_search_serial = s.ohpm_search_serial.wrapping_add(1);
         super::ohpm::reset_project_categories(s);
         s.ohpm_auto_loaded_root = None;
         s.ohpm_busy = false;
@@ -2281,6 +2282,7 @@ mod tests {
             assert!(!crate::store::show_ohpm_window());
             assert!(
                 tx.send(OhpmSearchOutcome {
+                    serial: 0,
                     source: None,
                     query: String::new(),
                     root: old_root.clone(),

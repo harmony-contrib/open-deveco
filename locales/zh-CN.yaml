@@ -1780,6 +1780,7 @@ panels:
   ohpm_manual_add_source_hint: "从当前仓库添加：%{source}"
   ohpm_install_source_hint: "从 %{source} 安装"
   ohpm_update_source_hint: "从 %{source} 更新"
+  ohpm_pagination_stale_hint: "搜索条件已变更，请点击“搜索”从第 1 页重新查询。"
   search_placeholder: "在工作区中搜索文本..."
   search_btn: "搜索"
   search_case: "区分大小写"

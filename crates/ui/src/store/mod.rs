@@ -584,6 +584,7 @@ pub(super) struct IdeState {
     ohpm_result_source: Option<String>,
     ohpm_resolved_source: Option<String>,
     ohpm_result_query: String,
+    ohpm_search_serial: u64,
     ohpm_category_state: ohpm::CategoryCatalogState,
     ohpm_category_catalog: OhpmCategoryCatalog,
     ohpm_category_key: Option<ohpm::CategoryKey>,
@@ -698,6 +699,7 @@ struct Inboxes {
 }
 
 pub(super) struct OhpmSearchOutcome {
+    serial: u64,
     source: Option<String>,
     root: PathBuf,
     query: String,
@@ -954,6 +956,7 @@ impl Default for IdeState {
             ohpm_result_source: None,
             ohpm_resolved_source: None,
             ohpm_result_query: String::new(),
+            ohpm_search_serial: 0,
             ohpm_category_state: Default::default(),
             ohpm_category_catalog: Default::default(),
             ohpm_category_key: None,

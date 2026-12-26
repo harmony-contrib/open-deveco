@@ -1780,6 +1780,7 @@ panels:
   ohpm_manual_add_source_hint: "Добавить из текущего реестра: %{source}"
   ohpm_install_source_hint: "Установить из %{source}"
   ohpm_update_source_hint: "Обновить из %{source}"
+  ohpm_pagination_stale_hint: "Условия поиска изменены. Нажмите «Поиск», чтобы начать с 1-й страницы."
   search_placeholder: "Поиск текста в проекте..."
   search_btn: "Поиск"
   search_case: "Учитывать регистр"
