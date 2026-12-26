@@ -456,6 +456,20 @@ fn to_editor_completion_kind(kind: CompletionKind) -> EditorCompletionKind {
     }
 }
 
+fn utf16_byte_offset(line: &str, start_utf16: u32) -> Option<usize> {
+    let mut units = 0u32;
+    for (at, ch) in line.char_indices() {
+        if units == start_utf16 {
+            return Some(at);
+        }
+        units += ch.len_utf16() as u32;
+        if units > start_utf16 {
+            return None;
+        }
+    }
+    None
+}
+
 // Reuse the indexed matches instead of running pattern searches in a render pass.
 // Only apply a decoration when the indexed text still matches the editor buffer.
 fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecoration> {
@@ -463,10 +477,16 @@ fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecorati
         let Some(rules) = &index.rules else {
             return Vec::new();
         };
-        let mut lines = std::collections::BTreeMap::new();
+        let mut lines: std::collections::BTreeMap<
+            u32,
+            Vec<(
+                &open_deveco_core::TodoMatch,
+                &open_deveco_core::model::TodoRule,
+            )>,
+        > = std::collections::BTreeMap::new();
         for item in index.items.iter().filter(|m| m.path == path) {
             if let Some(rule) = rules.rules.iter().find(|r| r.pattern == item.name) {
-                lines.entry(item.line).or_insert((item, rule));
+                lines.entry(item.line).or_default().push((item, rule));
             }
         }
         if lines.is_empty() {
@@ -474,48 +494,38 @@ fn todo_decorations(path: &std::path::Path, content: &str) -> Vec<EditorDecorati
         }
         let mut decorations = Vec::new();
         for (i, line) in content.lines().enumerate() {
-            let Some((item, rule)) = lines.remove(&(i as u32 + 1)) else {
+            let Some(entries) = lines.remove(&(i as u32 + 1)) else {
                 continue;
             };
-            let Some(text) = item.text.lines().next() else {
-                continue;
-            };
-            let start = item.column.saturating_sub(1);
-            let mut units = 0u32;
-            let mut byte = None;
-            for (at, ch) in line.char_indices() {
-                if units == start {
-                    byte = Some(at);
-                    break;
+            for (item, rule) in entries {
+                let Some(text) = item.text.lines().next() else {
+                    continue;
+                };
+                let start = item.column.saturating_sub(1);
+                let Some(byte) = utf16_byte_offset(line, start) else {
+                    continue;
+                };
+                if !line[byte..].starts_with(text) {
+                    continue;
                 }
-                units += ch.len_utf16() as u32;
-                if units > start {
-                    break;
-                }
+                let span = EditorRange::new(
+                    EditorPosition::new(i as u32, start),
+                    EditorPosition::new(i as u32, start + text.encode_utf16().count() as u32),
+                );
+                let style = crate::highlighter::SyntaxStyle {
+                    color: Hsla::parse_hex(&rule.foreground)
+                        .unwrap_or_else(|_| color(theme().muted_foreground)),
+                    background: Hsla::parse_hex(&rule.background).ok(),
+                    stripe: Hsla::parse_hex(&rule.stripe).ok(),
+                    bold: rule.bold,
+                    italic: rule.italic,
+                    underline: false,
+                    effect: Hsla::parse_hex(&rule.effect_color)
+                        .ok()
+                        .map(|color| (rule.effect, color)),
+                };
+                decorations.push(plugins::syntax_decoration(span, style));
             }
-            let Some(byte) = byte else {
-                continue;
-            };
-            if !line[byte..].starts_with(text) {
-                continue;
-            }
-            let span = EditorRange::new(
-                EditorPosition::new(i as u32, start),
-                EditorPosition::new(i as u32, start + text.encode_utf16().count() as u32),
-            );
-            let style = crate::highlighter::SyntaxStyle {
-                color: Hsla::parse_hex(&rule.foreground)
-                    .unwrap_or_else(|_| color(theme().muted_foreground)),
-                background: Hsla::parse_hex(&rule.background).ok(),
-                stripe: Hsla::parse_hex(&rule.stripe).ok(),
-                bold: rule.bold,
-                italic: rule.italic,
-                underline: false,
-                effect: Hsla::parse_hex(&rule.effect_color)
-                    .ok()
-                    .map(|color| (rule.effect, color)),
-            };
-            decorations.push(plugins::syntax_decoration(span, style));
             if lines.is_empty() {
                 break;
             }
@@ -1960,28 +1970,59 @@ mod debug_gutter_tests {
             let compiled = patterns
                 .iter()
                 .filter_map(|pat| {
+                    let trimmed = pat.pattern.trim();
                     let expr = if pat.regex {
-                        pat.pattern.clone()
+                        trimmed.to_owned()
                     } else {
-                        regex::escape(&pat.pattern)
+                        let word = |c: char| c.is_alphanumeric() || c == '_';
+                        let lead = trimmed.chars().next().is_some_and(word);
+                        let tail = trimmed.chars().next_back().is_some_and(word);
+                        format!(
+                            "(?i){}{}{}",
+                            if lead { r"\b" } else { "" },
+                            regex::escape(trimmed),
+                            if tail { r"\b" } else { "" },
+                        )
                     };
                     regex::Regex::new(&expr).ok().map(|re| (&pat.name, re))
                 })
                 .collect::<Vec<_>>();
             let mut out = Vec::new();
             for (line_idx, line) in content.lines().enumerate() {
-                for (name, re) in &compiled {
-                    if let Some(m) = re.find(line) {
-                        let col = line[..m.start()].encode_utf16().count() as u32 + 1;
-                        out.push(open_deveco_core::TodoMatch {
-                            path: path.to_path_buf(),
-                            line: line_idx as u32 + 1,
-                            column: col,
-                            name: (*name).clone(),
-                            text: line[m.start()..].trim().to_owned(),
-                        });
-                        break;
+                let mut candidates = Vec::new();
+                for (rule_idx, (_, re)) in compiled.iter().enumerate() {
+                    for m in re.find_iter(line) {
+                        if m.start() != m.end() {
+                            candidates.push((m.start(), m.end(), rule_idx));
+                        }
                     }
+                }
+                candidates.sort_by_key(|&(start, end, rule_idx)| (start, rule_idx, end));
+                let mut deduped: Vec<(usize, usize, usize)> = Vec::with_capacity(candidates.len());
+                for span in candidates {
+                    let dominated = deduped.iter().any(|&(prev_start, prev_end, _)| {
+                        (prev_start == span.0 && prev_end == span.1)
+                            || (prev_start <= span.0
+                                && span.1 <= prev_end
+                                && !line[prev_start..span.0].chars().any(char::is_whitespace))
+                    });
+                    if !dominated {
+                        deduped.push(span);
+                    }
+                }
+                for (i, &(start, _, rule_idx)) in deduped.iter().enumerate() {
+                    let next_start = deduped[i + 1..]
+                        .iter()
+                        .find(|&&(other_start, _, _)| other_start > start)
+                        .map_or(line.len(), |&(other_start, _, _)| other_start);
+                    let col = line[..start].encode_utf16().count() as u32 + 1;
+                    out.push(open_deveco_core::TodoMatch {
+                        path: path.to_path_buf(),
+                        line: line_idx as u32 + 1,
+                        column: col,
+                        name: compiled[rule_idx].0.clone(),
+                        text: line[start..next_start].trim().to_owned(),
+                    });
                 }
             }
             out
@@ -2559,6 +2600,7 @@ mod debug_gutter_tests {
     struct TodoUtf16Ctx {
         root: std::path::PathBuf,
         file_path: std::path::PathBuf,
+        rules: open_deveco_core::model::TodoRules,
     }
 
     static TODO_UTF16_CTX: std::sync::Mutex<Option<TodoUtf16Ctx>> = std::sync::Mutex::new(None);
@@ -2585,10 +2627,11 @@ mod debug_gutter_tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         plugins::initialize();
         let ctx = TODO_UTF16_CTX.lock().unwrap().clone().unwrap();
+        let todo_rules = ctx.rules.clone();
         store::seed_test_files(&[]);
         store::seed_project_context(ctx.root.clone(), "todo-utf16-demo", Vec::new());
         store::quick_preference(|p| {
-            p.customization.todo = Some(open_deveco_core::model::TodoRules::default());
+            p.customization.todo = Some(todo_rules.clone());
         });
         crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
         crate::workbench::bind(false);
@@ -2717,6 +2760,7 @@ mod debug_gutter_tests {
         *TODO_UTF16_CTX.lock().unwrap() = Some(TodoUtf16Ctx {
             root: root.clone(),
             file_path: file_path.clone(),
+            rules: open_deveco_core::model::TodoRules::default(),
         });
 
         for scheme in [
@@ -2767,6 +2811,127 @@ mod debug_gutter_tests {
             // Stale or mid-surrogate columns are safely skipped instead of panicking or drifting.
             app.press("Check Stale Mid-Surrogate Deco")?;
             app.wait_for("StaleDecos 0")?;
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn multi_marker_lines_filter_decorate_and_jump_across_themes() -> Result<(), String> {
+        use crate::services::{app_services, set_app_services};
+        use open_deveco_core::{
+            AppServices,
+            model::{TodoRule, TodoRules},
+        };
+        use std::sync::Arc;
+
+        struct Restore(AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_app_services(self.0.clone());
+                *TODO_UTF16_CTX.lock().unwrap() = None;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(dir.path());
+        let file_path = root.join("Markers.ets");
+        let content = "// 😀 FIXME first; TODO second\n// 🚀 TODO alpha; TODO beta\n";
+        std::fs::write(&file_path, content.as_bytes()).unwrap();
+
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        let project = Arc::new(MockMigrationProject::default());
+        project.todo_files.lock().unwrap().push(file_path.clone());
+        set_app_services(AppServices {
+            project,
+            ..original
+        });
+        let rules = TodoRules {
+            multiline: false,
+            rules: [r"\btodo\b", r"\bfixme\b"]
+                .into_iter()
+                .map(|pattern| TodoRule {
+                    pattern: pattern.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            filters: Vec::new(),
+        };
+        *TODO_UTF16_CTX.lock().unwrap() = Some(TodoUtf16Ctx {
+            root,
+            file_path,
+            rules,
+        });
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TodoUtf16Harness>());
+            config.environment.os = nsh_core::platform::Os::Linux;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(1200.), px(780.));
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+
+            for label in [
+                "1:7 FIXME first;",
+                "1:20 TODO second",
+                "2:7 TODO alpha;",
+                "2:19 TODO beta",
+            ] {
+                app.wait_for(label)?;
+            }
+
+            // Filtering by FIXME surfaces only the line-start FIXME and excludes TODO rows.
+            app.type_text("id:todo.filter", "fixme")?;
+            app.wait_for("Found 1 TODO item in 1 file")?;
+            app.wait_for("1:7 FIXME first;")?;
+            assert_eq!(app.screen().count("1:20 TODO second")?, 0);
+            assert_eq!(app.screen().count("2:7 TODO alpha;")?, 0);
+
+            app.press("1:7 FIXME first;")?;
+            app.press_key("enter")?;
+            app.wait_for("CursorPos 1:7")?;
+            app.press("Inspect Editor")?;
+            app.wait_for("Jump 1:7 Caret 0:6:F Decos [0:6-18,0:19-30,1:6-17,1:18-27]")?;
+
+            // Filtering by TODO surfaces all 3 TODO hits (including second-on-line and repeated)
+            // and excludes the leading FIXME hit.
+            app.clear("id:todo.filter")?;
+            app.type_text("id:todo.filter", "todo")?;
+            app.wait_for("Found 3 TODO items in 1 file")?;
+            assert_eq!(app.screen().count("1:7 FIXME first;")?, 0);
+
+            for (row_label, line, col, expected_char) in [
+                ("1:20 TODO second", 1, 20, 'T'),
+                ("2:7 TODO alpha;", 2, 7, 'T'),
+                ("2:19 TODO beta", 2, 19, 'T'),
+            ] {
+                app.wait_for(row_label)?;
+                app.press(row_label)?;
+                app.press_key("enter")?;
+                app.wait_for(&format!("CursorPos {line}:{col}"))?;
+                app.press("Inspect Editor")?;
+                app.wait_for(&format!(
+                    "Jump {line}:{col} Caret {}:{}:{expected_char} Decos [0:6-18,0:19-30,1:6-17,1:18-27]",
+                    line - 1,
+                    col - 1
+                ))?;
+            }
+
+            // Clearing filter restores all 4 markers in left-to-right column order.
+            app.clear("id:todo.filter")?;
+            app.wait_for("Found 4 TODO items in 1 file")?;
+            for label in [
+                "1:7 FIXME first;",
+                "1:20 TODO second",
+                "2:7 TODO alpha;",
+                "2:19 TODO beta",
+            ] {
+                app.wait_for(label)?;
+            }
         }
 
         Ok(())
