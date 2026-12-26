@@ -6569,6 +6569,10 @@ codescanner:
   format_markdown: "Markdown"
   scanned: "已掃描 %{files} 個檔案，耗時 %{ms} ms"
   findings: "發現項目"
+  setup_sdk: "開啟 SDK 管理器"
+  setup_guidance: "請安裝或設定 HarmonyOS SDK / CodeScanner 引擎以執行掃描檢查。"
+  clean_report: "掃描完成，未發現問題（0 項）。"
+  scan_incomplete: "本次掃描未完成。請先處理引擎設定或掃描錯誤後重新執行 CodeScanner。"
 whitescan:
   title: "WhiteScan"
   scan: "WhiteScan 掃描"

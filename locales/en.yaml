@@ -6569,6 +6569,10 @@ codescanner:
   format_markdown: "Markdown"
   scanned: "Scanned %{files} files in %{ms} ms"
   findings: "Findings"
+  setup_sdk: "Open SDK Manager"
+  setup_guidance: "Install or configure HarmonyOS SDK / CodeScanner backend to run full compliance checks."
+  clean_report: "Scan finished cleanly with 0 findings."
+  scan_incomplete: "Scan did not complete. Resolve engine setup or scan errors and run CodeScanner again."
 whitescan:
   title: "WhiteScan"
   scan: "WhiteScan"
