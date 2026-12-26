@@ -826,6 +826,7 @@ impl IdeState {
         }
         self.sync_focused_group();
         let previous = self.active_file_index;
+        let previous_path = previous.and_then(|i| self.files.get(i).map(|f| f.full_path.clone()));
         let previous_diagnostics = self.diagnostics.clone();
         let previous_folds = self.folding_ranges.clone();
         if self
@@ -841,6 +842,9 @@ impl IdeState {
         self.groups.focused = target;
         self.load_group_state(target);
         let same_document = self.active_file_index.is_some() && self.active_file_index == previous;
+        if !same_document && let Some(path) = previous_path {
+            self.navigation.visit_tab(&path);
+        }
         if same_document {
             // Both groups show the same document; the focused analysis state
             // remains authoritative until the next edit or selection.

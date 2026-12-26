@@ -1211,4 +1211,191 @@ mod tests {
         assert!(app.screen().shows("build=0|"));
         Ok(())
     }
+
+    fn split_cycle_shell() -> impl IntoElement {
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                format!(
+                    "State G0 {:?} G1 {:?} focus {} active {:?} A={:?} B={:?}",
+                    store::group_tabs(GroupId::PRIMARY),
+                    store::group_tabs(GroupId::SPLIT),
+                    store::focused_group().index(),
+                    store::active_file_index(),
+                    store::pane_content(GroupId::PRIMARY).as_str(),
+                    store::pane_content(GroupId::SPLIT).as_str(),
+                )
+            }))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[component]
+    fn ExclusiveRightHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+        ]);
+        store::select_file(0);
+        store::split_and_move_tab(1, GroupId::PRIMARY, SplitDirection::Right);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::Primary.focus_source();
+        });
+        split_cycle_shell()
+    }
+
+    #[component]
+    fn SharedDownHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        plugins::initialize();
+        store::seed_test_files(&[
+            ("A.ets", "alpha", false, false),
+            ("B.ets", "beta", false, false),
+            ("Shared.ets", "shared", false, false),
+        ]);
+        store::select_file(0);
+        store::split_and_move_tab(1, GroupId::PRIMARY, SplitDirection::Down);
+        store::focus_group(GroupId::SPLIT);
+        store::select_file(2);
+        store::select_file(1);
+        store::focus_group(GroupId::PRIMARY);
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::projects::after_render(|| {
+            crate::plugins::EditorTarget::Primary.focus_source();
+        });
+        split_cycle_shell()
+    }
+
+    #[test]
+    fn ctrl_tab_preserves_split_membership_and_moves_real_editor_focus_across_themes()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        let mut light_tabs_bg = None;
+        let mut dark_tabs_bg = None;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            // 1. Horizontal (Left/Right) exclusive split: Primary=[0], Split=[1].
+            let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                ExclusiveRightHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(1200.), px(780.));
+            let mut app = Headless::start(config).unwrap();
+
+            app.wait_for("id:editor-tab-0")?;
+            app.wait_for("id:split-editor-tab-1")?;
+            app.wait_for(r#"State G0 [0] G1 [1] focus 0 active Some(0) A="alpha" B="beta""#)?;
+            app.wait_for_gone("id:editor-tab-1", timeout)?;
+            app.wait_for_gone("id:split-editor-tab-0", timeout)?;
+            let left = app.screen().layout("id:workspace-editor")?.unwrap().bounds;
+            let right = app.screen().layout("id:split-editor")?.unwrap().bounds;
+            assert!(left.right() <= right.left());
+
+            let tab_bg = app
+                .screen()
+                .view_style("id:editor-tabs")?
+                .and_then(|s| s.background_color);
+            assert!(tab_bg.is_some());
+            if scheme == nsh_core::platform::ColorScheme::Light {
+                light_tabs_bg = tab_bg;
+            } else {
+                dark_tabs_bg = tab_bg;
+            }
+
+            // Ctrl+Tab focuses Split without copying B.ets into Primary; real input lands in Split editor.
+            app.press_key("ctrl+tab")?;
+            app.wait_for(r#"State G0 [0] G1 [1] focus 1 active Some(1) A="alpha" B="beta""#)?;
+            app.wait_for_gone("id:editor-tab-1", timeout)?;
+            app.press_key("z")?;
+            app.wait_for(r#"State G0 [0] G1 [1] focus 1 active Some(1) A="alpha" B="zbeta""#)?;
+
+            // Ctrl+Shift+Tab returns focus to Primary without copying A.ets into Split.
+            app.press_key("ctrl+shift+tab")?;
+            app.wait_for(r#"State G0 [0] G1 [1] focus 0 active Some(0) A="alpha" B="zbeta""#)?;
+            app.wait_for_gone("id:split-editor-tab-0", timeout)?;
+            app.press_key("q")?;
+            app.wait_for(r#"State G0 [0] G1 [1] focus 0 active Some(0) A="qalpha" B="zbeta""#)?;
+            drop(app);
+
+            // 2. Vertical (Top/Bottom) split with Shared.ets open in both groups + exclusive A.ets & B.ets.
+            let mut down_config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SharedDownHarness>());
+            down_config.environment.os = Os::MacOs;
+            down_config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            down_config.environment.color_scheme = scheme;
+            down_config.viewport = nsh_engine::Size::new(px(1200.), px(780.));
+            let mut down_app = Headless::start(down_config).unwrap();
+
+            down_app.wait_for("id:editor-tab-0")?;
+            down_app.wait_for("id:editor-tab-2")?;
+            down_app.wait_for("id:split-editor-tab-2")?;
+            down_app.wait_for("id:split-editor-tab-1")?;
+            down_app.wait_for_gone("id:editor-tab-1", timeout)?;
+            down_app.wait_for_gone("id:split-editor-tab-0", timeout)?;
+            let top = down_app
+                .screen()
+                .layout("id:workspace-editor")?
+                .unwrap()
+                .bounds;
+            let bottom = down_app.screen().layout("id:split-editor")?.unwrap().bounds;
+            assert!(top.bottom() <= bottom.top());
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 0 active Some(0) A="alpha" B="beta""#,
+            )?;
+
+            // Multi-step Ctrl+Tab & Ctrl+Shift+Tab across Shared.ets + exclusive A/B without duplicating tabs:
+            // Cycle [0 (A), 1 (B), 2 (Shared)] steps A -> B(Split) -> Shared(Split) -> A(Primary)
+            // -> Shared(Primary) -> B(Split) -> edit Split -> A(Primary) -> edit Primary.
+            down_app.press_key("ctrl+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 1 active Some(1) A="alpha" B="beta""#,
+            )?;
+            down_app.press_key("ctrl+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 1 active Some(2) A="alpha" B="shared""#,
+            )?;
+            down_app.press_key("ctrl+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 0 active Some(0) A="alpha" B="shared""#,
+            )?;
+            down_app.press_key("ctrl+shift+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 0 active Some(2) A="shared" B="shared""#,
+            )?;
+            down_app.press_key("ctrl+shift+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 1 active Some(1) A="shared" B="beta""#,
+            )?;
+            down_app.press_key("x")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 1 active Some(1) A="shared" B="xbeta""#,
+            )?;
+            down_app.press_key("ctrl+shift+tab")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 0 active Some(0) A="alpha" B="xbeta""#,
+            )?;
+            down_app.press_key("w")?;
+            down_app.wait_for(
+                r#"State G0 [0, 2] G1 [1, 2] focus 0 active Some(0) A="walpha" B="xbeta""#,
+            )?;
+        }
+
+        assert_ne!(light_tabs_bg, dark_tabs_bg);
+        Ok(())
+    }
 }

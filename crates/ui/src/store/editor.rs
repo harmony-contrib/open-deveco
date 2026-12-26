@@ -929,17 +929,48 @@ pub(crate) fn open_lite_companion() {
     }
 }
 
+fn resolve_tab_group(s: &IdeState, index: usize) -> Option<GroupId> {
+    if !s.open_tabs.contains(&index) {
+        return None;
+    }
+    let focused = s.groups.focused;
+    if s.groups.contains(focused, index) {
+        return Some(focused);
+    }
+    s.groups
+        .group_ids()
+        .into_iter()
+        .find(|&id| id != focused && s.groups.contains(id, index))
+}
+
 pub fn select_file(index: usize) {
     select(index, true);
 }
 
+pub(crate) fn select_open_tab(index: usize) {
+    select_with(index, true, true);
+}
+
 pub(super) fn select(index: usize, record: bool) {
-    if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
+    select_with(index, record, false);
+}
+
+fn select_with(index: usize, record: bool, focus_owner: bool) {
+    let (target_group, target_pane_file) = state().with_untracked(|s| {
+        let group = if focus_owner {
+            resolve_tab_group(s, index).unwrap_or(s.groups.focused)
+        } else {
+            s.groups.focused
+        };
+        (group, s.pane_index(group))
+    });
+    if target_pane_file != Some(index) && !crate::editor::manifest::apply_if_open() {
         return;
     }
-    crate::plugins::vcs::diff_tabs::source(super::split_focused());
-    crate::windows::resources::string_tabs::source(super::split_focused());
-    crate::editor::compare::source(super::split_focused());
+    let target_split = target_group.legacy_split();
+    crate::plugins::vcs::diff_tabs::source(target_split);
+    crate::windows::resources::string_tabs::source(target_split);
+    crate::editor::compare::source(target_split);
     if let Some(path) = state().with_untracked(|s| {
         let file = &s.files.get(index)?.full_path;
         file.extension()?
@@ -986,6 +1017,14 @@ pub(super) fn select(index: usize, record: bool) {
                 return;
             };
             if analysis::is_package(&entry.full_path) {
+                let target_group = if focus_owner {
+                    resolve_tab_group(s, index).unwrap_or(s.groups.focused)
+                } else {
+                    s.groups.focused
+                };
+                if s.groups.focused != target_group {
+                    s.change_group(target_group);
+                }
                 let group = s.groups.focused;
                 s.join_group(index, group);
                 s.active_file_index = Some(index);
@@ -1053,13 +1092,38 @@ pub(super) fn select(index: usize, record: bool) {
             )
         };
 
+        let prev_idx = s.active_file_index;
+        let prev_path = prev_idx.and_then(|i| s.files.get(i).map(|f| f.full_path.clone()));
+        let target_group = if focus_owner {
+            resolve_tab_group(s, index).unwrap_or(s.groups.focused)
+        } else {
+            s.groups.focused
+        };
+        let switching_group = s.groups.focused != target_group;
+        let switching_in_target = s.pane_index(target_group) != Some(index);
+        if switching_group {
+            if record && switching_in_target {
+                super::navigation::remember(s);
+            }
+            if switching_in_target {
+                if let Some(prev_target_idx) = s.pane_index(target_group)
+                    && let Some(prev_file) = s.files.get(prev_target_idx)
+                    && super::format::is_text(&prev_file.full_path)
+                    && let Some(g) = s.groups.group_mut(target_group)
+                {
+                    g.last_lines.insert(
+                        prev_file.full_path.clone(),
+                        g.cursor.0.saturating_add(1).max(1),
+                    );
+                }
+                s.set_group_active(target_group, Some(index));
+            }
+            s.change_group(target_group);
+        }
         let group = s.groups.focused;
         s.join_group(index, group);
-        if s.active_file_index != Some(index) {
+        if !switching_group && switching_in_target {
             s.remember_tab_line();
-            if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
-                s.navigation.visit_tab(&old.full_path);
-            }
             if record {
                 super::navigation::remember(s);
             }
@@ -1069,8 +1133,18 @@ pub(super) fn select(index: usize, record: bool) {
             s.pending_jump = None;
             s.editor_cursor_line = 1;
             s.editor_cursor_col = 1;
+        } else if switching_group && switching_in_target {
+            s.pending_jump = None;
+            s.editor_cursor_line = 1;
+            s.editor_cursor_col = 1;
         }
-        let switched = s.active_file_index != Some(index);
+        if let Some(old_path) = prev_path
+            && (switching_group || switching_in_target)
+            && old_path != full_path
+        {
+            s.navigation.visit_tab(&old_path);
+        }
+        let switched = prev_idx != Some(index);
         s.active_file_index = Some(index);
         enforce_tab_limit(s, group);
         super::project::reveal_active_ancestors(s);

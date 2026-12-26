@@ -48,15 +48,26 @@ pub(crate) fn covered_active() -> bool {
         || compare::focused()
 }
 
-/// Activating a source tab should send the next keystroke to its editor.
-/// Wait for the selected buffer (or a plugin's custom view) to mount.
-pub(crate) fn activate_file(index: usize) {
-    crate::store::select_file(index);
+fn focus_activated_file(index: usize) {
     crate::projects::after_render(move || {
         if crate::store::active_file_index() == Some(index) && crate::plugins::source_open() {
             editing::target().focus_source();
         }
     });
+}
+
+/// Activating a source tab should send the next keystroke to its editor.
+/// Wait for the selected buffer (or a plugin's custom view) to mount.
+pub(crate) fn activate_file(index: usize) {
+    crate::store::select_file(index);
+    focus_activated_file(index);
+}
+
+/// Switch to an already-open tab in the group that owns it without
+/// copying exclusive tabs across split panes.
+pub(crate) fn activate_open_tab(index: usize) {
+    crate::store::select_open_tab(index);
+    focus_activated_file(index);
 }
 
 /// NSH editor positions count UTF-16 units within a line.
