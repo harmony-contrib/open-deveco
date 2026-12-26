@@ -3750,6 +3750,8 @@ ai:
   accept: "接受"
   reject: "拒絕"
   accept_all: "全部接受"
+  accept_all_conflict_hint: "全部接受前請先處理衝突修改 %{hunks}。"
+  locate_conflict: "定位衝突"
   reject_all: "全部拒絕"
   unchanged: "建議的程式碼與原文相同。"
   expected_code: "回覆中需要一個完整的程式碼區塊。請修改指令後重試。"

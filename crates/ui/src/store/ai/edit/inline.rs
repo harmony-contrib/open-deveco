@@ -2,7 +2,9 @@
 use super::*;
 use crate::editor::CodeViewTypography;
 use crate::{
-    controls::{icon_button, lucide_icon, primary_button, secondary_button, text_field},
+    controls::{
+        hint_tooltip, icon_button, lucide_icon, primary_button, secondary_button, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     store::GroupId,
@@ -44,24 +46,48 @@ pub(crate) fn blocks(
         }
         let alignment = Alignment::new(&snapshot.original, &current);
         let doc = Document::new(&current);
+        let located: Vec<_> = s
+            .hunks
+            .iter()
+            .map(|hunk| alignment.locate(&hunk.range))
+            .collect();
+        let conflicting: Vec<usize> = located
+            .iter()
+            .enumerate()
+            .filter_map(|(i, range)| range.is_none().then_some(i))
+            .collect();
+        let conflict_mask = conflicting
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let any_conflict = !conflicting.is_empty();
+        let hunk_count = s.hunks.len();
         s.hunks
             .iter()
             .enumerate()
             .map(|(index, hunk)| {
-                let located = alignment.locate(&hunk.range);
-                let byte = located
-                    .as_ref()
-                    .map_or(hunk.range.start.min(current.len()), |r| r.start);
+                let located_range = located[index].as_ref();
+                let byte = located_range.map_or(hunk.range.start.min(current.len()), |r| r.start);
                 let line = doc.position(current.floor_char_boundary(byte)).line;
                 let affected = snapshot.original[hunk.range.clone()].lines().count()
                     + hunk.text.lines().count();
                 let parts = parts_of(&snapshot.original, hunk).len().max(1);
                 let further = if index == 0 { 34. } else { 0. };
-                let height = 62. + affected.clamp(2, 8) as f32 * 20. + parts as f32 * 30. + further;
-                let conflict = located.is_none();
+                let conflict = located_range.is_none();
+                let has_error = !s.error.is_empty() && s.error_hunk.is_none_or(|err| err == index);
+                let status = if !conflict && !has_error && any_conflict && hunk_count > 1 {
+                    32.
+                } else if conflict || has_error {
+                    20.
+                } else {
+                    0.
+                };
+                let height =
+                    62. + affected.clamp(2, 8) as f32 * 20. + parts as f32 * 30. + further + status;
                 let selected = s.selected == index;
                 EditorBlock::above(
-                    format!("ai:{}:{index}:{conflict}:{selected}", s.id),
+                    format!("ai:{}:{index}:{conflict}:{selected}:{conflict_mask}", s.id),
                     line,
                     px(height.min(520.)),
                 )
@@ -127,7 +153,7 @@ fn prompt(id: u64) -> View {
                             session().update(|s| {
                                 if s.id == id && s.pending.is_none() {
                                     s.prompt = value.to_owned();
-                                    s.error.clear();
+                                    s.clear_error();
                                 }
                             })
                         })
@@ -226,7 +252,7 @@ fn further_row(id: u64, index: usize, conflict: bool) -> View {
                     session().update(|s| {
                         if s.id == id && s.pending.is_none() {
                             s.further = value.to_owned();
-                            s.error.clear();
+                            s.clear_error();
                         }
                     })
                 })
@@ -260,7 +286,28 @@ fn further_row(id: u64, index: usize, conflict: bool) -> View {
         ))
 }
 
-fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
+struct ReviewState {
+    index: usize,
+    conflict: bool,
+    selected: bool,
+    conflicting: Vec<usize>,
+}
+
+fn conflict_hunks_label(conflicting: &[usize]) -> String {
+    conflicting
+        .iter()
+        .map(|i| format!("#{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn review(id: u64, state: ReviewState) -> AnyElement {
+    let ReviewState {
+        index,
+        conflict,
+        selected,
+        conflicting,
+    } = state;
     let Some((old, new, count, split, original, hunks, pending)) = session().with_untracked(|s| {
         let snapshot = s.snapshot.as_ref()?;
         let change = s.hunks.get(index)?;
@@ -281,6 +328,11 @@ fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
         .get(index)
         .map(|hunk| parts_of(&original, hunk))
         .unwrap_or_default();
+    let any_conflict = !conflicting.is_empty();
+    let conflict_hint = any_conflict.then(|| {
+        let hunks_text = conflict_hunks_label(&conflicting);
+        nsh_core::t!("ai.accept_all_conflict_hint", hunks = hunks_text.as_str())
+    });
     let buttons = row()
         .child(text(format!("{} / {count}", index + 1)).text_size(px(11.)))
         .child(
@@ -295,12 +347,14 @@ fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
         )
         .child(view().flex_1())
         .when(count > 1, |row| {
-            row.child(
+            let mut accept_all =
                 secondary_button(tr("ai.accept_all"), move || decide(id, None, true))
                     .test_id(&format!("ai-accept-all-{index}"))
-                    .disabled(pending),
-            )
-            .child(
+                    .disabled(any_conflict || pending);
+            if let Some(hint) = conflict_hint.clone() {
+                accept_all = accept_all.tooltip(hint_tooltip(SharedString::from(hint)));
+            }
+            row.child(accept_all).child(
                 secondary_button(tr("ai.reject_all"), move || decide(id, None, false))
                     .test_id(&format!("ai-reject-all-{index}"))
                     .disabled(pending),
@@ -415,21 +469,50 @@ fn review(id: u64, index: usize, conflict: bool, selected: bool) -> AnyElement {
     if index == 0 {
         frame = frame.child(further_row(id, index, conflict));
     }
-    frame = frame.child(when(
-        move || conflict || session().with(|s| !s.error.is_empty()),
-        move || {
-            text(move || {
-                if conflict {
-                    tr("ai.stale")()
-                } else {
-                    session().with(|s| SharedString::from(s.error.clone()))
-                }
+    let show_error = move || {
+        conflict
+            || session().with(|s| {
+                !s.error.is_empty() && s.error_hunk.is_none_or(|err_idx| err_idx == index)
             })
-            .text_color(|| theme().destructive)
-            .text_size(px(11.))
-            .truncate()
-        },
-    ));
+    };
+    frame = frame.child(when(show_error, move || {
+        text(move || {
+            if conflict {
+                tr("ai.stale")()
+            } else {
+                session().with(|s| SharedString::from(s.error.clone()))
+            }
+        })
+        .text_color(|| theme().destructive)
+        .text_size(px(11.))
+        .truncate()
+    }));
+    if let (Some(hint), Some(&first_conflict)) = (conflict_hint, conflicting.first())
+        && !conflict
+        && count > 1
+    {
+        frame = frame.child(when(
+            move || !show_error(),
+            move || {
+                row()
+                    .test_id(&format!("ai-conflict-hint-{index}"))
+                    .child(
+                        text(SharedString::from(hint.clone()))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        secondary_button(tr("ai.locate_conflict"), move || {
+                            focus_hunk(id, first_conflict)
+                        })
+                        .test_id(&format!("ai-locate-conflict-{index}")),
+                    )
+            },
+        ));
+    }
     frame
         .child(
             nsh_base::diff_view()
@@ -456,7 +539,10 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
     if key == "prompt" {
         return prompt(id).into_element();
     }
-    let mut parts = key.rsplitn(3, ':');
+    let mut parts = key.rsplitn(4, ':');
+    let Some(mask) = parts.next() else {
+        return view().into_element();
+    };
     let Some(selected) = parts.next() else {
         return view().into_element();
     };
@@ -467,7 +553,20 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
         return view().into_element();
     };
     if let Ok(index) = index.parse() {
-        return review(id, index, conflict == "true", selected == "true");
+        let conflicting = mask
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        return review(
+            id,
+            ReviewState {
+                index,
+                conflict: conflict == "true",
+                selected: selected == "true",
+                conflicting,
+            },
+        );
     }
     view().into_element()
 }

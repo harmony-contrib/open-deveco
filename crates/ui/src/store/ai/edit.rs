@@ -205,6 +205,7 @@ struct Session {
     further: String,
     pending: Option<Rc<Job>>,
     error: String,
+    error_hunk: Option<usize>,
     selected: usize,
     whole: bool,
     target: Range<usize>,
@@ -222,6 +223,7 @@ impl Default for Session {
             further: String::new(),
             pending: None,
             error: String::new(),
+            error_hunk: None,
             selected: 0,
             whole: false,
             target: 0..0,
@@ -237,6 +239,14 @@ impl Session {
             id: self.id.wrapping_add(1),
             ..Default::default()
         };
+    }
+    fn set_error(&mut self, hunk: Option<usize>, message: impl Into<String>) {
+        self.error = message.into();
+        self.error_hunk = hunk;
+    }
+    fn clear_error(&mut self) {
+        self.error.clear();
+        self.error_hunk = None;
     }
     fn start(&mut self, snapshot: Snapshot, hunks: Vec<Hunk>, whole: bool) {
         let target = if whole {
@@ -366,7 +376,7 @@ fn spawn_request(
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, result) = mpsc::channel();
     session().update(|s| {
-        s.error.clear();
+        s.clear_error();
         s.pending = Some(Rc::new(Job {
             result,
             cancel: cancel.clone(),
@@ -443,12 +453,12 @@ pub(crate) fn further_submit(id: u64) {
         .locate(&session().with_untracked(|s| s.target.clone()))
         .is_none()
     {
-        return fail(nsh_core::t!("ai.stale"));
+        return fail_hunk(0, nsh_core::t!("ai.stale"));
     }
     let proposed = session().with_untracked(|s| apply_hunks(&snapshot.original, &s.hunks));
     let mapped = session().with_untracked(|s| map_range(&s.target, &s.hunks));
     let Some(code) = proposed.get(mapped.clone()).map(ToOwned::to_owned) else {
-        return fail(nsh_core::t!("ai.stale"));
+        return fail_hunk(0, nsh_core::t!("ai.stale"));
     };
     let provider = match check_service() {
         Ok(provider) => provider,
@@ -471,18 +481,14 @@ pub(crate) fn further_submit(id: u64) {
     spawn_request(provider, request, true);
 }
 
-pub(crate) fn step(delta: isize) {
+fn select_hunk(target_index: usize, expected_id: Option<u64>) {
     let state = session();
     state.update(|s| {
-        if s.hunks.is_empty() {
+        if s.hunks.is_empty() || expected_id.is_some_and(|id| s.id != id) {
             return;
         }
         let last = s.hunks.len().saturating_sub(1);
-        s.selected = if delta < 0 {
-            s.selected.saturating_sub(delta.unsigned_abs())
-        } else {
-            s.selected.saturating_add(delta as usize).min(last)
-        };
+        s.selected = target_index.min(last);
         s.id = s.id.wrapping_add(1);
     });
     let target = state.with_untracked(|s| {
@@ -500,6 +506,27 @@ pub(crate) fn step(delta: isize) {
             true,
         );
     }
+}
+
+pub(crate) fn step(delta: isize) {
+    let Some(next) = session().with_untracked(|s| {
+        if s.hunks.is_empty() {
+            return None;
+        }
+        let last = s.hunks.len().saturating_sub(1);
+        Some(if delta < 0 {
+            s.selected.saturating_sub(delta.unsigned_abs())
+        } else {
+            s.selected.saturating_add(delta as usize).min(last)
+        })
+    }) else {
+        return;
+    };
+    select_hunk(next, None);
+}
+
+pub(super) fn focus_hunk(id: u64, index: usize) {
+    select_hunk(index, Some(id));
 }
 
 pub(crate) fn accept_selected() {
@@ -520,7 +547,11 @@ pub(crate) fn cancel() {
 }
 
 fn fail(error: String) {
-    session().update(|s| s.error = error);
+    session().update(|s| s.set_error(None, error));
+}
+
+fn fail_hunk(index: usize, error: String) {
+    session().update(|s| s.set_error(Some(index), error));
 }
 
 pub(super) fn poll() {
@@ -544,7 +575,7 @@ pub(super) fn poll() {
         let reply = match result {
             Ok(reply) => reply,
             Err(e) => {
-                s.error = e;
+                s.set_error(None, e);
                 return;
             }
         };
@@ -553,14 +584,14 @@ pub(super) fn poll() {
             _ => None,
         });
         let (Some(code), None) = (snippets.next(), snippets.next()) else {
-            s.error = nsh_core::t!("ai.expected_code");
+            s.set_error(None, nsh_core::t!("ai.expected_code"));
             return;
         };
         if followup {
             let proposed = apply_hunks(&snapshot.original, &s.hunks);
             let mapped = map_range(&s.target, &s.hunks);
             if mapped.end > proposed.len() || mapped.start > mapped.end {
-                s.error = nsh_core::t!("ai.stale");
+                s.set_error(None, nsh_core::t!("ai.stale"));
                 return;
             }
             let mut next = String::with_capacity(proposed.len() + code.len());
@@ -572,11 +603,11 @@ pub(super) fn poll() {
             s.hunks = snapshot.proposal(code, s.whole);
         }
         if s.hunks.is_empty() {
-            s.error = nsh_core::t!("ai.unchanged");
+            s.set_error(None, nsh_core::t!("ai.unchanged"));
             return;
         }
         s.selected = s.selected.min(s.hunks.len() - 1);
-        s.error.clear();
+        s.clear_error();
         s.id = s.id.wrapping_add(1);
     });
 }
@@ -601,20 +632,19 @@ fn decide(id: u64, index: Option<usize>, accept: bool) {
         };
         let live = Alignment::new(&snapshot.original, &current);
         let doc = Document::new(&current);
-        let edits = hunks
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| index.is_none_or(|j| j == *i))
-            .map(|(_, h)| {
-                Some(EditorEdit::new(
-                    doc.range(live.locate(&h.range)?),
-                    h.text.to_string(),
-                ))
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(edits) = edits else {
-            return fail(nsh_core::t!("ai.stale"));
-        };
+        let mut edits = Vec::new();
+        for (i, h) in hunks.iter().enumerate() {
+            if !index.is_none_or(|j| j == i) {
+                continue;
+            }
+            let Some(located) = live.locate(&h.range) else {
+                if let Some(target) = index {
+                    fail_hunk(target, nsh_core::t!("ai.stale"));
+                }
+                return;
+            };
+            edits.push(EditorEdit::new(doc.range(located), h.text.to_string()));
+        }
         // Preflight every selected hunk before touching the buffer. Issuing
         // one edit batch preserves the editor's native undo transaction.
         snapshot.target.focused();
@@ -640,7 +670,7 @@ fn decide(id: u64, index: Option<usize>, accept: bool) {
             }
         }
         s.selected = s.selected.min(s.hunks.len().saturating_sub(1));
-        s.error.clear();
+        s.clear_error();
         s.id = s.id.wrapping_add(1);
     });
 }
@@ -664,7 +694,7 @@ pub(crate) fn decide_part(id: u64, index: usize, part_index: usize, accept: bool
             return fail(nsh_core::t!("ai.stale"));
         };
         let Some(located) = Alignment::new(&snapshot.original, &current).locate(&part.old) else {
-            return fail(nsh_core::t!("ai.stale"));
+            return fail_hunk(index, nsh_core::t!("ai.stale"));
         };
         let doc = Document::new(&current);
         let mut baseline = snapshot.original.to_string();
@@ -699,7 +729,7 @@ pub(crate) fn decide_part(id: u64, index: usize, part_index: usize, accept: bool
             s.target = next_target;
             s.hunks = remaining;
             s.selected = s.selected.min(s.hunks.len().saturating_sub(1));
-            s.error.clear();
+            s.clear_error();
             s.id = s.id.wrapping_add(1);
         });
     } else {
@@ -710,12 +740,12 @@ pub(crate) fn decide_part(id: u64, index: usize, part_index: usize, accept: bool
         let hunk = &hunks[index];
         let base = hunk.range.start as isize + shift;
         if base < 0 {
-            return fail(nsh_core::t!("ai.stale"));
+            return fail_hunk(index, nsh_core::t!("ai.stale"));
         }
         let base = base as usize;
         let range = base + part.new.start..base + part.new.end;
         if range.end > proposed.len() || proposed.get(range.clone()) != Some(part.text.as_str()) {
-            return fail(nsh_core::t!("ai.stale"));
+            return fail_hunk(index, nsh_core::t!("ai.stale"));
         }
         let mut next = proposed;
         next.replace_range(range, &snapshot.original[part.old]);
@@ -731,7 +761,7 @@ pub(crate) fn decide_part(id: u64, index: usize, part_index: usize, accept: bool
             }
             s.hunks = remaining;
             s.selected = s.selected.min(s.hunks.len().saturating_sub(1));
-            s.error.clear();
+            s.clear_error();
             s.id = s.id.wrapping_add(1);
         });
     }
