@@ -585,6 +585,17 @@ pub(crate) fn seed_scoped_chat_context(sdk: &str, diagnostic_message: &str) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn seed_test_diagnostic(diagnostic: Diagnostic) {
+    state().update(|s| s.diagnostics.push(diagnostic));
+}
+
+#[cfg(test)]
+pub(crate) fn apply_mcp_draft_for_test() {
+    let prepared = super::mcp::prepare().unwrap();
+    super::mcp::apply(prepared).unwrap();
+}
+
 pub(crate) fn error(msg: impl ToString) {
     chat().update(|c| {
         c.error = msg.to_string();
@@ -712,6 +723,19 @@ pub(crate) fn send() {
                 .unwrap_or_default()
         });
     }
+    if let Some((item, tool)) = attachments
+        .iter()
+        .find_map(|item| mentions::blocked_mcp_tool(&item.source).map(|tool| (item, tool)))
+    {
+        let header = item.prompt_header();
+        let message = format!("{} · {header}", mentions::permission_error_for_tool(tool));
+        let item_id = item.id.clone();
+        chat().update(|c| {
+            c.error = message;
+            c.failed_attachment_id = Some(item_id);
+        });
+        return;
+    }
     let local = if active
         || attachments.iter().any(|item| {
             matches!(
@@ -778,10 +802,13 @@ pub(crate) fn send() {
     }
     let services = app_services();
     let live_buffers = mentions::capture_live_buffers(&attachments);
+    let hidden_tools = crate::store::mcp::hidden_tools();
     let too_large = nsh_core::t!("agent.too_large");
     let denied = nsh_core::t!("agent.denied");
     let cancelled = nsh_core::t!("agent.cancelled");
     let unavailable = nsh_core::t!("agent.unavailable");
+    let disabled_read_file = mentions::permission_error_for_tool("read_file");
+    let disabled_list_tree = mentions::permission_error_for_tool("list_directory_tree");
     std::thread::spawn(move || {
         let runner = agent::Runner {
             provider: service,
@@ -807,10 +834,13 @@ pub(crate) fn send() {
             &mentions::ResolveEnv {
                 local: runner.local.as_ref(),
                 live_buffers: &live_buffers,
+                hidden_tools: &hidden_tools,
                 services: &services,
                 cancel: &runner.cancel,
                 too_large: &too_large,
                 unavailable: &unavailable,
+                disabled_read_file: &disabled_read_file,
+                disabled_list_tree: &disabled_list_tree,
             },
         ) {
             Ok(()) => {

@@ -337,11 +337,10 @@ fn assistant_agent_honors_hidden_tools_and_requires_a_new_grant_for_each_write()
             .iter()
             .any(|t| t.name == "get_all_open_file_paths")
     );
-    assert!(
-        agent
-            .call("get_all_open_file_paths", "{}", &cancel)
-            .is_err()
-    );
+    let hidden_err = agent
+        .call("get_all_open_file_paths", "{}", &cancel)
+        .unwrap_err();
+    assert!(hidden_err.to_string().contains("get_all_open_file_paths"));
     assert!(
         agent
             .call("build_project", r#"{"extra":1}"#, &cancel)
