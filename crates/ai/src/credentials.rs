@@ -1,18 +1,126 @@
 //! The profile stores only random references. The account derived from each reference
 //! also binds the secret to its profile, HTTP endpoint and authentication scheme.
-use super::{Assistant, Session, failed, invalid, local, mcp};
+use super::{Assistant, PathSlot, Session, failed, invalid, local, mcp};
 use open_deveco_core::{CoreResult, ai::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, LazyLock, Mutex, RwLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const MAX_SETTINGS: usize = 64 * 1024;
 const REFS: &str = "_credential_refs";
+static PATHS: LazyLock<Mutex<HashMap<PathBuf, Weak<PathSlot>>>> = LazyLock::new(Default::default);
+
+fn slot_key(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    while let Some(parent) = cur.parent() {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        cur = parent;
+    }
+    abs
+}
+
+fn slot_for(path: &Path) -> Arc<PathSlot> {
+    let key = slot_key(path);
+    let mut map = PATHS.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, entry| entry.strong_count() > 0);
+    if let Some(slot) = map.get(&key).and_then(Weak::upgrade) {
+        return slot;
+    }
+    let slot = Arc::new(PathSlot::default());
+    map.insert(key, Arc::downgrade(&slot));
+    slot
+}
+
+fn apply_sandbox_filter(settings: &mut AiSettings) {
+    settings.mcp_command.clear();
+    settings.mcp_args.clear();
+    settings.mcp_env.clear();
+    settings.mcp_servers.retain(|s| s.command.is_empty());
+}
+
+fn read_profile(path: &Path) -> CoreResult<Option<(Vec<u8>, [u8; 32])>> {
+    match fs::File::open(path) {
+        Ok(f) => {
+            let mut bytes = Vec::new();
+            f.take((MAX_SETTINGS + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(failed)?;
+            if bytes.len() > MAX_SETTINGS {
+                return Err(invalid("Assistant settings exceed 64 KiB"));
+            }
+            let digest = Sha256::digest(&bytes).into();
+            Ok(Some((bytes, digest)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed(e)),
+    }
+}
+
+fn profile_digest(path: &Path) -> CoreResult<Option<[u8; 32]>> {
+    match fs::File::open(path) {
+        Ok(mut f) => {
+            let mut hasher = Sha256::new();
+            let mut buf = [0_u8; 4096];
+            let mut total = 0_usize;
+            loop {
+                let n = f.read(&mut buf).map_err(failed)?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                if total > MAX_SETTINGS {
+                    return Err(invalid("Assistant settings exceed 64 KiB"));
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(Some(hasher.finalize().into()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed(e)),
+    }
+}
+
+fn parse_session(
+    bytes: Option<&[u8]>,
+    path: &Path,
+    vault: Option<&dyn Vault>,
+    sandboxed: bool,
+) -> CoreResult<Session> {
+    let mut data: Value = match bytes {
+        Some(raw) => serde_json::from_slice(raw).map_err(invalid)?,
+        None => json!({}),
+    };
+    let mut session = Session::default();
+    if let Some(refs) = data.get_mut(REFS) {
+        session.credentials.refs = serde_json::from_value(refs.take()).map_err(invalid)?;
+    }
+    session.settings = serde_json::from_value(data).map_err(invalid)?;
+    if sandboxed {
+        apply_sandbox_filter(&mut session.settings);
+    }
+    restore(&mut session, path, vault, [true, true]);
+    Ok(session)
+}
 
 pub(super) trait Vault: Send + Sync {
     fn get(&self, account: &str) -> Option<String>;
@@ -135,13 +243,7 @@ impl Assistant {
             .session
             .get_mut()
             .unwrap_or_else(|e| e.into_inner());
-        session.settings.mcp_command.clear();
-        session.settings.mcp_args.clear();
-        session.settings.mcp_env.clear();
-        session
-            .settings
-            .mcp_servers
-            .retain(|s| s.command.is_empty());
+        apply_sandbox_filter(&mut session.settings);
         Ok(assistant)
     }
 
@@ -163,31 +265,90 @@ impl Assistant {
     }
 
     fn with_vault(path: PathBuf, vault: Option<Arc<dyn Vault>>) -> CoreResult<Self> {
-        let mut data: Value = match fs::File::open(&path) {
-            Ok(f) => serde_json::from_reader(f.take(MAX_SETTINGS as u64)).map_err(invalid)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(failed(e)),
+        let slot = slot_for(&path);
+        let (initial_rev, digest, session) = {
+            let _guard = slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let initial_rev = slot.revision.load(Ordering::Acquire);
+            let loaded = read_profile(&path)?;
+            let digest = loaded.as_ref().map(|(_, d)| *d);
+            let session = parse_session(
+                loaded.as_ref().map(|(b, _)| b.as_slice()),
+                &path,
+                vault.as_deref(),
+                false,
+            )?;
+            (initial_rev, digest, session)
         };
-        let mut session = Session::default();
-        if let Some(refs) = data.get_mut(REFS) {
-            session.credentials.refs = serde_json::from_value(refs.take()).map_err(invalid)?;
-        }
-        session.settings = serde_json::from_value(data).map_err(invalid)?;
-        restore(&mut session, &path, vault.as_deref(), [true, true]);
         Ok(Self {
             path: Some(path),
+            slot,
             session: RwLock::new(session),
+            synced_rev: AtomicU64::new(initial_rev),
+            synced_digest: RwLock::new(digest),
             vault,
             ..Self::default()
         })
     }
 
-    pub(super) fn update_settings(
-        &self,
-        mut settings: AiSettings,
-        mut key: String,
-        mut mcp_key: String,
-    ) -> CoreResult<()> {
+    pub(super) fn sync_if_stale(&self, check_disk: bool) -> CoreResult<()> {
+        let stale_rev =
+            self.slot.revision.load(Ordering::Acquire) != self.synced_rev.load(Ordering::Acquire);
+        if !stale_rev {
+            let Some(path) = &self.path else {
+                return Ok(());
+            };
+            if !check_disk {
+                return Ok(());
+            }
+            let disk = profile_digest(path)?;
+            let prev = *self.synced_digest.read().unwrap_or_else(|e| e.into_inner());
+            if disk == prev {
+                return Ok(());
+            }
+        }
+        let _guard = self
+            .slot
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.reload_locked(check_disk)
+    }
+
+    fn reload_locked(&self, detect_external: bool) -> CoreResult<()> {
+        let _sync = self.sync_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let target_rev = self.slot.revision.load(Ordering::Acquire);
+        let stale_rev = target_rev != self.synced_rev.load(Ordering::Acquire);
+        let Some(path) = &self.path else {
+            self.synced_rev.store(target_rev, Ordering::Release);
+            return Ok(());
+        };
+        let loaded = read_profile(path)?;
+        let digest = loaded.as_ref().map(|(_, d)| *d);
+        let prev_digest = *self.synced_digest.read().unwrap_or_else(|e| e.into_inner());
+        if !stale_rev && (!detect_external || digest == prev_digest) {
+            return Ok(());
+        }
+        let session = parse_session(
+            loaded.as_ref().map(|(b, _)| b.as_slice()),
+            path,
+            self.vault.as_deref(),
+            self.sandboxed,
+        )?;
+        *self.session.write().unwrap_or_else(|e| e.into_inner()) = session;
+        *self
+            .synced_digest
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = digest;
+        if !stale_rev && detect_external && digest != prev_digest {
+            let next = self.slot.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            self.synced_rev.store(next, Ordering::Release);
+        } else {
+            self.synced_rev.store(target_rev, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn validate_settings(&self, settings: &mut AiSettings, key: &str) -> CoreResult<()> {
         if self.sandboxed
             && (!settings.mcp_command.is_empty()
                 || !settings.mcp_args.is_empty()
@@ -231,7 +392,70 @@ impl Assistant {
         {
             return Err(invalid("Invalid model name or API key"));
         }
-        let _guard = self.configuring.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(())
+    }
+
+    pub(super) fn update_settings(
+        &self,
+        mut settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<()> {
+        self.validate_settings(&mut settings, &key)?;
+        let _guard = self
+            .slot
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.reload_locked(true)?;
+        self.apply_settings_locked(settings, key, mcp_key)
+    }
+
+    pub(super) fn update_settings_checked(
+        &self,
+        expected_revision: u64,
+        mut settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<bool> {
+        self.validate_settings(&mut settings, &key)?;
+        let _guard = self
+            .slot
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.reload_locked(true)?;
+        if self.slot.revision.load(Ordering::Acquire) != expected_revision {
+            return Ok(false);
+        }
+        self.apply_settings_locked(settings, key, mcp_key)?;
+        Ok(true)
+    }
+
+    pub(super) fn patch_settings(&self, apply: impl FnOnce(&mut AiSettings)) -> CoreResult<()> {
+        let _guard = self
+            .slot
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.reload_locked(true)?;
+        let mut settings = self
+            .session
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone();
+        apply(&mut settings);
+        self.validate_settings(&mut settings, "")?;
+        self.apply_settings_locked(settings, String::new(), String::new())
+    }
+
+    fn apply_settings_locked(
+        &self,
+        settings: AiSettings,
+        mut key: String,
+        mut mcp_key: String,
+    ) -> CoreResult<()> {
         let mut old = self
             .session
             .read()
@@ -357,7 +581,7 @@ impl Assistant {
                 }
             }
         }
-        let persist = || {
+        let persist = || -> CoreResult<Option<[u8; 32]>> {
             data[REFS] = json!(credentials.refs);
             let bytes = serde_json::to_vec_pretty(&data).map_err(invalid)?;
             if bytes.len() > MAX_SETTINGS {
@@ -366,27 +590,38 @@ impl Assistant {
             if let (Some(path), Some(mut file)) = (&self.path, file) {
                 file.write_all(&bytes).map_err(failed)?;
                 file.persist(path).map_err(failed)?;
+                Ok(Some(Sha256::digest(&bytes).into()))
+            } else {
+                Ok(None)
             }
-            Ok(())
         };
-        if let Err(error) = persist() {
-            if let Some(vault) = &self.vault {
-                let mut cleanup_failed = false;
-                for id in staged {
-                    cleanup_failed |= !vault.delete(&id);
+        let persisted_digest = match persist() {
+            Ok(digest) => digest,
+            Err(error) => {
+                if let Some(vault) = &self.vault {
+                    let mut cleanup_failed = false;
+                    for id in staged {
+                        cleanup_failed |= !vault.delete(&id);
+                    }
+                    if cleanup_failed {
+                        return Err(failed(format!(
+                            "{error}. Could not remove unused system credentials"
+                        )));
+                    }
                 }
-                if cleanup_failed {
-                    return Err(failed(format!(
-                        "{error}. Could not remove unused system credentials"
-                    )));
-                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         if let Some(vault) = &self.vault {
             for id in retired {
                 credentials.state.cleanup_failed |= !vault.delete(&id);
             }
+        }
+        if self.path.is_some() {
+            *self
+                .synced_digest
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = persisted_digest;
         }
         *self.session.write().unwrap_or_else(|e| e.into_inner()) = Session {
             settings,
@@ -395,6 +630,8 @@ impl Assistant {
             credentials,
             clients: Default::default(),
         };
+        let next = self.slot.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.synced_rev.store(next, Ordering::Release);
         Ok(())
     }
 }

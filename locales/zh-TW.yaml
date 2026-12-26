@@ -3803,6 +3803,8 @@ ai:
   mcp_url: "MCP 服務網址（選填）"
   save: "儲存設定"
   saved: "設定已儲存"
+  config_conflict: "助手設定已在另一個視窗中變更，請先重新載入最新設定後再儲存。"
+  config_reload: "重新載入最新設定"
   unavailable: "AI 服務無法使用"
   list: "取得工具清單"
   args: "參數（JSON）"

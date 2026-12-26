@@ -215,6 +215,10 @@ pub trait AiService: Send + Sync {
     /// Capture the provider and credentials before handing work to a background thread.
     fn provider(&self) -> CoreResult<std::sync::Arc<dyn AiProvider>>;
     fn settings(&self) -> AiSettings;
+    /// Monotonic configuration revision for detecting cross-window updates.
+    fn revision(&self) -> u64 {
+        0
+    }
     /// A blank key retains the current credential only for the same provider and endpoint.
     fn configure(&self, settings: AiSettings, key: String) -> CoreResult<()>;
     /// The MCP token is scoped to its own HTTP endpoint and authentication header.
@@ -228,6 +232,33 @@ pub trait AiService: Send + Sync {
             return Err(crate::CoreError::NotImplemented("MCP credentials"));
         }
         self.configure(settings, key)
+    }
+    /// Update only instructions on top of the latest live settings without overwriting other fields.
+    fn configure_rules(&self, instructions: String) -> CoreResult<()> {
+        let mut settings = self.settings();
+        settings.instructions = instructions;
+        self.configure(settings, String::new())
+    }
+    /// Update only prompt templates on top of the latest live settings.
+    fn configure_prompt_templates(&self, templates: Vec<PromptTemplate>) -> CoreResult<()> {
+        let mut settings = self.settings();
+        settings.prompt_templates = templates;
+        self.configure(settings, String::new())
+    }
+    /// Save configuration only if `expected_revision` still matches the live configuration.
+    /// Returns `Ok(false)` without modifying persisted settings when stale.
+    fn configure_checked(
+        &self,
+        expected_revision: u64,
+        settings: AiSettings,
+        key: String,
+        mcp_key: String,
+    ) -> CoreResult<bool> {
+        if self.revision() != expected_revision {
+            return Ok(false);
+        }
+        self.configure_with_mcp(settings, key, mcp_key)?;
+        Ok(true)
     }
     /// Read-only discovery of project and global assistant skills. Never
     /// executes a skill, runs a task or changes tool authorization.

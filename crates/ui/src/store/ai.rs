@@ -102,14 +102,36 @@ pub(crate) fn reset() {
 #[derive(Default, Clone)]
 struct SettingsRevision(u64);
 
-/// Provider settings are shared with the standalone Settings window. Keep
-/// this invalidation independent from the lifetime of a chat or settings page.
+fn read_settings_revision() -> u64 {
+    if try_global::<()>().is_some() {
+        global::<SettingsRevision>().with(|r| r.0)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn sync_settings_revision() {
+    if try_global::<()>().is_some() {
+        global::<SettingsRevision>().update(|r| r.0 = r.0.wrapping_add(1));
+    }
+}
+
+pub(crate) fn settings_revision() -> u64 {
+    let ui_rev = read_settings_revision();
+    ui_rev ^ app_services().ai.map_or(0, |s| s.revision())
+}
+
+/// Provider settings are shared across windows. Keep invalidation in the
+/// surface globals so model switches and disables reach every open project.
 pub(crate) fn settings() -> AiSettings {
-    crate::projects::local::<SettingsRevision>().with(|r| r.0);
+    let _ = read_settings_revision();
     app_services().ai.map(|s| s.settings()).unwrap_or_default()
 }
 
 pub(crate) fn configured(clear: bool, inline: bool) {
+    let enabled = app_services()
+        .ai
+        .is_some_and(|service| service.settings().enabled);
     dismiss_inline();
     if clear {
         edit::reset();
@@ -128,9 +150,25 @@ pub(crate) fn configured(clear: bool, inline: bool) {
                 ..Default::default()
             };
         }
-        c.inline = inline;
+        c.inline = enabled && inline;
     });
-    crate::projects::local::<SettingsRevision>().update(|r| r.0 = r.0.wrapping_add(1));
+    crate::projects::other_windows(|| {
+        dismiss_inline();
+        if clear || !enabled {
+            edit::reset();
+        }
+        chat().update(|c| {
+            // Preserve each window's chat history, transcript, and tool approvals.
+            if clear || !enabled {
+                c.suggestion = None;
+                c.error.clear();
+            }
+            if !enabled {
+                c.inline = false;
+            }
+        });
+    });
+    sync_settings_revision();
 }
 
 pub(crate) fn active_history_id() -> Option<i64> {
@@ -198,7 +236,7 @@ pub(crate) fn configured_ready() -> bool {
         && app_services()
             .ai
             .as_ref()
-            .is_some_and(|service| service.provider().is_ok())
+            .is_some_and(|service| service.provider().is_ok() && service.settings().enabled)
 }
 
 fn run_agent_task(
@@ -409,15 +447,23 @@ pub(crate) fn send() {
         error(nsh_core::t!("ai.unavailable"));
         return;
     };
-    let settings = service.settings();
-    let Ok(service) = service.provider() else {
-        error(nsh_core::t!(if settings.enabled {
+    let Ok(provider) = service.provider() else {
+        let enabled = service.settings().enabled;
+        sync_settings_revision();
+        error(nsh_core::t!(if enabled {
             "ai.unavailable"
         } else {
             "ai.off"
         }));
         return;
     };
+    let settings = service.settings();
+    if !settings.enabled {
+        sync_settings_revision();
+        error(nsh_core::t!("ai.off"));
+        return;
+    }
+    let service = provider;
     req.context.knowledge = knowledge::retrieve(&req.prompt);
     let snapshot = Snapshot::capture();
     if context != Context::None {
@@ -563,10 +609,15 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     let Some(service) = app_services().ai else {
         return;
     };
-    let include_imports = service.settings().completion_imports;
-    let Ok(service) = service.provider() else {
+    let Ok(provider) = service.provider() else {
         return;
     };
+    let settings = service.settings();
+    if !settings.enabled {
+        return;
+    }
+    let include_imports = settings.completion_imports;
+    let service = provider;
     let Some((revision, api)) = target.api() else {
         return;
     };

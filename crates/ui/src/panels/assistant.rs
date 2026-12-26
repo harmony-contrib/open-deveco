@@ -292,9 +292,40 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
     let input = element_ref();
     let context_open = signal(false);
     let model = computed(|| ai::settings().model);
+    let enabled = computed(|| ai::settings().enabled);
     col()
         .p_2()
         .gap_1()
+        .child(when(
+            move || !enabled.get() && !chat().with(|s| s.turns.is_empty()),
+            || {
+                row()
+                    .test_id("assistant-disabled-banner")
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .bg(|| theme().muted.opacity(0.65))
+                    .child(lucide_icon(Lucide::Info, 12., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(tr("ai.off"))
+                            .flex_1()
+                            .min_w(px(120.))
+                            .whitespace_normal()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        secondary_button(tr("ai.configure"), || ai::page(Page::Model))
+                            .test_id("assistant-disabled-configure"),
+                    )
+            },
+        ))
         .child(when(
             || chat().with(|s| !s.error.is_empty()),
             || {
@@ -400,6 +431,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                         .child(mode_menu())
                         .child(
                             button()
+                                .test_id("assistant-model-button")
                                 .min_w(px(48.))
                                 .max_w(px(155.))
                                 .h(px(24.))

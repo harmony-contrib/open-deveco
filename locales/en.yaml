@@ -3803,6 +3803,8 @@ ai:
   mcp_url: "MCP endpoint (optional)"
   save: "Save settings"
   saved: "Settings saved"
+  config_conflict: "Assistant settings changed in another window. Reload latest settings before saving."
+  config_reload: "Reload latest"
   unavailable: "AI service unavailable"
   list: "List tools"
   args: "Arguments (JSON)"
