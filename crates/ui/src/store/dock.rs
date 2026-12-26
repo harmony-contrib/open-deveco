@@ -1563,12 +1563,14 @@ fn target_tool(contextual: Option<Tool>) -> Option<Tool> {
     contextual.or_else(active_tool)
 }
 
+fn edge_maximized(s: &IdeState) -> Option<DockEdge> {
+    s.maximized_tool
+        .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode == Mode::Dock)
+        .map(|tool| DockEdge::from_slot(s.dock.slot(tool)))
+}
+
 pub(crate) fn maximized_edge() -> Option<DockEdge> {
-    state().with(|s| {
-        s.maximized_tool
-            .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode == Mode::Dock)
-            .map(|tool| DockEdge::from_slot(s.dock.slot(tool)))
-    })
+    state().with(edge_maximized)
 }
 
 pub(crate) fn maximize_availability_for(tool: Option<Tool>) -> MaximizeAvailability {
@@ -1587,7 +1589,11 @@ pub(crate) fn maximize_availability_in(contextual: Option<Tool>) -> MaximizeAvai
 }
 
 pub(crate) fn is_tool_maximized(tool: Tool) -> bool {
-    tool.mode() == Mode::Dock && maximized_edge() == Some(DockEdge::from_slot(tool.slot()))
+    state().with(|s| {
+        s.tool_visible(tool)
+            && s.dock.placement(tool).mode == Mode::Dock
+            && edge_maximized(s) == Some(DockEdge::from_slot(s.dock.slot(tool)))
+    })
 }
 
 pub(crate) fn tool_maximized_in(contextual: Option<Tool>) -> bool {
@@ -1600,13 +1606,20 @@ pub(crate) fn toggle_maximize_tool(tool: Tool) {
         if s.dock.placement(tool).mode != Mode::Dock {
             return;
         }
-        if !s.tool_visible(tool) {
+        let tool_edge = DockEdge::from_slot(s.dock.slot(tool));
+        let was_visible = s.tool_visible(tool);
+        if was_visible && edge_maximized(s) == Some(tool_edge) {
+            s.maximized_tool = None;
+            toggled = true;
+            return;
+        }
+        if !was_visible {
             s.open_tool(tool);
         }
         if !s.tool_visible(tool) {
             return;
         }
-        s.maximized_tool = (s.maximized_tool != Some(tool)).then_some(tool);
+        s.maximized_tool = Some(tool);
         toggled = true;
     });
     if toggled {
@@ -1900,5 +1913,113 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("dock maximize store tests")
             .wait_for("dock-maximize-unit-ok")
+    }
+
+    #[test]
+    fn side_by_side_restore_unmaximizes_edge_in_one_toggle_and_preserves_splits()
+    -> Result<(), String> {
+        #[component]
+        fn SideBySideMaximizeHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+
+            let project = Tool::Left(LeftToolTab::Project);
+            let structure = Tool::Left(LeftToolTab::Structure);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let assistant = Tool::Right(RightPanelTab::Assistant);
+            let build = Tool::Bottom(BottomTab::BuildOutput);
+            let terminal = Tool::Bottom(BottomTab::Terminal);
+
+            project.move_to(Slot::LeftTop);
+            structure.move_to(Slot::LeftBottom);
+            previewer.move_to(Slot::RightTop);
+            assistant.move_to(Slot::RightBottom);
+            build.move_to(Slot::BottomLeft);
+            terminal.move_to(Slot::BottomRight);
+
+            resize(Slot::LeftTop, 288.);
+            resize(Slot::RightTop, 336.);
+            resize(Slot::BottomLeft, 212.);
+            set_split(Slot::LeftTop, 0.41);
+            set_split(Slot::RightTop, 0.37);
+            set_split(Slot::BottomLeft, 0.44);
+
+            // Bottom side-by-side: Build maximized -> restoring from Terminal clears edge in one call.
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            assert!(is_tool_maximized(build));
+            assert!(is_tool_maximized(terminal));
+            assert!(!is_tool_maximized(project));
+
+            toggle_maximize_tool(terminal);
+            assert_eq!(maximized_edge(), None);
+            assert!(!is_tool_maximized(build));
+            assert!(!is_tool_maximized(terminal));
+            assert!(build.visible() && terminal.visible());
+            assert_eq!(active_tool(), Some(terminal));
+            assert_eq!(size(Slot::BottomLeft), Some(212.));
+            assert!((split(Slot::BottomLeft) - 0.44).abs() < 0.001);
+
+            // Reverse order: Terminal maximized -> restoring from Build clears edge in one call.
+            toggle_maximize_tool(terminal);
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), None);
+            assert!(build.visible() && terminal.visible());
+            assert_eq!(active_tool(), Some(build));
+            assert_eq!(size(Slot::BottomLeft), Some(212.));
+            assert!((split(Slot::BottomLeft) - 0.44).abs() < 0.001);
+
+            // Left and Right split edges behave symmetrically.
+            toggle_maximize_tool(project);
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            assert!(is_tool_maximized(structure));
+            toggle_maximize_tool(structure);
+            assert_eq!(maximized_edge(), None);
+            assert!(project.visible() && structure.visible());
+            assert!((split(Slot::LeftTop) - 0.41).abs() < 0.001);
+
+            toggle_maximize_tool(previewer);
+            assert_eq!(maximized_edge(), Some(DockEdge::Right));
+            assert!(is_tool_maximized(assistant));
+            toggle_maximize_tool(assistant);
+            assert_eq!(maximized_edge(), None);
+            assert!(previewer.visible() && assistant.visible());
+            assert!((split(Slot::RightTop) - 0.37).abs() < 0.001);
+
+            // Cross-edge toggle moves maximize to the newly requested edge without treating it as restore.
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            assert!(!is_tool_maximized(previewer));
+            toggle_maximize_tool(previewer);
+            assert_eq!(maximized_edge(), Some(DockEdge::Right));
+            assert!(!is_tool_maximized(build));
+            toggle_maximize_tool(assistant);
+            assert_eq!(maximized_edge(), None);
+
+            // Hidden sibling is not reported as maximized until opened.
+            terminal.toggle();
+            assert!(!terminal.visible());
+            toggle_maximize_tool(build);
+            assert!(is_tool_maximized(build));
+            assert!(!is_tool_maximized(terminal));
+            toggle_maximize_tool(terminal);
+            assert!(terminal.visible() && build.visible());
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            toggle_maximize_tool(build);
+            assert_eq!(maximized_edge(), None);
+
+            text("dock-side-by-side-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            SideBySideMaximizeHarness,
+        >());
+        nsh_testing::Headless::start(config)
+            .expect("side-by-side dock maximize tests")
+            .wait_for("dock-side-by-side-ok")
     }
 }
