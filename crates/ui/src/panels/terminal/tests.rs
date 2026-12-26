@@ -398,3 +398,89 @@ fn more_menu_copy_matches_pane_selection_and_updates_across_splits() -> Result<(
     app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
     Ok(())
 }
+
+#[component]
+fn RemountHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    init_i18n(LanguageOption::En);
+    let slot = signal(0u8);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            nsh_base::button()
+                .test_id("show")
+                .on_press(|| store::select_bottom_stripe_tab(store::BottomTab::Terminal))
+                .child(text("Toggle")),
+        )
+        .child(
+            nsh_base::button()
+                .test_id("next-slot")
+                .on_press(move || slot.update(|v| *v = (*v + 1) % 4))
+                .child(text("Move")),
+        )
+        .child(dynamic(move || {
+            let _current = slot.get();
+            dock(Arc::new(Service)).into_element()
+        }))
+}
+
+#[test]
+fn moving_dock_slot_or_floating_reuses_running_pty_and_history() -> Result<(), String> {
+    *TRACE.lock().unwrap() = Trace::default();
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<RemountHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(900.), px(360.));
+    let mut app = Headless::start(config).expect("terminal host");
+    app.wait_for("id:show")?;
+    app.press("id:show")?;
+    app.wait_for("id:terminal-surface-1")?;
+    app.wait_until("initial output recorded", Duration::from_secs(2), |_| {
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 1 && data == b"\x1b[2;1R")
+    })?;
+    app.right_click("id:terminal-tab-1")?;
+    app.press("Split Right")?;
+    app.wait_for("id:terminal-surface-2")?;
+    app.wait_until("second pane opened", Duration::from_secs(2), |_| {
+        TRACE.lock().unwrap().sizes.len() == 2
+    })?;
+
+    // Remount across dock slot -> float -> standalone window -> re-dock.
+    for _ in 0..4 {
+        app.press("id:next-slot")?;
+        app.wait_for("id:terminal-surface-1")?;
+        app.wait_for("id:terminal-surface-2")?;
+        let trace = TRACE.lock().unwrap();
+        assert_eq!(trace.sizes.len(), 2, "remount must not spawn a new PTY");
+        assert!(trace.closed.is_empty(), "remount must not close a PTY");
+    }
+
+    // Input after remount still goes to the live pane 2 PTY.
+    app.press("id:terminal-tab-1")?;
+    app.press_key("enter")?;
+    app.wait_until(
+        "input after remount reaches PTY 2",
+        Duration::from_secs(1),
+        |_| {
+            TRACE
+                .lock()
+                .unwrap()
+                .input
+                .iter()
+                .any(|(id, data)| *id == 2 && data == b"\r")
+        },
+    )?;
+
+    // Explicit close terminates each split pane's PTY cleanly with no leaks.
+    close_focused_pane(&mut app)?;
+    app.wait_for_gone("id:terminal-surface-2", Duration::from_secs(1))?;
+    close_focused_pane(&mut app)?;
+    app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
+    assert_eq!(TRACE.lock().unwrap().closed, [2, 1]);
+    Ok(())
+}

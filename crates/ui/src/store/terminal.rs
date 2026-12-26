@@ -1,8 +1,32 @@
 //! Stable tab keys keep the Ghostty surface and PTY together across dock switches.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nsh_core::prelude::SharedString;
+use open_deveco_core::TerminalService;
+
 use super::{BottomTab, current_project_root, select_bottom_stripe_tab};
+
+const MAX_HISTORY_BYTES: usize = 256 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct PaneSession {
+    pub pty_id: Option<u64>,
+    pub service: Arc<dyn TerminalService>,
+    pub history: Vec<u8>,
+    pub exited: Option<SharedString>,
+}
+
+impl PaneSession {
+    fn close_pty(&mut self) {
+        if let Some(id) = self.pty_id.take()
+            && let Err(err) = self.service.close_session(id)
+        {
+            log::warn!("Failed to close PTY #{id}: {err}");
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pane {
@@ -132,6 +156,7 @@ struct Tabs {
     last_id: u64,
     active: Option<u64>,
     tabs: Vec<Tab>,
+    sessions: BTreeMap<(u64, u64), PaneSession>,
 }
 impl Tabs {
     fn add(&mut self, cwd: PathBuf, shell: Option<PathBuf>) {
@@ -191,24 +216,37 @@ impl Tabs {
         tab.focus = next;
         self.last_id = next;
     }
-    fn close_pane(&mut self) {
+    fn take_session(&mut self, pane_id: u64) -> Vec<PaneSession> {
+        let keys: Vec<(u64, u64)> = self
+            .sessions
+            .keys()
+            .copied()
+            .filter(|(id, _)| *id == pane_id)
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| self.sessions.remove(&k))
+            .collect()
+    }
+    fn close_pane(&mut self) -> Vec<PaneSession> {
         let Some(tab) = self.selected() else {
-            return;
+            return Vec::new();
         };
-        if let Some(focus) = tab.layout.remove(tab.focus) {
-            tab.panes.retain(|p| p.id != tab.focus);
+        let target = tab.focus;
+        if let Some(focus) = tab.layout.remove(target) {
+            tab.panes.retain(|p| p.id != target);
             tab.focus = focus;
+            self.take_session(target)
         } else {
             let group = tab.id;
-            self.remove(group);
+            self.remove(group)
         }
     }
 
-    fn remove(&mut self, id: u64) {
+    fn remove(&mut self, id: u64) -> Vec<PaneSession> {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
-            return;
+            return Vec::new();
         };
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
         if self.active == Some(id) {
             self.active = self
                 .tabs
@@ -216,6 +254,11 @@ impl Tabs {
                 .or_else(|| self.tabs.last())
                 .map(|tab| tab.id);
         }
+        removed
+            .panes
+            .into_iter()
+            .flat_map(|p| self.take_session(p.id))
+            .collect()
     }
 }
 
@@ -310,12 +353,78 @@ pub(crate) fn focus(id: u64) {
         }
     });
 }
-pub(crate) fn restart() {
+fn close_sessions(mut sessions: Vec<PaneSession>) {
+    for session in &mut sessions {
+        session.close_pty();
+    }
+}
+
+pub(crate) fn session(pane_id: u64, generation: u64) -> Option<PaneSession> {
+    crate::projects::local::<Tabs>()
+        .with_untracked(|s| s.sessions.get(&(pane_id, generation)).cloned())
+}
+
+pub(crate) fn attach_session(
+    pane_id: u64,
+    generation: u64,
+    pty_id: u64,
+    service: Arc<dyn TerminalService>,
+) {
     crate::projects::local::<Tabs>().update(|s| {
-        if let Some(p) = s.selected().and_then(Tab::current) {
-            p.generation += 1;
+        s.sessions.insert(
+            (pane_id, generation),
+            PaneSession {
+                pty_id: Some(pty_id),
+                service,
+                history: Vec::new(),
+                exited: None,
+            },
+        );
+    });
+}
+
+pub(crate) fn record_output(pane_id: u64, generation: u64, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    crate::projects::local::<Tabs>().update(|s| {
+        if let Some(entry) = s.sessions.get_mut(&(pane_id, generation)) {
+            entry.history.extend_from_slice(bytes);
+            if entry.history.len() > MAX_HISTORY_BYTES {
+                let drop_len = entry.history.len() - MAX_HISTORY_BYTES;
+                entry.history.drain(..drop_len);
+            }
         }
     });
+}
+
+pub(crate) fn mark_exited(pane_id: u64, generation: u64, message: SharedString) {
+    let mut to_close = None;
+    crate::projects::local::<Tabs>().update(|s| {
+        if let Some(entry) = s.sessions.get_mut(&(pane_id, generation)) {
+            to_close = entry.pty_id.take().map(|id| (id, entry.service.clone()));
+            entry.exited = Some(message);
+        }
+    });
+    if let Some((id, service)) = to_close
+        && let Err(err) = service.close_session(id)
+    {
+        log::warn!("Failed to close PTY #{id}: {err}");
+    }
+}
+
+pub(crate) fn restart() {
+    let mut removed = Vec::new();
+    crate::projects::local::<Tabs>().update(|s| {
+        if let Some(p) = s.selected().and_then(Tab::current) {
+            let key = (p.id, p.generation);
+            p.generation += 1;
+            if let Some(entry) = s.sessions.remove(&key) {
+                removed.push(entry);
+            }
+        }
+    });
+    close_sessions(removed);
 }
 pub(crate) fn split(axis: Direction) {
     crate::projects::local::<Tabs>().update(|s| s.split(axis));
@@ -328,14 +437,22 @@ pub(crate) fn resize(id: u64, weight: f32) {
     });
 }
 pub(crate) fn close_pane() {
-    crate::projects::local::<Tabs>().update(Tabs::close_pane);
+    let mut removed = Vec::new();
+    crate::projects::local::<Tabs>().update(|s| {
+        removed = s.close_pane();
+    });
+    close_sessions(removed);
     if active().is_none() && visible() {
         select_bottom_stripe_tab(BottomTab::Terminal);
     }
 }
 
 pub(crate) fn close(id: u64) {
-    crate::projects::local::<Tabs>().update(|s| s.remove(id));
+    let mut removed = Vec::new();
+    crate::projects::local::<Tabs>().update(|s| {
+        removed = s.remove(id);
+    });
+    close_sessions(removed);
     if active().is_none() && visible() {
         select_bottom_stripe_tab(BottomTab::Terminal);
     }
@@ -343,10 +460,13 @@ pub(crate) fn close(id: u64) {
 
 pub(crate) fn reset() {
     // Do not reuse keys if a project switch batches removal and creation.
+    let mut removed = Vec::new();
     crate::projects::local::<Tabs>().update(|s| {
         s.tabs.clear();
         s.active = None;
+        removed = std::mem::take(&mut s.sessions).into_values().collect();
     });
+    close_sessions(removed);
 }
 
 #[cfg(test)]

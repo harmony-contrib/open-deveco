@@ -1,5 +1,10 @@
 //! One PTY per mounted Ghostty grid. Hidden grids keep their modes and history.
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -16,26 +21,30 @@ use crate::{
 };
 
 struct Session {
+    pane_id: u64,
+    generation: u64,
     service: Arc<dyn TerminalService>,
     id: Cell<Option<u64>>,
+    replay: RefCell<Option<Vec<u8>>>,
     message: Signal<Option<SharedString>>,
 }
 
 impl Session {
-    fn close(&self) {
-        if let Some(id) = self.id.take()
-            && let Err(err) = self.service.close_session(id)
-        {
-            log::warn!("Failed to close PTY #{id}: {err}");
+    fn close(&self, notice: Option<SharedString>) {
+        if let Some(id) = self.id.take() {
+            if let Some(msg) = notice {
+                terminal::mark_exited(self.pane_id, self.generation, msg);
+            } else if let Err(err) = self.service.close_session(id) {
+                log::warn!("Failed to close PTY #{id}: {err}");
+            }
         }
     }
 
     fn failed(&self, err: CoreError) {
         log::error!("Terminal: {err}");
-        self.close();
-        self.message.set(Some(
-            format!("{}: {err}", nsh_core::t!("status.pty_unavailable")).into(),
-        ));
+        let msg: SharedString = format!("{}: {err}", nsh_core::t!("status.pty_unavailable")).into();
+        self.close(Some(msg.clone()));
+        self.message.set(Some(msg));
     }
 
     fn resize(&self, tab: &Pane, cols: u16, rows: u16) {
@@ -62,7 +71,15 @@ impl Session {
                 environment: &prefs.terminal_env,
                 toolchain: &tools,
             }) {
-                Ok(id) => self.id.set(Some(id)),
+                Ok(id) => {
+                    self.id.set(Some(id));
+                    terminal::attach_session(
+                        self.pane_id,
+                        self.generation,
+                        id,
+                        self.service.clone(),
+                    );
+                }
                 Err(err) => self.failed(err),
             }
         }
@@ -77,17 +94,23 @@ impl Session {
     }
 
     fn pump(&self, surface: Surface) {
-        let Some(id) = self.id.get() else { return };
         let Some(api) = surface.api::<nsh_ghostty::GhosttyTerminalApi>() else {
             return;
         };
+        if let Some(bytes) = self.replay.borrow_mut().take() {
+            api.write_bytes(&bytes);
+        }
+        let Some(id) = self.id.get() else { return };
         match self.service.drain_output(id) {
-            Ok(Some(bytes)) if !bytes.is_empty() => api.write_bytes(&bytes),
+            Ok(Some(bytes)) if !bytes.is_empty() => {
+                terminal::record_output(self.pane_id, self.generation, &bytes);
+                api.write_bytes(&bytes);
+            }
             Ok(Some(_)) => {}
             Ok(None) => {
-                self.close();
-                self.message
-                    .set(Some(nsh_core::t!("terminal.exited").into()));
+                let msg: SharedString = nsh_core::t!("terminal.exited").into();
+                self.close(Some(msg.clone()));
+                self.message.set(Some(msg));
             }
             Err(err) => self.failed(err),
         }
@@ -170,16 +193,23 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
         }
     });
     let context = signal(Context::default());
-    let message = signal(None);
+    let existing = untracked(|| terminal::session(id, tab.generation));
+    let message = signal(existing.as_ref().and_then(|s| s.exited.clone()));
     let session = Rc::new(Session {
+        pane_id: id,
+        generation: tab.generation,
         service,
-        id: Cell::new(None),
+        id: Cell::new(existing.as_ref().and_then(|s| s.pty_id)),
+        replay: RefCell::new(
+            existing
+                .map(|s| s.history)
+                .filter(|bytes| !bytes.is_empty()),
+        ),
         message,
     });
     let input = session.clone();
     let resize = session.clone();
     let poll = session.clone();
-    cleanup(move || session.close());
 
     let visible = computed(move || terminal::visible() && terminal::active() == Some(group));
     let active = computed(move || visible.get() && terminal::focused() == Some(id));
