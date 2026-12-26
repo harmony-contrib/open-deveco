@@ -845,6 +845,9 @@ pub(crate) mod test_support {
             use std::sync::atomic::{AtomicBool, Ordering};
             let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
+            listener
+                .set_nonblocking(true)
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
             let bound_port = listener
                 .local_addr()
                 .map_err(|e| CoreError::Internal(e.to_string()))?
@@ -853,8 +856,13 @@ pub(crate) mod test_support {
             let flag = stopped.clone();
             let thread = std::thread::spawn(move || {
                 while !flag.load(Ordering::Acquire) {
-                    if let Ok((stream, _)) = listener.accept() {
-                        drop(stream);
+                    match listener.accept() {
+                        Ok((stream, _)) => drop(stream),
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
                     }
                 }
             });
@@ -881,9 +889,8 @@ pub(crate) mod test_support {
         }
         fn decide(&self, _: u64, _: bool) {}
         fn stop(&self) {
-            if !self.stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port));
-            }
+            self.stopped
+                .store(true, std::sync::atomic::Ordering::Release);
             if let Some(thread) = self.thread.lock().unwrap().take() {
                 let _ = thread.join();
             }
@@ -1005,7 +1012,13 @@ mod switch_tests {
             assert_eq!(active_port(), Some(p2));
             assert_ne!(session_id(), Some(gen1));
             assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p2)).is_ok());
-            assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, p1)).is_err());
+            assert!(
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, p1)),
+                    std::time::Duration::from_millis(200),
+                )
+                .is_err()
+            );
 
             stop();
             drop(blocker);

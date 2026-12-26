@@ -1518,6 +1518,8 @@ mod tests {
             "id:welcome.check_updates",
             std::time::Duration::from_secs(1),
         )?;
+        drop(app);
+        drop(_service);
 
         let _service =
             crate::maintenance::set_test_service(Some(std::sync::Arc::new(WelcomeUpdateService)));
@@ -1541,11 +1543,29 @@ mod tests {
                 .is_none()
         );
         app.press("id:welcome.check_updates")?;
+        app.wait_for_gone(
+            "id:welcome.check_updates",
+            std::time::Duration::from_secs(2),
+        )?;
         app.wait_for("Open-DevEco 已是最新版本。")?;
+        app.wait_for("id:maintenance.notice")?;
+        app.settle();
+        if app.window_ids().is_ok() {
+            let focus_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !app
+                .window_state("ide-maintenance")?
+                .is_some_and(|state| state.focused)
+            {
+                if std::time::Instant::now() >= focus_deadline {
+                    return Err("ide-maintenance notice window did not gain focus".to_owned());
+                }
+                let _ = app.next_change(std::time::Duration::from_millis(20));
+            }
+        }
         app.press_key("escape")?;
         app.wait_for_gone(
             "Open-DevEco 已是最新版本。",
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(2),
         )
     }
 
