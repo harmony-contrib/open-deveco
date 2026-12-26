@@ -2515,6 +2515,8 @@ vcs:
   worktree_name_error: "工作树名称只能包含一级目录名。"
   jump_source: "跳转到源码"
   branch_actions: "分支操作"
+  favorite_branch: "添加到收藏"
+  unfavorite_branch: "取消收藏"
   current_branch: "当前"
   compare_branch_with: "比较 '%{branch}' 与 '%{current}'"
   rebase_current_unavailable: "变基到 '%{onto}'"

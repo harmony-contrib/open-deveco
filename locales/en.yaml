@@ -2515,6 +2515,8 @@ vcs:
   worktree_name_error: "Enter a single folder name for the worktree."
   jump_source: "Jump to Source"
   branch_actions: "Branch Actions"
+  favorite_branch: "Add to Favorites"
+  unfavorite_branch: "Remove from Favorites"
   current_branch: "Current"
   compare_branch_with: "Compare '%{branch}' with '%{current}'"
   rebase_current_unavailable: "Rebase onto '%{onto}'"

@@ -2515,6 +2515,8 @@ vcs:
   worktree_name_error: "Укажите имя одной папки рабочего дерева."
   jump_source: "Перейти к исходному коду"
   branch_actions: "Действия с веткой"
+  favorite_branch: "Добавить в избранное"
+  unfavorite_branch: "Удалить из избранного"
   current_branch: "Текущая"
   compare_branch_with: "Сравнить '%{branch}' с '%{current}'"
   rebase_current_unavailable: "Перебазировать на '%{onto}'"

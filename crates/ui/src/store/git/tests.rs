@@ -309,3 +309,437 @@ fn recent_branches_isolate_per_repo_and_prune_deleted_or_renamed() -> Result<(),
     let mut app = Headless::start(config).expect("recent isolation probe");
     app.wait_for("recent-isolation-ok")
 }
+
+struct RestoreStoreServices(open_deveco_core::AppServices);
+impl Drop for RestoreStoreServices {
+    fn drop(&mut self) {
+        crate::services::set_app_services(self.0.clone());
+    }
+}
+
+struct FailingFavoriteProject;
+impl open_deveco_core::ProjectService for FailingFavoriteProject {
+    fn name(&self) -> &'static str {
+        "failing-favorite-project"
+    }
+    fn detect_project(
+        &self,
+        root: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+        Ok(open_deveco_core::ProjectInfo {
+            arkui_x: None,
+            name: "failing".into(),
+            root: root.to_path_buf(),
+            bundle_name: None,
+            modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        })
+    }
+    fn list_recent_projects(
+        &self,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(
+        &self,
+        _: &open_deveco_core::ProjectInfo,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(
+        &self,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &std::path::Path, _: &str) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+        _: bool,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(
+        &self,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn save_toolchain_settings(
+        &self,
+        _: &open_deveco_core::ToolchainSettings,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(
+        &self,
+        _: open_deveco_core::LogRecordLevel,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+    ) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_git_favorite_branches(
+        &self,
+        _: &std::path::Path,
+        _: &[String],
+    ) -> open_deveco_core::CoreResult<()> {
+        Err(open_deveco_core::CoreError::Internal(
+            "sqlite read-only".into(),
+        ))
+    }
+}
+
+#[derive(Default)]
+struct InMemoryFavoriteProject {
+    saved: std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, Vec<String>>>>,
+}
+
+impl open_deveco_core::ProjectService for InMemoryFavoriteProject {
+    fn name(&self) -> &'static str {
+        "in-memory-favorites"
+    }
+    fn detect_project(
+        &self,
+        root: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+        FailingFavoriteProject.detect_project(root)
+    }
+    fn list_recent_projects(
+        &self,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(
+        &self,
+        _: &open_deveco_core::ProjectInfo,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(
+        &self,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &std::path::Path, _: &str) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn create_project_entry(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+        _: bool,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(
+        &self,
+        _: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+    ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn save_toolchain_settings(
+        &self,
+        _: &open_deveco_core::ToolchainSettings,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(
+        &self,
+        _: open_deveco_core::LogRecordLevel,
+    ) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(
+        &self,
+    ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+        Ok(Default::default())
+    }
+    fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
+    fn resolve_resource(
+        &self,
+        _: &std::path::Path,
+        _: &str,
+    ) -> open_deveco_core::CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn load_git_favorite_branches(
+        &self,
+        repo_root: &std::path::Path,
+    ) -> open_deveco_core::CoreResult<Vec<String>> {
+        let key = favorite_repo_key(repo_root);
+        Ok(self
+            .saved
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .unwrap_or_default())
+    }
+    fn save_git_favorite_branches(
+        &self,
+        repo_root: &std::path::Path,
+        refs: &[String],
+    ) -> open_deveco_core::CoreResult<()> {
+        let key = favorite_repo_key(repo_root);
+        let mut map = self.saved.lock().unwrap();
+        if refs.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, refs.to_vec());
+        }
+        Ok(())
+    }
+}
+
+#[component]
+fn FavoriteBranchesPersistenceProbe() -> impl IntoElement {
+    use open_deveco_core::plugin::vcs::{GitRef, RefKind, Workflow};
+
+    crate::projects::test_scope();
+    reset();
+
+    let repo_a = std::env::temp_dir().join("open-deveco-fav-repo-a");
+    let repo_b = std::env::temp_dir().join("open-deveco-fav-repo-b");
+    let local_origin_main = GitRef {
+        kind: RefKind::Local,
+        name: "origin/main".into(),
+    };
+    let remote_origin_main = GitRef {
+        kind: RefKind::Remote,
+        name: "origin/main".into(),
+    };
+    let feature_a = GitRef {
+        kind: RefKind::Local,
+        name: "feature/a".into(),
+    };
+    let tag_v1 = GitRef {
+        kind: RefKind::Tag,
+        name: "v1.0".into(),
+    };
+
+    // Tags cannot be starred; same-named local and remote refs toggle independently per repo.
+    assert!(!toggle_favorite_branch(&repo_a, &tag_v1));
+    assert!(toggle_favorite_branch(&repo_a, &local_origin_main));
+    assert!(is_favorite_branch(&repo_a, &local_origin_main));
+    assert!(!is_favorite_branch(&repo_a, &remote_origin_main));
+    assert!(!is_favorite_branch(&repo_b, &local_origin_main));
+
+    assert!(toggle_favorite_branch(&repo_a, &feature_a));
+    assert!(toggle_favorite_branch(&repo_b, &remote_origin_main));
+    assert_eq!(
+        app_services()
+            .project
+            .load_git_favorite_branches(&repo_a)
+            .unwrap(),
+        vec![
+            "refs/heads/feature/a".to_owned(),
+            "refs/heads/origin/main".to_owned(),
+        ]
+    );
+    assert_eq!(
+        app_services()
+            .project
+            .load_git_favorite_branches(&repo_b)
+            .unwrap(),
+        vec!["refs/remotes/origin/main".to_owned()]
+    );
+
+    // Rename migrates only the matching local ref; deleting local leaves remote untouched.
+    apply_branch_operation(
+        &repo_a,
+        &Operation::Workflow(Workflow::RenameBranch {
+            name: "feature/a".into(),
+            new_name: "feature/renamed".into(),
+        }),
+        Some("main"),
+    );
+    assert!(!is_favorite_branch(&repo_a, &feature_a));
+    assert!(is_favorite_branch(
+        &repo_a,
+        &GitRef {
+            kind: RefKind::Local,
+            name: "feature/renamed".into(),
+        }
+    ));
+
+    apply_branch_operation(
+        &repo_a,
+        &Operation::DeleteBranch {
+            name: "origin/main".into(),
+        },
+        Some("main"),
+    );
+    assert!(!is_favorite_branch(&repo_a, &local_origin_main));
+
+    // DeleteRemoteBranch and live ref pruning remove stale entries while isolating repo_b.
+    apply_branch_operation(
+        &repo_b,
+        &Operation::Workflow(Workflow::DeleteRemoteBranch {
+            remote: "origin".into(),
+            branch: "main".into(),
+        }),
+        Some("main"),
+    );
+    assert!(!is_favorite_branch(&repo_b, &remote_origin_main));
+    prune_favorite_branches(&repo_a, &[]);
+    assert!(favorite_branches_for(&repo_a).is_empty());
+
+    reset();
+    text("favorite-store-ok")
+}
+
+#[component]
+fn FavoriteWriteFailureProbe() -> impl IntoElement {
+    use open_deveco_core::plugin::vcs::{GitRef, RefKind};
+
+    crate::projects::test_scope();
+    reset();
+    let repo = std::env::temp_dir().join("open-deveco-fav-failing");
+    let feature = GitRef {
+        kind: RefKind::Local,
+        name: "feature/a".into(),
+    };
+    assert!(!toggle_favorite_branch(&repo, &feature));
+    assert!(!is_favorite_branch(&repo, &feature));
+    assert!(
+        crate::store::notices::history()
+            .iter()
+            .any(|notice| notice.message.contains("sqlite read-only"))
+    );
+    reset();
+    text("favorite-fail-ok")
+}
+
+#[test]
+fn favorite_branches_persist_per_repo_distinguish_local_remote_and_clean_on_delete_or_rename()
+-> Result<(), String> {
+    let original = crate::services::app_services();
+    let _restore = RestoreStoreServices(original.clone());
+    let saved = std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+    crate::services::set_app_services(open_deveco_core::AppServices {
+        project: std::sync::Arc::new(InMemoryFavoriteProject {
+            saved: saved.clone(),
+        }),
+        ..original.clone()
+    });
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        FavoriteBranchesPersistenceProbe,
+    >());
+    let mut app = Headless::start(config).expect("favorite store probe");
+    app.wait_for("favorite-store-ok")?;
+    assert!(saved.lock().unwrap().is_empty());
+    drop(app);
+
+    crate::services::set_app_services(open_deveco_core::AppServices {
+        project: std::sync::Arc::new(FailingFavoriteProject),
+        ..original
+    });
+    let fail_cfg =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FavoriteWriteFailureProbe>());
+    let mut fail_app = Headless::start(fail_cfg).expect("favorite fail probe");
+    fail_app.wait_for("favorite-fail-ok")
+}

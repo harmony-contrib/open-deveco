@@ -10,7 +10,7 @@ use crate::{
     i18n::tr_string,
     icons::{Lucide, Tone},
 };
-use nsh_base::{HandleEdge, PopoverEvent, resize_handle, theme};
+use nsh_base::{HandleEdge, OpenChangeReason, PopoverEvent, resize_handle, theme};
 use nsh_core::geometry::{Axis, Point, Points};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -157,6 +157,7 @@ fn vcs_setup_menu(room: Memo<f32>) -> AnyElement {
 
 fn chooser(room: Option<Memo<f32>>) -> AnyElement {
     let shown = signal(false);
+    let trigger = element_ref();
     let top = room.is_some();
     let label = move || store::git_branch().unwrap_or_else(|| "HEAD".into());
     popup(if top {
@@ -166,16 +167,19 @@ fn chooser(room: Option<Memo<f32>>) -> AnyElement {
     })
     .open(move || Some(shown.get()))
     .on_open_change(move |event: &PopoverEvent| {
-        if let PopoverEvent::OpenChange(v, _) = event {
+        if let PopoverEvent::OpenChange(v, reason) = event {
             if *v {
                 store::hide_signature();
                 store::git::refresh()
+            } else if *reason == OpenChangeReason::Cancel {
+                crate::projects::after_render(move || trigger.focus());
             }
             shown.set(*v);
         }
     })
     .trigger(
         view()
+            .element_ref(&trigger)
             .test_id(if top {
                 "toolbar.branch"
             } else {
@@ -1095,6 +1099,34 @@ fn run_submenu_item(
     }
 }
 
+const FILLED_STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg>"#;
+
+fn branch_star_icon(favorited: bool, row_selected: bool) -> AnyElement {
+    if favorited {
+        svg(nsh_core::element::ImageSrc::svg_markup(FILLED_STAR_SVG))
+            .w(px(12.5))
+            .h(px(12.5))
+            .flex_shrink_0()
+            .text_color(|| color(crate::theme::role("icon-warning")))
+            .into_element()
+    } else {
+        lucide_icon(Lucide::Star, 12.5, move || {
+            color(if row_selected {
+                theme().sidebar_primary_foreground.opacity(0.75)
+            } else {
+                theme().muted_foreground.opacity(0.6)
+            })
+        })
+        .into_element()
+    }
+}
+
+fn is_favorite_branch(branch: &GitRef, favorites: &BTreeSet<String>) -> bool {
+    branch
+        .branch_canonical_name()
+        .is_some_and(|canonical| favorites.contains(&canonical))
+}
+
 fn branch_row_background(selected: bool, hovered: bool, is_current: bool) -> AdaptiveColor {
     if selected || hovered {
         item_background(selected, hovered)
@@ -1114,6 +1146,7 @@ struct BranchListOptions<'a> {
     group_by_prefix: bool,
     recent: &'a [String],
     collapsed: &'a BTreeSet<(RefKind, String)>,
+    favorites: &'a BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1133,9 +1166,34 @@ fn append_grouped_section(
     kind: RefKind,
     items: Vec<(GitRef, CurrentScope)>,
     collapsed: &BTreeSet<(RefKind, String)>,
+    favorites: &BTreeSet<String>,
 ) {
-    let mut root = PrefixTreeNode::default();
+    let mut favorite_items = Vec::new();
+    let mut remaining_items = Vec::new();
     for (branch, scope) in items {
+        if is_favorite_branch(&branch, favorites) {
+            favorite_items.push((branch, scope));
+        } else {
+            remaining_items.push((branch, scope));
+        }
+    }
+    favorite_items.sort_by(|(a, a_scope), (b, b_scope)| {
+        b_scope
+            .is_current_target
+            .cmp(&a_scope.is_current_target)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    for (branch, scope) in favorite_items {
+        rows.push(RowEntry {
+            choice: Choice::Branch(branch),
+            scope: Some(scope),
+            depth: 0,
+        });
+    }
+
+    let mut root = PrefixTreeNode::default();
+    for (branch, scope) in remaining_items {
         let parts: Vec<&str> = branch.name.split('/').collect();
         if parts.len() > 1 && !parts[..parts.len() - 1].iter().any(|s| s.is_empty()) {
             let mut cursor = &mut root;
@@ -1304,6 +1362,8 @@ fn build_rows(
         .collect();
     if options.show_recent && !options.recent.is_empty() {
         let mut seen = BTreeSet::new();
+        let mut favorite_recent = Vec::new();
+        let mut other_recent = Vec::new();
         for recent_name in options.recent {
             if !seen.insert(recent_name.as_str()) {
                 continue;
@@ -1312,13 +1372,20 @@ fn build_rows(
                 .iter()
                 .find(|(r, scope)| r.name == *recent_name && !scope.fully_checked_out)
             {
-                rows.push(RowEntry {
+                let entry = RowEntry {
                     choice: Choice::Recent(branch.clone()),
                     scope: Some(scope.clone()),
                     depth: 0,
-                });
+                };
+                if is_favorite_branch(branch, options.favorites) {
+                    favorite_recent.push(entry);
+                } else {
+                    other_recent.push(entry);
+                }
             }
         }
+        rows.extend(favorite_recent);
+        rows.extend(other_recent);
     }
     let remotes: Vec<(GitRef, CurrentScope)> = refs
         .iter()
@@ -1334,34 +1401,70 @@ fn build_rows(
         Vec::new()
     };
     if options.group_by_prefix {
-        append_grouped_section(&mut rows, RefKind::Local, locals, options.collapsed);
-        append_grouped_section(&mut rows, RefKind::Remote, remotes, options.collapsed);
+        append_grouped_section(
+            &mut rows,
+            RefKind::Local,
+            locals,
+            options.collapsed,
+            options.favorites,
+        );
+        append_grouped_section(
+            &mut rows,
+            RefKind::Remote,
+            remotes,
+            options.collapsed,
+            options.favorites,
+        );
         if options.show_tags {
-            append_grouped_section(&mut rows, RefKind::Tag, tags, options.collapsed);
+            append_grouped_section(
+                &mut rows,
+                RefKind::Tag,
+                tags,
+                options.collapsed,
+                options.favorites,
+            );
         }
     } else {
+        let mut favorite_current_locals = Vec::new();
+        let mut favorite_other_locals = Vec::new();
         let mut current_locals = Vec::new();
         let mut other_locals = Vec::new();
         for (r, scope) in locals {
+            let fav = is_favorite_branch(&r, options.favorites);
             let is_current = scope.is_current_target;
             let entry = RowEntry {
                 choice: Choice::Branch(r),
                 scope: Some(scope),
                 depth: 0,
             };
-            if is_current {
-                current_locals.push(entry);
-            } else {
-                other_locals.push(entry);
+            match (fav, is_current) {
+                (true, true) => favorite_current_locals.push(entry),
+                (true, false) => favorite_other_locals.push(entry),
+                (false, true) => current_locals.push(entry),
+                (false, false) => other_locals.push(entry),
             }
         }
+        rows.extend(favorite_current_locals);
+        rows.extend(favorite_other_locals);
         rows.extend(current_locals);
         rows.extend(other_locals);
-        rows.extend(remotes.into_iter().map(|(r, scope)| RowEntry {
-            choice: Choice::Branch(r),
-            scope: Some(scope),
-            depth: 0,
-        }));
+        let mut favorite_remotes = Vec::new();
+        let mut other_remotes = Vec::new();
+        for (r, scope) in remotes {
+            let fav = is_favorite_branch(&r, options.favorites);
+            let entry = RowEntry {
+                choice: Choice::Branch(r),
+                scope: Some(scope),
+                depth: 0,
+            };
+            if fav {
+                favorite_remotes.push(entry);
+            } else {
+                other_remotes.push(entry);
+            }
+        }
+        rows.extend(favorite_remotes);
+        rows.extend(other_remotes);
         rows.extend(tags.into_iter().map(|(r, scope)| RowEntry {
             choice: Choice::Branch(r),
             scope: Some(scope),
@@ -1395,6 +1498,7 @@ fn choices(
     show_actions: bool,
 ) -> Vec<Choice> {
     let empty = BTreeSet::new();
+    let empty_favs = BTreeSet::new();
     choices_grouped(
         query,
         current,
@@ -1408,6 +1512,7 @@ fn choices(
             group_by_prefix: false,
             recent: &[],
             collapsed: &empty,
+            favorites: &empty_favs,
         },
     )
 }
@@ -1467,6 +1572,7 @@ fn list(
             search_collapsed.get()
         };
         let recent = store::git::recent_branches();
+        let favorite_refs = store::git::favorite_branches();
         let options = BranchListOptions {
             merging: store::git::merging(),
             annotated: store::git::annotated(),
@@ -1476,6 +1582,7 @@ fn list(
             group_by_prefix: store::git::group_by_prefix(),
             recent: &recent,
             collapsed: &collapsed,
+            favorites: &favorite_refs,
         };
         build_rows(&current_query, &scope_ctx, refs(), &options)
     });
@@ -1578,8 +1685,16 @@ fn list(
         vec![field, settings]
     };
     let tab_index = signal(0usize);
+    let toolbar_focused = signal(false);
+    let star_focused = signal(false);
     for (i, target) in tab_order.iter().enumerate() {
-        target.on_focus_in(move || tab_index.set(i));
+        target.on_focus_in(move || {
+            tab_index.set(i);
+            toolbar_focused.set(i > 0);
+        });
+        if i > 0 {
+            target.on_focus_out(move || toolbar_focused.set(false));
+        }
     }
     delete_cancel.on_focus_in(move || delete_cancel_focused.set(true));
     delete_confirm.on_focus_in(move || delete_cancel_focused.set(false));
@@ -1722,14 +1837,27 @@ fn list(
             _ => {}
         }
     });
+    let toggle_favorite = move |branch: &GitRef| {
+        if matches!(branch.kind, RefKind::Local | RefKind::Remote) {
+            let target_root = store::git::selected().unwrap_or_default();
+            store::git::toggle_favorite_branch(&target_root, branch);
+        }
+    };
     let space_can_toggle = move || {
         !creating.get_untracked()
             && pending_delete.with_untracked(Option::is_none)
             && submenu.with_untracked(Option::is_none)
+            && !toolbar_focused.get_untracked()
+            && !star_focused.get_untracked()
             && (query.with_untracked(|q| q.trim().is_empty()) || !field_focused.get_untracked())
             && rows.with_untracked(|v| {
-                v.get(selected.get_untracked())
-                    .is_some_and(|entry| matches!(entry.choice, Choice::Group(_)))
+                v.get(selected.get_untracked()).is_some_and(|entry| {
+                    matches!(entry.choice, Choice::Group(_))
+                        || entry
+                            .choice
+                            .branch_ref()
+                            .is_some_and(|r| matches!(r.kind, RefKind::Local | RefKind::Remote))
+                })
             })
     };
     let space_handle = nsh_core::element::on_key_with_handle(
@@ -1743,10 +1871,13 @@ fn list(
                 return;
             }
             let index = selected.get_untracked();
-            if let Some(Choice::Group(group)) =
-                rows.with_untracked(|v| v.get(index).map(|entry| entry.choice.clone()))
-            {
-                toggle_group(group.kind, group.path);
+            let Some(entry) = rows.with_untracked(|v| v.get(index).cloned()) else {
+                return;
+            };
+            match entry.choice {
+                Choice::Group(group) => toggle_group(group.kind, group.path),
+                Choice::Recent(branch) | Choice::Branch(branch) => toggle_favorite(&branch),
+                Choice::Action(_) => {}
             }
         },
     );
@@ -1754,12 +1885,68 @@ fn list(
         let active = !creating.get()
             && pending_delete.with(Option::is_none)
             && submenu.with(Option::is_none)
+            && !toolbar_focused.get()
+            && !star_focused.get()
             && (query.with(|q| q.trim().is_empty()) || !field_focused.get())
             && rows.with(|v| {
-                v.get(selected.get())
-                    .is_some_and(|entry| matches!(entry.choice, Choice::Group(_)))
+                v.get(selected.get()).is_some_and(|entry| {
+                    matches!(entry.choice, Choice::Group(_))
+                        || entry
+                            .choice
+                            .branch_ref()
+                            .is_some_and(|r| matches!(r.kind, RefKind::Local | RefKind::Remote))
+                })
             });
         space_handle.set_pass_through(!active);
+    });
+    let shift_space_can_toggle = move || {
+        !creating.get_untracked()
+            && pending_delete.with_untracked(Option::is_none)
+            && submenu.with_untracked(Option::is_none)
+            && !toolbar_focused.get_untracked()
+            && !star_focused.get_untracked()
+            && rows.with_untracked(|v| {
+                v.get(selected.get_untracked()).is_some_and(|entry| {
+                    entry
+                        .choice
+                        .branch_ref()
+                        .is_some_and(|r| matches!(r.kind, RefKind::Local | RefKind::Remote))
+                })
+            })
+    };
+    let shift_space_handle = nsh_core::element::on_key_with_handle(
+        "shift+space",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            if !shift_space_can_toggle() {
+                return;
+            }
+            let index = selected.get_untracked();
+            if let Some(branch) =
+                rows.with_untracked(|v| v.get(index).and_then(|e| e.choice.branch_ref().cloned()))
+            {
+                toggle_favorite(&branch);
+            }
+        },
+    );
+    effect(move || {
+        let active = !creating.get()
+            && pending_delete.with(Option::is_none)
+            && submenu.with(Option::is_none)
+            && !toolbar_focused.get()
+            && !star_focused.get()
+            && rows.with(|v| {
+                v.get(selected.get()).is_some_and(|entry| {
+                    entry
+                        .choice
+                        .branch_ref()
+                        .is_some_and(|r| matches!(r.kind, RefKind::Local | RefKind::Remote))
+                })
+            });
+        shift_space_handle.set_pass_through(!active);
     });
     let choose = move |index: usize| {
         let Some(entry) = rows.with(|v| v.get(index).cloned()) else {
@@ -2072,9 +2259,11 @@ fn list(
                                 },
                             ))
                             .child(dynamic(move || {
+                                star_focused.set(false);
                                 let mut prev = None;
                                 let mut result = vec![];
                                 let mut targets = Vec::new();
+                                let favorite_refs = store::git::favorite_branches();
                                 for (i, entry) in rows.get().into_iter().enumerate() {
                                     let row = entry.choice;
                                     if row.section() != prev {
@@ -2286,7 +2475,73 @@ fn list(
                                             };
                                             let row_id = format!("branch-item-{i}");
                                             let badge_id = format!("branch-badge-{i}");
+                                            let star_id = format!("branch-star-{i}");
                                             let submenu_id = format!("branch-submenu-{i}");
+                                            let can_favorite = matches!(
+                                                branch.kind,
+                                                RefKind::Local | RefKind::Remote
+                                            );
+                                            let is_favorite = can_favorite
+                                                && is_favorite_branch(&branch, &favorite_refs);
+                                            let star_label_key = if is_favorite {
+                                                "vcs.unfavorite_branch"
+                                            } else {
+                                                "vcs.favorite_branch"
+                                            };
+                                            let star_button = can_favorite.then(|| {
+                                                let branch_for_star = branch.clone();
+                                                let star_ref = element_ref();
+                                                star_ref.on_focus_in(move || star_focused.set(true));
+                                                star_ref
+                                                    .on_focus_out(move || star_focused.set(false));
+                                                crate::controls::button()
+                                                    .element_ref(&star_ref)
+                                                    .test_id(&star_id)
+                                                    .selected(move || is_favorite)
+                                                    .accessibility_label(tr(star_label_key))
+                                                    .tooltip(hint_tooltip(tr(star_label_key)))
+                                                    .flex_shrink_0()
+                                                    .w(px(24.))
+                                                    .h_full()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .bg(move || {
+                                                        branch_row_background(
+                                                            selected.get() == i,
+                                                            false,
+                                                            is_current,
+                                                        )
+                                                    })
+                                                    .hover(move |s| {
+                                                        s.bg(move || {
+                                                            if selected.get() == i {
+                                                                theme().sidebar_primary
+                                                            } else {
+                                                                theme().accent
+                                                            }
+                                                        })
+                                                    })
+                                                    .focus_visible(|s| {
+                                                        s.border_1()
+                                                            .border_color(|| theme().ring)
+                                                            .outline(px(2.))
+                                                            .outline_color(|| theme().ring)
+                                                    })
+                                                    .on_press(move || {
+                                                        star_focused.set(false);
+                                                        selected.set(i);
+                                                        toggle_favorite(&branch_for_star);
+                                                        field.focus();
+                                                    })
+                                                    .child(branch_star_icon(
+                                                        is_favorite,
+                                                        selected.get() == i,
+                                                    ))
+                                                    .into_element()
+                                            });
                                             result.push(
                                                 view()
                                                     .element_ref(&anchor)
@@ -2423,6 +2678,7 @@ fn list(
                                                                 })
                                                             }),
                                                     )
+                                                    .children(star_button)
                                                     .child(
                                                         crate::controls::button()
                                                             .test_id(&submenu_id)
@@ -3073,6 +3329,7 @@ mod tests {
         branches_by_root: BTreeMap<PathBuf, String>,
         refs: Vec<GitRef>,
         vcs_ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        favorites: std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, Vec<String>>>>,
     }
 
     impl open_deveco_core::ProjectService for MockPrefsProject {
@@ -3223,6 +3480,33 @@ mod tests {
             _: &str,
         ) -> open_deveco_core::CoreResult<Option<String>> {
             Ok(None)
+        }
+        fn load_git_favorite_branches(
+            &self,
+            repo_root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<String>> {
+            let key = open_deveco_core::path::normalize_workspace_path(repo_root);
+            Ok(self
+                .favorites
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default())
+        }
+        fn save_git_favorite_branches(
+            &self,
+            repo_root: &std::path::Path,
+            refs: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            let key = open_deveco_core::path::normalize_workspace_path(repo_root);
+            let mut map = self.favorites.lock().unwrap();
+            if refs.is_empty() {
+                map.remove(&key);
+            } else {
+                map.insert(key, refs.to_vec());
+            }
+            Ok(())
         }
         fn git_branch(
             &self,
@@ -3709,6 +3993,7 @@ mod tests {
                         },
                     ],
                     vcs_ops: ops.clone(),
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -3847,6 +4132,7 @@ mod tests {
                     },
                 ],
                 vcs_ops: ops,
+                ..Default::default()
             }),
             ..original
         });
@@ -3965,6 +4251,7 @@ mod tests {
                         },
                     ],
                     vcs_ops: ops.clone(),
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4109,6 +4396,7 @@ mod tests {
                         kind: RefKind::Local,
                     }],
                     vcs_ops: ops.clone(),
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4175,6 +4463,7 @@ mod tests {
                         },
                     ],
                     vcs_ops: ops,
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4233,6 +4522,7 @@ mod tests {
                         },
                     ],
                     vcs_ops: ops,
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4286,6 +4576,7 @@ mod tests {
             status: BTreeMap::new(),
         };
         let empty = BTreeSet::new();
+        let empty_favs = BTreeSet::new();
         let grouped = build_rows(
             "/a",
             &ctx,
@@ -4299,6 +4590,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         let group_item = |kind, path: &str, segment: &str, depth, collapsed| {
@@ -4350,6 +4642,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         assert!(full_grouped.iter().any(|e| {
@@ -4376,6 +4669,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &folded,
+                favorites: &empty_favs,
             },
         );
         assert!(
@@ -4410,6 +4704,7 @@ mod tests {
                 group_by_prefix: false,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         let preserved_branch =
@@ -4490,6 +4785,7 @@ mod tests {
                         },
                     ],
                     vcs_ops: ops.clone(),
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4674,6 +4970,7 @@ mod tests {
                     branches_by_root,
                     refs,
                     vcs_ops: ops,
+                    ..Default::default()
                 }),
                 ..original
             });
@@ -4785,6 +5082,7 @@ mod tests {
         repos: BTreeMap<PathBuf, LiveRepoState>,
         fail_switches_for: BTreeSet<String>,
         ops: Vec<(PathBuf, String)>,
+        favorites: BTreeMap<PathBuf, Vec<String>>,
     }
 
     struct StatefulBranchProject {
@@ -4955,6 +5253,34 @@ mod tests {
                 .get(workspace_root)
                 .map(|r| r.branch.clone()))
         }
+        fn load_git_favorite_branches(
+            &self,
+            repo_root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<String>> {
+            let key = open_deveco_core::path::normalize_workspace_path(repo_root);
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .favorites
+                .get(&key)
+                .cloned()
+                .unwrap_or_default())
+        }
+        fn save_git_favorite_branches(
+            &self,
+            repo_root: &std::path::Path,
+            refs: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            let key = open_deveco_core::path::normalize_workspace_path(repo_root);
+            let mut state = self.state.lock().unwrap();
+            if refs.is_empty() {
+                state.favorites.remove(&key);
+            } else {
+                state.favorites.insert(key, refs.to_vec());
+            }
+            Ok(())
+        }
         fn git_roots(&self, folders: &[PathBuf]) -> open_deveco_core::CoreResult<Vec<PathBuf>> {
             let state = self.state.lock().unwrap();
             if state.repos.is_empty() {
@@ -5072,6 +5398,38 @@ mod tests {
                         summary: String::new(),
                     })
                 }
+                Operation::Workflow(vcs::Workflow::DeleteRemoteBranch { remote, branch }) => {
+                    let full = format!("{remote}/{branch}");
+                    state
+                        .ops
+                        .push((workspace_root.to_path_buf(), format!("DeleteRemote:{full}")));
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        repo.refs
+                            .retain(|r| !(r.kind == RefKind::Remote && r.name == full));
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
+                Operation::Workflow(vcs::Workflow::RenameBranch { name, new_name }) => {
+                    state.ops.push((
+                        workspace_root.to_path_buf(),
+                        format!("Rename:{name}->{new_name}"),
+                    ));
+                    if let Some(repo) = state.repos.get_mut(workspace_root) {
+                        for r in &mut repo.refs {
+                            if r.kind == RefKind::Local && r.name == *name {
+                                r.name.clone_from(new_name);
+                            }
+                        }
+                        if repo.branch == *name {
+                            repo.branch.clone_from(new_name);
+                        }
+                    }
+                    Ok(vcs::Response::Applied {
+                        summary: String::new(),
+                    })
+                }
                 other => {
                     state
                         .ops
@@ -5115,6 +5473,7 @@ mod tests {
             "bugfix/b".to_owned(),
         ];
         let empty = BTreeSet::new();
+        let empty_favs = BTreeSet::new();
 
         let with_recent = build_rows(
             "",
@@ -5129,6 +5488,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &recent,
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         let recent_entries: Vec<&RowEntry> = with_recent
@@ -5174,6 +5534,7 @@ mod tests {
                 group_by_prefix: false,
                 recent: &recent,
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         assert_eq!(
@@ -5200,6 +5561,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &recent,
                 collapsed: &folded,
+                favorites: &empty_favs,
             },
         );
         assert!(
@@ -5287,6 +5649,7 @@ mod tests {
                 repos,
                 fail_switches_for,
                 ops: Vec::new(),
+                ..Default::default()
             }));
 
             let original = crate::services::app_services();
@@ -5566,6 +5929,7 @@ mod tests {
                 repos,
                 fail_switches_for: BTreeSet::new(),
                 ops: Vec::new(),
+                ..Default::default()
             }));
 
             let original = crate::services::app_services();
@@ -5689,6 +6053,7 @@ mod tests {
             status: BTreeMap::new(),
         };
         let empty = BTreeSet::new();
+        let empty_favs = BTreeSet::new();
 
         // When Show Tags is off, tags are hidden and excluded from exact search.
         let hidden = build_rows(
@@ -5704,6 +6069,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         assert!(hidden.is_empty());
@@ -5722,6 +6088,7 @@ mod tests {
                 group_by_prefix: true,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         let last_remote_idx = grouped
@@ -5847,6 +6214,7 @@ mod tests {
                 group_by_prefix: false,
                 recent: &[],
                 collapsed: &empty,
+                favorites: &empty_favs,
             },
         );
         assert!(flat.iter().any(|e| {
@@ -5910,6 +6278,7 @@ mod tests {
                 repos,
                 fail_switches_for: BTreeSet::new(),
                 ops: Vec::new(),
+                ..Default::default()
             }));
 
             let original = crate::services::app_services();
@@ -6092,6 +6461,486 @@ mod tests {
             assert_eq!(
                 vcs_state.lock().unwrap().repos[&root].branch,
                 "HEAD (detached)"
+            );
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn FavoriteRowsProbe() -> impl IntoElement {
+        use nsh_core::canvas::ViewPaint;
+
+        crate::projects::test_scope();
+        let drawing = nsh_core::svg::drawing(FILLED_STAR_SVG).expect("valid filled star svg");
+        assert!(
+            drawing
+                .view_paints
+                .iter()
+                .any(|(_, paint)| matches!(paint, ViewPaint::FillCurrentColor))
+        );
+
+        let make = |name: &str, kind| GitRef {
+            kind,
+            name: name.to_owned(),
+        };
+        let refs = vec![
+            make("main", RefKind::Local),
+            make("alpha", RefKind::Local),
+            make("feature/a", RefKind::Local),
+            make("feature/b", RefKind::Local),
+            make("origin/main", RefKind::Local),
+            make("origin/main", RefKind::Remote),
+            make("origin/release/v2", RefKind::Remote),
+            make("v1.0", RefKind::Tag),
+        ];
+        let ctx = RepoScope {
+            multi_roots: false,
+            sync_all: false,
+            selected_root: None,
+            selected_branch: Some("main".to_owned()),
+            roots: Vec::new(),
+            status: BTreeMap::new(),
+        };
+        let recent = vec!["alpha".to_owned(), "feature/b".to_owned()];
+        let empty = BTreeSet::new();
+        let mut favorites = BTreeSet::from([
+            "refs/heads/feature/b".to_owned(),
+            "refs/heads/origin/main".to_owned(),
+        ]);
+
+        // Grouped mode: starred Recent and Local branches sort first cleanly; Remote origin/main stays unstarred!
+        let grouped = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: true,
+                show_tags: true,
+                group_by_prefix: true,
+                recent: &recent,
+                collapsed: &empty,
+                favorites: &favorites,
+            },
+        );
+        let choices_only: Vec<&Choice> = grouped.iter().map(|e| &e.choice).collect();
+        let recent_rows: Vec<&GitRef> = grouped
+            .iter()
+            .filter_map(|e| match &e.choice {
+                Choice::Recent(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recent_rows,
+            vec![
+                &make("feature/b", RefKind::Local),
+                &make("alpha", RefKind::Local)
+            ]
+        );
+        let first_local_idx = grouped
+            .iter()
+            .position(|e| e.choice.section() == Some("vcs.local"))
+            .unwrap();
+        assert_eq!(
+            choices_only[first_local_idx..first_local_idx + 4],
+            [
+                &Choice::Branch(make("feature/b", RefKind::Local)),
+                &Choice::Branch(make("origin/main", RefKind::Local)),
+                &Choice::Group(PrefixGroup {
+                    kind: RefKind::Local,
+                    path: "feature".into(),
+                    segment: "feature".into(),
+                    depth: 0,
+                    collapsed: false,
+                }),
+                &Choice::Branch(make("feature/a", RefKind::Local)),
+            ]
+        );
+        let first_remote_idx = grouped
+            .iter()
+            .position(|e| e.choice.section() == Some("vcs.remotes"))
+            .unwrap();
+        assert_eq!(
+            choices_only[first_remote_idx],
+            &Choice::Group(PrefixGroup {
+                kind: RefKind::Remote,
+                path: "origin".into(),
+                segment: "origin".into(),
+                depth: 0,
+                collapsed: false,
+            })
+        );
+
+        // Starring Remote origin/release/v2 floats ONLY that remote ref above Remote prefix groups; Tags never star.
+        favorites.insert("refs/remotes/origin/release/v2".to_owned());
+        favorites.insert("refs/tags/v1.0".to_owned());
+        let remote_fav_grouped = build_rows(
+            "",
+            &ctx,
+            refs.clone(),
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: false,
+                show_tags: true,
+                group_by_prefix: true,
+                recent: &[],
+                collapsed: &empty,
+                favorites: &favorites,
+            },
+        );
+        let remote_first = remote_fav_grouped
+            .iter()
+            .position(|e| e.choice.section() == Some("vcs.remotes"))
+            .unwrap();
+        assert_eq!(
+            remote_fav_grouped[remote_first].choice,
+            Choice::Branch(make("origin/release/v2", RefKind::Remote))
+        );
+        assert_eq!(remote_fav_grouped[remote_first].depth, 0);
+
+        // Flat mode: favorited Local and Remote branches sort first within each section.
+        let flat = build_rows(
+            "",
+            &ctx,
+            refs,
+            &BranchListOptions {
+                merging: false,
+                annotated: false,
+                show_actions: false,
+                show_recent: true,
+                show_tags: true,
+                group_by_prefix: false,
+                recent: &recent,
+                collapsed: &empty,
+                favorites: &favorites,
+            },
+        );
+        let local_flat: Vec<&GitRef> = flat
+            .iter()
+            .filter_map(|e| match &e.choice {
+                Choice::Branch(r) if r.kind == RefKind::Local => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            local_flat,
+            vec![
+                &make("feature/b", RefKind::Local),
+                &make("origin/main", RefKind::Local),
+                &make("main", RefKind::Local),
+                &make("alpha", RefKind::Local),
+                &make("feature/a", RefKind::Local),
+            ]
+        );
+        let remote_flat: Vec<&GitRef> = flat
+            .iter()
+            .filter_map(|e| match &e.choice {
+                Choice::Branch(r) if r.kind == RefKind::Remote => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            remote_flat,
+            vec![
+                &make("origin/release/v2", RefKind::Remote),
+                &make("origin/main", RefKind::Remote),
+            ]
+        );
+        text("favorite-rows-ok")
+    }
+
+    #[test]
+    fn favorite_branches_sort_first_within_section_isolate_local_remote_and_render_filled_star_svg()
+    -> Result<(), String> {
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FavoriteRowsProbe>());
+        let mut app = nsh_testing::Headless::start(config).expect("favorite rows probe");
+        app.wait_for("favorite-rows-ok")
+    }
+
+    #[test]
+    fn branch_star_toggles_favorites_without_checkout_persists_per_repo_and_handles_keyboard_across_themes()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let base = std::env::temp_dir().join(format!(
+                "open-deveco-branch-308-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let repo_a = base.join("app");
+            let repo_b = base.join("lib");
+            let prefs =
+                std::sync::Arc::new(std::sync::Mutex::new(open_deveco_core::IdePreferences {
+                    branch_show_tags: true,
+                    ..Default::default()
+                }));
+            let mut repos = BTreeMap::new();
+            repos.insert(
+                repo_a.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "alpha".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "zeta/star-me".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "zeta/other".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Remote,
+                        },
+                        GitRef {
+                            name: "v1.0".into(),
+                            kind: RefKind::Tag,
+                        },
+                    ],
+                },
+            );
+            repos.insert(
+                repo_b.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "only-b".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "origin/main".into(),
+                            kind: RefKind::Remote,
+                        },
+                    ],
+                },
+            );
+            let vcs_state = std::sync::Arc::new(std::sync::Mutex::new(StatefulVcsData {
+                repos,
+                ..Default::default()
+            }));
+
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(StatefulBranchProject::new(
+                    prefs.clone(),
+                    vcs_state.clone(),
+                )),
+                ..original.clone()
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app = nsh_testing::Headless::start(config).expect("branch star workspace");
+
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("zeta/star-me")?;
+            app.wait_for("v1.0")?;
+
+            // Prefix folders (`origin` at 8, `zeta` at 10) and Tags (`v1.0` at 17) have NO star hotzone.
+            assert!(app.screen().layout("id:branch-star-8")?.is_none());
+            assert!(app.screen().layout("id:branch-star-9")?.is_some());
+            assert!(app.screen().layout("id:branch-star-10")?.is_none());
+            assert!(app.screen().layout("id:branch-star-12")?.is_some());
+            assert!(app.screen().layout("id:branch-star-16")?.is_some());
+            assert!(app.screen().layout("id:branch-star-17")?.is_none());
+            assert!(!app.screen().selected("id:branch-star-12")?);
+
+            // Click star hotzone on non-current `zeta/star-me`: stars without checkout/closing popup, moves first in Local!
+            let row0_bg = app
+                .screen()
+                .view_style("id:branch-item-0")?
+                .unwrap()
+                .background_color;
+            let row1_bg = app
+                .screen()
+                .view_style("id:branch-item-1")?
+                .unwrap()
+                .background_color;
+            app.press("id:branch-star-12")?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(app.screen().layout("id:branch-submenu")?.is_none());
+            assert!(vcs_state.lock().unwrap().ops.is_empty());
+            assert_eq!(vcs_state.lock().unwrap().repos[&repo_a].branch, "main");
+            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(
+                app.screen()
+                    .layout("label:Remove from Favorites")?
+                    .is_some()
+            );
+            assert_eq!(
+                app.screen()
+                    .view_style("id:branch-item-8")?
+                    .unwrap()
+                    .background_color,
+                row0_bg
+            );
+            assert_ne!(
+                app.screen()
+                    .view_style("id:branch-item-9")?
+                    .unwrap()
+                    .background_color,
+                row0_bg
+            );
+            assert_eq!(
+                app.screen()
+                    .view_style("id:branch-item-9")?
+                    .unwrap()
+                    .background_color,
+                row1_bg
+            );
+            let scroll_bounds = app
+                .screen()
+                .layout("id:branch.list-scroll")?
+                .ok_or_else(|| "missing branch list scroll".to_owned())?
+                .bounds;
+            let starred_bounds = app
+                .screen()
+                .layout("id:branch-item-8")?
+                .ok_or_else(|| "missing promoted starred row".to_owned())?
+                .bounds;
+            assert!(starred_bounds.origin.y >= scroll_bounds.origin.y);
+            assert!(
+                starred_bounds.origin.y + starred_bounds.size.height
+                    <= scroll_bounds.origin.y + scroll_bounds.size.height
+            );
+
+            // Starring Local `origin/main` (row 10) keeps Remote `origin/main` (row 15 after folder 14) unstarred.
+            app.press("id:branch-star-10")?;
+            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(!app.screen().selected("id:branch-star-15")?);
+            app.press("id:branch-star-15")?;
+            assert!(app.screen().selected("id:branch-star-14")?);
+
+            // Keyboard `space` on empty query steps `up` to `alpha` (row 13 -> moves to 8), without checkout or closing!
+            app.press_key("up")?;
+            app.press_key("space")?;
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(vcs_state.lock().unwrap().ops.is_empty());
+            assert!(app.screen().selected("id:branch-star-8")?);
+
+            // Keyboard `shift+space` while filtering unstars `zeta/star-me` without closing or checking out!
+            app.type_text("id:branch-search", "zeta/star-me")?;
+            app.wait_for_gone("id:branch-item-1", Duration::from_secs(1))?;
+            assert!(app.screen().selected("id:branch-star-0")?);
+            app.press_key("shift+space")?;
+            app.wait_for("zeta")?;
+            assert!(app.screen().layout("id:branch-star-0")?.is_none());
+            assert!(!app.screen().selected("id:branch-star-1")?);
+            assert!(app.screen().layout("id:branch.popup")?.is_some());
+            assert!(vcs_state.lock().unwrap().ops.is_empty());
+            app.clear("id:branch-search")?;
+            app.wait_for("alpha")?;
+
+            // Escape closes cleanly without checkout AND returns keyboard focus to `id:toolbar.branch` (Enter reopens!).
+            app.press_key("escape")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&repo_a].branch, "main");
+            app.press_key("return")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("alpha")?;
+            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(app.screen().selected("id:branch-star-9")?);
+            assert!(app.screen().selected("id:branch-star-14")?);
+
+            // Simulate full workspace reload (new Headless window + reset store) against persisted favorites!
+            drop(app);
+            let mut reload_cfg =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            reload_cfg.environment.os = Os::MacOs;
+            reload_cfg.environment.idiom = Idiom::Desktop;
+            reload_cfg.environment.color_scheme = scheme;
+            reload_cfg.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app =
+                nsh_testing::Headless::start(reload_cfg).expect("reloaded branch star workspace");
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("alpha")?;
+            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(app.screen().selected("id:branch-star-9")?);
+            assert!(app.screen().selected("id:branch-star-14")?);
+
+            // Multi-repo isolation: switch to `lib` -> no stars leaked from `app`; star `only-b` in `lib` (row 9 -> moves to 8).
+            app.type_text("id:branch-search", "zzz-none")?;
+            app.wait_for_gone("id:branch-item-0", Duration::from_secs(1))?;
+            let lib_entry = format!("{} · main · Staged 0", repo_b.display());
+            app.press("app")?;
+            app.wait_for(&lib_entry)?;
+            app.press(&lib_entry)?;
+            app.clear("id:branch-search")?;
+            app.wait_for("only-b")?;
+            assert!(!app.screen().selected("id:branch-star-8")?);
+            assert!(!app.screen().selected("id:branch-star-9")?);
+            assert!(app.screen().layout("id:branch-star-10")?.is_none());
+            assert!(!app.screen().selected("id:branch-star-11")?);
+            app.press("id:branch-star-9")?;
+            assert!(app.screen().selected("id:branch-star-8")?);
+
+            // Switch back to `app`: `app`'s stars (`alpha`, `origin/main` local, `origin/main` remote) remain untouched.
+            app.type_text("id:branch-search", "zzz-none")?;
+            app.wait_for_gone("id:branch-item-0", Duration::from_secs(1))?;
+            let app_entry = format!("{} · main · Staged 0", repo_a.display());
+            app.press("lib")?;
+            app.wait_for(&app_entry)?;
+            app.press(&app_entry)?;
+            app.clear("id:branch-search")?;
+            app.wait_for("alpha")?;
+            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(app.screen().selected("id:branch-star-9")?);
+            assert!(app.screen().selected("id:branch-star-14")?);
+
+            // Deleting starred `alpha` (`branch-item-8`) cleans up its persisted favorite entry.
+            app.press("id:branch-submenu-8")?;
+            app.wait_for("id:branch-submenu")?;
+            app.press_key("up")?;
+            app.press_key("enter")?;
+            app.wait_for("id:branch-delete-confirm")?;
+            app.press("id:branch-delete-confirm-btn")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+
+            let norm_a = open_deveco_core::path::normalize_workspace_path(&repo_a);
+            let norm_b = open_deveco_core::path::normalize_workspace_path(&repo_b);
+            let guard = vcs_state.lock().unwrap();
+            assert_eq!(
+                guard.favorites.get(&norm_a),
+                Some(&vec![
+                    "refs/heads/origin/main".to_owned(),
+                    "refs/remotes/origin/main".to_owned(),
+                ])
+            );
+            assert_eq!(
+                guard.favorites.get(&norm_b),
+                Some(&vec!["refs/heads/only-b".to_owned()])
             );
         }
         Ok(())
