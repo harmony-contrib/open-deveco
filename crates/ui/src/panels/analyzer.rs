@@ -3517,13 +3517,20 @@ mod tests {
         cfg.environment.color_scheme = scheme;
         let mut app = nsh_testing::Headless::start(cfg).unwrap();
 
+        let wait_import_ready = |app: &mut nsh_testing::Headless| -> Result<(), String> {
+            app.wait_until("analysis.import ready", Duration::from_secs(5), |s| {
+                s.enabled("id:analysis.import").unwrap_or(false)
+            })
+        };
+
         app.wait_for("id:build-analysis")?;
-        app.wait_for("id:analysis.import")?;
+        wait_import_ready(&mut app)?;
 
         // Import 2 external trace files outside .hvigor/report.
         app.on_pick_paths(vec![trace_a.to_path_buf()])?;
         app.press("id:analysis.import")?;
         app.wait_for("id:analysis.detail-head >> Imported Trace A")?;
+        wait_import_ready(&mut app)?;
 
         app.on_pick_paths(vec![trace_b.to_path_buf()])?;
         app.press("id:analysis.import")?;
@@ -3555,6 +3562,7 @@ mod tests {
         app.wait_for_gone("id:build-analysis", gone)?;
         app.press("id:reopen-analyzer")?;
         app.wait_for("id:build-analysis")?;
+        wait_import_ready(&mut app)?;
         assert_eq!(app.screen().count("text:Imported Trace A")?, 0);
         assert_eq!(app.screen().count("text:Imported Trace B")?, 0);
 
@@ -3566,6 +3574,7 @@ mod tests {
         app.wait_for_gone("id:build-analysis", gone)?;
         app.press("id:reopen-analyzer")?;
         app.wait_for("id:build-analysis")?;
+        wait_import_ready(&mut app)?;
         assert_eq!(app.screen().count("text:Imported Trace A")?, 0);
         Ok(())
     }
