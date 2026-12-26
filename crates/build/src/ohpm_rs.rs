@@ -88,6 +88,7 @@ pub(super) fn run(
             elapsed_ms,
             start_ms: Some(0),
             thread: "Main Thread".into(),
+            log_indices: vec![0, 1],
             ..Default::default()
         }],
         elapsed_ms,

@@ -162,6 +162,27 @@ impl History {
             .map(|n| n.to_string_lossy().into_owned())
             .or_else(|| report.task_timings.last().map(|t| t.task.clone()))
             .unwrap_or_else(|| nsh_core::t!("tabs.build").to_string());
+        let logs: Vec<(String, String)> = report
+            .logs
+            .iter()
+            .take(5000)
+            .map(|line| {
+                (
+                    classify_log_level(line).into(),
+                    line.chars().take(1024).collect(),
+                )
+            })
+            .collect();
+        let retained_len = logs.len();
+        let tasks = report
+            .task_timings
+            .iter()
+            .cloned()
+            .map(|mut timing| {
+                timing.log_indices.retain(|&idx| idx < retained_len);
+                timing
+            })
+            .collect();
         self.live.insert(
             0,
             Arc::new(BuildAnalysis {
@@ -169,18 +190,8 @@ impl History {
                 artifact,
                 elapsed_ms: report.elapsed_ms,
                 outcome: BuildOutcome::from_success(report.success),
-                tasks: report.task_timings.clone(),
-                logs: report
-                    .logs
-                    .iter()
-                    .take(5000)
-                    .map(|line| {
-                        (
-                            classify_log_level(line).into(),
-                            line.chars().take(1024).collect(),
-                        )
-                    })
-                    .collect(),
+                tasks,
+                logs,
                 ..Default::default()
             }),
         );
@@ -1359,5 +1370,27 @@ mod tests {
             nsh_engine::Size::new(nsh_core::prelude::px(600.), nsh_core::prelude::px(400.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         ui.wait_for("analysis-support-ok")
+    }
+
+    #[test]
+    fn recorded_live_builds_preserve_log_indices_and_trim_out_of_range() {
+        let mut history = History::default();
+        let mut logs: Vec<String> = (0..5005).map(|i| format!("line-{i}")).collect();
+        logs[2] = "✓ [2/3] Bundling (1.15s)".into();
+        history.record(&BuildReport {
+            success: true,
+            elapsed_ms: 1150,
+            task_timings: vec![BuildTaskTiming {
+                module: "demo".into(),
+                task: "Bundling".into(),
+                elapsed_ms: 1150,
+                log_indices: vec![2, 5003],
+                ..Default::default()
+            }],
+            logs,
+            ..Default::default()
+        });
+        assert_eq!(history.live[0].logs.len(), 5000);
+        assert_eq!(history.live[0].task_log_indices(0), vec![2]);
     }
 }

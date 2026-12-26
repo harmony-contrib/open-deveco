@@ -2586,20 +2586,28 @@ fn tasks(data: Signal<Arc<BuildAnalysis>>, store: AnalyzerStore) -> impl IntoEle
     let logs = column().flex_1().child(toolbar).child(dynamic(move || {
         let report = data.get();
         let query = store.log_filter().to_lowercase();
-        let target = store
+        let allowed_logs = store
             .chosen_task()
-            .and_then(|i| report.tasks.get(i))
-            .map(task_name);
+            .filter(|&i| i < report.tasks.len())
+            .map(|i| {
+                report
+                    .task_log_indices(i)
+                    .into_iter()
+                    .collect::<std::collections::HashSet<usize>>()
+            });
         let current_level = levels[store.log_level().min(levels.len() - 1)];
         let lines = report
             .logs
             .iter()
-            .filter(|(kind, line)| {
+            .enumerate()
+            .filter(|(idx, (kind, line))| {
                 analysis::effective_log_level(kind, line) == current_level
                     && line.to_lowercase().contains(&query)
-                    && target.as_ref().is_none_or(|name| line.contains(name))
+                    && allowed_logs
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(idx))
             })
-            .map(|(_, line)| line.as_str())
+            .map(|(_, (_, line))| line.as_str())
             .collect::<Vec<_>>()
             .join("\n");
         nsh_base::editor()
@@ -3597,5 +3605,261 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    fn task_log_filter_harness(appearance: Appearance) -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(appearance);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+
+        let arkdown_report = Arc::new(BuildAnalysis {
+            name: "arkdown-demo".into(),
+            elapsed_ms: 1520,
+            outcome: BuildOutcome::Succeeded,
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "demo".into(),
+                    task: "Preparing project".into(),
+                    elapsed_ms: 370,
+                    start_ms: Some(0),
+                    log_indices: vec![0, 1],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "demo".into(),
+                    task: "Bundling".into(),
+                    elapsed_ms: 1150,
+                    start_ms: Some(370),
+                    log_indices: vec![2, 3, 4],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "demo".into(),
+                    task: "Packaging".into(),
+                    elapsed_ms: 10,
+                    start_ms: Some(1510),
+                    log_indices: vec![5],
+                    ..Default::default()
+                },
+            ],
+            logs: vec![
+                ("info".into(), "[1/3] Preparing project...".into()),
+                ("info".into(), "✓ [1/3] Preparing project (370ms)".into()),
+                ("info".into(), "[2/3] Bundling...".into()),
+                (
+                    "warn".into(),
+                    "[arkdown:warn] Deprecated asset in demo bundle".into(),
+                ),
+                ("info".into(), "✓ [2/3] Bundling (1.15s)".into()),
+                ("info".into(), "✓ [3/3] Packaging (10ms)".into()),
+                ("info".into(), "✓ built in 1.52s".into()),
+            ],
+            ..Default::default()
+        });
+
+        let multi_module_report = Arc::new(BuildAnalysis {
+            name: "multi-module-build".into(),
+            elapsed_ms: 2430,
+            outcome: BuildOutcome::Succeeded,
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "Bundling".into(),
+                    elapsed_ms: 820,
+                    start_ms: Some(0),
+                    log_indices: vec![1],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "feature".into(),
+                    task: "Bundling".into(),
+                    elapsed_ms: 410,
+                    start_ms: Some(820),
+                    log_indices: vec![3],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "default@CompileArkTS".into(),
+                    elapsed_ms: 900,
+                    start_ms: Some(1230),
+                    log_indices: vec![4, 5],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "feature".into(),
+                    task: "default@CompileArkTS".into(),
+                    elapsed_ms: 300,
+                    start_ms: Some(2130),
+                    log_indices: vec![6, 7],
+                    ..Default::default()
+                },
+            ],
+            logs: vec![
+                ("info".into(), "✓ [1/2] Preparing project (100ms)".into()),
+                ("info".into(), "✓ [2/2] Bundling (820ms)".into()),
+                ("info".into(), "✓ [1/2] Preparing feature (50ms)".into()),
+                ("info".into(), "✓ [2/2] Bundling (410ms)".into()),
+                (
+                    "info".into(),
+                    "> hvigor INFO: Starting :entry:default@CompileArkTS...".into(),
+                ),
+                (
+                    "info".into(),
+                    "> hvigor Finished :entry:default@CompileArkTS... after 900 ms".into(),
+                ),
+                (
+                    "info".into(),
+                    "> hvigor INFO: Starting :feature:default@CompileArkTS...".into(),
+                ),
+                (
+                    "info".into(),
+                    "> hvigor Finished :feature:default@CompileArkTS... after 300 ms".into(),
+                ),
+            ],
+            ..Default::default()
+        });
+
+        let legacy_report = Arc::new(BuildAnalysis {
+            name: "legacy-unattributed".into(),
+            elapsed_ms: 1520,
+            outcome: BuildOutcome::Succeeded,
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "demo".into(),
+                    task: "Preparing project".into(),
+                    elapsed_ms: 370,
+                    start_ms: Some(0),
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "demo".into(),
+                    task: "Bundling".into(),
+                    elapsed_ms: 1150,
+                    start_ms: Some(370),
+                    ..Default::default()
+                },
+            ],
+            logs: vec![
+                ("info".into(), "[1/3] Preparing project...".into()),
+                ("info".into(), "✓ [1/3] Preparing project (370ms)".into()),
+                ("info".into(), "✓ [2/3] Bundling (1.15s)".into()),
+            ],
+            ..Default::default()
+        });
+
+        let model = Model {
+            disk: signal(Vec::new()),
+            imported: signal(vec![arkdown_report, multi_module_report, legacy_report]),
+            index: signal(0),
+            error: signal(String::new()),
+            busy: signal(false),
+        };
+        analyzer(model)
+    }
+
+    #[component]
+    fn TaskLogFilterLightHarness() -> impl IntoElement {
+        task_log_filter_harness(Appearance::Light)
+    }
+
+    #[component]
+    fn TaskLogFilterDarkHarness() -> impl IntoElement {
+        task_log_filter_harness(Appearance::Dark)
+    }
+
+    fn check_task_log_filter_ui(mut app: nsh_testing::Headless) -> Result<(), String> {
+        app.wait_for("Total build duration")?;
+        app.press("Tasks")?;
+        app.wait_for("id:analysis.task-1")?;
+
+        // All Info logs appear before any task is chosen, including Arkdown Bundling stage line.
+        app.wait_for("text:✓ [1/3] Preparing project (370ms)")?;
+        app.wait_for("text:✓ [2/3] Bundling (1.15s)")?;
+        app.wait_for("text:✓ built in 1.52s")?;
+
+        // Select demo:Bundling -> keeps Bundling stage logs visible and hides unrelated stages/summary.
+        app.press("id:analysis.task-1")?;
+        app.wait_for("text:✓ [2/3] Bundling (1.15s)")?;
+        app.wait_for("text:[2/3] Bundling...")?;
+        assert_eq!(
+            app.screen()
+                .count("text:✓ [1/3] Preparing project (370ms)")?,
+            0
+        );
+        assert_eq!(app.screen().count("text:✓ built in 1.52s")?, 0);
+
+        // Combine chosen task with Warn level chip.
+        app.press("id:analysis.log-warn")?;
+        app.wait_for("text:[arkdown:warn] Deprecated asset in demo bundle")?;
+        assert_eq!(app.screen().count("text:✓ [2/3] Bundling (1.15s)")?, 0);
+
+        // Switch back to Info and narrow further with keyword filter.
+        app.press("id:analysis.log-info")?;
+        app.wait_for("text:[2/3] Bundling...")?;
+        app.type_text("id:analysis.log-filter", "1.15s")?;
+        app.wait_for("text:✓ [2/3] Bundling (1.15s)")?;
+        assert_eq!(app.screen().count("text:[2/3] Bundling...")?, 0);
+
+        // Clear keyword and deselect demo:Bundling -> all Info logs return.
+        app.clear("id:analysis.log-filter")?;
+        app.wait_for("text:[2/3] Bundling...")?;
+        app.press("id:analysis.task-1")?;
+        app.wait_for("text:✓ [1/3] Preparing project (370ms)")?;
+        app.wait_for("text:✓ built in 1.52s")?;
+
+        // Multi-module report isolates same-named Arkdown & Hvigor tasks per module.
+        app.press("text:multi-module-build")?;
+        app.wait_for("id:analysis.detail-head >> multi-module-build")?;
+        app.wait_for("id:analysis.task-0")?;
+        app.press("id:analysis.task-0")?;
+        app.wait_for("text:✓ [2/2] Bundling (820ms)")?;
+        assert_eq!(app.screen().count("text:✓ [2/2] Bundling (410ms)")?, 0);
+
+        app.press("id:analysis.task-1")?;
+        app.wait_for("text:✓ [2/2] Bundling (410ms)")?;
+        assert_eq!(app.screen().count("text:✓ [2/2] Bundling (820ms)")?, 0);
+
+        app.press("id:analysis.task-2")?;
+        app.wait_for("text:> hvigor Finished :entry:default@CompileArkTS... after 900 ms")?;
+        assert_eq!(
+            app.screen()
+                .count("text:> hvigor Finished :feature:default@CompileArkTS... after 300 ms")?,
+            0
+        );
+
+        // Legacy/imported report without log_indices falls back cleanly for Arkdown Bundling.
+        app.press("text:legacy-unattributed")?;
+        app.wait_for("id:analysis.detail-head >> legacy-unattributed")?;
+        app.wait_for("id:analysis.task-1")?;
+        app.press("id:analysis.task-1")?;
+        app.wait_for("text:✓ [2/3] Bundling (1.15s)")?;
+        assert_eq!(
+            app.screen()
+                .count("text:✓ [1/3] Preparing project (370ms)")?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn task_selection_filters_arkdown_stage_and_multi_module_logs_in_light_theme()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            TaskLogFilterLightHarness,
+        >());
+        cfg.viewport = nsh_engine::Size::new(px(1120.), px(720.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_task_log_filter_ui(app)
+    }
+
+    #[test]
+    fn task_selection_filters_arkdown_stage_and_multi_module_logs_in_dark_theme()
+    -> Result<(), String> {
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<TaskLogFilterDarkHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1120.), px(720.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_task_log_filter_ui(app)
     }
 }

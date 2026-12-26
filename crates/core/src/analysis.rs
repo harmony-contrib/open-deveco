@@ -52,6 +52,9 @@ pub struct BuildTaskTiming {
     pub cache_miss_reason: String,
     /// The profile marks this task as always executing on every build.
     pub always_run: bool,
+    /// Indices into the owning report's `logs` slice attributed by the parser.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_indices: Vec<usize>,
 }
 
 impl BuildTaskTiming {
@@ -92,6 +95,219 @@ impl BuildTaskTiming {
             ""
         }
     }
+
+    /// Whether `line` explicitly mentions `:<module>:<task>` or `<module>:<task>`
+    /// at task identifier boundaries (ignoring ANSI escape sequences).
+    pub fn matches_qualified_log(&self, line: &str) -> bool {
+        if self.module.is_empty() || self.task.is_empty() {
+            return false;
+        }
+        let clean = strip_ansi(line);
+        let needle = format!("{}:{}", self.module, self.task);
+        let bytes = clean.as_bytes();
+        let mut offset = 0;
+        while let Some(rel) = clean[offset..].find(&needle) {
+            let start = offset + rel;
+            let end = start + needle.len();
+            let left_ok = if start == 0 {
+                true
+            } else if bytes[start - 1] == b':' {
+                start == 1 || !is_task_ident_byte(bytes[start - 2])
+            } else {
+                !is_task_ident_byte(bytes[start - 1]) && !matches!(bytes[start - 1], b'/' | b'\\')
+            };
+            let right_ok = end == bytes.len()
+                || (!is_task_ident_byte(bytes[end]) && !matches!(bytes[end], b'/' | b'\\'));
+            if left_ok && right_ok {
+                return true;
+            }
+            offset = start + clean[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        false
+    }
+}
+
+fn strip_ansi(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\x1b') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+fn is_task_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@')
+}
+
+fn contains_bounded_token(haystack: &str, token: &str, reject_slash: bool) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(token) {
+        let start = offset + rel;
+        let end = start + token.len();
+        let left_ok = start == 0 || {
+            let b = bytes[start - 1];
+            !is_task_ident_byte(b) && (!reject_slash || !matches!(b, b'/' | b'\\'))
+        };
+        let right_ok = end == bytes.len() || {
+            let b = bytes[end];
+            !is_task_ident_byte(b) && (!reject_slash || !matches!(b, b'/' | b'\\'))
+        };
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+enum ArkdownStageLine<'a> {
+    Start(&'a str),
+    Done(&'a str),
+}
+
+fn is_step_ratio(step: &str) -> bool {
+    let Some((a, b)) = step.split_once('/') else {
+        return false;
+    };
+    !a.is_empty()
+        && !b.is_empty()
+        && a.bytes().all(|c| c.is_ascii_digit())
+        && b.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn parse_arkdown_stage_line(clean: &str) -> Option<ArkdownStageLine<'_>> {
+    let trimmed = clean.trim();
+    if let Some(rest) = trimmed.strip_prefix('✓') {
+        let rest = rest.trim_start().strip_prefix('[')?;
+        let (step, after_step) = rest.split_once(']')?;
+        if !is_step_ratio(step) {
+            return None;
+        }
+        let body = after_step.trim_start();
+        let (task, dur) = body.rsplit_once(" (")?;
+        let dur = dur.strip_suffix(')')?;
+        if !(dur.ends_with("ms") || dur.ends_with('s')) || task.trim().is_empty() {
+            return None;
+        }
+        return Some(ArkdownStageLine::Done(task.trim()));
+    }
+    let rest = trimmed.strip_prefix('[')?;
+    let (step, after_step) = rest.split_once(']')?;
+    if !is_step_ratio(step) {
+        return None;
+    }
+    let body = after_step.trim();
+    let task = body
+        .strip_suffix("...")
+        .or_else(|| body.strip_suffix('…'))
+        .unwrap_or(body)
+        .trim();
+    if task.is_empty() {
+        return None;
+    }
+    Some(ArkdownStageLine::Start(task))
+}
+
+fn line_mentions_module(clean: &str, module: &str) -> bool {
+    if module.is_empty() {
+        return false;
+    }
+    if clean.contains(&format!("[{module}]"))
+        || contains_bounded_token(clean, &format!("--module {module}"), false)
+        || contains_bounded_token(clean, &format!("module={module}"), false)
+    {
+        return true;
+    }
+    let needle = format!("{module}:");
+    let bytes = clean.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = clean[offset..].find(&needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let left_ok = if start == 0 {
+            true
+        } else if bytes[start - 1] == b':' {
+            start == 1 || !is_task_ident_byte(bytes[start - 2])
+        } else {
+            !is_task_ident_byte(bytes[start - 1]) && !matches!(bytes[start - 1], b'/' | b'\\')
+        };
+        let right_ok = bytes.get(end).copied().is_some_and(is_task_ident_byte);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + clean[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn bare_task_matches(clean: &str, target: &BuildTaskTiming) -> bool {
+    let bytes = clean.as_bytes();
+    let token = target.task.as_str();
+    let mut offset = 0;
+    while let Some(rel) = clean[offset..].find(token) {
+        let start = offset + rel;
+        let end = start + token.len();
+        let left_ok = start == 0
+            || (!is_task_ident_byte(bytes[start - 1]) && !matches!(bytes[start - 1], b'/' | b'\\'));
+        let right_ok = end == bytes.len()
+            || (!is_task_ident_byte(bytes[end]) && !matches!(bytes[end], b'/' | b'\\'));
+        if left_ok && right_ok {
+            // Avoid matching `<other_module>:<task>` when `target.task` is bare.
+            let prefixed_by_other_module = start >= 2
+                && bytes[start - 1] == b':'
+                && is_task_ident_byte(bytes[start - 2])
+                && (target.module.is_empty()
+                    || !clean[..start - 1].ends_with(&target.module)
+                    || clean[..start - 1 - target.module.len()]
+                        .as_bytes()
+                        .last()
+                        .copied()
+                        .is_some_and(is_task_ident_byte));
+            if !prefixed_by_other_module {
+                return true;
+            }
+        }
+        offset = start + clean[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn line_looks_like_other_task_header(clean: &str, current_task: &str) -> bool {
+    let upper = clean.trim_start().to_ascii_uppercase();
+    for prefix in [
+        "FINISHED :",
+        "UP-TO-DATE :",
+        "FROM-CACHE :",
+        "CACHED :",
+        "EXECUTED :",
+        "FAILED :",
+        "SKIPPED :",
+    ] {
+        if let Some(idx) = upper.find(prefix) {
+            let rest = &clean.trim_start()[idx + prefix.len()..];
+            if !contains_bounded_token(rest, current_task, true) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Share of build time attributed to a plugin, task category or task family.
@@ -739,6 +955,95 @@ impl BuildAnalysis {
                 .then_with(|| a.plugin.cmp(&b.plugin))
         });
         insights
+    }
+
+    /// Resolve 0-based indices into `self.logs` belonging to `self.tasks[task_index]`.
+    /// Uses parser-recorded `log_indices` when present on the report and falls back
+    /// to module-aware matching for legacy or hand-built traces.
+    pub fn task_log_indices(&self, task_index: usize) -> Vec<usize> {
+        let Some(target) = self.tasks.get(task_index) else {
+            return Vec::new();
+        };
+        if self.tasks.iter().any(|task| !task.log_indices.is_empty()) {
+            let mut indices: Vec<usize> = target
+                .log_indices
+                .iter()
+                .copied()
+                .filter(|&idx| idx < self.logs.len())
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            return indices;
+        }
+        self.fallback_task_log_indices(target)
+    }
+
+    fn fallback_task_log_indices(&self, target: &BuildTaskTiming) -> Vec<usize> {
+        if target.task.is_empty() {
+            return Vec::new();
+        }
+        let mut known_modules = Vec::new();
+        let mut duplicate_task_across_modules = false;
+        for other in &self.tasks {
+            if !other.module.is_empty()
+                && other.module != target.module
+                && !known_modules.contains(&other.module.as_str())
+            {
+                known_modules.push(other.module.as_str());
+            }
+            if !other.nested && other.task == target.task && other.module != target.module {
+                duplicate_task_across_modules = true;
+            }
+        }
+        let has_conflicting_module = |clean: &str| -> bool {
+            known_modules
+                .iter()
+                .any(|other| line_mentions_module(clean, other))
+        };
+        let mut matched = Vec::new();
+        let mut in_stage = false;
+        for (idx, (_, raw_line)) in self.logs.iter().enumerate() {
+            let clean = strip_ansi(raw_line);
+            if !target.module.is_empty() && target.matches_qualified_log(&clean) {
+                matched.push(idx);
+                in_stage = false;
+                continue;
+            }
+            if has_conflicting_module(&clean) {
+                in_stage = false;
+                continue;
+            }
+            let allow_bare = !duplicate_task_across_modules
+                || (!target.module.is_empty() && line_mentions_module(&clean, &target.module));
+            if let Some(stage) = parse_arkdown_stage_line(&clean) {
+                let stage_matches = match stage {
+                    ArkdownStageLine::Start(task) | ArkdownStageLine::Done(task) => {
+                        task == target.task
+                    }
+                };
+                if stage_matches && allow_bare {
+                    matched.push(idx);
+                    in_stage = matches!(stage, ArkdownStageLine::Start(_));
+                } else {
+                    in_stage = false;
+                }
+                continue;
+            }
+            if in_stage {
+                if clean.trim_start().starts_with("✓ built in ")
+                    || line_looks_like_other_task_header(&clean, &target.task)
+                {
+                    in_stage = false;
+                } else {
+                    matched.push(idx);
+                    continue;
+                }
+            }
+            if allow_bare && bare_task_matches(&clean, target) {
+                matched.push(idx);
+            }
+        }
+        matched
     }
 }
 
@@ -1434,5 +1739,108 @@ mod build_analysis_tests {
         assert_eq!(report.flattened().len(), 2);
         assert_eq!(report.flattened()[1].0, 1);
         assert_eq!(report.repairs().len(), 1);
+    }
+
+    #[test]
+    fn task_timing_serialization_is_backward_compatible_with_log_indices() {
+        let legacy_json = r#"{"module":"demo","task":"Bundling","category":"","elapsed_ms":1150,"cached":false,"start_ms":null,"thread":"","nested":false,"state":"Executed","plugin":"","dependencies":[],"cache_miss_reason":"","always_run":false}"#;
+        let decoded: BuildTaskTiming = serde_json::from_str(legacy_json).unwrap();
+        assert!(decoded.log_indices.is_empty());
+
+        let encoded = serde_json::to_string(&decoded).unwrap();
+        assert!(!encoded.contains("log_indices"));
+
+        let mut with_logs = decoded;
+        with_logs.log_indices = vec![2, 3];
+        let encoded_with_logs = serde_json::to_string(&with_logs).unwrap();
+        let roundtrip: BuildTaskTiming = serde_json::from_str(&encoded_with_logs).unwrap();
+        assert_eq!(roundtrip.log_indices, vec![2, 3]);
+    }
+
+    #[test]
+    fn task_log_indices_prefers_attributed_logs_and_isolates_modules_in_fallback() {
+        let mut attributed = BuildAnalysis {
+            tasks: vec![
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "Bundling".into(),
+                    log_indices: vec![1, 1, 99],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "feature".into(),
+                    task: "Bundling".into(),
+                    log_indices: vec![3],
+                    ..Default::default()
+                },
+                BuildTaskTiming {
+                    module: "entry".into(),
+                    task: "SignHap".into(),
+                    ..Default::default()
+                },
+            ],
+            logs: vec![
+                ("info".into(), "[2/3] Bundling...".into()),
+                ("info".into(), "✓ [2/3] Bundling (1.15s)".into()),
+                ("info".into(), "✓ [1/2] Preparing project (100ms)".into()),
+                ("info".into(), "✓ [2/2] Bundling (400ms)".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(attributed.task_log_indices(0), vec![1]);
+        assert_eq!(attributed.task_log_indices(1), vec![3]);
+        assert!(attributed.task_log_indices(2).is_empty());
+
+        // Legacy report without parser-populated `log_indices`: single-module Arkdown works.
+        for task in &mut attributed.tasks {
+            task.log_indices.clear();
+        }
+        let arkdown_legacy = BuildAnalysis {
+            tasks: vec![
+                task("demo", "Preparing project", 370),
+                task("demo", "Bundling", 1150),
+            ],
+            logs: vec![
+                ("info".into(), "[1/3] Preparing project...".into()),
+                ("info".into(), "✓ [1/3] Preparing project (370ms)".into()),
+                ("info".into(), "[2/3] Bundling...".into()),
+                ("warn".into(), "Bundled demo helper with deprecation".into()),
+                ("info".into(), "✓ [2/3] Bundling (1.15s)".into()),
+                ("info".into(), "✓ built in 1.52s".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(arkdown_legacy.task_log_indices(1), vec![2, 3, 4]);
+
+        // Legacy multi-module report never leaks `feature` into `entry` for same-named tasks.
+        let multi_module_legacy = BuildAnalysis {
+            tasks: vec![
+                task("entry", "default@CompileArkTS", 900),
+                task("feature", "default@CompileArkTS", 300),
+                task("entry", "Bundling", 800),
+                task("feature", "Bundling", 400),
+            ],
+            logs: vec![
+                (
+                    "info".into(),
+                    "> hvigor Finished :entry:default@CompileArkTS... after 900 ms".into(),
+                ),
+                (
+                    "error".into(),
+                    "> hvigor ERROR: :feature:default@CompileArkTS failed".into(),
+                ),
+                (
+                    "info".into(),
+                    "> hvigor Finished :entry:default@CompileArkTSWorker... after 50 ms".into(),
+                ),
+                ("info".into(), "✓ [2/3] Bundling (800ms)".into()),
+                ("info".into(), "[feature] ✓ [2/3] Bundling (400ms)".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(multi_module_legacy.task_log_indices(0), vec![0]);
+        assert_eq!(multi_module_legacy.task_log_indices(1), vec![1]);
+        assert!(multi_module_legacy.task_log_indices(2).is_empty());
+        assert_eq!(multi_module_legacy.task_log_indices(3), vec![4]);
     }
 }

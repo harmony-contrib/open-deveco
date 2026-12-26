@@ -88,7 +88,8 @@ impl BuildRunner {
                 result.exit_code,
                 result.elapsed_ms
             );
-            let parsed = parser::task_timings(&result.lines, &module);
+            let log_base = logs.len();
+            let mut parsed = parser::task_timings(&result.lines, &module);
             if parsed.is_empty() {
                 task_timings.push(open_deveco_core::BuildTaskTiming {
                     task: step,
@@ -96,9 +97,15 @@ impl BuildRunner {
                     elapsed_ms: result.elapsed_ms,
                     start_ms: Some(offset),
                     thread: "Main Thread".into(),
+                    log_indices: (log_base..log_base + result.lines.len()).collect(),
                     ..Default::default()
                 });
             } else {
+                for item in &mut parsed {
+                    for idx in &mut item.log_indices {
+                        *idx += log_base;
+                    }
+                }
                 task_timings.extend(parsed);
             }
             logs.extend(result.lines);
@@ -661,5 +668,44 @@ impl BuildService for BuildRunner {
                 )
             })?;
         self.execute(root, tools, vec![(program, args.to_vec())], &[])
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn execute_with_outputs_offsets_per_module_arkdown_log_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock-arkdown.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"[1/2] Preparing project...\"\necho \"✓ [1/2] Preparing project (100ms)\"\nif [ \"$2\" = \"entry\" ]; then\n  echo \"entry stage details\"\n  echo \"✓ [2/2] Bundling (820ms)\"\nelse\n  echo \"feature stage details\"\n  echo \"✓ [2/2] Bundling (410ms)\"\nfi\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let runner = BuildRunner::new();
+        let report = runner
+            .execute(
+                dir.path(),
+                &ToolchainSettings::default(),
+                vec![
+                    (script.clone(), vec!["--module".into(), "entry".into()]),
+                    (script, vec!["--module".into(), "feature".into()]),
+                ],
+                &[],
+            )
+            .unwrap();
+        assert!(report.success);
+        assert_eq!(report.task_timings.len(), 4);
+        assert_eq!(report.task_timings[1].key(), "entry:Bundling");
+        assert_eq!(report.task_timings[1].log_indices, vec![3]);
+        assert_eq!(report.task_timings[3].key(), "feature:Bundling");
+        assert_eq!(report.task_timings[3].log_indices, vec![7]);
     }
 }
