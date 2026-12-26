@@ -1907,6 +1907,7 @@ mod tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
         view().size_full().flex_col().child(expanded_menu())
     }
 
@@ -2457,6 +2458,104 @@ mod tests {
             app.wait_for(&expected_status)?;
             assert_eq!(service.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             assert!(target.exists());
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn ToolWindowsMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        view()
+            .size_full()
+            .flex_col()
+            .child(expanded_menu())
+            .child(text(|| {
+                let native_items = menus(true)();
+                let custom_items = menus(false)();
+                let extract = |items: &[Item]| -> String {
+                    let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                    let tool_windows = view_group
+                        .children
+                        .iter()
+                        .find(|g| g.key == Some("menu.tool_windows"))
+                        .unwrap();
+                    let search = tool_windows
+                        .children
+                        .iter()
+                        .find(|i| i.label == "Search")
+                        .unwrap();
+                    search.shortcut.clone().unwrap_or_else(|| "none".to_owned())
+                };
+                format!("Menu:{}:{}", extract(&native_items), extract(&custom_items))
+            }))
+            .child(crate::controls::secondary_button("Override Find", || {
+                let mut prefs = open_deveco_core::KeymapSettings::default();
+                prefs
+                    .overrides
+                    .entry(prefs.preset)
+                    .or_default()
+                    .insert("tabs.search".into(), "ctrl+alt+9".into());
+                crate::workbench::apply_keymap(prefs);
+            }))
+            .child(crate::controls::secondary_button("Clear Find", || {
+                let mut prefs = open_deveco_core::KeymapSettings::default();
+                prefs
+                    .overrides
+                    .entry(prefs.preset)
+                    .or_default()
+                    .insert("tabs.search".into(), String::new());
+                crate::workbench::apply_keymap(prefs);
+            }))
+            .child(crate::controls::secondary_button("Reset Keymap", || {
+                crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+            }))
+    }
+
+    #[test]
+    fn view_tool_windows_search_shortcut_syncs_with_keymap_overrides_across_platforms()
+    -> Result<(), String> {
+        for (os, default_label, override_label) in [
+            (Os::MacOs, "⌘3", "⌃⌥9"),
+            (Os::Windows, "Ctrl+3", "Ctrl+Alt+9"),
+            (Os::Linux, "Ctrl+3", "Ctrl+Alt+9"),
+        ] {
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ToolWindowsMenuHarness>());
+            config.environment.os = os;
+            config.viewport = nsh_engine::Size::new(px(1160.), px(720.));
+            let mut ui = Headless::start(config).expect("tool windows menu harness");
+
+            let timeout = std::time::Duration::from_secs(1);
+            ui.wait_for("Menu:mod+3:mod+3")?;
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("Search")?;
+            ui.wait_for(default_label)?;
+            ui.press_key("escape")?;
+            ui.press_key("escape")?;
+            ui.wait_for_gone("Search", timeout)?;
+
+            ui.press("Override Find")?;
+            ui.wait_for("Menu:ctrl+alt+9:ctrl+alt+9")?;
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for(override_label)?;
+            ui.press_key("escape")?;
+            ui.press_key("escape")?;
+            ui.wait_for_gone("Search", timeout)?;
+
+            ui.press("Clear Find")?;
+            ui.wait_for("Menu:none:none")?;
+
+            ui.press("Reset Keymap")?;
+            ui.wait_for("Menu:mod+3:mod+3")?;
         }
         Ok(())
     }

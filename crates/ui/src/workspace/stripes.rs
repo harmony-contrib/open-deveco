@@ -2317,4 +2317,208 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn FindShortcutHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        crate::store::update_active_content("seed".into());
+        crate::panels::search::reset_workspace();
+        crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+        crate::workbench::bind(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || match store::dock::active_tool() {
+                    Some(tool) => format!("Active tool {}", tool.key()),
+                    None => "Active tool none".to_owned(),
+                })
+                .test_id("find-active-tool"),
+            )
+            .child(
+                text(|| format!("Content={}", store::active_content()))
+                    .test_id("find-editor-content"),
+            )
+            .child(text(|| {
+                format!(
+                    "Tabs {:?} Active {:?}",
+                    store::open_tabs(),
+                    store::active_file_index(),
+                )
+            }))
+            .child(crate::controls::secondary_button(
+                "Override Search Key",
+                || {
+                    let mut prefs = open_deveco_core::KeymapSettings::default();
+                    prefs
+                        .overrides
+                        .entry(prefs.preset)
+                        .or_default()
+                        .insert("tabs.search".into(), "ctrl+alt+9".into());
+                    crate::workbench::apply_keymap(prefs);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Clear Search Key",
+                || {
+                    let mut prefs = open_deveco_core::KeymapSettings::default();
+                    prefs
+                        .overrides
+                        .entry(prefs.preset)
+                        .or_default()
+                        .insert("tabs.search".into(), String::new());
+                    crate::workbench::apply_keymap(prefs);
+                },
+            ))
+            .child(crate::controls::secondary_button("Reset Keymap", || {
+                crate::workbench::apply_keymap(open_deveco_core::KeymapSettings::default());
+            }))
+            .child(workspace_shell())
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn find_shortcut_opens_focuses_preserves_query_syncs_more_tools_and_blocks_modals()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(1);
+        let mut light_row_bg = None;
+        let mut dark_row_bg = None;
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<FindShortcutHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("find shortcut workspace");
+
+            // 1. More Tool Windows exposes Search with Cmd+3 badge across Light/Dark themes.
+            app.wait_for("id:stripe.more")?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.search")?;
+            let shortcut_bounds = app
+                .screen()
+                .layout("id:stripe.shortcut.tabs.search")?
+                .unwrap();
+            let pin_bounds = app.screen().layout("id:stripe.pin.tabs.search")?.unwrap();
+            assert!(!shortcut_bounds.clipped);
+            assert!(shortcut_bounds.bounds.right() <= pin_bounds.bounds.left());
+            assert!(
+                app.screen()
+                    .matches("id:stripe.shortcut.tabs.search >> text:⌘3")?
+            );
+            let row_id = "id:stripe.row.tabs.search";
+            let idle_bg = app.screen().view_style(row_id)?.unwrap().background_color;
+            app.hover(row_id)?;
+            let hover_bg = app.screen().view_style(row_id)?.unwrap().background_color;
+            assert_ne!(idle_bg, hover_bg);
+            assert!(hover_bg.is_some());
+            if scheme == nsh_core::platform::ColorScheme::Light {
+                light_row_bg = hover_bg;
+            } else {
+                dark_row_bg = hover_bg;
+            }
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+
+            // 2. Active modal input must block global Find shortcut from leaking behind modal.
+            app.press_key("mod+shift+p")?;
+            app.wait_for("id:workbench.query")?;
+            app.press_key("mod+3")?;
+            assert!(app.screen().layout("id:search.query")?.is_none());
+            app.press_key("escape")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+
+            // 3. Pressing Mod+3 opens Find, focuses its input, and accepts typed text directly.
+            app.press_key("mod+3")?;
+            app.wait_for("id:search.panel")?;
+            app.wait_for("id:search.query")?;
+            app.wait_for("Active tool tabs.search")?;
+            for ch in ["a", "r", "k"] {
+                app.press_key(ch)?;
+            }
+            app.wait_until("search input typed via focus", timeout, |screen| {
+                screen.input_text("id:search.query").ok().flatten() == Some("ark")
+            })?;
+
+            // 4. Escape returns focus to editor without clearing Find query or closing results.
+            app.press_key("escape")?;
+            app.press_key("x")?;
+            app.wait_for("Content=xseed")?;
+            assert_eq!(app.screen().input_text("id:search.query")?, Some("ark"));
+
+            // 5. Pressing Mod+3 from editor refocuses Find instead of hiding it, keeping query intact.
+            app.press_key("mod+3")?;
+            app.wait_for("id:search.query")?;
+            app.press_key("t")?;
+            app.wait_until(
+                "search input refocused with query preserved",
+                timeout,
+                |screen| screen.input_text("id:search.query").ok().flatten() == Some("arkt"),
+            )?;
+            app.wait_for("Content=xseed")?;
+
+            // 6. Pressing Mod+3 while Find is already focused toggles it closed and reopens with query preserved.
+            app.press_key("mod+3")?;
+            app.wait_for_gone("id:search.query", timeout)?;
+            app.press_key("y")?;
+            app.wait_for("Content=xyseed")?;
+            app.press_key("mod+3")?;
+            app.wait_for("id:search.query")?;
+            assert_eq!(app.screen().input_text("id:search.query")?, Some("arkt"));
+
+            // 7. Keymap override updates More Tool Windows hint dynamically, moves shortcut dispatch, and keeps Alt+3 intact.
+            app.press("Override Search Key")?;
+            app.press_key("ctrl+alt+9")?;
+            app.wait_for_gone("id:search.query", timeout)?;
+            app.press_key("mod+3")?;
+            assert!(app.screen().layout("id:search.query")?.is_none());
+            app.right_click("id:stripe.tool.tabs.search >> Search")?;
+            app.wait_for("Remove from Sidebar")?;
+            app.press("Remove from Sidebar")?;
+            app.wait_for_gone("id:stripe.tool.tabs.search", timeout)?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.shortcut.tabs.search >> text:⌃⌥9")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+
+            app.press("Clear Search Key")?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.open.tabs.search")?;
+            assert!(
+                app.screen()
+                    .layout("id:stripe.shortcut.tabs.search")?
+                    .is_none()
+            );
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+
+            app.press("Reset Keymap")?;
+            app.press_key("alt+3")?;
+            app.wait_for("id:programming-agent-panel")?;
+        }
+
+        assert_ne!(light_row_bg, dark_row_bg);
+
+        for os in [Os::Windows, Os::Linux] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<FindShortcutHarness>());
+            config.environment.os = os;
+            config.viewport = Size::new(px(1160.), px(740.));
+            let mut app = Headless::start(config).expect("non-macos find shortcut");
+            app.wait_for("id:stripe.more")?;
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.shortcut.tabs.search >> text:Ctrl+3")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.search", timeout)?;
+            app.press_key("mod+3")?;
+            app.wait_for("id:search.query")?;
+        }
+        Ok(())
+    }
 }
