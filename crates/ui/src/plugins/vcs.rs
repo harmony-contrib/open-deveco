@@ -594,6 +594,32 @@ fn transfer_title(request: &Request) -> Option<&'static str> {
     }
 }
 
+pub(super) fn dirty_editor_buffers(
+    root: &std::path::Path,
+    joint: Option<&[PathBuf]>,
+    provider: &Provider,
+    operation: &Operation,
+) -> bool {
+    operation.writes()
+        && store::open_tabs().into_iter().any(|index| {
+            store::plugin_file(index).is_some_and(|file| {
+                file.dirty
+                    && (if provider.id.is_empty() {
+                        store::git::locate(&file.full_path).is_some_and(|(base, _)| {
+                            joint.map_or(base == root, |roots| roots.contains(&base))
+                        })
+                    } else {
+                        file.full_path.starts_with(root)
+                    })
+                    && ((changes_worktree(operation) && operation.path().is_none())
+                        || (joint.is_some() && matches!(operation, Operation::CreateBranch { .. }))
+                        || operation
+                            .path()
+                            .is_some_and(|path| file.full_path == root.join(path)))
+            })
+        })
+}
+
 fn submit(operation: Operation, intent: Intent) {
     // Marking the window busy can unmount the initiating row, confirmation
     // form or merge dialog. Keep the entire dispatch, including nested
@@ -657,27 +683,7 @@ fn submit_in_project(operation: Operation, intent: Intent) {
     } else {
         None
     };
-    if operation.writes()
-        && store::open_tabs().into_iter().any(|index| {
-            store::plugin_file(index).is_some_and(|file| {
-                file.dirty
-                    && (if provider.id.is_empty() {
-                        store::git::locate(&file.full_path).is_some_and(|(base, _)| {
-                            joint
-                                .as_ref()
-                                .map_or(base == root, |roots| roots.contains(&base))
-                        })
-                    } else {
-                        file.full_path.starts_with(&root)
-                    })
-                    && ((changes_worktree(&operation) && operation.path().is_none())
-                        || (joint.is_some() && matches!(operation, Operation::CreateBranch { .. }))
-                        || operation
-                            .path()
-                            .is_some_and(|path| file.full_path == root.join(path)))
-            })
-        })
-    {
+    if dirty_editor_buffers(&root, joint.as_deref(), &provider, &operation) {
         crate::projects::local::<Window>()
             .update(|w| w.error = Some(nsh_core::t!("vcs.save_first")));
         return;

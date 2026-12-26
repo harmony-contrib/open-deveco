@@ -179,6 +179,23 @@ struct Fields {
     loaded: bool,
 }
 
+#[derive(Default, Clone)]
+struct CheckoutFlow {
+    serial: u64,
+    busy: bool,
+    error: Option<String>,
+    preview: Option<vcs::Preview>,
+}
+
+fn reset_checkout_flow() {
+    crate::projects::local::<CheckoutFlow>().update(|c| {
+        *c = CheckoutFlow {
+            serial: c.serial.wrapping_add(1),
+            ..Default::default()
+        };
+    });
+}
+
 pub(crate) fn visible() -> bool {
     lists::visible()
         || crate::projects::local::<Route>()
@@ -197,6 +214,7 @@ pub(crate) fn close() {
     lists::close();
     crate::projects::local::<Route>().set(Route::default());
     crate::projects::local::<Fields>().set(Fields::default());
+    reset_checkout_flow();
 }
 
 fn select_page(page: Dialog) {
@@ -209,7 +227,7 @@ fn select_page(page: Dialog) {
 pub(crate) fn show(page: Dialog) {
     at(
         page,
-        if page == Dialog::Rebase {
+        if matches!(page, Dialog::Rebase | Dialog::Checkout) {
             String::new()
         } else {
             "HEAD".into()
@@ -251,6 +269,7 @@ pub(super) fn at(page: Dialog, reference: String) {
     if writing() {
         return;
     }
+    reset_checkout_flow();
     let mut fields = Fields {
         reference,
         ..Default::default()

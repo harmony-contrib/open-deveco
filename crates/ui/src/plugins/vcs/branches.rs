@@ -295,6 +295,7 @@ impl Choice {
             Self::Action("vcs.fetch") => (Lucide::Download, Tone::Neutral),
             Self::Action("vcs.push") => (Lucide::ArrowUpFromLine, Tone::Neutral),
             Self::Action("vcs.create") => (Lucide::Plus, Tone::Accent),
+            Self::Action("vcs.checkout_tag_or_revision") => (Lucide::Tag, Tone::Neutral),
             Self::Action("vcs.update") => (Lucide::RefreshCw, Tone::Neutral),
             Self::Action("vcs.manage_remotes") => (Lucide::Globe, Tone::Neutral),
             Self::Action("vcs.operations") => (Lucide::SlidersHorizontal, Tone::Neutral),
@@ -336,9 +337,15 @@ impl Choice {
             Self::Recent(r) | Self::Branch(r) => Operation::SwitchBranch {
                 name: r.name.clone(),
             },
-            Self::Action("vcs.update" | "vcs.manage_remotes" | "vcs.operations") => {
+            Self::Action(
+                "vcs.update"
+                | "vcs.checkout_tag_or_revision"
+                | "vcs.manage_remotes"
+                | "vcs.operations",
+            ) => {
                 let page = match self {
                     Self::Action("vcs.update") => workflows::Dialog::Update,
+                    Self::Action("vcs.checkout_tag_or_revision") => workflows::Dialog::Checkout,
                     Self::Action("vcs.manage_remotes") => workflows::Dialog::Remotes,
                     _ => workflows::Dialog::Operations,
                 };
@@ -1342,6 +1349,7 @@ fn build_rows(
         "vcs.status",
         "vcs.push",
         "vcs.create",
+        "vcs.checkout_tag_or_revision",
         "vcs.pull",
         "vcs.fetch",
         "vcs.manage_remotes",
@@ -4820,31 +4828,31 @@ mod tests {
             app.wait_for_gone("id:branch.group_by_prefix", Duration::from_secs(1))?;
             assert!(app.screen().layout("id:branch.popup")?.is_some());
 
-            // Indentation hierarchy: Local items start after 8 actions (8: bugfix, 9: bugfix/a, 10: feature, 11: feature/ui, 12: feature/ui/login).
+            // Indentation hierarchy: Local items start after 9 actions (9: bugfix, 10: bugfix/a, 11: feature, 12: feature/ui, 13: feature/ui/login).
             let folder_x = app
                 .screen()
-                .layout("id:branch-item-10 >> text:feature")?
+                .layout("id:branch-item-11 >> text:feature")?
                 .ok_or_else(|| "missing feature folder label".to_owned())?
                 .bounds
                 .origin
                 .x;
             let nested_folder_x = app
                 .screen()
-                .layout("id:branch-item-11 >> text:ui")?
+                .layout("id:branch-item-12 >> text:ui")?
                 .ok_or_else(|| "missing nested ui folder label".to_owned())?
                 .bounds
                 .origin
                 .x;
             let leaf_x = app
                 .screen()
-                .layout("id:branch-item-9 >> text:bugfix/a")?
+                .layout("id:branch-item-10 >> text:bugfix/a")?
                 .ok_or_else(|| "missing bugfix/a leaf label".to_owned())?
                 .bounds
                 .origin
                 .x;
             let nested_leaf_x = app
                 .screen()
-                .layout("id:branch-item-12 >> text:feature/ui/login")?
+                .layout("id:branch-item-13 >> text:feature/ui/login")?
                 .ok_or_else(|| "missing nested login leaf label".to_owned())?
                 .bounds
                 .origin
@@ -4855,11 +4863,11 @@ mod tests {
             // Clicking prefix folder collapses it without checking out or closing popup.
             assert_eq!(
                 app.screen()
-                    .accessibility_state("id:branch-item-10")?
+                    .accessibility_state("id:branch-item-11")?
                     .expanded,
                 Some(true)
             );
-            app.press("id:branch-item-10")?;
+            app.press("id:branch-item-11")?;
             app.wait_for_gone("feature/a", Duration::from_secs(1))?;
             assert!(!app.screen().texts().contains(&"feature/b"));
             assert!(!app.screen().texts().contains(&"feature/ui/login"));
@@ -4867,7 +4875,7 @@ mod tests {
             assert!(app.screen().texts().contains(&"main"));
             assert_eq!(
                 app.screen()
-                    .accessibility_state("id:branch-item-10")?
+                    .accessibility_state("id:branch-item-11")?
                     .expanded,
                 Some(false)
             );
@@ -4990,18 +4998,18 @@ mod tests {
             app.wait_for("id:branch-search")?;
             app.wait_for("feature/target")?;
 
-            // Grouped row layout: 8 actions + (alpha + 8) + (beta + 8) + feature = index 26, so feature/target is row 27.
+            // Grouped row layout: 9 actions + (alpha + 8) + (beta + 8) + feature = index 27, so feature/target is row 28.
             let idle_bg = app
                 .screen()
-                .view_style("id:branch-item-27")?
+                .view_style("id:branch-item-28")?
                 .ok_or_else(|| "missing grouped feature/target row".to_owned())?
                 .background_color;
-            for _ in 0..27 {
+            for _ in 0..28 {
                 app.press_key("down")?;
             }
             let selected_bg = app
                 .screen()
-                .view_style("id:branch-item-27")?
+                .view_style("id:branch-item-28")?
                 .unwrap()
                 .background_color;
             assert_ne!(selected_bg, idle_bg);
@@ -5014,15 +5022,15 @@ mod tests {
             assert!(!prefs.lock().unwrap().branch_group_by_prefix);
             assert!(!app.screen().texts().contains(&"alpha"));
 
-            // Flat layout: 8 actions + main(8) + alpha/01..08(9..17) + beta/01..08(17..25) => feature/target is row 25.
+            // Flat layout: 9 actions + main(9) + alpha/01..08(10..18) + beta/01..08(18..26) => feature/target is row 26.
             let preserved_bg = app
                 .screen()
-                .view_style("id:branch-item-25")?
+                .view_style("id:branch-item-26")?
                 .ok_or_else(|| "missing flat feature/target row".to_owned())?
                 .background_color;
             let neighbor_bg = app
                 .screen()
-                .view_style("id:branch-item-24")?
+                .view_style("id:branch-item-25")?
                 .unwrap()
                 .background_color;
             assert_eq!(preserved_bg, selected_bg);
@@ -5035,7 +5043,7 @@ mod tests {
                 .bounds;
             let target_bounds = app
                 .screen()
-                .layout("id:branch-item-25")?
+                .layout("id:branch-item-26")?
                 .ok_or_else(|| "missing flat target bounds".to_owned())?
                 .bounds;
             assert!(target_bounds.origin.y >= scroll_bounds.origin.y);
@@ -5064,7 +5072,7 @@ mod tests {
             assert!(prefs.lock().unwrap().branch_group_by_prefix);
             let regrouped_bg = app
                 .screen()
-                .view_style("id:branch-item-27")?
+                .view_style("id:branch-item-28")?
                 .ok_or_else(|| "missing regrouped feature/target row".to_owned())?
                 .background_color;
             assert_eq!(regrouped_bg, selected_bg);
@@ -5083,6 +5091,9 @@ mod tests {
         fail_switches_for: BTreeSet<String>,
         ops: Vec<(PathBuf, String)>,
         favorites: BTreeMap<PathBuf, Vec<String>>,
+        two_phase_checkout: bool,
+        dirty_worktree: bool,
+        revisions: BTreeMap<String, (String, String)>,
     }
 
     struct StatefulBranchProject {
@@ -5376,6 +5387,85 @@ mod tests {
                     })
                 }
                 Operation::Workflow(vcs::Workflow::Checkout { id }) => {
+                    if state.two_phase_checkout {
+                        let branch_label = state
+                            .repos
+                            .get(workspace_root)
+                            .map(|r| r.branch.clone())
+                            .unwrap_or_default();
+                        if request.confirmation.is_none() {
+                            if state.dirty_worktree {
+                                return Err(open_deveco_core::CoreError::InvalidInput(
+                                    "Commit or stash local changes first".into(),
+                                ));
+                            }
+                            let tag_key = id.strip_prefix("refs/tags/");
+                            let resolved = state
+                                .revisions
+                                .get(id)
+                                .or_else(|| tag_key.and_then(|name| state.revisions.get(name)))
+                                .or_else(|| {
+                                    let is_tag = state.repos.get(workspace_root).is_some_and(|r| {
+                                        r.refs.iter().any(|item| {
+                                            item.kind == RefKind::Tag
+                                                && item.name == tag_key.unwrap_or(id)
+                                        })
+                                    });
+                                    is_tag
+                                        .then(|| tag_key.and_then(|k| state.revisions.get(k)))
+                                        .flatten()
+                                })
+                                .cloned();
+                            let Some((short, full)) = resolved else {
+                                return Err(open_deveco_core::CoreError::InvalidInput(
+                                    "fatal: Needed a single revision".into(),
+                                ));
+                            };
+                            state.ops.push((
+                                workspace_root.to_path_buf(),
+                                format!("ReviewCheckout:{id}"),
+                            ));
+                            return Ok(vcs::Response::Preview(vcs::Preview {
+                                provider: request.provider.clone(),
+                                generation: request.generation,
+                                operation: request.operation.clone(),
+                                detail: format!(
+                                    "{branch_label} · 0000000\ngit checkout --detach · {id}\n{full}"
+                                ),
+                                patch: None,
+                                revision: format!("clean:{short}"),
+                                target_revision: Some(full),
+                            }));
+                        }
+                        if state.dirty_worktree {
+                            return Err(open_deveco_core::CoreError::InvalidInput(
+                                "Commit or stash local changes first".into(),
+                            ));
+                        }
+                        let Some(expected) = &request.confirmation else {
+                            return Err(open_deveco_core::CoreError::InvalidInput(
+                                "Missing confirmation".into(),
+                            ));
+                        };
+                        if expected.operation != request.operation {
+                            return Err(open_deveco_core::CoreError::InvalidInput(
+                                "Review expired".into(),
+                            ));
+                        }
+                        let short = expected
+                            .revision
+                            .strip_prefix("clean:")
+                            .unwrap_or(&id[..id.len().min(7)]);
+                        state
+                            .ops
+                            .push((workspace_root.to_path_buf(), format!("Checkout:{id}")));
+                        if let Some(repo) = state.repos.get_mut(workspace_root) {
+                            repo.branch = format!("HEAD ({short})");
+                        }
+                        return Ok(vcs::Response::Applied {
+                            summary: String::new(),
+                        });
+                    }
                     state
                         .ops
                         .push((workspace_root.to_path_buf(), format!("Checkout:{id}")));
@@ -5707,46 +5797,46 @@ mod tests {
             app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
             app.wait_for("release")?;
 
-            // Reopen popup cleanly: Recent shows `alpha` above `main` (indices 8 and 9, before Local row 10+).
+            // Reopen popup cleanly: Recent shows `alpha` above `main` (indices 9 and 10, before Local row 11+).
             vcs_state.lock().unwrap().fail_switches_for.clear();
             app.press("id:toolbar.branch")?;
             app.wait_for("id:branch-search")?;
             app.wait_for("Recent")?;
             let alpha_recent_bounds = app
                 .screen()
-                .layout("id:branch-item-8")?
+                .layout("id:branch-item-9")?
                 .ok_or_else(|| "missing first recent row".to_owned())?
                 .bounds;
             let main_recent_bounds = app
                 .screen()
-                .layout("id:branch-item-9")?
+                .layout("id:branch-item-10")?
                 .ok_or_else(|| "missing second recent row".to_owned())?
                 .bounds;
             let local_first_bounds = app
                 .screen()
-                .layout("id:branch-item-10")?
+                .layout("id:branch-item-11")?
                 .ok_or_else(|| "missing first local row".to_owned())?
                 .bounds;
             assert!(alpha_recent_bounds.origin.y < main_recent_bounds.origin.y);
             assert!(main_recent_bounds.origin.y < local_first_bounds.origin.y);
 
-            // Selecting Recent item 8 highlights ONLY item 8, leaving item 9 and Local items idle.
+            // Selecting Recent item 9 highlights ONLY item 9, leaving item 10 and Local items idle.
             let idle_bg = app
                 .screen()
-                .view_style("id:branch-item-9")?
+                .view_style("id:branch-item-10")?
                 .unwrap()
                 .background_color;
-            for _ in 0..8 {
+            for _ in 0..9 {
                 app.press_key("down")?;
             }
             let recent_selected_bg = app
                 .screen()
-                .view_style("id:branch-item-8")?
+                .view_style("id:branch-item-9")?
                 .unwrap()
                 .background_color;
             let other_recent_bg = app
                 .screen()
-                .view_style("id:branch-item-9")?
+                .view_style("id:branch-item-10")?
                 .unwrap()
                 .background_color;
             assert_ne!(recent_selected_bg, idle_bg);
@@ -5782,18 +5872,18 @@ mod tests {
                     .any(|r| r.name == "alpha")
             );
 
-            // Select Local `beta` (row 10) so toggling Show Recent preserves selection & scroll visibility.
+            // Select Local `beta` (row 11) so toggling Show Recent preserves selection & scroll visibility.
             let beta_before_bg = app
                 .screen()
-                .view_style("id:branch-item-10")?
+                .view_style("id:branch-item-11")?
                 .unwrap()
                 .background_color;
-            for _ in 0..10 {
+            for _ in 0..11 {
                 app.press_key("down")?;
             }
             let selected_beta_bg = app
                 .screen()
-                .view_style("id:branch-item-10")?
+                .view_style("id:branch-item-11")?
                 .unwrap()
                 .background_color;
             assert_ne!(selected_beta_bg, beta_before_bg);
@@ -5813,7 +5903,7 @@ mod tests {
             assert!(!app.screen().texts().contains(&"Recent"));
             let preserved_beta_bg = app
                 .screen()
-                .view_style("id:branch-item-9")?
+                .view_style("id:branch-item-10")?
                 .unwrap()
                 .background_color;
             assert_eq!(preserved_beta_bg, selected_beta_bg);
@@ -5824,7 +5914,7 @@ mod tests {
                 .bounds;
             let beta_bounds = app
                 .screen()
-                .layout("id:branch-item-9")?
+                .layout("id:branch-item-10")?
                 .ok_or_else(|| "missing preserved beta bounds".to_owned())?
                 .bounds;
             assert!(beta_bounds.origin.y >= scroll_bounds.origin.y);
@@ -5859,7 +5949,7 @@ mod tests {
             app.press("id:toolbar.branch")?;
             app.wait_for("id:branch-search")?;
             app.wait_for("Recent")?;
-            for _ in 0..8 {
+            for _ in 0..9 {
                 app.press_key("down")?;
             }
             app.press_key("return")?;
@@ -5970,14 +6060,14 @@ mod tests {
             app.wait_for("Recent")?;
             let only_a_recent_y = app
                 .screen()
-                .layout("id:branch-item-8")?
+                .layout("id:branch-item-9")?
                 .ok_or_else(|| "missing app first recent row".to_owned())?
                 .bounds
                 .origin
                 .y;
             let main_recent_y = app
                 .screen()
-                .layout("id:branch-item-9")?
+                .layout("id:branch-item-10")?
                 .ok_or_else(|| "missing app second recent row".to_owned())?
                 .bounds
                 .origin
@@ -6010,7 +6100,7 @@ mod tests {
             app.wait_for("id:branch-search")?;
             app.wait_for("Recent")?;
             assert!(!app.screen().texts().contains(&"only-a"));
-            assert!(app.screen().layout("id:branch-item-9")?.is_some());
+            assert!(app.screen().layout("id:branch-item-10")?.is_some());
 
             // Switch back to `app` via repo picker: `app`'s Recent (`only-a`, `main`) remains intact.
             app.type_text("id:branch-search", "zzz-none")?;
@@ -6314,18 +6404,18 @@ mod tests {
             }
             app.wait_for("origin/main")?;
 
-            // Select Local branch `v1.0` (row 9), then enable Settings -> Show Tags: persists and preserves selection.
+            // Select Local branch `v1.0` (row 10), then enable Settings -> Show Tags: persists and preserves selection.
             let local_idle_bg = app
                 .screen()
-                .view_style("id:branch-item-9")?
+                .view_style("id:branch-item-10")?
                 .unwrap()
                 .background_color;
-            for _ in 0..9 {
+            for _ in 0..10 {
                 app.press_key("down")?;
             }
             let local_selected_bg = app
                 .screen()
-                .view_style("id:branch-item-9")?
+                .view_style("id:branch-item-10")?
                 .unwrap()
                 .background_color;
             assert_ne!(local_selected_bg, local_idle_bg);
@@ -6345,7 +6435,7 @@ mod tests {
             app.wait_for("release")?;
             assert_eq!(
                 app.screen()
-                    .view_style("id:branch-item-9")?
+                    .view_style("id:branch-item-10")?
                     .unwrap()
                     .background_color,
                 local_selected_bg
@@ -6766,14 +6856,14 @@ mod tests {
             app.wait_for("zeta/star-me")?;
             app.wait_for("v1.0")?;
 
-            // Prefix folders (`origin` at 8, `zeta` at 10) and Tags (`v1.0` at 17) have NO star hotzone.
-            assert!(app.screen().layout("id:branch-star-8")?.is_none());
-            assert!(app.screen().layout("id:branch-star-9")?.is_some());
-            assert!(app.screen().layout("id:branch-star-10")?.is_none());
-            assert!(app.screen().layout("id:branch-star-12")?.is_some());
-            assert!(app.screen().layout("id:branch-star-16")?.is_some());
-            assert!(app.screen().layout("id:branch-star-17")?.is_none());
-            assert!(!app.screen().selected("id:branch-star-12")?);
+            // Prefix folders (`origin` at 9, `zeta` at 11) and Tags (`v1.0` at 18) have NO star hotzone.
+            assert!(app.screen().layout("id:branch-star-9")?.is_none());
+            assert!(app.screen().layout("id:branch-star-10")?.is_some());
+            assert!(app.screen().layout("id:branch-star-11")?.is_none());
+            assert!(app.screen().layout("id:branch-star-13")?.is_some());
+            assert!(app.screen().layout("id:branch-star-17")?.is_some());
+            assert!(app.screen().layout("id:branch-star-18")?.is_none());
+            assert!(!app.screen().selected("id:branch-star-13")?);
 
             // Click star hotzone on non-current `zeta/star-me`: stars without checkout/closing popup, moves first in Local!
             let row0_bg = app
@@ -6786,12 +6876,12 @@ mod tests {
                 .view_style("id:branch-item-1")?
                 .unwrap()
                 .background_color;
-            app.press("id:branch-star-12")?;
+            app.press("id:branch-star-13")?;
             assert!(app.screen().layout("id:branch.popup")?.is_some());
             assert!(app.screen().layout("id:branch-submenu")?.is_none());
             assert!(vcs_state.lock().unwrap().ops.is_empty());
             assert_eq!(vcs_state.lock().unwrap().repos[&repo_a].branch, "main");
-            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(app.screen().selected("id:branch-star-9")?);
             assert!(
                 app.screen()
                     .layout("label:Remove from Favorites")?
@@ -6799,21 +6889,21 @@ mod tests {
             );
             assert_eq!(
                 app.screen()
-                    .view_style("id:branch-item-8")?
+                    .view_style("id:branch-item-9")?
                     .unwrap()
                     .background_color,
                 row0_bg
             );
             assert_ne!(
                 app.screen()
-                    .view_style("id:branch-item-9")?
+                    .view_style("id:branch-item-10")?
                     .unwrap()
                     .background_color,
                 row0_bg
             );
             assert_eq!(
                 app.screen()
-                    .view_style("id:branch-item-9")?
+                    .view_style("id:branch-item-10")?
                     .unwrap()
                     .background_color,
                 row1_bg
@@ -6825,7 +6915,7 @@ mod tests {
                 .bounds;
             let starred_bounds = app
                 .screen()
-                .layout("id:branch-item-8")?
+                .layout("id:branch-item-9")?
                 .ok_or_else(|| "missing promoted starred row".to_owned())?
                 .bounds;
             assert!(starred_bounds.origin.y >= scroll_bounds.origin.y);
@@ -6834,19 +6924,19 @@ mod tests {
                     <= scroll_bounds.origin.y + scroll_bounds.size.height
             );
 
-            // Starring Local `origin/main` (row 10) keeps Remote `origin/main` (row 15 after folder 14) unstarred.
-            app.press("id:branch-star-10")?;
-            assert!(app.screen().selected("id:branch-star-8")?);
-            assert!(!app.screen().selected("id:branch-star-15")?);
-            app.press("id:branch-star-15")?;
-            assert!(app.screen().selected("id:branch-star-14")?);
+            // Starring Local `origin/main` (row 11) keeps Remote `origin/main` (row 16 after folder 15) unstarred.
+            app.press("id:branch-star-11")?;
+            assert!(app.screen().selected("id:branch-star-9")?);
+            assert!(!app.screen().selected("id:branch-star-16")?);
+            app.press("id:branch-star-16")?;
+            assert!(app.screen().selected("id:branch-star-15")?);
 
-            // Keyboard `space` on empty query steps `up` to `alpha` (row 13 -> moves to 8), without checkout or closing!
+            // Keyboard `space` on empty query steps `up` to `alpha` (row 14 -> moves to 9), without checkout or closing!
             app.press_key("up")?;
             app.press_key("space")?;
             assert!(app.screen().layout("id:branch.popup")?.is_some());
             assert!(vcs_state.lock().unwrap().ops.is_empty());
-            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(app.screen().selected("id:branch-star-9")?);
 
             // Keyboard `shift+space` while filtering unstars `zeta/star-me` without closing or checking out!
             app.type_text("id:branch-search", "zeta/star-me")?;
@@ -6868,9 +6958,9 @@ mod tests {
             app.press_key("return")?;
             app.wait_for("id:branch-search")?;
             app.wait_for("alpha")?;
-            assert!(app.screen().selected("id:branch-star-8")?);
             assert!(app.screen().selected("id:branch-star-9")?);
-            assert!(app.screen().selected("id:branch-star-14")?);
+            assert!(app.screen().selected("id:branch-star-10")?);
+            assert!(app.screen().selected("id:branch-star-15")?);
 
             // Simulate full workspace reload (new Headless window + reset store) against persisted favorites!
             drop(app);
@@ -6886,11 +6976,11 @@ mod tests {
             app.press("id:toolbar.branch")?;
             app.wait_for("id:branch-search")?;
             app.wait_for("alpha")?;
-            assert!(app.screen().selected("id:branch-star-8")?);
             assert!(app.screen().selected("id:branch-star-9")?);
-            assert!(app.screen().selected("id:branch-star-14")?);
+            assert!(app.screen().selected("id:branch-star-10")?);
+            assert!(app.screen().selected("id:branch-star-15")?);
 
-            // Multi-repo isolation: switch to `lib` -> no stars leaked from `app`; star `only-b` in `lib` (row 9 -> moves to 8).
+            // Multi-repo isolation: switch to `lib` -> no stars leaked from `app`; star `only-b` in `lib` (row 10 -> moves to 9).
             app.type_text("id:branch-search", "zzz-none")?;
             app.wait_for_gone("id:branch-item-0", Duration::from_secs(1))?;
             let lib_entry = format!("{} · main · Staged 0", repo_b.display());
@@ -6899,12 +6989,12 @@ mod tests {
             app.press(&lib_entry)?;
             app.clear("id:branch-search")?;
             app.wait_for("only-b")?;
-            assert!(!app.screen().selected("id:branch-star-8")?);
             assert!(!app.screen().selected("id:branch-star-9")?);
-            assert!(app.screen().layout("id:branch-star-10")?.is_none());
-            assert!(!app.screen().selected("id:branch-star-11")?);
-            app.press("id:branch-star-9")?;
-            assert!(app.screen().selected("id:branch-star-8")?);
+            assert!(!app.screen().selected("id:branch-star-10")?);
+            assert!(app.screen().layout("id:branch-star-11")?.is_none());
+            assert!(!app.screen().selected("id:branch-star-12")?);
+            app.press("id:branch-star-10")?;
+            assert!(app.screen().selected("id:branch-star-9")?);
 
             // Switch back to `app`: `app`'s stars (`alpha`, `origin/main` local, `origin/main` remote) remain untouched.
             app.type_text("id:branch-search", "zzz-none")?;
@@ -6915,12 +7005,12 @@ mod tests {
             app.press(&app_entry)?;
             app.clear("id:branch-search")?;
             app.wait_for("alpha")?;
-            assert!(app.screen().selected("id:branch-star-8")?);
             assert!(app.screen().selected("id:branch-star-9")?);
-            assert!(app.screen().selected("id:branch-star-14")?);
+            assert!(app.screen().selected("id:branch-star-10")?);
+            assert!(app.screen().selected("id:branch-star-15")?);
 
-            // Deleting starred `alpha` (`branch-item-8`) cleans up its persisted favorite entry.
-            app.press("id:branch-submenu-8")?;
+            // Deleting starred `alpha` (`branch-item-9`) cleans up its persisted favorite entry.
+            app.press("id:branch-submenu-9")?;
             app.wait_for("id:branch-submenu")?;
             app.press_key("up")?;
             app.press_key("enter")?;
@@ -6941,6 +7031,330 @@ mod tests {
             assert_eq!(
                 guard.favorites.get(&norm_b),
                 Some(&vec!["refs/heads/only-b".to_owned()])
+            );
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn DirtyCheckoutWorkspaceHarness() -> impl IntoElement {
+        untracked(|| {
+            crate::projects::test_scope();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::theme::apply_ide_theme();
+            crate::plugins::initialize();
+            let folders = crate::services::app_services()
+                .project
+                .git_roots(&[])
+                .unwrap_or_default();
+            crate::store::open_here(folders);
+            store::git::watch();
+            store::git::refresh();
+            crate::store::seed_dirty_project_file("entry/src/main/ets/Index.ets");
+        });
+        let room = computed(|| 1000.0_f32);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .child(branch_menu(room)),
+            )
+            .child(when(workflows::visible, || {
+                crate::modals::dismiss_on_escape(workflows::close);
+                dynamic(workflows::dialog)
+            }))
+    }
+
+    #[test]
+    fn checkout_tag_or_revision_menu_validation_retry_cancel_tag_commit_and_dirty_guard_across_themes()
+    -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Idiom, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let root = std::env::temp_dir().join(format!(
+                "open-deveco-branch-309-checkout-{}-{scheme:?}",
+                std::process::id()
+            ));
+            let prefs = std::sync::Arc::new(std::sync::Mutex::new(
+                open_deveco_core::IdePreferences::default(),
+            ));
+            let mut repos = BTreeMap::new();
+            repos.insert(
+                root.clone(),
+                LiveRepoState {
+                    branch: "main".to_owned(),
+                    refs: vec![
+                        GitRef {
+                            name: "main".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "v1.0".into(),
+                            kind: RefKind::Local,
+                        },
+                        GitRef {
+                            name: "v1.0".into(),
+                            kind: RefKind::Tag,
+                        },
+                    ],
+                },
+            );
+            let mut revisions = BTreeMap::new();
+            revisions.insert(
+                "a1b2c3d".to_owned(),
+                (
+                    "a1b2c3d".to_owned(),
+                    "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".to_owned(),
+                ),
+            );
+            revisions.insert(
+                "v1.0".to_owned(),
+                (
+                    "tag1111".to_owned(),
+                    "tag1111222233334444555566667777888899990000".to_owned(),
+                ),
+            );
+            let vcs_state = std::sync::Arc::new(std::sync::Mutex::new(StatefulVcsData {
+                repos,
+                two_phase_checkout: true,
+                revisions,
+                ..Default::default()
+            }));
+            let original = crate::services::app_services();
+            let _restore = RestoreBranchServices(original.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                project: std::sync::Arc::new(StatefulBranchProject::new(prefs, vcs_state.clone())),
+                ..original
+            });
+
+            let mut config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RecentBranchHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut app =
+                nsh_testing::Headless::start(config).expect("checkout tag or revision workspace");
+
+            // 1. Entry sits immediately below Create branch (`vcs.create`) and opens via keyboard + Escape cancels cleanly.
+            app.wait_for("id:toolbar.branch")?;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.wait_for("Create branch")?;
+            app.wait_for("Checkout Tag or Revision…")?;
+            let create_y = app
+                .screen()
+                .layout("id:branch-item-3 >> text:Create branch")?
+                .ok_or_else(|| "missing Create branch action".to_owned())?
+                .bounds
+                .origin
+                .y;
+            let checkout_y = app
+                .screen()
+                .layout("id:branch-item-4 >> text:Checkout Tag or Revision…")?
+                .ok_or_else(|| "missing Checkout Tag or Revision… action".to_owned())?
+                .bounds
+                .origin
+                .y;
+            let pull_y = app
+                .screen()
+                .layout("id:branch-item-5")?
+                .ok_or_else(|| "missing action row below checkout".to_owned())?
+                .bounds
+                .origin
+                .y;
+            assert!(create_y < checkout_y);
+            assert!(checkout_y < pull_y);
+
+            for _ in 0..4 {
+                app.press_key("down")?;
+            }
+            app.press_key("return")?;
+            app.wait_for_gone("id:branch.popup", Duration::from_secs(1))?;
+            app.wait_for("id:git.form.vcs.revision")?;
+            app.wait_for("id:git.checkout.detached_warning")?;
+            app.wait_for("Detached HEAD state")?;
+            assert_eq!(
+                app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("")
+            );
+            assert!(!app.screen().enabled("id:git.form.submit")?);
+
+            app.type_text("id:git.form.vcs.revision", "draft-rev")?;
+            assert!(app.screen().enabled("id:git.form.submit")?);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:git.form.vcs.revision", Duration::from_secs(1))?;
+            assert!(vcs_state.lock().unwrap().ops.is_empty());
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "main");
+
+            // 2. Search action -> invalid revision keeps dialog open with inline error, edit & retry, Back & Cancel preserve HEAD.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "checkout")?;
+            app.wait_for("Checkout Tag or Revision…")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.vcs.revision")?;
+
+            app.type_text("id:git.form.vcs.revision", "no-such-rev")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.error")?;
+            app.wait_for("text:invalid input: fatal: Needed a single revision")?;
+            assert_eq!(
+                app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("no-such-rev")
+            );
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "main");
+
+            app.clear("id:git.form.vcs.revision")?;
+            app.wait_for_gone("id:git.form.error", Duration::from_secs(1))?;
+            app.type_text("id:git.form.vcs.revision", "a1b2c3d")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.checkout.preview_detail")?;
+            app.wait_for("Detached HEAD state")?;
+            app.wait_for("Confirm operation")?;
+
+            app.press("id:git.form.back")?;
+            app.wait_for("id:git.form.vcs.revision")?;
+            assert_eq!(
+                app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("a1b2c3d")
+            );
+            app.press("id:git.form.submit")?;
+            app.wait_for("id:git.form.confirm")?;
+            app.press("id:git.form.cancel")?;
+            app.wait_for_gone("id:git.form.confirm", Duration::from_secs(1))?;
+            assert_eq!(vcs_state.lock().unwrap().repos[&root].branch, "main");
+            assert!(
+                !vcs_state
+                    .lock()
+                    .unwrap()
+                    .ops
+                    .iter()
+                    .any(|(_, op)| op.starts_with("Checkout:"))
+            );
+
+            // 3. Valid commit SHA checkout -> keyboard confirm detaches HEAD and refreshes toolbar branch label.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "checkout")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.vcs.revision")?;
+            app.type_text("id:git.form.vcs.revision", "a1b2c3d")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.confirm")?;
+            app.press_key("return")?;
+            app.wait_for_gone("id:git.form.confirm", Duration::from_secs(1))?;
+            app.wait_for("HEAD (a1b2c3d)")?;
+            assert_eq!(
+                vcs_state.lock().unwrap().repos[&root].branch,
+                "HEAD (a1b2c3d)"
+            );
+            assert!(
+                vcs_state
+                    .lock()
+                    .unwrap()
+                    .ops
+                    .iter()
+                    .any(|(_, op)| op == "Checkout:a1b2c3d")
+            );
+
+            // 4. Valid tag checkout disambiguates refs/tags/v1.0 from local branch v1.0 cleanly.
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "checkout")?;
+            app.press_key("return")?;
+            app.wait_for("Enter Branch or Tag")?;
+            app.press("Enter Branch or Tag")?;
+            app.wait_for("refs/tags/v1.0")?;
+            app.press("refs/tags/v1.0")?;
+            assert_eq!(
+                app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("refs/tags/v1.0")
+            );
+            app.press("id:git.form.submit")?;
+            app.wait_for("id:git.checkout.preview_detail")?;
+            app.press("id:git.form.confirm")?;
+            app.wait_for_gone("id:git.form.confirm", Duration::from_secs(1))?;
+            app.wait_for("HEAD (tag1111)")?;
+            assert_eq!(
+                vcs_state.lock().unwrap().repos[&root].branch,
+                "HEAD (tag1111)"
+            );
+            assert!(
+                vcs_state
+                    .lock()
+                    .unwrap()
+                    .ops
+                    .iter()
+                    .any(|(_, op)| op == "Checkout:refs/tags/v1.0")
+            );
+
+            // 5. Dirty working tree keeps dialog open with actionable error without changing HEAD.
+            vcs_state.lock().unwrap().dirty_worktree = true;
+            app.press("id:toolbar.branch")?;
+            app.wait_for("id:branch-search")?;
+            app.type_text("id:branch-search", "checkout")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.vcs.revision")?;
+            app.type_text("id:git.form.vcs.revision", "v1.0")?;
+            app.press_key("return")?;
+            app.wait_for("id:git.form.error")?;
+            app.wait_for("text:invalid input: Commit or stash local changes first")?;
+            assert_eq!(
+                app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("v1.0")
+            );
+            app.press_key("escape")?;
+            app.wait_for_gone("id:git.form.vcs.revision", Duration::from_secs(1))?;
+            assert_eq!(
+                vcs_state.lock().unwrap().repos[&root].branch,
+                "HEAD (tag1111)"
+            );
+
+            // 6. Unsaved dirty editor buffer blocks checkout before invoking git_vcs and keeps draft & HEAD intact.
+            drop(app);
+            vcs_state.lock().unwrap().dirty_worktree = false;
+            vcs_state.lock().unwrap().ops.clear();
+            let mut dirty_cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                DirtyCheckoutWorkspaceHarness,
+            >());
+            dirty_cfg.environment.os = Os::MacOs;
+            dirty_cfg.environment.idiom = Idiom::Desktop;
+            dirty_cfg.environment.color_scheme = scheme;
+            dirty_cfg.viewport = nsh_engine::Size::new(px(960.), px(720.));
+            let mut dirty_app =
+                nsh_testing::Headless::start(dirty_cfg).expect("dirty checkout buffer guard");
+            dirty_app.wait_for("id:toolbar.branch")?;
+            dirty_app.press("id:toolbar.branch")?;
+            dirty_app.wait_for("id:branch-search")?;
+            dirty_app.type_text("id:branch-search", "checkout")?;
+            dirty_app.press_key("return")?;
+            dirty_app.wait_for("id:git.form.vcs.revision")?;
+            dirty_app.type_text("id:git.form.vcs.revision", "a1b2c3d")?;
+            dirty_app.press_key("return")?;
+            dirty_app.wait_for("id:git.form.error")?;
+            dirty_app.wait_for("Save the affected files before continuing.")?;
+            assert_eq!(
+                dirty_app.screen().input_text("id:git.form.vcs.revision")?,
+                Some("a1b2c3d")
+            );
+            assert!(
+                !vcs_state
+                    .lock()
+                    .unwrap()
+                    .ops
+                    .iter()
+                    .any(|(_, op)| op.contains("Checkout"))
+            );
+            dirty_app.press_key("escape")?;
+            dirty_app.wait_for_gone("id:git.form.vcs.revision", Duration::from_secs(1))?;
+            assert_eq!(
+                vcs_state.lock().unwrap().repos[&root].branch,
+                "HEAD (tag1111)"
             );
         }
         Ok(())
