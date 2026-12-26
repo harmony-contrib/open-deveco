@@ -476,9 +476,7 @@ pub struct BuildPlan {
 }
 
 fn manifest_plugin(directory: &Path) -> Result<PluginManifest, String> {
-    let path = directory.join("extension.toml");
-    let raw = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    toml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
+    crate::package::read_manifest_dir(directory)
 }
 
 fn cargo_lib_name(directory: &Path) -> Result<String, String> {
@@ -841,6 +839,7 @@ fn keygen(args: &[String]) -> Result<(), String> {
 fn collect_package_files(
     root: &Path,
     directory: &Path,
+    quota: &mut crate::package::PackageQuota,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), String> {
     let mut entries = fs::read_dir(directory)
@@ -863,7 +862,7 @@ fn collect_package_files(
         }
         let path = entry.path();
         if kind.is_dir() {
-            collect_package_files(root, &path, out)?;
+            collect_package_files(root, &path, quota, out)?;
         } else if kind.is_file() {
             let relative = path
                 .strip_prefix(root)
@@ -871,10 +870,9 @@ fn collect_package_files(
                 .to_string_lossy()
                 .replace('\\', "/");
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let tier = crate::package::QuotaTier::classify(&relative);
+            quota.record(tier, bytes.len() as u64)?;
             out.push((relative, bytes));
-            if out.len() > 512 {
-                return Err("Packages may contain at most 512 files".into());
-            }
         }
     }
     Ok(())
@@ -889,9 +887,10 @@ struct IndexDocument {
 
 fn zip_package(directory: &Path) -> Result<Vec<u8>, String> {
     let mut files = Vec::new();
-    collect_package_files(directory, directory, &mut files)?;
+    let mut quota = crate::package::PackageQuota::new(crate::package::PACKAGE_LIMIT, 0);
+    collect_package_files(directory, directory, &mut quota, &mut files)?;
     let total: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
-    if total > 32 << 20 {
+    if total > crate::package::PACKAGE_LIMIT as usize {
         return Err("Package resources exceed 32 MiB".into());
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

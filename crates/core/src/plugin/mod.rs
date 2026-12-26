@@ -4,6 +4,7 @@ mod manifest;
 pub mod marketplace;
 pub mod point;
 pub mod ui;
+pub mod zed;
 pub use manifest::{
     Json5Schema, PluginManifest, ProjectFileTemplate, ProjectFileTemplateFile,
     ProjectFileTemplateGroup, ProjectTemplate, ProjectTemplateV2, TemplateField, TemplateKind,
@@ -48,3 +49,10 @@ pub use protocol::{
 };
 pub use service::{NoPlugins, PluginDiagnostic, PluginService};
 pub use source::{PluginSourceIssue, PluginSourceStatus};
+pub use zed::{
+    PackageFormat, ZedAgentServerManifest, ZedAgentServerTarget, ZedCapability,
+    ZedContextServerManifest, ZedDebugAdapterManifest, ZedDebugLocatorManifest,
+    ZedExtensionManifest, ZedGrammarManifest, ZedIndexedDocsProviderManifest, ZedLanguageConfig,
+    ZedLanguageServerManifest, ZedLibManifest, ZedSlashCommandManifest, ZedSnippetsPaths,
+    detect_package_format,
+};

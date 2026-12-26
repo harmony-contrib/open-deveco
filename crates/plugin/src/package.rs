@@ -1,21 +1,141 @@
-//! Import only resources named in the manifest. Installed packages are immutable copies.
+//! Import only resources named in the manifest (or Zed convention directories).
+//! Installed packages are immutable copies.
 mod languages;
+mod zed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use open_deveco_core::plugin::{HOST_API_VERSION, Language, SCHEMA_VERSION, Theme};
+use open_deveco_core::plugin::{HOST_API_VERSION, Language, PackageFormat, SCHEMA_VERSION, Theme};
 
 use sha2::{Digest, Sha256};
 
-const RESOURCE_LIMIT: u64 = 512 * 1024;
-const PACKAGE_LIMIT: u64 = 32 * 1024 * 1024;
-const MAX_ENTRIES: usize = 256;
+pub(crate) const RESOURCE_LIMIT: u64 = 512 * 1024;
+pub(crate) const THEME_RESOURCE_LIMIT: u64 = 2 * 1024 * 1024;
+pub(crate) const ICON_RESOURCE_LIMIT: u64 = 256 * 1024;
+pub(crate) const GRAMMAR_LIMIT: u64 = 12 * 1024 * 1024;
+pub(crate) const COMPONENT_LIMIT: u64 = 16 * 1024 * 1024;
+pub(crate) const PACKAGE_LIMIT: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_ICON_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 256;
+pub(crate) const MAX_ICON_ENTRIES: usize = 4096;
+pub(crate) const MAX_GRAMMAR_ENTRIES: usize = 64;
+pub(crate) const MAX_ARCHIVE_MEMBERS: usize = MAX_ICON_ENTRIES + MAX_ENTRIES + 512;
 
 pub use open_deveco_core::plugin::PluginManifest;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuotaTier {
+    Theme,
+    Icon,
+    GrammarWasm,
+    ComponentWasm,
+    TextResource,
+}
+
+impl QuotaTier {
+    pub(crate) fn classify(relative: &str) -> Self {
+        let lower = relative.to_ascii_lowercase();
+        if lower == "extension.wasm" {
+            Self::ComponentWasm
+        } else if lower.ends_with(".wasm") {
+            Self::GrammarWasm
+        } else if lower.ends_with(".svg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".webp")
+            || lower.ends_with(".ico")
+        {
+            Self::Icon
+        } else if (lower.starts_with("themes/") || lower.starts_with("icon_themes/"))
+            && lower.ends_with(".json")
+        {
+            Self::Theme
+        } else {
+            Self::TextResource
+        }
+    }
+
+    pub(crate) fn file_limit(self) -> u64 {
+        match self {
+            Self::Theme => THEME_RESOURCE_LIMIT,
+            Self::Icon => ICON_RESOURCE_LIMIT,
+            Self::GrammarWasm => GRAMMAR_LIMIT,
+            Self::ComponentWasm => COMPONENT_LIMIT,
+            Self::TextResource => RESOURCE_LIMIT,
+        }
+    }
+}
+
+/// Category-tiered entry and byte quotas protecting against zip bombs and runaway packages.
+pub(crate) struct PackageQuota {
+    core_entries: usize,
+    icon_entries: usize,
+    wasm_entries: usize,
+    icon_bytes: u64,
+    total_bytes: u64,
+    total_cap: u64,
+}
+
+impl PackageQuota {
+    pub(crate) fn new(total_cap: u64, initial_bytes: u64) -> Self {
+        Self {
+            core_entries: 0,
+            icon_entries: 0,
+            wasm_entries: 0,
+            icon_bytes: 0,
+            total_bytes: initial_bytes,
+            total_cap,
+        }
+    }
+
+    pub(crate) fn max_bytes_for(&self, tier: QuotaTier) -> Result<u64, String> {
+        let next_core = self.core_entries + usize::from(tier != QuotaTier::Icon);
+        if next_core > MAX_ENTRIES {
+            return Err("Too many non-icon package entries".into());
+        }
+        if tier == QuotaTier::Icon && self.icon_entries + 1 > MAX_ICON_ENTRIES {
+            return Err("Too many icon package entries".into());
+        }
+        if matches!(tier, QuotaTier::GrammarWasm | QuotaTier::ComponentWasm)
+            && self.wasm_entries + 1 > MAX_GRAMMAR_ENTRIES
+        {
+            return Err("Too many Wasm package entries".into());
+        }
+        let pkg_remaining = self
+            .total_cap
+            .checked_sub(self.total_bytes)
+            .ok_or("Package exceeds size limit")?;
+        let mut allowed = tier.file_limit().min(pkg_remaining);
+        if tier == QuotaTier::Icon {
+            let icon_remaining = MAX_ICON_TOTAL_BYTES
+                .checked_sub(self.icon_bytes)
+                .ok_or("Icon assets exceed size limit")?;
+            allowed = allowed.min(icon_remaining);
+        }
+        Ok(allowed)
+    }
+
+    pub(crate) fn record(&mut self, tier: QuotaTier, bytes_len: u64) -> Result<(), String> {
+        let allowed = self.max_bytes_for(tier)?;
+        if bytes_len > allowed {
+            return Err("Package resource exceeds size limit".into());
+        }
+        if tier == QuotaTier::Icon {
+            self.icon_entries += 1;
+            self.icon_bytes += bytes_len;
+        } else {
+            self.core_entries += 1;
+            if matches!(tier, QuotaTier::GrammarWasm | QuotaTier::ComponentWasm) {
+                self.wasm_entries += 1;
+            }
+        }
+        self.total_bytes += bytes_len;
+        Ok(())
+    }
+}
 
 pub(crate) struct Package {
     pub manifest: PluginManifest,
@@ -75,29 +195,123 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub(super) fn compute_digest(files: &BTreeMap<PathBuf, Arc<[u8]>>) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    for (path, bytes) in files {
+        let name = path
+            .to_str()
+            .ok_or("Non UTF-8 manifest path")?
+            .replace('\\', "/");
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub(crate) fn read_manifest_dir(directory: &Path) -> Result<PluginManifest, String> {
+    let directory = directory
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", directory.display()))?;
+    zed::read_manifest_file(&directory)
+}
+
+/// Unpack a ZIP archive into `root` while strictly forbidding zip-slip, symlinks,
+/// encrypted members, and tiered quota exhaustion / zip bombs.
+pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    if zip.len() > MAX_ARCHIVE_MEMBERS {
+        return Err("Too many package archive members".into());
+    }
+    let mut quota = PackageQuota::new(PACKAGE_LIMIT + total_slack, 0);
+    for i in 0..zip.len() {
+        let mut item = zip.by_index(i).map_err(|e| e.to_string())?;
+        let path = item.enclosed_name().ok_or("Invalid ZIP member")?;
+        let name = item.name().map_err(|e| e.to_string())?;
+        let trimmed = if item.is_dir() {
+            name.trim_end_matches('/')
+        } else {
+            &name
+        };
+        let non_regular_unix = item.unix_mode().is_some_and(|mode| {
+            let file_type = mode & 0o170000;
+            file_type != 0 && file_type != 0o100000 && file_type != 0o040000
+        });
+        if item.is_symlink()
+            || item.encrypted()
+            || non_regular_unix
+            || name.starts_with('/')
+            || name.contains([':', '\\', '\0'])
+            || trimmed
+                .split('/')
+                .any(|s| s.is_empty() || matches!(s, "." | "..") || s.ends_with([' ', '.']))
+        {
+            return Err("Invalid package ZIP path or file type".into());
+        }
+        if item.is_dir() {
+            continue;
+        }
+        if !item.is_file() {
+            return Err("Package archive entry is not a regular file".into());
+        }
+        let tier = QuotaTier::classify(&name);
+        let allowed = quota.max_bytes_for(tier)?;
+        if item.size() > allowed {
+            return Err("Package resource size or count rejected".into());
+        }
+        let dest = root.join(path);
+        fs::create_dir_all(dest.parent().ok_or("Invalid ZIP target")?)
+            .map_err(|e| e.to_string())?;
+        let mut out = File::create_new(&dest).map_err(|e| e.to_string())?;
+        let written = std::io::copy(&mut item.by_ref().take(allowed + 1), &mut out)
+            .map_err(|e| e.to_string())?;
+        quota.record(tier, written)?;
+    }
+    Ok(())
+}
+
 impl Package {
     pub fn read(base: &Path) -> Result<Self, String> {
         let base = base.canonicalize().map_err(|e| e.to_string())?;
         let raw = read_bounded(&check_resource(&base, "extension.toml")?, RESOURCE_LIMIT)?;
-        let mut manifest: PluginManifest =
+        let table: toml::map::Map<String, toml::Value> =
             toml::from_slice(&raw).map_err(|e| format!("extension.toml: {e}"))?;
-        manifest.validate(false)?;
-        let mut total = raw.len() as u64;
-        let mut files = BTreeMap::from([(PathBuf::from("extension.toml"), Arc::<[u8]>::from(raw))]);
+        let optional_wasm = if table.contains_key("api_version") {
+            None
+        } else {
+            zed::read_optional_extension_wasm(&base)?
+        };
+        let format = zed::detect_dir_format(&base, &table, optional_wasm.as_deref())?;
+
+        let mut quota = PackageQuota::new(PACKAGE_LIMIT, raw.len() as u64);
+        let mut files = BTreeMap::from([(
+            PathBuf::from("extension.toml"),
+            Arc::<[u8]>::from(raw.clone()),
+        )]);
         let mut seen = BTreeSet::from(["extension.toml".to_owned()]);
-        let mut load = |name: &str, limit: u64| -> Result<Arc<[u8]>, String> {
+        let mut load = |name: &str, tier: QuotaTier| -> Result<Arc<[u8]>, String> {
             let path = check_resource(&base, name)?;
             if !seen.insert(name.to_ascii_lowercase()) {
                 return Err(format!("Duplicate resource: {name}"));
             }
-            let bytes = read_bounded(&path, limit.min(PACKAGE_LIMIT - total))?;
-            total += bytes.len() as u64;
+            let allowed = quota.max_bytes_for(tier)?;
+            let bytes = read_bounded(&path, allowed)?;
+            quota.record(tier, bytes.len() as u64)?;
             Ok(bytes.into())
         };
+
+        if format == PackageFormat::Zed {
+            return zed::read_zed_package(&base, raw, optional_wasm, &mut files, &mut load);
+        }
+
+        let mut manifest: PluginManifest =
+            toml::from_slice(&raw).map_err(|e| format!("extension.toml: {e}"))?;
+        manifest.validate(false)?;
         let mut themes = Vec::new();
         let mut ids = BTreeSet::new();
         for name in &manifest.themes {
-            let bytes = load(name, RESOURCE_LIMIT)?;
+            let bytes = load(name, QuotaTier::TextResource)?;
             let mut theme: Theme =
                 serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}"))?;
             if !valid_id(&theme.id)
@@ -121,24 +335,24 @@ impl Package {
         }
         let grammars = languages::read(&mut manifest.languages, &mut files, &mut load)?;
         if let Some(name) = &manifest.component {
-            let bytes = load(name, PACKAGE_LIMIT)?;
+            let bytes = load(name, QuotaTier::ComponentWasm)?;
             files.insert(PathBuf::from(name), bytes);
         }
-        let mut hash = Sha256::new();
-        for (path, bytes) in &files {
-            let name = path.to_str().ok_or("Non UTF-8 manifest path")?;
-            hash.update((name.len() as u64).to_le_bytes());
-            hash.update(name.as_bytes());
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        }
+        let digest = compute_digest(&files)?;
         Ok(Self {
             manifest,
             themes,
             grammars,
-            digest: format!("{:x}", hash.finalize()),
+            digest,
             files,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_zip(bytes: Vec<u8>) -> Result<Self, String> {
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        unpack_zip(bytes, temp.path(), 0)?;
+        Self::read(temp.path())
     }
 
     pub fn component(&self) -> Option<&[u8]> {
@@ -629,5 +843,170 @@ impl ValidateManifest for PluginManifest {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::CompressionMethod;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn build_zip(entries: &[(&str, &[u8], SimpleFileOptions)]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes, opts) in entries {
+            writer.start_file(*name, *opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn zed_icon_theme_zip_supports_over_300_svgs_and_tiered_quotas() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let manifest =
+            b"id = \"zed.icons\"\nname = \"Zed Icons\"\nversion = \"1.0.0\"\nauthors = [\"Zed\"]\n";
+        let icon_theme = br#"{
+          // JSONC comments allowed in Zed themes
+          "name": "Zed File Icons",
+          "themes": [
+            {
+              "name": "Zed Dark Icons",
+              "appearance": "dark",
+              "file_icons": {
+                "default": { "path": "./icons/icon_000.svg" },
+                "rust": { "path": "./icons/icon_001.svg" },
+              },
+            },
+          ],
+        }"#;
+        let svg_paths: Vec<String> = (0..350).map(|i| format!("icons/icon_{i:03}.svg")).collect();
+        let svg_body = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
+
+        let mut entries: Vec<(&str, &[u8], SimpleFileOptions)> = vec![
+            ("extension.toml", manifest, opts),
+            ("icon_themes/zed-icons.json", icon_theme, opts),
+        ];
+        for path in &svg_paths {
+            entries.push((path.as_str(), svg_body, opts));
+        }
+
+        let pkg =
+            Package::read_zip(build_zip(&entries)).expect("350+ SVG Zed icon zip should unpack");
+        assert_eq!(pkg.manifest.format, PackageFormat::Zed);
+        assert_eq!(pkg.manifest.publisher, "Zed");
+        assert!(pkg.manifest.permissions.is_empty());
+        assert_eq!(pkg.files.len(), 352);
+        let ext = pkg
+            .manifest
+            .extensions
+            .iter()
+            .find(|ext| ext.point == "zed.iconTheme")
+            .expect("missing zed.iconTheme extension");
+        assert_eq!(ext.config["name"], "Zed File Icons");
+        assert_eq!(ext.config["appearances"], serde_json::json!(["dark"]));
+    }
+
+    #[test]
+    fn zed_component_wasm_sets_format_publisher_and_component_on_package() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("extension.toml"),
+            "id = \"zed.comp\"\nname = \"Zed Comp\"\nversion = \"0.1.0\"\nschema_version = 1\nauthors = [\"A\", \"B\"]\nrepository = \"https://github.com/zed/comp\"\n",
+        )
+        .unwrap();
+        let wasm = wat::parse_str(
+            r#"(component
+                (import "zed:extension/platform@0.1.0" (instance)))"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("extension.wasm"), &wasm).unwrap();
+
+        let pkg = Package::read(dir.path()).unwrap();
+        assert_eq!(pkg.manifest.format, PackageFormat::Zed);
+        assert_eq!(pkg.manifest.publisher, "A, B");
+        assert_eq!(pkg.manifest.component.as_deref(), Some("extension.wasm"));
+        assert_eq!(pkg.component(), Some(wasm.as_slice()));
+        assert_eq!(
+            pkg.manifest.zed.as_ref().unwrap().repository.as_deref(),
+            Some("https://github.com/zed/comp")
+        );
+    }
+
+    #[test]
+    fn unpack_zip_rejects_traversal_symlinks_and_zip_bombs() {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for bad_path in [
+            "../escape.svg",
+            "icons/../../escape.svg",
+            r"icons\nested.svg",
+            "/etc/passwd",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let bytes = build_zip(&[(bad_path, b"payload", opts)]);
+            assert!(
+                unpack_zip(bytes, root.path(), 0).is_err(),
+                "expected rejection for zip entry {bad_path}"
+            );
+            assert!(
+                root.path().read_dir().unwrap().next().is_none(),
+                "unexpected file written for rejected path {bad_path}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+            writer
+                .add_symlink("icons/link.svg", "/etc/passwd", opts)
+                .unwrap();
+            let bytes = writer.finish().unwrap().into_inner();
+            assert!(unpack_zip(bytes, root.path(), 0).is_err());
+        }
+
+        // Deflated payload exceeding single icon cap (256 KiB).
+        let root = tempfile::tempdir().unwrap();
+        let bomb_payload = vec![b'A'; (ICON_RESOURCE_LIMIT as usize) + 1];
+        let bomb_zip = build_zip(&[("icons/bomb.svg", &bomb_payload, opts)]);
+        assert!(unpack_zip(bomb_zip, root.path(), 0).is_err());
+    }
+
+    #[test]
+    fn package_quota_enforces_tiered_limits() {
+        let mut core_quota = PackageQuota::new(PACKAGE_LIMIT, 0);
+        for _ in 0..MAX_ENTRIES {
+            core_quota.record(QuotaTier::TextResource, 8).unwrap();
+        }
+        assert!(core_quota.record(QuotaTier::TextResource, 8).is_err());
+
+        let mut icon_quota = PackageQuota::new(PACKAGE_LIMIT, 0);
+        for _ in 0..MAX_ICON_ENTRIES {
+            icon_quota.record(QuotaTier::Icon, 8).unwrap();
+        }
+        assert!(icon_quota.record(QuotaTier::Icon, 8).is_err());
+
+        let mut icon_bytes_quota = PackageQuota::new(PACKAGE_LIMIT, 0);
+        for _ in 0..64 {
+            icon_bytes_quota
+                .record(QuotaTier::Icon, ICON_RESOURCE_LIMIT)
+                .unwrap();
+        }
+        assert!(icon_bytes_quota.record(QuotaTier::Icon, 1).is_err());
+
+        let mut wasm_quota = PackageQuota::new(PACKAGE_LIMIT, 0);
+        for _ in 0..MAX_GRAMMAR_ENTRIES {
+            wasm_quota.record(QuotaTier::GrammarWasm, 8).unwrap();
+        }
+        assert!(wasm_quota.record(QuotaTier::GrammarWasm, 8).is_err());
+
+        let mut theme_quota = PackageQuota::new(PACKAGE_LIMIT, 0);
+        assert!(
+            theme_quota
+                .record(QuotaTier::Theme, THEME_RESOURCE_LIMIT + 1)
+                .is_err()
+        );
     }
 }

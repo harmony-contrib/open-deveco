@@ -1,14 +1,13 @@
 //! Language resources are part of the package digest. Only query text goes
 //! into the catalog. Large parser binaries are shared by the installed entry.
-use super::{Language, PACKAGE_LIMIT, RESOURCE_LIMIT};
+use super::{Language, PACKAGE_LIMIT, QuotaTier};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-const GRAMMAR_LIMIT: u64 = 12 * 1024 * 1024;
-const CORE_WASM_HEADER: &[u8; 8] = b"\0asm\x01\0\0\0";
+pub(super) const CORE_WASM_HEADER: &[u8; 8] = b"\0asm\x01\0\0\0";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Role {
@@ -27,7 +26,7 @@ enum Role {
 pub(super) fn read(
     languages: &mut [Language],
     files: &mut BTreeMap<PathBuf, Arc<[u8]>>,
-    mut load: impl FnMut(&str, u64) -> Result<Arc<[u8]>, String>,
+    mut load: impl FnMut(&str, QuotaTier) -> Result<Arc<[u8]>, String>,
 ) -> Result<BTreeMap<String, Arc<[u8]>>, String> {
     let mut grammars = BTreeMap::new();
     let mut text_files = BTreeSet::new();
@@ -38,7 +37,7 @@ pub(super) fn read(
             if Path::new(wasm).extension().is_none_or(|ext| ext != "wasm") {
                 return Err(format!("{wasm}: expected a .wasm grammar"));
             }
-            let bytes = load(wasm, GRAMMAR_LIMIT)?;
+            let bytes = load(wasm, QuotaTier::GrammarWasm)?;
             if !bytes.starts_with(CORE_WASM_HEADER) {
                 return Err(format!("{wasm}: expected a core Wasm module"));
             }
@@ -108,7 +107,7 @@ pub(super) fn read(
                 return Err(format!("{name}: expected a .scm query"));
             }
             if text_files.insert((role, name.as_str())) {
-                files.insert(PathBuf::from(name), load(name, RESOURCE_LIMIT)?);
+                files.insert(PathBuf::from(name), load(name, QuotaTier::TextResource)?);
             }
             let bytes = &files[Path::new(name)];
             expanded += bytes.len() as u64;

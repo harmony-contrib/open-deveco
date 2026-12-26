@@ -110,7 +110,11 @@ impl PluginHost {
                 || m.extensions.iter().any(|e| {
                     !matches!(
                         e.point.as_str(),
-                        "project.template" | "project.fileTemplate" | "json5.schema"
+                        "project.template"
+                            | "project.fileTemplate"
+                            | "json5.schema"
+                            | "zed.iconTheme"
+                            | "zed.snippets"
                     )
                 })
                 || m.themes.is_empty() && m.extensions.is_empty()
@@ -493,6 +497,7 @@ impl PluginHost {
         );
         let compiled = package
             .component()
+            .filter(|_| manifest.format != api::PackageFormat::Zed)
             .map(|b| self.runtime()?.compile(b))
             .transpose()?;
         let mut storage_id = state
@@ -545,6 +550,9 @@ impl PluginHost {
                 let package = Package::read(&self.dir.join("packages").join(digest))?;
                 if &package.digest != digest {
                     return Err("Package fingerprint mismatch".into());
+                }
+                if package.manifest.format == api::PackageFormat::Zed {
+                    return Err("Zed Wasm extension runtime is not yet enabled".into());
                 }
                 let result = self
                     .runtime()?

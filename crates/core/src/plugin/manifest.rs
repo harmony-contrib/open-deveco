@@ -1,9 +1,10 @@
 //! Declarative extension.toml schema. The host validates capabilities before installing.
+pub use super::zed::{PackageFormat, ZedExtensionManifest};
 use super::{ActionGroup, Command, Dependency, Extension, Language, Menu, Setting};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginManifest {
     pub id: String,
@@ -47,6 +48,12 @@ pub struct PluginManifest {
     pub extensions: Vec<Extension>,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    /// Detected package format; skipped during strict Open-DevEco TOML deserialization.
+    #[serde(skip)]
+    pub format: PackageFormat,
+    /// Original parsed Zed manifest when `format == PackageFormat::Zed`.
+    #[serde(skip)]
+    pub zed: Option<ZedExtensionManifest>,
 }
 
 impl PluginManifest {
