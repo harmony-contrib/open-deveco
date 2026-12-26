@@ -728,3 +728,280 @@ fn catalog_and_preview_requests_keep_independent_revisions_and_notices() -> Resu
     ui.press("Run async isolation")?;
     ui.wait_for("isolation-ok")
 }
+
+#[test]
+fn partner_sdk_preserves_in_flight_load_and_selection_across_reopen_and_resets_on_source_change()
+-> Result<(), String> {
+    use crate::services::set_app_services;
+    use open_deveco_core::{AppServices, CoreResult, ProjectInfo, ProjectTreeItem};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    struct CountingCatalogProject {
+        calls: Arc<AtomicUsize>,
+        gate: Mutex<Option<mpsc::Receiver<()>>>,
+        catalog: KitCatalog,
+    }
+
+    impl open_deveco_core::ProjectService for CountingCatalogProject {
+        fn name(&self) -> &'static str {
+            "counting-kit-catalog-project"
+        }
+        fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
+            Ok(ProjectInfo {
+                arkui_x: None,
+                name: "partner-test".into(),
+                root: root.to_path_buf(),
+                bundle_name: None,
+                modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            })
+        }
+        fn list_recent_projects(&self) -> CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            Ok(Vec::new())
+        }
+        fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+            Ok(())
+        }
+        fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+            Ok(Vec::new())
+        }
+        fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+            Ok(String::new())
+        }
+        fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+            Ok(())
+        }
+        fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn index_resources(&self, _: &Path) -> CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            Ok(Vec::new())
+        }
+        fn extract_outline(
+            &self,
+            _: &Path,
+            _: &str,
+        ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            Ok(Vec::new())
+        }
+        fn load_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn save_toolchain_settings(
+            &self,
+            _: &open_deveco_core::ToolchainSettings,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+        fn load_log_level(&self) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn save_log_level(&self, _: open_deveco_core::LogRecordLevel) -> CoreResult<()> {
+            Ok(())
+        }
+        fn detect_toolchain_settings(&self) -> CoreResult<open_deveco_core::ToolchainSettings> {
+            Ok(Default::default())
+        }
+        fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn take_workspace_changed(&self) -> bool {
+            false
+        }
+        fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
+            Ok(None)
+        }
+        fn kit_catalog(&self, _sdk: &Path) -> CoreResult<KitCatalog> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(rx) = self.gate.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            Ok(self.catalog.clone())
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+    let partner = |name: &str, pkg: &str, category: &str, permission: &str| PartnerSdk {
+        name: name.into(),
+        package: pkg.into(),
+        publisher: "Example".into(),
+        version: "1.0.0".into(),
+        category: category.into(),
+        description: format!("{name} summary"),
+        guide: format!("{name} guide"),
+        permissions: vec![permission.into()],
+        compatibility: String::new(),
+        api: String::new(),
+        registry: None,
+    };
+    let catalog = KitCatalog {
+        partners: vec![
+            partner("Maps SDK", "@example/maps", "Maps", "Maps permission"),
+            partner(
+                "Push Basic",
+                "@example/push-a",
+                "Notifications",
+                "Push basic permission",
+            ),
+            partner(
+                "Push Pro",
+                "@example/push-b",
+                "Notifications",
+                "Push pro permission",
+            ),
+        ],
+        ..Default::default()
+    };
+    let project = Arc::new(CountingCatalogProject {
+        calls: Arc::clone(&calls),
+        gate: Mutex::new(Some(rx)),
+        catalog,
+    });
+    set_app_services(AppServices {
+        project,
+        ..original
+    });
+
+    #[component]
+    fn PartnerLifecycleHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        state().update(|s| {
+            s.project.root = "partner-workspace".into();
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(primary_button("Open Partner", || set_partners(true)))
+                    .child(primary_button("Close Partner", || set_partners(false)))
+                    .child(primary_button("Switch SDK", || {
+                        state().update(|s| s.toolchain.sdk_path = Some("updated-sdk".into()))
+                    }))
+                    .child(primary_button("Reset Project State", || {
+                        state().update(|s| s.kit.reset())
+                    })),
+            )
+            .child(text(|| format!("PartnerOpen:{}", partners())))
+            .child(text(|| format!("CatalogLoading:{}", loading())))
+            .child(crate::panels::kit::partners_window())
+    }
+
+    let timeout = Duration::from_secs(2);
+    let mut config =
+        nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PartnerLifecycleHarness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_engine::Size::new(px(1150.), px(760.));
+    let mut app = Headless::start(config).expect("partner sdk lifecycle harness");
+
+    // 1. Initial open begins one in-flight kit_catalog request; closing & reopening while
+    // loading preserves in-progress filter/tab state without issuing a duplicate request.
+    app.wait_for("Open Partner")?;
+    app.press("Open Partner")?;
+    app.wait_for("id:partner-body")?;
+    app.wait_for("CatalogLoading:true")?;
+    app.wait_until("single in-flight kit_catalog call", timeout, |_| {
+        calls.load(Ordering::SeqCst) == 1
+    })?;
+    app.type_text("id:partner-search", "Push")?;
+    app.press("role:tab[Added]")?;
+    app.wait_until("Added selected", timeout, |screen| {
+        screen.selected("role:tab[Added]") == Ok(true)
+    })?;
+    app.press("Close Partner")?;
+    app.wait_for_gone("id:partner-body", timeout)?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    app.press("Open Partner")?;
+    app.wait_for("id:partner-body")?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(app.screen().input_text("id:partner-search")?, Some("Push"));
+    assert!(app.screen().selected("role:tab[Added]")?);
+
+    // Release the in-flight load and switch back to the full Partner SDK tab.
+    let _ = tx.send(());
+    app.wait_for("CatalogLoading:false")?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    app.press("role:tab[Partner SDK]")?;
+    app.wait_for("id:partner-item-1")?;
+
+    // 2. Select category, search query, second item and detail tab, dismiss with Escape,
+    // and reopen: query, category, selection, detail tab, and load count all persist.
+    app.press("Notifications")?;
+    app.wait_for("id:partner-item-2")?;
+    assert!(app.screen().layout("id:partner-item-0")?.is_none());
+    app.press("id:partner-item-2")?;
+    app.press("role:tab[Privacy & Permissions]")?;
+    app.wait_for("Push pro permission")?;
+
+    app.press_key("escape")?;
+    app.wait_for_gone("id:partner-body", timeout)?;
+    app.wait_for("PartnerOpen:false")?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    app.press("Open Partner")?;
+    app.wait_for("id:partner-body")?;
+    app.wait_for("Push pro permission")?;
+    assert_eq!(app.screen().input_text("id:partner-search")?, Some("Push"));
+    assert!(app.screen().layout("id:partner-item-0")?.is_none());
+    assert!(app.screen().selected("id:partner-item-2")?);
+    assert!(app.screen().selected("role:tab[Privacy & Permissions]")?);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 3. Changing SDK source resets selection/category/detail tab and triggers exactly one reload.
+    app.press("Switch SDK")?;
+    app.wait_until("SDK switch triggered reload", timeout, |_| {
+        calls.load(Ordering::SeqCst) == 2
+    })?;
+    app.wait_for("CatalogLoading:false")?;
+    app.wait_for("Push Basic summary")?;
+    assert!(app.screen().selected("role:tab[SDK Details]")?);
+
+    // 4. Full project state reset clears query on reopen as well and reloads cleanly.
+    app.press("Reset Project State")?;
+    app.wait_for("PartnerOpen:false")?;
+    app.wait_for_gone("id:partner-body", timeout)?;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    app.press("Open Partner")?;
+    app.wait_for("id:partner-body")?;
+    app.wait_until("project reset triggered reload", timeout, |_| {
+        calls.load(Ordering::SeqCst) == 3
+    })?;
+    app.wait_for("CatalogLoading:false")?;
+    app.wait_for("Maps SDK summary")?;
+    assert_eq!(app.screen().input_text("id:partner-search")?, Some(""));
+    Ok(())
+}

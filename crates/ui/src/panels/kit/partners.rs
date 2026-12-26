@@ -57,12 +57,7 @@ fn module_picker() -> impl IntoElement {
     )
 }
 
-fn details(
-    item: &PartnerSdk,
-    tab: Signal<usize>,
-    focus: Signal<TabListState>,
-    installed: bool,
-) -> AnyElement {
+fn details(item: &PartnerSdk, focus: Signal<TabListState>, installed: bool) -> AnyElement {
     let tabs = [
         "kit.details",
         "kit.privacy",
@@ -73,7 +68,11 @@ fn details(
     ];
     let mut strip = tab_list(move || focus.get(), move |state| focus.set(state));
     for (i, label) in tabs.into_iter().enumerate() {
-        strip = strip.tab(tr(label), move || tab.get() == i, move || tab.set(i));
+        strip = strip.tab(
+            tr(label),
+            move || kit::partner_detail_tab() == i,
+            move || kit::set_partner_detail_tab(i),
+        );
     }
     let strip = strip
         .into_element()
@@ -84,7 +83,7 @@ fn details(
     let copy = item.clone();
     let content_item = item.clone();
     let content = dynamic(move || {
-        let content = match tab.get() {
+        let content = match kit::partner_detail_tab() {
             1 => content_item.permissions.join("\n"),
             2 => content_item.compatibility.clone(),
             3 => content_item.guide.clone(),
@@ -153,27 +152,32 @@ fn details(
 }
 
 pub(crate) fn body() -> impl IntoElement {
-    let query = signal(String::new());
-    let category = signal(String::new());
-    let installed = signal(false);
-    let selection = signal(String::new());
-    let tab = signal(0usize);
     let top_focus = signal(TabListState::default());
     let detail_focus = signal(TabListState::default());
-    kit::watch_catalog(move || {
-        category.set(String::new());
-        selection.set(String::new());
-        tab.set(0);
+    crate::windows::track_tool_focus("kit.partner");
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            over_focused: nsh_core::keymap::OverFocused::Always,
+            ..Default::default()
+        },
+        move |_| {
+            if kit::partners() && !crate::store::dialog_open() && !crate::projects::asking() {
+                kit::set_partners(false);
+            }
+        },
+    );
+    kit::watch_partner_catalog(move || {
         top_focus.set(TabListState::default());
         detail_focus.set(TabListState::default());
-        store::refresh_ohpm_modules();
     });
     let catalog = computed(kit::catalog);
     let packages = computed(dependencies);
     let matches = computed(move || {
-        let term = query.get().trim().to_lowercase();
-        let category = category.get();
-        let installed = installed.get();
+        let term = kit::partner_query().trim().to_lowercase();
+        let category = kit::partner_category();
+        let installed = kit::partner_installed();
         catalog.with(|data| {
             data.partners
                 .iter()
@@ -190,7 +194,7 @@ pub(crate) fn body() -> impl IntoElement {
         })
     });
     let active = computed(move || {
-        let selection = selection.get();
+        let selection = kit::partner_selection();
         catalog.with(|data| {
             matches.with(|items| {
                 items
@@ -202,6 +206,7 @@ pub(crate) fn body() -> impl IntoElement {
         })
     });
     view()
+        .test_id("partner-body")
         .w_full()
         .h_full()
         .min_w(px(0.))
@@ -220,14 +225,12 @@ pub(crate) fn body() -> impl IntoElement {
                     tab_list(move || top_focus.get(), move |state| top_focus.set(state))
                         .tab(
                             tr("kit.partner"),
-                            move || !installed.get(),
-                            move || installed.set(false),
+                            move || !kit::partner_installed(),
+                            move || kit::set_partner_installed(false),
                         )
-                        .tab(
-                            tr("kit.added"),
-                            move || installed.get(),
-                            move || installed.set(true),
-                        )
+                        .tab(tr("kit.added"), kit::partner_installed, move || {
+                            kit::set_partner_installed(true)
+                        })
                         .into_element()
                         .test_id("partner-tabs"),
                 )
@@ -256,8 +259,9 @@ pub(crate) fn body() -> impl IntoElement {
                                 .w_full()
                                 .placeholder(tr_string("kit.search"))
                                 .test_id("partner-search")
-                                .value(move || query.get())
-                                .on_change(move |s: &str| query.set(s.into())),
+                                .auto_focus(untracked(kit::partners))
+                                .value(kit::partner_query)
+                                .on_change(|s: &str| kit::set_partner_query(s)),
                         )
                         .child(scroll().w_full().flex_1().min_h(px(0.)).child(dynamic(
                             move || {
@@ -267,18 +271,19 @@ pub(crate) fn body() -> impl IntoElement {
                                     .iter()
                                     .map(|p| p.category.clone())
                                     .collect::<BTreeSet<_>>();
+                                let active_category = kit::partner_category();
                                 let mut rows = view().flex_col().w_full().child(row(
-                                    nsh_core::t!("kit.all"),
+                                    tr("kit.all")().to_string(),
                                     Lucide::Folder,
-                                    category.get().is_empty(),
-                                    move || category.set(String::new()),
+                                    active_category.is_empty(),
+                                    move || kit::set_partner_category(""),
                                 ));
                                 for name in cats {
                                     rows = rows.child(row(
                                         name.clone(),
                                         Lucide::ChevronRight,
-                                        category.get() == name,
-                                        move || category.set(name.clone()),
+                                        active_category == name,
+                                        move || kit::set_partner_category(&name),
                                     ));
                                 }
                                 vec![rows.into_element()]
@@ -299,6 +304,24 @@ pub(crate) fn body() -> impl IntoElement {
                                 let p = &data.partners[index];
                                 let name = p.package.clone();
                                 let selected = move || active.get() == Some(index);
+                                let title_color = move || {
+                                    if selected() {
+                                        theme().sidebar_primary_foreground
+                                    } else {
+                                        theme().foreground
+                                    }
+                                };
+                                let subtitle_color = move || {
+                                    if selected() {
+                                        crate::theme::action_fill(
+                                            theme().sidebar_primary,
+                                            theme().sidebar_primary_foreground,
+                                            0.82,
+                                        )
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                };
                                 rows = rows.child(
                                     button()
                                         .test_id(&format!("partner-item-{index}"))
@@ -314,21 +337,46 @@ pub(crate) fn body() -> impl IntoElement {
                                                 theme().card
                                             }
                                         })
-                                        .hover(|s| s.bg(|| theme().accent))
+                                        .hover(|s| {
+                                            s.bg(move || {
+                                                if selected() {
+                                                    crate::theme::action_fill(
+                                                        theme().sidebar_primary,
+                                                        theme().sidebar_primary_foreground,
+                                                        0.06,
+                                                    )
+                                                } else {
+                                                    theme().accent
+                                                }
+                                            })
+                                        })
+                                        .focus_visible(|s| {
+                                            s.outline(px(2.)).outline_color(|| theme().ring)
+                                        })
                                         .on_press(move || {
                                             if !selected() {
-                                                selection.set(name.clone());
-                                                tab.set(0);
+                                                kit::set_partner_selection(&name);
+                                                kit::set_partner_detail_tab(0);
                                             }
                                         })
-                                        .child(title(SharedString::from(p.name.clone())))
-                                        .child(note(SharedString::from(format!(
-                                            "{} · {}",
-                                            p.version, p.publisher
-                                        ))))
+                                        .child(
+                                            text(SharedString::from(p.name.clone()))
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(title_color),
+                                        )
+                                        .child(
+                                            text(SharedString::from(format!(
+                                                "{} · {}",
+                                                p.version, p.publisher
+                                            )))
+                                            .text_size(px(12.))
+                                            .text_color(subtitle_color),
+                                        )
                                         .child(
                                             text(SharedString::from(p.description.clone()))
                                                 .text_size(px(12.))
+                                                .text_color(title_color)
                                                 .truncate(),
                                         ),
                                 );
@@ -347,7 +395,6 @@ pub(crate) fn body() -> impl IntoElement {
                             if let Some(item) = active.get().and_then(|i| data.partners.get(i)) {
                                 return vec![details(
                                     item,
-                                    tab,
                                     detail_focus,
                                     packages.with(|deps| deps.contains(&item.package)),
                                 )];
