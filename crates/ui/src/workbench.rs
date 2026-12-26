@@ -414,7 +414,7 @@ actions! {
         "maintenance.check", "", "", crate::maintenance::update_check_supported, crate::maintenance::manual_check;
         "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
         "maintenance.logs", "", "", always, crate::maintenance::logs;
-        "maintenance.export", "", "", always, crate::maintenance::export;
+        "maintenance.export", "", "", crate::maintenance::export_diagnostics_supported, crate::maintenance::export;
         "maintenance.snapshot", "", "", always, crate::maintenance::show_snapshot;
         "maintenance.issue", "", "", always, crate::maintenance::report;
         "maintenance.survey", "", "", crate::maintenance::survey_available, crate::maintenance::open_survey;

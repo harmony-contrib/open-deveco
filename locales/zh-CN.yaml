@@ -4918,6 +4918,7 @@ maintenance:
   tools: "诊断工具"
   logs: "显示日志目录"
   export: "导出诊断包"
+  export_unavailable: "当前宿主不支持直接导出诊断包。请查看日志目录，或使用桌面版。"
   redaction: "本地 ZIP 包含脱敏日志正文、系统信息和已启用插件。日志可能包含代码片段，分享前请检查。"
   recent: "最近错误"
   empty: "暂无内容"

@@ -4918,6 +4918,7 @@ maintenance:
   tools: "Diagnostic Tools"
   logs: "Show Log Directory"
   export: "Collect Logs and Diagnostic Data"
+  export_unavailable: "This host cannot collect diagnostic bundles directly. Open the log directory or use the desktop build."
   redaction: "The ZIP includes redacted log messages, system information and enabled plugins. Logs may contain code snippets. Review them before sharing."
   recent: "Recent Errors"
   empty: "Nothing to show"

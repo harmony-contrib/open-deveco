@@ -4918,6 +4918,7 @@ maintenance:
   tools: "診斷工具"
   logs: "顯示日誌目錄"
   export: "匯出診斷套件"
+  export_unavailable: "目前宿主不支援直接匯出診斷套件。請檢視日誌目錄，或使用桌面版。"
   redaction: "本機 ZIP 包含已遮蔽敏感資訊的日誌訊息、系統資訊和已啟用的外掛。日誌可能含程式碼片段，分享前請檢查。"
   recent: "最近錯誤"
   empty: "暫無內容"
