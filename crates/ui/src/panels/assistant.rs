@@ -166,6 +166,128 @@ fn context_key(c: Context) -> &'static str {
         Context::Selection => "ai.selection",
     }
 }
+struct PendingAttachment {
+    row_id: &'static str,
+    remove_id: &'static str,
+    icon: Lucide,
+    badge_key: &'static str,
+    remove_key: &'static str,
+    body: fn() -> SharedString,
+    tooltip: fn() -> SharedString,
+    on_remove: fn(),
+}
+
+fn attachment_chip(spec: PendingAttachment) -> View {
+    row()
+        .test_id(spec.row_id)
+        .w_full()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_1()
+        .rounded(px(6.))
+        .bg(|| theme().muted)
+        .border_1()
+        .border_color(|| theme().border.opacity(0.45))
+        .child(lucide_icon(spec.icon, 12.5, || {
+            color(theme().muted_foreground)
+        }))
+        .child(
+            text(tr(spec.badge_key))
+                .flex_shrink_0()
+                .px_1()
+                .py_0p5()
+                .rounded(px(3.))
+                .bg(|| theme().secondary)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().secondary_foreground),
+        )
+        .child(
+            text(spec.body)
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .text_color(|| theme().foreground)
+                .truncate()
+                .tooltip(crate::controls::hint_tooltip(spec.tooltip)),
+        )
+        .child(
+            icon_button(Lucide::X, tr(spec.remove_key), || false, spec.on_remove)
+                .test_id(spec.remove_id)
+                .disabled(ai::busy)
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
+        )
+}
+
+fn diagnostic_body() -> SharedString {
+    chat().with(|s| {
+        s.diagnostic
+            .as_ref()
+            .map(|d| SharedString::from(d.message.clone()))
+            .unwrap_or_default()
+    })
+}
+
+fn diagnostic_tooltip() -> SharedString {
+    chat().with(|s| {
+        s.diagnostic
+            .as_ref()
+            .map(|d| SharedString::from(format!("{}:{} {}", d.file.display(), d.line, d.message)))
+            .unwrap_or_default()
+    })
+}
+
+fn tool_result_body() -> SharedString {
+    chat().with(|s| SharedString::from(s.tool_result.replace(['\r', '\n'], " ")))
+}
+
+fn tool_result_tooltip() -> SharedString {
+    chat().with(|s| SharedString::from(s.tool_result.clone()))
+}
+
+fn pending_attachments() -> impl IntoElement {
+    when(
+        || chat().with(|s| s.diagnostic.is_some() || !s.tool_result.is_empty()),
+        || {
+            col()
+                .test_id("assistant-pending-attachments")
+                .w_full()
+                .gap_1()
+                .child(when(
+                    || chat().with(|s| s.diagnostic.is_some()),
+                    || {
+                        attachment_chip(PendingAttachment {
+                            row_id: "assistant-diagnostic-attachment",
+                            remove_id: "assistant-diagnostic-remove",
+                            icon: Lucide::TriangleExclamationPoint,
+                            badge_key: "ai.diagnostic_badge",
+                            remove_key: "ai.remove_diagnostic",
+                            body: diagnostic_body,
+                            tooltip: diagnostic_tooltip,
+                            on_remove: ai::clear_diagnostic,
+                        })
+                    },
+                ))
+                .child(when(
+                    || chat().with(|s| !s.tool_result.is_empty()),
+                    || {
+                        attachment_chip(PendingAttachment {
+                            row_id: "assistant-tool-attachment",
+                            remove_id: "assistant-tool-remove",
+                            icon: Lucide::Wrench,
+                            badge_key: "ai.tool_result_badge",
+                            remove_key: "ai.remove_tool_result",
+                            body: tool_result_body,
+                            tooltip: tool_result_tooltip,
+                            on_remove: ai::clear_tool_result,
+                        })
+                    },
+                ))
+        },
+    )
+}
+
 fn composer(log: ElementRef, follow: Signal<bool>) -> View {
     let input = element_ref();
     let context_open = signal(false);
@@ -216,39 +338,7 @@ fn composer(log: ElementRef, follow: Signal<bool>) -> View {
                             .test_id("assistant-thinking"),
                         ),
                 )
-                .child(when(
-                    || chat().with(|s| s.diagnostic.is_some() || !s.tool_result.is_empty()),
-                    || {
-                        row()
-                            .w_full()
-                            .child(
-                                text(|| {
-                                    chat().with(|s| {
-                                        s.diagnostic
-                                            .as_ref()
-                                            .map(|d| d.message.clone())
-                                            .unwrap_or_else(|| s.tool_result.clone())
-                                    })
-                                })
-                                .flex_1()
-                                .text_size(px(12.))
-                                .truncate(),
-                            )
-                            .child(icon_button(
-                                Lucide::X,
-                                tr("ai.remove"),
-                                || false,
-                                || {
-                                    chat().update(|c| {
-                                        c.diagnostic = None;
-                                        c.tool_result.clear();
-                                        c.context = Context::None;
-                                        c.error.clear();
-                                    })
-                                },
-                            ))
-                    },
-                ))
+                .child(pending_attachments())
                 .child(when(
                     || {
                         chat().with(|s| {
@@ -922,6 +1012,7 @@ mod tests {
     #[derive(Default)]
     struct CapturingProvider {
         requests: std::sync::Mutex<Vec<open_deveco_core::ai::AiRequest>>,
+        tool_result: std::sync::Mutex<Option<String>>,
     }
 
     impl open_deveco_core::ai::AiProvider for CapturingProvider {
@@ -939,7 +1030,15 @@ mod tests {
             &self,
             _: &std::sync::atomic::AtomicBool,
         ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ai::McpTool>> {
-            Ok(Vec::new())
+            if self.tool_result.lock().unwrap().is_some() {
+                Ok(vec![open_deveco_core::ai::McpTool {
+                    name: "mock_mcp".into(),
+                    description: "Mock MCP tool".into(),
+                    input_schema: "{}".into(),
+                }])
+            } else {
+                Ok(Vec::new())
+            }
         }
         fn call_tool(
             &self,
@@ -947,7 +1046,11 @@ mod tests {
             _: &str,
             _: &std::sync::atomic::AtomicBool,
         ) -> open_deveco_core::CoreResult<String> {
-            Err(open_deveco_core::CoreError::NotImplemented("mock"))
+            self.tool_result
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(open_deveco_core::CoreError::NotImplemented("mock"))
         }
     }
 
@@ -982,8 +1085,7 @@ mod tests {
         }
     }
 
-    #[component]
-    fn ScopedChatHarness() -> impl IntoElement {
+    fn scoped_chat_body() -> View {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
@@ -1012,6 +1114,11 @@ mod tests {
                     .child(crate::editor::editor_pane()),
             )
             .child(view().flex_1().h_full().child(panel()))
+    }
+
+    #[component]
+    fn ScopedChatHarness() -> impl IntoElement {
+        scoped_chat_body()
     }
 
     fn setup_mock_provider() -> (RestoreServices, std::sync::Arc<CapturingProvider>) {
@@ -1198,6 +1305,226 @@ mod tests {
                 "SECRET_FILE_HEADER\nSELECTED_SNIPPET_ONLY\nSECRET_FILE_FOOTER"
             );
         }
+        Ok(())
+    }
+
+    fn setup_mock_provider_with_mcp(
+        tool_output: &str,
+    ) -> (RestoreServices, std::sync::Arc<CapturingProvider>) {
+        let old = crate::services::default_services();
+        let restore = RestoreServices(old.clone());
+        let provider = std::sync::Arc::new(CapturingProvider {
+            requests: Default::default(),
+            tool_result: std::sync::Mutex::new(Some(tool_output.to_owned())),
+        });
+        let service = std::sync::Arc::new(MockAiService {
+            provider: provider.clone(),
+            settings: open_deveco_core::ai::AiSettings {
+                enabled: true,
+                model: "mock".into(),
+                mcp_endpoint: "https://example.invalid".into(),
+                ..Default::default()
+            },
+        });
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(service),
+            ..old
+        });
+        (restore, provider)
+    }
+
+    fn scoped_chat_with_diagnostic_trigger(appearance: Appearance) -> impl IntoElement {
+        let body = scoped_chat_body();
+        nsh_core::element::set_color_scheme(appearance);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                secondary_button("Attach Diagnostic", || {
+                    let path =
+                        store::pane_path(EditorTarget::active().group()).expect("active file path");
+                    ai::prepare(
+                        Task::Fix,
+                        Some(open_deveco_core::Diagnostic {
+                            file: path,
+                            line: 2,
+                            column: 1,
+                            severity: open_deveco_core::DiagnosticSeverity::Error,
+                            code: Some("arkts-diag-code".into()),
+                            message: "DIAG_PROBLEM_MARKER".into(),
+                            range: None,
+                        }),
+                    );
+                })
+                .test_id("assistant-test-prepare-diagnostic"),
+            )
+            .child(view().flex_1().min_h(px(0.)).child(body))
+    }
+
+    #[component]
+    fn ScopedAttachmentsLightHarness() -> impl IntoElement {
+        scoped_chat_with_diagnostic_trigger(Appearance::Light)
+    }
+
+    #[component]
+    fn ScopedAttachmentsDarkHarness() -> impl IntoElement {
+        scoped_chat_with_diagnostic_trigger(Appearance::Dark)
+    }
+
+    fn attach_mcp_tool_via_ui(ui: &mut nsh_testing::Headless) -> Result<(), String> {
+        ui.press("MCP")?;
+        ui.wait_for("text:https://example.invalid")?;
+        ui.press("List tools")?;
+        ui.wait_for("mock_mcp")?;
+        ui.press("mock_mcp")?;
+        ui.press("id:assistant-tool-call")?;
+        ui.wait_for("id:assistant-tool-attach")?;
+        ui.press("id:assistant-tool-attach")?;
+        ui.wait_for("id:assistant-tool-attachment")
+    }
+
+    #[test]
+    fn diagnostic_and_mcp_tool_attachments_display_together_and_remove_independently()
+    -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider_with_mcp("MCP_RESULT_MARKER");
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ScopedAttachmentsLightHarness,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(980.), px(860.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = std::time::Duration::from_secs(2);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+
+        // 1. Order A: attach MCP tool result first, then diagnostic -> both render without duplicates.
+        attach_mcp_tool_via_ui(&mut ui)?;
+        ui.press("id:assistant-test-prepare-diagnostic")?;
+        ui.wait_for("id:assistant-diagnostic-attachment")?;
+        assert_eq!(ui.screen().count("id:assistant-diagnostic-attachment")?, 1);
+        assert_eq!(ui.screen().count("id:assistant-tool-attachment")?, 1);
+        ui.wait_for("DIAG_PROBLEM_MARKER")?;
+        ui.wait_for("MCP_RESULT_MARKER")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-diagnostic-attachment")?
+                .unwrap()
+                .clipped
+        );
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-tool-attachment")?
+                .unwrap()
+                .clipped
+        );
+
+        // Sending without removing carries both diagnostic and MCP tool result + file context.
+        ui.type_text(field, "verify both attached")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("both request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert!(reqs[0].context.diagnostic.contains("DIAG_PROBLEM_MARKER"));
+            assert_eq!(reqs[0].context.tool_result, "MCP_RESULT_MARKER");
+            assert!(reqs[0].context.code.contains("SELECTED_SNIPPET_ONLY"));
+        }
+
+        // 2. Remove ONLY diagnostic -> keeps MCP tool result AND file context intact.
+        attach_mcp_tool_via_ui(&mut ui)?;
+        ui.press("id:assistant-test-prepare-diagnostic")?;
+        ui.wait_for("id:assistant-diagnostic-attachment")?;
+        ui.wait_for("Current file")?;
+        ui.press("id:assistant-diagnostic-remove")?;
+        ui.wait_for_gone("id:assistant-diagnostic-attachment", timeout)?;
+        assert_eq!(ui.screen().count("id:assistant-tool-attachment")?, 1);
+        ui.wait_for("MCP_RESULT_MARKER")?;
+        ui.wait_for("Current file")?;
+
+        ui.type_text(field, "after removing diagnostic")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("mcp-only request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 2
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert!(reqs[1].context.diagnostic.is_empty());
+            assert_eq!(reqs[1].context.tool_result, "MCP_RESULT_MARKER");
+            assert!(reqs[1].context.code.contains("SELECTED_SNIPPET_ONLY"));
+        }
+
+        // 3. Order B: attach diagnostic first, then MCP tool result -> remove ONLY MCP tool result.
+        ui.press("id:assistant-test-prepare-diagnostic")?;
+        ui.wait_for("id:assistant-diagnostic-attachment")?;
+        attach_mcp_tool_via_ui(&mut ui)?;
+        assert_eq!(ui.screen().count("id:assistant-diagnostic-attachment")?, 1);
+        assert_eq!(ui.screen().count("id:assistant-tool-attachment")?, 1);
+        ui.wait_for("DIAG_PROBLEM_MARKER")?;
+        ui.wait_for("MCP_RESULT_MARKER")?;
+
+        ui.press("id:assistant-tool-remove")?;
+        ui.wait_for_gone("id:assistant-tool-attachment", timeout)?;
+        assert_eq!(ui.screen().count("id:assistant-diagnostic-attachment")?, 1);
+        ui.wait_for("DIAG_PROBLEM_MARKER")?;
+        ui.wait_for("Current file")?;
+
+        ui.type_text(field, "after removing mcp")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("diagnostic-only request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 3
+        })?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert!(reqs[2].context.tool_result.is_empty());
+            assert!(reqs[2].context.diagnostic.contains("DIAG_PROBLEM_MARKER"));
+            assert!(reqs[2].context.code.contains("SELECTED_SNIPPET_ONLY"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_attachments_stay_accessible_and_removable_in_dark_theme() -> Result<(), String> {
+        let (_restore, provider) = setup_mock_provider_with_mcp("DARK_MCP_MARKER");
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ScopedAttachmentsDarkHarness,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(980.), px(860.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = std::time::Duration::from_secs(2);
+        ui.wait_for("id:assistant-prompt")?;
+        ui.wait_for("SECRET_FILE_HEADER")?;
+
+        ui.press("id:assistant-test-prepare-diagnostic")?;
+        attach_mcp_tool_via_ui(&mut ui)?;
+        assert_eq!(ui.screen().count("id:assistant-diagnostic-attachment")?, 1);
+        assert_eq!(ui.screen().count("id:assistant-tool-attachment")?, 1);
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-diagnostic-remove")?
+                .unwrap()
+                .clipped
+        );
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-tool-remove")?
+                .unwrap()
+                .clipped
+        );
+
+        ui.press("id:assistant-tool-remove")?;
+        ui.wait_for_gone("id:assistant-tool-attachment", timeout)?;
+        ui.press("id:assistant-send")?;
+        ui.wait_until("dark request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        let reqs = provider.requests.lock().unwrap();
+        assert!(reqs[0].context.tool_result.is_empty());
+        assert!(reqs[0].context.diagnostic.contains("DIAG_PROBLEM_MARKER"));
         Ok(())
     }
 }
