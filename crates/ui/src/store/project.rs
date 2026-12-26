@@ -1647,7 +1647,9 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
                     {
                         bp_syncs.push(sync);
                     }
-                    s.files[i].content = Some(content.into());
+                    let shared: SharedString = content.into();
+                    s.files[i].content = Some(shared.clone());
+                    super::editor::record_disk_baseline(full_path, shared);
                 }
                 Err(err) => log::warn!("Project Structure reload: {err}"),
             }

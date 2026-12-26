@@ -251,9 +251,7 @@ pub(super) fn apply_disk_reload(
     idx: usize,
     disk_text: String,
 ) -> Option<super::debug::BreakpointEditSync> {
-    let Some(file) = s.files.get_mut(idx) else {
-        return None;
-    };
+    let file = s.files.get_mut(idx)?;
     let path = file.full_path.clone();
     let language = file.language;
     let prev = file.content.clone();

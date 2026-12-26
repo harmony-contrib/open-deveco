@@ -949,12 +949,14 @@ fn row(split: crate::store::GroupId, banner: Banner, hidden: usize, show_more: b
     )
 }
 
+type BannerButton = (String, &'static str, std::rc::Rc<dyn Fn()>);
+
 #[allow(clippy::too_many_arguments)]
 fn render_banner_row(
     provider: &'static str,
     level: BannerLevel,
     message: impl Fn() -> SharedString + Clone + 'static,
-    actions: Vec<(String, &'static str, std::rc::Rc<dyn Fn()>)>,
+    actions: Vec<BannerButton>,
     on_dismiss: std::rc::Rc<dyn Fn()>,
     on_persist: Option<std::rc::Rc<dyn Fn()>>,
     hidden: usize,
@@ -1036,14 +1038,14 @@ fn render_banner_row(
             color(crate::theme::role(level.role()))
         }))
         .child(
-            text(move || message())
+            text(message)
                 .min_w(px(0.))
                 .flex_1()
                 .truncate()
                 .text_size(px(12.))
                 .line_height(LineHeight::Normal)
                 .text_color(|| theme().foreground)
-                .tooltip(hint_tooltip(move || message_hint())),
+                .tooltip(hint_tooltip(message_hint)),
         )
         .child(actions_row)
 }
