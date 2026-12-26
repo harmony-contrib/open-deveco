@@ -2316,4 +2316,468 @@ mod tests {
         app.press("id:settings-apply")?;
         app.wait_for("saved=/local/two")
     }
+
+    struct RestoreWindowAiServices(open_deveco_core::AppServices);
+    impl Drop for RestoreWindowAiServices {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    #[derive(Default)]
+    struct WindowAiServiceSpy {
+        settings: std::sync::Mutex<open_deveco_core::ai::AiSettings>,
+        keys: std::sync::Mutex<(String, String)>,
+        creds: std::sync::Mutex<open_deveco_core::ai::CredentialState>,
+        revision: std::sync::atomic::AtomicU64,
+        configure_calls: std::sync::atomic::AtomicUsize,
+        reject_with: std::sync::Mutex<Option<String>>,
+    }
+
+    impl WindowAiServiceSpy {
+        fn with_initial(settings: open_deveco_core::ai::AiSettings, api_key: &str) -> Self {
+            use open_deveco_core::ai::{CredentialState, CredentialStatus};
+            let creds = CredentialState {
+                api: if api_key.is_empty() {
+                    CredentialStatus::Empty
+                } else {
+                    CredentialStatus::Stored
+                },
+                ..Default::default()
+            };
+            Self {
+                settings: std::sync::Mutex::new(settings),
+                keys: std::sync::Mutex::new((api_key.to_owned(), String::new())),
+                creds: std::sync::Mutex::new(creds),
+                revision: std::sync::atomic::AtomicU64::new(1),
+                configure_calls: std::sync::atomic::AtomicUsize::new(0),
+                reject_with: std::sync::Mutex::new(None),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.configure_calls
+                .load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn keys(&self) -> (String, String) {
+            self.keys.lock().unwrap().clone()
+        }
+    }
+
+    impl open_deveco_core::ai::AiService for WindowAiServiceSpy {
+        fn provider(
+            &self,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::ai::AiProvider>>
+        {
+            Err(open_deveco_core::CoreError::NotImplemented("mock"))
+        }
+
+        fn settings(&self) -> open_deveco_core::ai::AiSettings {
+            self.settings.lock().unwrap().clone()
+        }
+
+        fn revision(&self) -> u64 {
+            self.revision.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn credential_state(&self) -> open_deveco_core::ai::CredentialState {
+            *self.creds.lock().unwrap()
+        }
+
+        fn configure(
+            &self,
+            settings: open_deveco_core::ai::AiSettings,
+            key: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.configure_with_mcp(settings, key, String::new())
+        }
+
+        fn configure_with_mcp(
+            &self,
+            settings: open_deveco_core::ai::AiSettings,
+            key: String,
+            mcp_key: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.configure_calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if let Some(msg) = self.reject_with.lock().unwrap().clone() {
+                return Err(open_deveco_core::CoreError::InvalidInput(msg));
+            }
+            {
+                let mut stored_keys = self.keys.lock().unwrap();
+                if !key.is_empty() {
+                    stored_keys.0 = key;
+                }
+                if settings.mcp_endpoint.is_empty() {
+                    stored_keys.1.clear();
+                } else if !mcp_key.is_empty() {
+                    stored_keys.1 = mcp_key;
+                }
+                let mut creds = self.creds.lock().unwrap();
+                creds.api = if stored_keys.0.is_empty() {
+                    open_deveco_core::ai::CredentialStatus::Empty
+                } else {
+                    open_deveco_core::ai::CredentialStatus::Stored
+                };
+                creds.mcp = if stored_keys.1.is_empty() {
+                    open_deveco_core::ai::CredentialStatus::Empty
+                } else {
+                    open_deveco_core::ai::CredentialStatus::Stored
+                };
+            }
+            *self.settings.lock().unwrap() = settings;
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Ok(())
+        }
+
+        fn configure_checked(
+            &self,
+            expected_revision: u64,
+            settings: open_deveco_core::ai::AiSettings,
+            key: String,
+            mcp_key: String,
+        ) -> open_deveco_core::CoreResult<bool> {
+            if self.revision.load(std::sync::atomic::Ordering::Acquire) != expected_revision {
+                self.configure_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                return Ok(false);
+            }
+            self.configure_with_mcp(settings, key, mcp_key)?;
+            Ok(true)
+        }
+    }
+
+    fn render_ai_settings_fixture(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::theme::preview(
+            open_deveco_core::ThemeSettings {
+                mode,
+                ..Default::default()
+            },
+            None,
+        );
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        store::select_settings_page(SettingsPage::Assistant);
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .p_1()
+                    .child(
+                        secondary_button("Reopen AI Settings", move || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                            store::select_settings_page(SettingsPage::Assistant);
+                        })
+                        .test_id("ai-settings-reopen"),
+                    )
+                    .child(
+                        secondary_button("Reopen Appearance Settings", || {
+                            store::select_settings_page(SettingsPage::Appearance);
+                        })
+                        .test_id("ai-settings-open-appearance"),
+                    ),
+            )
+            .child(when(store::show_settings_modal, move || {
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(settings_window_content())
+            }))
+    }
+
+    #[component]
+    fn LightAiSettingsFixture() -> impl IntoElement {
+        render_ai_settings_fixture(open_deveco_core::ThemeMode::Light)
+    }
+
+    #[component]
+    fn DarkAiSettingsFixture() -> impl IntoElement {
+        render_ai_settings_fixture(open_deveco_core::ThemeMode::Dark)
+    }
+
+    fn run_ai_settings_window_suite(mode: open_deveco_core::ThemeMode) -> Result<(), String> {
+        use open_deveco_core::ai::{AiService as _, AiSettings, Provider};
+        let timeout = std::time::Duration::from_secs(2);
+        let old = crate::services::default_services();
+        let _restore = RestoreWindowAiServices(old.clone());
+        let spy = std::sync::Arc::new(WindowAiServiceSpy::with_initial(
+            AiSettings {
+                enabled: true,
+                provider: Provider::OpenAi,
+                endpoint: "https://api.openai.com/v1".into(),
+                model: "model-initial".into(),
+                instructions: "Rules initial".into(),
+                ..Default::default()
+            },
+            "key-initial",
+        ));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(spy.clone()),
+            ..old
+        });
+
+        let root = match mode {
+            open_deveco_core::ThemeMode::Dark => {
+                nsh_testing::windowed_root::<DarkAiSettingsFixture>()
+            }
+            _ => nsh_testing::windowed_root::<LightAiSettingsFixture>(),
+        };
+        let mut cfg = EngineConfig::new(root);
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = Size::new(px(1160.0), px(1080.0));
+        let mut app = Headless::start(cfg).expect("ai settings window fixture");
+
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:ai.model")?;
+        assert_eq!(
+            app.screen().input_text("id:ai.model")?,
+            Some("model-initial")
+        );
+        assert_eq!(
+            app.screen().input_text("id:ai.rules")?,
+            Some("Rules initial")
+        );
+        assert!(app.screen().layout("id:modified-ai.title")?.is_none());
+        assert!(!app.screen().enabled("id:settings-apply")?);
+
+        // Editing only AI Assistant fields marks AI Assistant dirty and preserves across page switches.
+        app.clear("id:ai.model")?;
+        app.type_text("id:ai.model", "model-edited")?;
+        app.clear("id:ai.rules")?;
+        app.type_text("id:ai.rules", "Rules edited")?;
+        app.type_text("id:ai.key", "key-edited")?;
+        app.wait_for("id:modified-ai.title")?;
+        app.wait_for("Unsaved settings changes")?;
+        assert!(app.screen().enabled("id:settings-apply")?);
+
+        app.press("id:settings.appearance")?;
+        app.wait_for("id:appearance.zoom")?;
+        assert!(app.screen().layout("id:modified-ai.title")?.is_some());
+        assert!(app.screen().enabled("id:settings-apply")?);
+
+        app.press("id:ai.title")?;
+        app.wait_for("id:ai.model")?;
+        assert_eq!(
+            app.screen().input_text("id:ai.model")?,
+            Some("model-edited")
+        );
+        assert_eq!(
+            app.screen().input_text("id:ai.rules")?,
+            Some("Rules edited")
+        );
+        assert_eq!(app.screen().input_text("id:ai.key")?, Some("key-edited"));
+
+        // Reverting edits back to saved clears the modified indicator and disables Apply.
+        app.clear("id:ai.model")?;
+        app.type_text("id:ai.model", "model-initial")?;
+        app.clear("id:ai.rules")?;
+        app.type_text("id:ai.rules", "Rules initial")?;
+        app.clear("id:ai.key")?;
+        app.wait_for_gone("id:modified-ai.title", timeout)?;
+        app.wait_for_gone("Unsaved settings changes", timeout)?;
+        assert!(!app.screen().enabled("id:settings-apply")?);
+
+        // Apply persists changes without closing Settings and clears dirty state.
+        app.clear("id:ai.model")?;
+        app.type_text("id:ai.model", "model-applied")?;
+        app.clear("id:ai.rules")?;
+        app.type_text("id:ai.rules", "Rules applied")?;
+        app.type_text("id:ai.key", "key-applied")?;
+        app.wait_for("id:modified-ai.title")?;
+        app.press("id:settings-apply")?;
+        app.wait_for_gone("id:modified-ai.title", timeout)?;
+        app.wait_for_gone("Unsaved settings changes", timeout)?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert!(!app.screen().enabled("id:settings-apply")?);
+        assert_eq!(spy.calls(), 1);
+        assert_eq!(spy.settings().model, "model-applied");
+        assert_eq!(spy.settings().instructions, "Rules applied");
+        assert_eq!(spy.keys().0, "key-applied");
+        assert_eq!(app.screen().input_text("id:ai.key")?, Some(""));
+
+        // Cancel discards subsequent uncommitted edits without altering persisted settings or key.
+        app.clear("id:ai.model")?;
+        app.type_text("id:ai.model", "model-cancelled")?;
+        app.clear("id:ai.rules")?;
+        app.type_text("id:ai.rules", "Rules cancelled")?;
+        app.type_text("id:ai.key", "key-cancelled")?;
+        app.wait_for("id:modified-ai.title")?;
+        app.press("id:settings-cancel")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        assert_eq!(spy.calls(), 1);
+        assert_eq!(spy.settings().model, "model-applied");
+        assert_eq!(spy.settings().instructions, "Rules applied");
+        assert_eq!(spy.keys().0, "key-applied");
+
+        // Reopen starts from the applied config without the cancelled draft.
+        app.press("id:ai-settings-reopen")?;
+        app.wait_for("id:settings-footer")?;
+        app.wait_for("id:ai.model")?;
+        assert_eq!(
+            app.screen().input_text("id:ai.model")?,
+            Some("model-applied")
+        );
+        assert_eq!(
+            app.screen().input_text("id:ai.rules")?,
+            Some("Rules applied")
+        );
+        assert_eq!(app.screen().input_text("id:ai.key")?, Some(""));
+        assert!(app.screen().layout("id:modified-ai.title")?.is_none());
+
+        // Validation failure blocks closing on OK, jumps to Assistant page, shows error, and keeps draft.
+        app.clear("id:ai.model")?;
+        app.type_text("id:ai.model", "model-ok")?;
+        app.clear("id:ai.rules")?;
+        app.type_text("id:ai.rules", "Rules ok")?;
+        app.press("id:assistant-mcp-http")?;
+        app.wait_for("id:ai.mcp_url")?;
+        app.press("id:settings.appearance")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.press("id:settings-ok")?;
+        app.wait_for("Enter an MCP HTTP endpoint URL.")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert!(app.screen().layout("id:ai.mcp_url")?.is_some());
+        assert_eq!(spy.calls(), 1);
+        assert_eq!(app.screen().input_text("id:ai.model")?, Some("model-ok"));
+        assert_eq!(app.screen().input_text("id:ai.rules")?, Some("Rules ok"));
+
+        // Backend validation rejection also keeps Settings open and preserves typed draft.
+        *spy.reject_with.lock().unwrap() = Some("Invalid MCP endpoint URL".to_owned());
+        app.type_text("id:ai.mcp_url", "ftp://bad.invalid")?;
+        app.press("id:settings-ok")?;
+        app.wait_for("id:assistant-status >> text:invalid input: Invalid MCP endpoint URL")?;
+        assert!(app.screen().layout("id:settings-footer")?.is_some());
+        assert_eq!(spy.calls(), 2);
+        assert_eq!(app.screen().input_text("id:ai.model")?, Some("model-ok"));
+        assert_eq!(
+            app.screen().input_text("id:ai.mcp_url")?,
+            Some("ftp://bad.invalid")
+        );
+
+        // Fixing validation and clicking OK writes persisted config exactly once and closes Settings.
+        *spy.reject_with.lock().unwrap() = None;
+        app.clear("id:ai.mcp_url")?;
+        app.type_text("id:ai.mcp_url", "https://mcp.example.com/sse")?;
+        app.type_text("id:ai.key", "key-ok")?;
+        app.press("id:settings-ok")?;
+        app.wait_for_gone("id:settings-footer", timeout)?;
+        assert_eq!(spy.calls(), 3);
+        assert_eq!(spy.settings().model, "model-ok");
+        assert_eq!(spy.settings().instructions, "Rules ok");
+        assert_eq!(spy.settings().mcp_endpoint, "https://mcp.example.com/sse");
+        assert_eq!(spy.keys().0, "key-ok");
+
+        Ok(())
+    }
+
+    #[test]
+    fn settings_window_ai_assistant_draft_apply_ok_cancel_and_validation_light_and_dark()
+    -> Result<(), String> {
+        for mode in [
+            open_deveco_core::ThemeMode::Light,
+            open_deveco_core::ThemeMode::Dark,
+        ] {
+            run_ai_settings_window_suite(mode)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn StandaloneVsSettingsWindowFixture() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::select_settings_page(SettingsPage::Assistant);
+        view()
+            .size_full()
+            .flex_row()
+            .gap_2()
+            .child(
+                view()
+                    .test_id("settings-host")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.0))
+                    .child(settings_window_content()),
+            )
+            .child(
+                view()
+                    .test_id("panel-host")
+                    .w(px(360.0))
+                    .h_full()
+                    .child(crate::panels::assistant::panel()),
+            )
+    }
+
+    #[test]
+    fn standalone_assistant_panel_saves_independently_of_settings_window_draft()
+    -> Result<(), String> {
+        use open_deveco_core::ai::{AiService as _, AiSettings, Provider};
+        let old = crate::services::default_services();
+        let _restore = RestoreWindowAiServices(old.clone());
+        let spy = std::sync::Arc::new(WindowAiServiceSpy::with_initial(
+            AiSettings {
+                enabled: true,
+                provider: Provider::OpenAi,
+                endpoint: "https://api.openai.com/v1".into(),
+                model: "initial-model".into(),
+                instructions: "Initial rules".into(),
+                ..Default::default()
+            },
+            "initial-key",
+        ));
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(spy.clone()),
+            ..old
+        });
+
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<
+            StandaloneVsSettingsWindowFixture,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = Size::new(px(1440.0), px(1080.0));
+        let mut app = Headless::start(cfg).expect("standalone vs settings fixture");
+
+        app.wait_for("id:settings-host >> id:ai.model")?;
+        app.press("id:panel-host >> Model")?;
+        app.wait_for("id:panel-host >> id:ai.model")?;
+
+        // Editing the Settings window AI draft does not affect the standalone Assistant panel.
+        app.clear("id:settings-host >> id:ai.model")?;
+        app.type_text("id:settings-host >> id:ai.model", "settings-draft")?;
+        app.wait_for("id:settings-host >> id:modified-ai.title")?;
+        assert_eq!(
+            app.screen().input_text("id:panel-host >> id:ai.model")?,
+            Some("initial-model")
+        );
+
+        // Saving in the standalone Assistant panel persists immediately while Settings keeps its draft.
+        app.clear("id:panel-host >> id:ai.model")?;
+        app.type_text("id:panel-host >> id:ai.model", "panel-saved")?;
+        app.press("id:panel-host >> id:assistant-save")?;
+        app.wait_for("id:panel-host >> text:Settings saved")?;
+        assert_eq!(spy.calls(), 1);
+        assert_eq!(spy.settings().model, "panel-saved");
+        assert_eq!(
+            app.screen().input_text("id:settings-host >> id:ai.model")?,
+            Some("settings-draft")
+        );
+        app.wait_for("id:settings-host >> id:assistant-config-conflict")?;
+        Ok(())
+    }
 }
