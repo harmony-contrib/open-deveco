@@ -774,6 +774,243 @@ mod tests {
     }
 
     #[test]
+    fn single_group_source_and_git_diff_enable_and_close_via_context_menu_across_themes()
+    -> Result<(), String> {
+        #[component]
+        fn DiffBatchHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            plugins::initialize();
+            store::seed_plugin_editor_arkts("alpha");
+            store::close_tab(1);
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            plugins::vcs::diff_tabs::seed_preview(false, "active.ets");
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(crate::controls::secondary_button("Light Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Light,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        }))
+                        .child(crate::controls::secondary_button("Dark Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Dark,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        }))
+                        .child(crate::controls::secondary_button("Open Diff A", || {
+                            plugins::vcs::diff_tabs::seed_preview(false, "active.ets");
+                        })),
+                )
+                .child(text(|| {
+                    let _ = theme();
+                    let mode = if nsh_core::element::dark() {
+                        "Dark"
+                    } else {
+                        "Light"
+                    };
+                    format!(
+                        "{mode} Tabs {:?} diff {}",
+                        store::group_tabs(false),
+                        plugins::vcs::diff_tabs::has_preview(false)
+                    )
+                }))
+                .child(crate::editor::editor_pane())
+        }
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<DiffBatchHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1200.), px(750.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Light Tabs [0] diff true")?;
+        app.wait_for("id:git-diff-tab")?;
+
+        // Light theme: 1 file tab + 1 Git diff preview enables Close Other & Close Right.
+        app.press("Light Theme")?;
+        app.wait_for("Light Tabs [0] diff true")?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Close Other Tabs")?;
+        assert!(app.screen().enabled("Close Other Tabs")?);
+        assert!(app.screen().enabled("Close Tabs to the Right")?);
+        assert!(!app.screen().enabled("Close Tabs to the Left")?);
+        app.press("Close Tabs to the Right")?;
+        app.wait_for("Light Tabs [0] diff false")?;
+        app.wait_for_gone("id:git-diff-tab", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:editor-tab-0")?;
+
+        // Dark theme: Close Other Tabs from the file tab closes the trailing Git diff tab.
+        app.press("Dark Theme")?;
+        app.press("Open Diff A")?;
+        app.wait_for("Dark Tabs [0] diff true")?;
+        app.wait_for("id:git-diff-tab")?;
+        app.right_click("id:editor-tab-0")?;
+        app.wait_for("Close Other Tabs")?;
+        assert!(app.screen().enabled("Close Other Tabs")?);
+        app.press("Close Other Tabs")?;
+        app.wait_for("Dark Tabs [0] diff false")?;
+        app.wait_for_gone("id:git-diff-tab", std::time::Duration::from_secs(2))?;
+
+        // Context menu & keyboard close directly from the Git diff tab itself.
+        app.press("Open Diff A")?;
+        app.wait_for("Dark Tabs [0] diff true")?;
+        app.wait_for("id:git-diff-tab")?;
+        app.right_click("id:git-diff-tab")?;
+        app.wait_for("Close Tabs to the Left")?;
+        assert!(app.screen().enabled("Close Other Tabs")?);
+        assert!(app.screen().enabled("Close Tabs to the Left")?);
+        assert!(!app.screen().enabled("Close Tabs to the Right")?);
+        app.press("Close Tabs to the Left")?;
+        app.wait_for("Dark Tabs [] diff true")?;
+        app.wait_for_gone("id:editor-tab-0", std::time::Duration::from_secs(2))?;
+        app.press_key("cmd+w")?;
+        app.wait_for("Dark Tabs [] diff false")?;
+        app.wait_for_gone("id:git-diff-tab", std::time::Duration::from_secs(2))
+    }
+
+    #[test]
+    fn split_group_batch_close_respects_pinned_dirty_cancel_and_other_group_diff_tabs()
+    -> Result<(), String> {
+        #[component]
+        fn SplitDiffBatchHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            plugins::initialize();
+            store::seed_test_files(&[
+                ("p.ets", "pin", true, false),
+                ("k.ets", "keep", false, false),
+                ("d.ets", "draft", false, true),
+                ("s.ets", "split", false, false),
+            ]);
+            store::select_file(1);
+            store::split_tab_in(3, GroupId::PRIMARY, SplitDirection::Right, true);
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            plugins::vcs::diff_tabs::seed_preview(false, "a.ets");
+            plugins::vcs::diff_tabs::seed_preview(true, "b.ets");
+            store::focus_group(GroupId::PRIMARY);
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(crate::controls::secondary_button("Light Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Light,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        }))
+                        .child(crate::controls::secondary_button("Dark Theme", || {
+                            crate::theme::preview(
+                                open_deveco_core::ThemeSettings {
+                                    mode: open_deveco_core::ThemeMode::Dark,
+                                    ..Default::default()
+                                },
+                                None,
+                            );
+                        })),
+                )
+                .child(text(|| {
+                    let _ = theme();
+                    let mode = if nsh_core::element::dark() {
+                        "Dark"
+                    } else {
+                        "Light"
+                    };
+                    format!(
+                        "{mode} A {:?} {} B {:?} {}",
+                        store::group_tabs(false),
+                        plugins::vcs::diff_tabs::has_preview(false),
+                        store::group_tabs(true),
+                        plugins::vcs::diff_tabs::has_preview(true),
+                    )
+                }))
+                .child(crate::editor::editor_pane())
+                .child(when(
+                    crate::editor::close::is_open,
+                    crate::editor::close::dialog,
+                ))
+        }
+
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SplitDiffBatchHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1500.), px(800.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Light A [0, 1, 2] true B [3] true")?;
+        app.wait_for("id:git-diff-tab")?;
+        app.wait_for("id:split-git-diff-tab")?;
+
+        // Dark theme: Cancel dirty close leaves Group A dirty + Git diff tabs intact.
+        app.press("Dark Theme")?;
+        app.wait_for("Dark A [0, 1, 2] true B [3] true")?;
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Close Other Tabs")?;
+        assert!(app.screen().enabled("Close Other Tabs")?);
+        assert!(app.screen().enabled("Close Tabs to the Right")?);
+        assert!(!app.screen().enabled("Close Tabs to the Left")?);
+        app.press("Close Other Tabs")?;
+        app.wait_for("id:close-cancel")?;
+        app.wait_for("id:git-diff-tab")?;
+        app.press("id:close-cancel")?;
+        app.wait_for_gone("id:close-cancel", std::time::Duration::from_secs(1))?;
+        app.wait_for("Dark A [0, 1, 2] true B [3] true")?;
+
+        // Confirm discard: closes Group A dirty + diff tab, keeps pinned + target + Group B intact.
+        app.right_click("id:editor-tab-1")?;
+        app.wait_for("Close Tabs to the Right")?;
+        app.press("Close Tabs to the Right")?;
+        app.wait_for("id:close-discard")?;
+        app.press("id:close-discard")?;
+        app.wait_for("Dark A [0, 1] false B [3] true")?;
+        app.wait_for_gone("id:git-diff-tab", std::time::Duration::from_secs(2))?;
+        app.wait_for_gone("id:editor-tab-2", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:editor-tab-1")?;
+        app.wait_for("id:split-editor-tab-3")?;
+        app.wait_for("id:split-git-diff-tab")?;
+
+        // Light theme: batch close triggered from Group B's Git diff tab preserves Group A.
+        app.press("Light Theme")?;
+        app.wait_for("Light A [0, 1] false B [3] true")?;
+        app.right_click("id:split-git-diff-tab")?;
+        app.wait_for("Close Other Tabs")?;
+        assert!(app.screen().enabled("Close Other Tabs")?);
+        assert!(app.screen().enabled("Close Tabs to the Left")?);
+        assert!(!app.screen().enabled("Close Tabs to the Right")?);
+        app.press("Close Other Tabs")?;
+        app.wait_for("Light A [0, 1] false B [] true")?;
+        app.wait_for_gone("id:split-editor-tab-3", std::time::Duration::from_secs(2))?;
+        app.wait_for("id:editor-tab-0")?;
+        app.wait_for("id:split-git-diff-tab")?;
+        app.press_key("cmd+w")?;
+        app.wait_for("Light A [0, 1] false B [] false")?;
+        app.wait_for_gone("id:split-git-diff-tab", std::time::Duration::from_secs(2))
+    }
+
+    #[test]
     fn nested_recursive_splits_form_three_columns_and_stacked_groups() -> Result<(), String> {
         // Three columns from the primary group, then a third column from the middle group.
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Panes>());

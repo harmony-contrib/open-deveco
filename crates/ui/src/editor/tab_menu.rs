@@ -7,37 +7,36 @@ use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::store::{self, CopyPathKind, GroupId, SplitDirection};
 
-fn can_close_side(split: impl Into<GroupId>, index: usize, left: bool) -> bool {
-    let tabs = store::group_tabs(split);
-    let Some(pos) = tabs.iter().position(|&i| i == index) else {
-        return false;
-    };
-    let side = if left { &tabs[..pos] } else { &tabs[pos + 1..] };
-    side.iter().any(|&i| !store::is_tab_pinned(i))
-}
-
-fn cannot_compare(index: usize) -> bool {
-    store::format::tab_read_only(index)
-        || store::tab_file_path(index).is_none_or(|p| !store::format::is_text(&p))
-}
-
-pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> Vec<AnyElement> {
-    let split = split.into();
+fn close_batch_menu_items(split: GroupId, target: store::TabTarget) -> Vec<AnyElement> {
     let focus = move || store::focus_group(split);
-    vec![
-        command_menu_action(None, "editor.close_tab", move || {
+    let close_item = match target {
+        store::TabTarget::File(idx) => command_menu_action(None, "editor.close_tab", move || {
             focus();
             store::close_tab(idx)
         })
         .into_element(),
+        store::TabTarget::GitPreview | store::TabTarget::GitReview => context_menu_action(
+            None,
+            tr("tab_menu.close"),
+            None,
+            || false,
+            move || {
+                focus();
+                store::close_target_tab(split, target)
+            },
+        )
+        .into_element(),
+    };
+    vec![
+        close_item,
         context_menu_action(
             None,
             tr("tab_menu.close_others"),
             None,
-            move || !store::can_close_other_tabs(split, idx),
+            move || !store::can_close_target_other_tabs(split, target),
             move || {
                 focus();
-                store::close_other_tabs(idx)
+                store::close_target_other_tabs(split, target)
             },
         )
         .into_element(),
@@ -45,10 +44,10 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
             None,
             tr("tab_menu.close_left"),
             None,
-            move || !can_close_side(split, idx, true),
+            move || !store::can_close_target_side_tabs(split, target, true),
             move || {
                 focus();
-                store::close_side_tabs(idx, true)
+                store::close_target_side_tabs(split, target, true)
             },
         )
         .into_element(),
@@ -56,10 +55,10 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
             None,
             tr("tab_menu.close_right"),
             None,
-            move || !can_close_side(split, idx, false),
+            move || !store::can_close_target_side_tabs(split, target, false),
             move || {
                 focus();
-                store::close_side_tabs(idx, false)
+                store::close_target_side_tabs(split, target, false)
             },
         )
         .into_element(),
@@ -70,10 +69,32 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
             move || !store::can_close_all_tabs(split),
             move || {
                 focus();
-                store::close_all_tabs()
+                store::close_group_all_tabs(split)
             },
         )
         .into_element(),
+    ]
+}
+
+pub(crate) fn diff_tab_context_menu_items(split: bool, is_review: bool) -> Vec<AnyElement> {
+    let target = if is_review {
+        store::TabTarget::GitReview
+    } else {
+        store::TabTarget::GitPreview
+    };
+    close_batch_menu_items(GroupId::from(split), target)
+}
+
+fn cannot_compare(index: usize) -> bool {
+    store::format::tab_read_only(index)
+        || store::tab_file_path(index).is_none_or(|p| !store::format::is_text(&p))
+}
+
+pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> Vec<AnyElement> {
+    let split = split.into();
+    let focus = move || store::focus_group(split);
+    let mut items = close_batch_menu_items(split, store::TabTarget::File(idx));
+    items.extend([
         context_menu_action(
             None,
             tr("tab_menu.close_unmodified"),
@@ -358,5 +379,6 @@ pub(super) fn tab_context_menu_items(idx: usize, split: impl Into<GroupId>) -> V
             move || store::begin_rename_tab(idx),
         )
         .into_element(),
-    ]
+    ]);
+    items
 }

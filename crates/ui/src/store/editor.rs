@@ -88,22 +88,34 @@ pub fn tab_has_error(idx: usize) -> bool {
     })
 }
 
-pub fn can_close_other_tabs(split: impl Into<GroupId>, idx: usize) -> bool {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TabTarget {
+    File(usize),
+    GitPreview,
+    GitReview,
+}
+
+pub(crate) fn can_close_target_other_tabs(split: impl Into<GroupId>, target: TabTarget) -> bool {
     let group = split.into();
-    state().with(|s| {
-        s.group_tabs(group)
-            .iter()
-            .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
-    })
+    let git = crate::plugins::vcs::diff_tabs::group_tabs(group.legacy_split());
+    state().with(|s| can_close_batch(s, group, git, Closing::Others, Some(target)))
+}
+
+pub(crate) fn can_close_target_side_tabs(
+    split: impl Into<GroupId>,
+    target: TabTarget,
+    left: bool,
+) -> bool {
+    let group = split.into();
+    let git = crate::plugins::vcs::diff_tabs::group_tabs(group.legacy_split());
+    let mode = if left { Closing::Left } else { Closing::Right };
+    state().with(|s| can_close_batch(s, group, git, mode, Some(target)))
 }
 
 pub fn can_close_all_tabs(split: impl Into<GroupId>) -> bool {
     let group = split.into();
-    state().with(|s| {
-        s.group_tabs(group)
-            .iter()
-            .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
-    })
+    let git = crate::plugins::vcs::diff_tabs::group_tabs(group.legacy_split());
+    state().with(|s| can_close_batch(s, group, git, Closing::All, None))
 }
 
 pub fn can_close_unmodified_tabs(split: impl Into<GroupId>) -> bool {
@@ -648,11 +660,48 @@ pub(crate) fn apply_editor_tabs() {
     });
 }
 
+fn group_has_overlay_tabs(group: GroupId) -> bool {
+    let split = group.legacy_split();
+    if crate::plugins::vcs::diff_tabs::group_tabs_untracked(split).any() {
+        return true;
+    }
+    crate::plugins::vcs::diff_tabs::has_project_scope()
+        && (crate::windows::resources::string_tabs::has_tabs(split)
+            || crate::editor::compare::has_tabs(split))
+}
+
+fn collapse_empty_split_if_needed() {
+    let should_collapse = state().with_untracked(|s| {
+        let focused = s.groups.focused;
+        !focused.is_primary()
+            && s.groups.leaf_count() > 1
+            && s.group_tabs(focused).is_empty()
+            && !group_has_overlay_tabs(focused)
+    });
+    if !should_collapse {
+        return;
+    }
+    state().update(|s| {
+        let focused = s.groups.focused;
+        if !focused.is_primary() && s.groups.leaf_count() > 1 && s.group_tabs(focused).is_empty() {
+            s.close_group_transfer(focused);
+            let next_group = s.groups.focused;
+            let remaining = s.group_tabs(next_group);
+            let next = s
+                .active_file_index
+                .filter(|i| remaining.contains(i))
+                .or_else(|| remaining.first().copied());
+            s.active_file_index = next;
+            s.set_group_active(next_group, next);
+        }
+    });
+}
+
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
     let group = s.groups.focused;
     let tabs = s.group_tabs(group);
     if tabs.is_empty() {
-        if s.groups.leaf_count() > 1 {
+        if s.groups.leaf_count() > 1 && !group_has_overlay_tabs(group) {
             s.close_group_transfer(group);
         }
         let focused = s.groups.focused;
@@ -781,6 +830,76 @@ enum Closing {
     Unmodified,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct BatchSelection {
+    at: usize,
+    git: crate::plugins::vcs::diff_tabs::GroupTabs,
+}
+
+fn batch_selection(
+    file_tabs: &[usize],
+    git: crate::plugins::vcs::diff_tabs::GroupTabs,
+    mode: Closing,
+    target: Option<TabTarget>,
+) -> Option<BatchSelection> {
+    let preview_pos = file_tabs.len();
+    let review_pos = preview_pos + usize::from(git.preview);
+    let at = match target {
+        Some(TabTarget::File(index)) => file_tabs.iter().position(|&i| i == index)?,
+        Some(TabTarget::GitPreview) => git.preview.then_some(preview_pos)?,
+        Some(TabTarget::GitReview) => git.review.then_some(review_pos)?,
+        None => 0,
+    };
+    let closes_pos = |pos: usize| match mode {
+        Closing::One => pos == at,
+        Closing::Others => pos != at,
+        Closing::Left => pos < at,
+        Closing::Right => pos > at,
+        Closing::All => true,
+        Closing::Unmodified => false,
+    };
+    let close_git = crate::plugins::vcs::diff_tabs::GroupTabs {
+        preview: git.preview && closes_pos(preview_pos),
+        review: git.review && closes_pos(review_pos),
+    };
+    Some(BatchSelection { at, git: close_git })
+}
+
+fn should_close_file(file: &FileEntry, mode: Closing, pos: usize, at: usize) -> bool {
+    if mode != Closing::One && file.pinned {
+        return false;
+    }
+    match mode {
+        Closing::One => pos == at,
+        Closing::Others => pos != at,
+        Closing::Left => pos < at,
+        Closing::Right => pos > at,
+        Closing::All => true,
+        Closing::Unmodified => !file.dirty,
+    }
+}
+
+fn can_close_batch(
+    s: &IdeState,
+    group: GroupId,
+    git: crate::plugins::vcs::diff_tabs::GroupTabs,
+    mode: Closing,
+    target: Option<TabTarget>,
+) -> bool {
+    let file_tabs = s.group_tabs(group);
+    let Some(sel) = batch_selection(&file_tabs, git, mode, target) else {
+        return false;
+    };
+    if sel.git.any() {
+        return true;
+    }
+    file_tabs.iter().enumerate().any(|(pos, &i)| {
+        s.files
+            .get(i)
+            .is_some_and(|file| should_close_file(file, mode, pos, sel.at))
+    })
+}
+
 struct ClosingTab {
     path: PathBuf,
     // Saving and discarding are both decisions about the displayed revision.
@@ -794,6 +913,7 @@ pub(crate) struct ClosePlan {
     mode: Closing,
     keep: Option<PathBuf>,
     tabs: std::rc::Rc<[ClosingTab]>,
+    git: crate::plugins::vcs::diff_tabs::GroupTabs,
 }
 
 fn final_view(s: &IdeState, group: GroupId, index: usize) -> bool {
@@ -801,30 +921,21 @@ fn final_view(s: &IdeState, group: GroupId, index: usize) -> bool {
 }
 
 impl ClosePlan {
-    fn capture(s: &IdeState, mode: Closing, index: Option<usize>) -> Option<Self> {
-        let group_id = s.groups.focused;
+    fn capture(
+        s: &IdeState,
+        group_id: GroupId,
+        git: crate::plugins::vcs::diff_tabs::GroupTabs,
+        mode: Closing,
+        target: Option<TabTarget>,
+    ) -> Option<Self> {
         let group = s.group_tabs(group_id);
-        let at = match index {
-            Some(index) => group.iter().position(|&i| i == index)?,
-            None => 0,
-        };
+        let sel = batch_selection(&group, git, mode, target)?;
         let tabs = group
             .iter()
             .enumerate()
             .filter_map(|(pos, &i)| {
                 let file = s.files.get(i)?;
-                if mode != Closing::One && file.pinned {
-                    return None;
-                }
-                let close = match mode {
-                    Closing::One => pos == at,
-                    Closing::Others => pos != at,
-                    Closing::Left => pos < at,
-                    Closing::Right => pos > at,
-                    Closing::All => true,
-                    Closing::Unmodified => !file.dirty,
-                };
-                close.then(|| ClosingTab {
+                should_close_file(file, mode, pos, sel.at).then(|| ClosingTab {
                     path: file.full_path.clone(),
                     dirty: file
                         .content
@@ -833,15 +944,19 @@ impl ClosePlan {
                 })
             })
             .collect();
+        let keep = match target {
+            Some(TabTarget::File(i)) if mode == Closing::Others => {
+                s.files.get(i).map(|f| f.full_path.clone())
+            }
+            _ => None,
+        };
         Some(Self {
             root: s.project.root.clone(),
             group: group_id,
             mode,
-            keep: index
-                .and_then(|i| s.files.get(i))
-                .filter(|_| mode == Closing::Others)
-                .map(|f| f.full_path.clone()),
+            keep,
             tabs,
+            git: sel.git,
         })
     }
 
@@ -897,9 +1012,11 @@ impl ClosePlan {
                 }
             }
         }
+        let legacy_split = self.group.legacy_split();
+        if self.git.any() {
+            crate::plugins::vcs::diff_tabs::close_group_tabs(legacy_split, self.git);
+        }
         if self.mode == Closing::All {
-            let legacy_split = self.group.legacy_split();
-            crate::plugins::vcs::diff_tabs::close_group(legacy_split);
             crate::windows::resources::string_tabs::close_clean(legacy_split);
             crate::editor::compare::close_group(legacy_split);
         }
@@ -948,17 +1065,45 @@ impl ClosePlan {
             };
             reconcile_open_tabs(s, preferred, previous);
         });
+        let legacy_split = self.group.legacy_split();
+        let no_files_left = state().with_untracked(|s| s.group_tabs(self.group).is_empty());
+        if (no_files_left || (self.mode == Closing::Others && self.keep.is_none()))
+            && matches!(self.mode, Closing::Others | Closing::Left | Closing::One)
+            && crate::plugins::vcs::diff_tabs::group_tabs_untracked(legacy_split).any()
+        {
+            crate::plugins::vcs::diff_tabs::ensure_visible(legacy_split);
+        }
+        collapse_empty_split_if_needed();
         crate::projects::after_render(|| crate::plugins::EditorTarget::active().focus_source());
         Ok(())
     }
 }
 
 fn close(mode: Closing, index: Option<usize>) {
+    let group = state().with_untracked(|s| s.groups.focused);
+    close_in_group(group, mode, index.map(TabTarget::File));
+}
+
+fn close_in_group(group: GroupId, mode: Closing, target: Option<TabTarget>) {
     if crate::editor::close::is_open() {
         return;
     }
-    let capture = || state().with_untracked(|s| ClosePlan::capture(s, mode, index));
+    focus_group(group);
+    let git = crate::plugins::vcs::diff_tabs::group_tabs_untracked(group.legacy_split());
+    let capture = || {
+        state().with_untracked(|s| {
+            let target_group = if s.groups.has_group(group) {
+                group
+            } else {
+                s.groups.focused
+            };
+            ClosePlan::capture(s, target_group, git, mode, target)
+        })
+    };
     let Some(mut plan) = capture() else { return };
+    if mode != Closing::All && plan.tabs.is_empty() && !plan.git.any() {
+        return;
+    }
     if plan.group.is_primary()
         && crate::editor::manifest::opened()
         && active_file_index()
@@ -982,6 +1127,26 @@ pub fn close_tab(index: usize) {
     close(Closing::One, Some(index))
 }
 
+pub(crate) fn close_target_tab(split: impl Into<GroupId>, target: TabTarget) {
+    close_in_group(split.into(), Closing::One, Some(target));
+}
+
+pub(crate) fn close_target_other_tabs(split: impl Into<GroupId>, target: TabTarget) {
+    close_in_group(split.into(), Closing::Others, Some(target));
+}
+
+pub(crate) fn close_target_side_tabs(split: impl Into<GroupId>, target: TabTarget, left: bool) {
+    close_in_group(
+        split.into(),
+        if left { Closing::Left } else { Closing::Right },
+        Some(target),
+    );
+}
+
+pub(crate) fn close_group_all_tabs(split: impl Into<GroupId>) {
+    close_in_group(split.into(), Closing::All, None);
+}
+
 pub(super) fn discard_preview(index: usize) {
     state().update(|s| {
         let group = s.groups.focused;
@@ -1001,6 +1166,7 @@ pub fn close_active_tab() {
         || crate::plugins::vcs::diff_tabs::close_active(super::split_focused())
         || crate::windows::resources::string_tabs::close_active(super::split_focused())
     {
+        collapse_empty_split_if_needed();
         return;
     }
     if let Some(idx) = active_file_index() {
@@ -1022,13 +1188,6 @@ fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> us
         closed += 1;
     }
     closed
-}
-
-pub(crate) fn close_side_tabs(index: usize, left: bool) {
-    close(
-        if left { Closing::Left } else { Closing::Right },
-        Some(index),
-    )
 }
 
 pub(crate) fn can_copy_path_line(index: usize, split: impl Into<GroupId>) -> bool {
@@ -1129,11 +1288,8 @@ pub(crate) fn move_tab_to_opposite(index: usize, from: impl Into<GroupId>) {
     move_tab(index, from, dest, None);
 }
 
-pub fn close_other_tabs(keep_index: usize) {
-    close(Closing::Others, Some(keep_index))
-}
-
-pub fn close_all_tabs() {
+#[cfg(test)]
+pub(crate) fn close_all_tabs() {
     close(Closing::All, None)
 }
 
@@ -2572,6 +2728,27 @@ pub(crate) fn ensure_compare_split(direction: SplitDirection) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_test_files(entries: &[(&str, &str, bool, bool)]) {
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.files = entries
+            .iter()
+            .map(|&(name, content, pinned, dirty)| FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.to_owned().into(),
+                display_name: name.to_owned().into(),
+                language: open_deveco_core::LanguageId::ArkTs,
+                content: Some(content.to_owned().into()),
+                dirty,
+                pinned,
+            })
+            .collect();
+        s.open_tabs = (0..entries.len()).collect();
+        s.active_file_index = (!entries.is_empty()).then_some(0);
+    });
+}
+
+#[cfg(test)]
 mod tab_tests {
     use super::*;
 
@@ -2847,5 +3024,251 @@ mod tab_tests {
         app.wait_for("status=Copied Path with Line Number")?;
         app.wait_for("build_count=0")?;
         Ok(())
+    }
+
+    #[test]
+    fn batch_close_enablement_and_capture_include_group_git_diff_tabs() {
+        let make_file = |name: &'static str, pinned: bool, dirty: bool| FileEntry {
+            full_path: PathBuf::from(name),
+            path: name.into(),
+            display_name: name.into(),
+            language: open_deveco_core::LanguageId::ArkTs,
+            content: Some("body".into()),
+            dirty,
+            pinned,
+        };
+        let preview_only = crate::plugins::vcs::diff_tabs::GroupTabs {
+            preview: true,
+            review: false,
+        };
+        let preview_and_review = crate::plugins::vcs::diff_tabs::GroupTabs {
+            preview: true,
+            review: true,
+        };
+
+        // Single source file + Git diff preview in the primary group.
+        let single = IdeState {
+            files: vec![make_file("main.ets", false, false)],
+            open_tabs: vec![0],
+            active_file_index: Some(0),
+            ..Default::default()
+        };
+        assert!(can_close_batch(
+            &single,
+            GroupId::PRIMARY,
+            preview_only,
+            Closing::Others,
+            Some(TabTarget::File(0)),
+        ));
+        assert!(can_close_batch(
+            &single,
+            GroupId::PRIMARY,
+            preview_only,
+            Closing::Right,
+            Some(TabTarget::File(0)),
+        ));
+        assert!(!can_close_batch(
+            &single,
+            GroupId::PRIMARY,
+            preview_only,
+            Closing::Left,
+            Some(TabTarget::File(0)),
+        ));
+        let others = ClosePlan::capture(
+            &single,
+            GroupId::PRIMARY,
+            preview_only,
+            Closing::Others,
+            Some(TabTarget::File(0)),
+        )
+        .unwrap();
+        assert!(others.tabs.is_empty());
+        assert_eq!(others.git, preview_only);
+        let right = ClosePlan::capture(
+            &single,
+            GroupId::PRIMARY,
+            preview_only,
+            Closing::Right,
+            Some(TabTarget::File(0)),
+        )
+        .unwrap();
+        assert!(right.tabs.is_empty());
+        assert_eq!(right.git, preview_only);
+
+        // Split group with pinned, clean target, dirty file, Git preview, and Git review tab.
+        let mut split = IdeState {
+            files: vec![
+                make_file("pinned.ets", true, false),
+                make_file("target.ets", false, false),
+                make_file("dirty.ets", false, true),
+            ],
+            open_tabs: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let right_group = split
+            .groups
+            .split_group(GroupId::PRIMARY, SplitDirection::Right)
+            .unwrap();
+        for idx in 0..3 {
+            split.join_group(idx, right_group);
+        }
+        split.groups.primary_excluded = [0, 1, 2].into_iter().collect();
+
+        assert!(!can_close_batch(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Left,
+            Some(TabTarget::File(1)),
+        ));
+        let file_others = ClosePlan::capture(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Others,
+            Some(TabTarget::File(1)),
+        )
+        .unwrap();
+        assert_eq!(file_others.tabs.len(), 1);
+        assert_eq!(file_others.tabs[0].path, PathBuf::from("dirty.ets"));
+        assert!(file_others.tabs[0].dirty.is_some());
+        assert_eq!(file_others.git, preview_and_review);
+
+        let from_preview_others = ClosePlan::capture(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Others,
+            Some(TabTarget::GitPreview),
+        )
+        .unwrap();
+        let closed_paths: Vec<PathBuf> = from_preview_others
+            .tabs
+            .iter()
+            .map(|t| t.path.clone())
+            .collect();
+        assert_eq!(
+            closed_paths,
+            vec![PathBuf::from("target.ets"), PathBuf::from("dirty.ets")]
+        );
+        assert_eq!(
+            from_preview_others.git,
+            crate::plugins::vcs::diff_tabs::GroupTabs {
+                preview: false,
+                review: true,
+            }
+        );
+
+        let from_preview_right = ClosePlan::capture(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Right,
+            Some(TabTarget::GitPreview),
+        )
+        .unwrap();
+        assert!(from_preview_right.tabs.is_empty());
+        assert_eq!(
+            from_preview_right.git,
+            crate::plugins::vcs::diff_tabs::GroupTabs {
+                preview: false,
+                review: true,
+            }
+        );
+
+        let from_review_left = ClosePlan::capture(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Left,
+            Some(TabTarget::GitReview),
+        )
+        .unwrap();
+        assert_eq!(from_review_left.tabs.len(), 2);
+        assert_eq!(from_review_left.git, preview_only);
+        assert!(!can_close_batch(
+            &split,
+            right_group,
+            preview_and_review,
+            Closing::Right,
+            Some(TabTarget::GitReview),
+        ));
+    }
+
+    #[test]
+    fn batch_close_in_split_group_keeps_other_group_files_and_diff_tabs_intact()
+    -> Result<(), String> {
+        #[component]
+        fn Harness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            seed_test_files(&[
+                ("p.ets", "body-0", true, false),
+                ("k.ets", "body-1", false, false),
+                ("d.ets", "body-2", false, true),
+                ("s.ets", "body-3", false, false),
+            ]);
+            select_file(1);
+            split_tab_in(3, GroupId::PRIMARY, SplitDirection::Right, true);
+            crate::plugins::vcs::diff_tabs::seed_preview(false, "a.ets");
+            crate::plugins::vcs::diff_tabs::seed_preview(true, "b.ets");
+            focus_group(GroupId::PRIMARY);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    nsh_base::button()
+                        .child(text("Run Close Others"))
+                        .on_press(|| {
+                            assert!(can_close_target_other_tabs(
+                                GroupId::PRIMARY,
+                                TabTarget::File(1),
+                            ));
+                            assert!(can_close_target_side_tabs(
+                                GroupId::PRIMARY,
+                                TabTarget::File(1),
+                                false,
+                            ));
+                            assert!(!can_close_target_side_tabs(
+                                GroupId::PRIMARY,
+                                TabTarget::File(1),
+                                true,
+                            ));
+                            close_target_other_tabs(GroupId::PRIMARY, TabTarget::File(1));
+                        }),
+                )
+                .child(text(|| {
+                    format!(
+                        "State A {:?} {} B {:?} {}",
+                        group_tabs(GroupId::PRIMARY),
+                        crate::plugins::vcs::diff_tabs::has_preview(false),
+                        group_tabs(GroupId::SPLIT),
+                        crate::plugins::vcs::diff_tabs::has_preview(true),
+                    )
+                }))
+                .child(when(
+                    crate::editor::close::is_open,
+                    crate::editor::close::dialog,
+                ))
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("State A [0, 1, 2] true B [3] true")?;
+        app.press("Run Close Others")?;
+        app.wait_for("id:close-cancel")?;
+        // Dirty confirmation open: diff tab in Group A must still be present.
+        app.wait_for("State A [0, 1, 2] true B [3] true")?;
+        app.press("id:close-cancel")?;
+        app.wait_for_gone("id:close-cancel", std::time::Duration::from_secs(1))?;
+        app.wait_for("State A [0, 1, 2] true B [3] true")?;
+
+        app.press("Run Close Others")?;
+        app.wait_for("id:close-discard")?;
+        app.press("id:close-discard")?;
+        app.wait_for("State A [0, 1] false B [3] true")
     }
 }
