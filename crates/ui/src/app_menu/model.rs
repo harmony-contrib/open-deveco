@@ -2775,4 +2775,501 @@ mod tests {
         ui.wait_for_gone("id:quick-start", timeout)?;
         ui.wait_for("Screen:Workspace Tabs:[] Dirty:false Content:")
     }
+
+    #[derive(Default)]
+    struct TodoMenuGate {
+        blocked: bool,
+        calls: usize,
+        active: usize,
+        max_active: usize,
+        items_by_root:
+            std::collections::BTreeMap<std::path::PathBuf, Vec<open_deveco_core::TodoMatch>>,
+    }
+
+    type SharedTodoMenuGate = std::sync::Arc<(std::sync::Mutex<TodoMenuGate>, std::sync::Condvar)>;
+
+    struct ReleaseTodoMenuGate(SharedTodoMenuGate);
+
+    impl Drop for ReleaseTodoMenuGate {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.0;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.blocked = false;
+            cv.notify_all();
+        }
+    }
+
+    struct TodoMenuProjectService {
+        base: std::sync::Arc<dyn open_deveco_core::ProjectService>,
+        gate: SharedTodoMenuGate,
+    }
+
+    impl open_deveco_core::ProjectService for TodoMenuProjectService {
+        fn name(&self) -> &'static str {
+            self.base.name()
+        }
+        fn detect_project(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+            self.base.detect_project(root)
+        }
+        fn list_recent_projects(
+            &self,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>> {
+            self.base.list_recent_projects()
+        }
+        fn save_recent_project(
+            &self,
+            info: &open_deveco_core::ProjectInfo,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_recent_project(info)
+        }
+        fn load_watches(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<String>> {
+            self.base.load_watches(root)
+        }
+        fn save_watches(
+            &self,
+            root: &std::path::Path,
+            watches: &[String],
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_watches(root, watches)
+        }
+        fn load_breakpoints(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::DebugBreakpoints> {
+            self.base.load_breakpoints(root)
+        }
+        fn save_breakpoints(
+            &self,
+            root: &std::path::Path,
+            state: &open_deveco_core::DebugBreakpoints,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_breakpoints(root, state)
+        }
+        fn list_project_files(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+            self.base.list_project_files(root)
+        }
+        fn read_project_file(
+            &self,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<String> {
+            self.base.read_project_file(path)
+        }
+        fn write_project_file(
+            &self,
+            path: &std::path::Path,
+            content: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.write_project_file(path, content)
+        }
+        fn rename_project_file(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.rename_project_file(from, to)
+        }
+        fn create_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+            dir: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.create_project_entry(root, path, dir)
+        }
+        fn delete_project_entry(
+            &self,
+            root: &std::path::Path,
+            path: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.delete_project_entry(root, path)
+        }
+        fn index_resources(
+            &self,
+            root: &std::path::Path,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+            self.base.index_resources(root)
+        }
+        fn extract_outline(
+            &self,
+            path: &std::path::Path,
+            source: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+            self.base.extract_outline(path, source)
+        }
+        fn load_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.load_toolchain_settings()
+        }
+        fn save_toolchain_settings(
+            &self,
+            settings: &open_deveco_core::ToolchainSettings,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_toolchain_settings(settings)
+        }
+        fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_ui_locale()
+        }
+        fn save_ui_locale(&self, locale: Option<&str>) -> open_deveco_core::CoreResult<()> {
+            self.base.save_ui_locale(locale)
+        }
+        fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.load_log_level()
+        }
+        fn save_log_level(
+            &self,
+            level: open_deveco_core::LogRecordLevel,
+        ) -> open_deveco_core::CoreResult<()> {
+            self.base.save_log_level(level)
+        }
+        fn detect_toolchain_settings(
+            &self,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+            self.base.detect_toolchain_settings()
+        }
+        fn watch_workspace(&self, root: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+            self.base.watch_workspace(root)
+        }
+        fn take_workspace_changed(&self) -> bool {
+            self.base.take_workspace_changed()
+        }
+        fn resolve_resource(
+            &self,
+            root: &std::path::Path,
+            expr: &str,
+        ) -> open_deveco_core::CoreResult<Option<String>> {
+            self.base.resolve_resource(root, expr)
+        }
+        fn scan_todo_patterns(
+            &self,
+            path: &std::path::Path,
+            _is_file: bool,
+            patterns: &[open_deveco_core::TodoPattern],
+            _multiline: bool,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::TodoMatch>> {
+            let (lock, cv) = &*self.gate;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.calls += 1;
+            guard.active += 1;
+            guard.max_active = guard.max_active.max(guard.active);
+            cv.notify_all();
+            while guard.blocked {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            guard.active -= 1;
+            let matches = guard
+                .items_by_root
+                .get(path)
+                .into_iter()
+                .flatten()
+                .filter(|item| patterns.iter().any(|p| p.name == item.name))
+                .cloned()
+                .collect();
+            cv.notify_all();
+            Ok(matches)
+        }
+    }
+
+    static TODO_MENU_CTX: std::sync::Mutex<Option<(crate::Appearance, SharedTodoMenuGate)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn ViewToolWindowsTodoHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        let (appearance, gate) = TODO_MENU_CTX.lock().unwrap().clone().unwrap();
+        let mut services = crate::services::test_services();
+        services.project = std::sync::Arc::new(TodoMenuProjectService {
+            base: services.project.clone(),
+            gate: gate.clone(),
+        });
+        let window_id = if matches!(appearance, crate::Appearance::Light) {
+            4021
+        } else {
+            4022
+        };
+        crate::projects::mount_test_panel(
+            window_id,
+            "view-tool-windows-todo",
+            std::path::PathBuf::from("empty-proj"),
+            services,
+            appearance,
+            move || {
+                crate::plugins::initialize();
+                store::seed_plugin_editor();
+                store::mcp::test_support::prepare_test_workspace(std::path::PathBuf::from(
+                    "empty-proj",
+                ));
+                store::update_active_content("unsaved".into());
+                let release_gate = gate.clone();
+                let block_gate = gate.clone();
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(expanded_menu())
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(crate::controls::secondary_button("Lang En", || {
+                                store::set_ui_language(LanguageOption::En);
+                            }))
+                            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                                store::set_ui_language(LanguageOption::ZhCn);
+                            }))
+                            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                                store::set_ui_language(LanguageOption::ZhTw);
+                            }))
+                            .child(crate::controls::secondary_button("Lang Ru", || {
+                                store::set_ui_language(LanguageOption::Ru);
+                            }))
+                            .child(crate::controls::secondary_button(
+                                "Open Todo Menu Action",
+                                || {
+                                    let items = menus(false)();
+                                    let view_group =
+                                        items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                                    let tool_windows = view_group
+                                        .children
+                                        .iter()
+                                        .find(|g| g.key == Some("menu.tool_windows"))
+                                        .unwrap();
+                                    let todo = tool_windows
+                                        .children
+                                        .iter()
+                                        .find(|item| item.label == tr_string("todo.title")())
+                                        .expect("TODO entry in View -> Tool Windows");
+                                    (todo.run.as_ref().expect("todo tool window action"))();
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Switch Populated Project",
+                                move || {
+                                    let (lock, cv) = &*block_gate;
+                                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.blocked = true;
+                                    guard.calls = 0;
+                                    guard.max_active = 0;
+                                    cv.notify_all();
+                                    drop(guard);
+                                    store::mcp::test_support::prepare_test_workspace(
+                                        std::path::PathBuf::from("todo-proj"),
+                                    );
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Release Todo Scan",
+                                move || {
+                                    let (lock, cv) = &*release_gate;
+                                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.blocked = false;
+                                    cv.notify_all();
+                                },
+                            )),
+                    )
+                    .child(text(|| {
+                        let items = menus(false)();
+                        let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                        let tool_windows = view_group
+                            .children
+                            .iter()
+                            .find(|g| g.key == Some("menu.tool_windows"))
+                            .unwrap();
+                        let expected = tr_string("todo.title")();
+                        let count = tool_windows
+                            .children
+                            .iter()
+                            .filter(|item| item.label == expected)
+                            .count();
+                        format!("TodoMenu:{expected}:{count}")
+                    }))
+                    .child(text(|| {
+                        format!("TodoVisible:{}", store::BottomTab::Todo.visible())
+                    }))
+                    .child(text(|| {
+                        format!("ActiveBottom:{:?}", store::active_bottom_tab())
+                    }))
+                    .child(text(|| format!("Content:{}", store::active_content())))
+                    .child(crate::workspace::workspace_shell())
+            },
+        )
+    }
+
+    #[test]
+    fn view_tool_windows_todo_shares_instance_preserves_state_and_handles_empty_project_across_locales_and_themes()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        struct ResetCtx;
+        impl Drop for ResetCtx {
+            fn drop(&mut self) {
+                *TODO_MENU_CTX.lock().unwrap() = None;
+            }
+        }
+        let _reset = ResetCtx;
+
+        for appearance in [crate::Appearance::Light, crate::Appearance::Dark] {
+            let mut items_by_root = std::collections::BTreeMap::new();
+            items_by_root.insert(
+                std::path::PathBuf::from("todo-proj"),
+                vec![
+                    open_deveco_core::TodoMatch {
+                        path: "todo-proj/entry/src/Main.ets".into(),
+                        line: 1,
+                        column: 4,
+                        name: "TODO".into(),
+                        text: "TODO keep me".into(),
+                    },
+                    open_deveco_core::TodoMatch {
+                        path: "todo-proj/entry/src/Main.ets".into(),
+                        line: 2,
+                        column: 4,
+                        name: "FIXME".into(),
+                        text: "FIXME shared filter".into(),
+                    },
+                ],
+            );
+            let gate = std::sync::Arc::new((
+                std::sync::Mutex::new(TodoMenuGate {
+                    blocked: false,
+                    calls: 0,
+                    active: 0,
+                    max_active: 0,
+                    items_by_root,
+                }),
+                std::sync::Condvar::new(),
+            ));
+            let _gate_guard = ReleaseTodoMenuGate(gate.clone());
+            *TODO_MENU_CTX.lock().unwrap() = Some((appearance, gate.clone()));
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<ViewToolWindowsTodoHarness>());
+            config.environment.os = Os::MacOs;
+            config.viewport = nsh_engine::Size::new(px(1240.), px(920.));
+            let mut ui = Headless::start(config).expect("view tool windows todo harness");
+            ui.wait_for("TodoMenu:TODO:1")?;
+
+            // Localized menu verification across all 4 locales.
+            for (button, expected) in [
+                ("Lang En", "TodoMenu:TODO:1"),
+                ("Lang ZhCn", "TodoMenu:TODO:1"),
+                ("Lang ZhTw", "TodoMenu:TODO:1"),
+                ("Lang Ru", "TodoMenu:TODO:1"),
+            ] {
+                ui.press(button)?;
+                ui.wait_for(expected)?;
+            }
+            ui.press("Lang En")?;
+            ui.wait_for("TodoVisible:false")?;
+
+            // Opening View -> Tool Windows exposes TODO; Escape dismisses without opening TODO.
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("TODO")?;
+            ui.press_key("escape")?;
+            ui.press_key("escape")?;
+            ui.wait_for_gone("TODO", timeout)?;
+            assert!(ui.screen().layout("id:todo-panel")?.is_none());
+
+            // Activate TODO via the View -> Tool Windows menu popup in an empty project.
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("TODO")?;
+            ui.press("TODO")?;
+            ui.wait_for("id:dock.BottomLeft >> id:todo-panel")?;
+            ui.wait_for("Found 0 TODO items in 0 files")?;
+            ui.wait_for("id:todo.empty")?;
+            ui.wait_for("id:todo.no-preview")?;
+            assert!(!ui.screen().enabled("id:todo.next")?);
+            assert!(!ui.screen().enabled("id:todo.previous")?);
+
+            // Switch to populated project with blocked scan, hide & reopen from View -> Tool Windows.
+            ui.press("Open Todo Menu Action")?;
+            ui.wait_for_gone("id:todo-panel", timeout)?;
+            ui.press("Switch Populated Project")?;
+            ui.press("Open Todo Menu Action")?;
+            ui.wait_for("id:dock.BottomLeft >> id:todo-panel")?;
+            {
+                let (lock, cv) = &*gate;
+                let mut guard = lock.lock().unwrap();
+                while guard.calls == 0 {
+                    guard = cv.wait(guard).unwrap();
+                }
+                assert_eq!(guard.calls, 1);
+                assert_eq!(guard.max_active, 1);
+            }
+
+            // Reopen while scan #1 is still in flight: no duplicate scan tasks stack up.
+            ui.press("Open Todo Menu Action")?;
+            ui.wait_for_gone("id:todo-panel", timeout)?;
+            ui.press("Open Todo Menu Action")?;
+            ui.wait_for("id:dock.BottomLeft >> id:todo-panel")?;
+            assert_eq!(gate.0.lock().unwrap().calls, 1);
+            assert_eq!(gate.0.lock().unwrap().max_active, 1);
+
+            // Pick a non-default scope and filter before scan #1 completes.
+            ui.press("id:todo.scope")?;
+            ui.wait_for("id:todo.scope-picker")?;
+            ui.type_text("id:todo.filter", "FIXME")?;
+
+            // Finish scan #1 -> matches filtered item cleanly with exactly 1 scan call.
+            ui.press("Release Todo Scan")?;
+            ui.wait_for("Found 1 TODO item in 1 file")?;
+            assert_eq!(gate.0.lock().unwrap().calls, 1);
+            assert_eq!(gate.0.lock().unwrap().max_active, 1);
+
+            // Hide TODO, then open TODO from the sidebar stripe icon (`id:stripe.tool.todo.title`):
+            // same BottomTab::Todo instance, preserved scope + filter, and zero additional scans.
+            ui.press("Open Todo Menu Action")?;
+            ui.wait_for_gone("id:todo-panel", timeout)?;
+            ui.press("id:stripe.tool.todo.title >> TODO")?;
+            ui.wait_for("id:dock.BottomLeft >> id:todo-panel")?;
+            ui.wait_for("TodoVisible:true")?;
+            ui.wait_for("ActiveBottom:Todo")?;
+            ui.wait_for("id:todo.scope-picker")?;
+            ui.wait_for("Found 1 TODO item in 1 file")?;
+            assert_eq!(ui.screen().input_text("id:todo.filter")?, Some("FIXME"));
+            assert_eq!(gate.0.lock().unwrap().calls, 1);
+
+            // Also remove from sidebar and reopen via More Tool Windows (`id:stripe.open.todo.title`).
+            ui.right_click("id:stripe.tool.todo.title >> TODO")?;
+            ui.wait_for("Remove from Sidebar")?;
+            ui.press("Remove from Sidebar")?;
+            ui.wait_for_gone("id:stripe.tool.todo.title", timeout)?;
+            ui.wait_for_gone("id:todo-panel", timeout)?;
+            ui.press("id:stripe.more")?;
+            ui.wait_for("id:stripe.search")?;
+            ui.type_text("id:stripe.search", "todo")?;
+            ui.press("id:stripe.open.todo.title")?;
+            ui.wait_for("id:dock.BottomLeft >> id:todo-panel")?;
+            ui.wait_for("TodoVisible:true")?;
+            ui.wait_for("ActiveBottom:Todo")?;
+            ui.wait_for("id:todo.scope-picker")?;
+            ui.wait_for("Found 1 TODO item in 1 file")?;
+            assert_eq!(ui.screen().input_text("id:todo.filter")?, Some("FIXME"));
+            assert_eq!(gate.0.lock().unwrap().calls, 1);
+
+            // Escape inside the TODO tree or filter field returns focus to the active editor cleanly
+            // without clearing the user's filter text or closing the TODO panel.
+            ui.press("id:todo.match")?;
+            ui.press_key("escape")?;
+            ui.press_key("x")?;
+            ui.wait_for("Content:xunsaved")?;
+            ui.type_text("id:todo.filter", "")?;
+            ui.press_key("escape")?;
+            ui.press_key("y")?;
+            ui.wait_for("Content:xyunsaved")?;
+            assert_eq!(ui.screen().input_text("id:todo.filter")?, Some("FIXME"));
+        }
+        Ok(())
+    }
 }

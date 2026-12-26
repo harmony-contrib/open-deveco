@@ -395,6 +395,7 @@ fn view_menu() -> Item {
         BottomTab::CodeLinter,
         BottomTab::CodeScanner,
         BottomTab::References,
+        BottomTab::Todo,
         BottomTab::UiGeneration,
     ] {
         items.push(action(tab.i18n_key(), move || {

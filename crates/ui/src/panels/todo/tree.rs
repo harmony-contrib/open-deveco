@@ -280,12 +280,13 @@ pub(super) fn panel(tree: Results) -> impl IntoElement {
                     move || {
                         tree.get().nodes[0].count == 0
                             && !index().with(|s| s.busy())
-                            && draft().with(|s| !s.filter.trim().is_empty())
+                            && index().with(|s| s.error.is_none())
                     },
                     || {
-                        text(tr("todo.empty"))
+                        view()
+                            .test_id("todo.empty")
                             .px_2()
-                            .text_color(|| theme().muted_foreground)
+                            .child(text(tr("todo.empty")).text_color(|| theme().muted_foreground))
                     },
                 )),
         )
