@@ -8,12 +8,71 @@ use super::*;
 
 #[cfg(test)]
 mod capability_tests;
+#[cfg(test)]
+mod migration_tests;
 
 #[cfg(test)]
 pub(crate) fn seed_debug_snapshot(snapshot: DebugSessionSnapshot) {
     state().update(|s| {
         s.watches = snapshot.watches.iter().map(|w| w.name.clone()).collect();
         s.debug_snapshot = Some(snapshot);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_session_config() -> DebugSessionConfig {
+    state().with_untracked(|s| {
+        debug_config(
+            s,
+            "dev".into(),
+            "com.example.app".into(),
+            DebuggerType::ArkTs,
+        )
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn seed_breakpoint_migration_fixture(
+    root: PathBuf,
+    files: Vec<(PathBuf, &str)>,
+    points: Vec<SourceBreakpoint>,
+    session: Option<DebugSessionSnapshot>,
+) {
+    let entries: Vec<FileEntry> = files
+        .into_iter()
+        .map(|(path, content)| FileEntry {
+            path: path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+            display_name: path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file.ets")
+                .to_owned()
+                .into(),
+            full_path: path,
+            content: Some(content.to_owned().into()),
+            language: LanguageId::ArkTs,
+            dirty: false,
+            pinned: false,
+        })
+        .collect();
+    state().update(|s| {
+        *s = IdeState::default();
+        s.screen = AppScreen::Workspace;
+        s.project.root = root;
+        s.preferences.editor_options.smart_keys.smart_indent = false;
+        s.preferences.editor_options.smart_keys.paired_brackets = false;
+        s.preferences.editor_options.smart_keys.paired_quotes = false;
+        s.preferences.editor_options.smart_keys.documentation_stub = false;
+        s.open_tabs = (0..entries.len()).collect();
+        s.active_file_index = (!entries.is_empty()).then_some(0);
+        s.files = entries;
+        s.breakpoints = points;
+        s.debug_snapshot = session;
     });
 }
 
@@ -707,6 +766,12 @@ pub fn toggle_breakpoint_at_line(line0: u32) {
     });
 }
 
+pub(super) fn same_source_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || open_deveco_core::path::normalize_workspace_path(a)
+            == open_deveco_core::path::normalize_workspace_path(b)
+}
+
 pub(crate) fn line_breakpoint(line0: u32) -> Option<SourceBreakpoint> {
     state().with(|s| {
         let file = &s.files.get(s.active_file_index?)?.full_path;
@@ -715,7 +780,7 @@ pub(crate) fn line_breakpoint(line0: u32) -> Option<SourceBreakpoint> {
             s.breakpoints
                 .iter()
                 .find(|p| {
-                    p.file == *file
+                    same_source_path(&p.file, file)
                         && p.line == line
                         && p.column.is_none()
                         && matches!(p.target, open_deveco_core::BreakpointTarget::Source)
@@ -784,11 +849,19 @@ pub(super) fn clear_dangling_dependencies(points: &mut [SourceBreakpoint]) -> bo
     let valid_lines: std::collections::HashSet<(PathBuf, u32)> = points
         .iter()
         .filter(|p| matches!(p.target, BreakpointTarget::Source) && p.column.is_none())
-        .map(|p| (p.file.clone(), p.line))
+        .map(|p| {
+            (
+                open_deveco_core::path::normalize_workspace_path(&p.file),
+                p.line,
+            )
+        })
         .collect();
     for point in points {
-        if let Some(target) = &point.after
-            && !valid_lines.contains(target)
+        if let Some((dep_file, dep_line)) = &point.after
+            && !valid_lines.contains(&(
+                open_deveco_core::path::normalize_workspace_path(dep_file),
+                *dep_line,
+            ))
         {
             point.after = None;
             changed = true;
@@ -799,7 +872,8 @@ pub(super) fn clear_dangling_dependencies(points: &mut [SourceBreakpoint]) -> bo
 
 pub(super) fn source_file_exists_in(files: &[FileEntry], path: &Path) -> bool {
     !path.as_os_str().is_empty()
-        && (files.iter().any(|f| f.full_path == path) || (path.is_absolute() && path.is_file()))
+        && (files.iter().any(|f| same_source_path(&f.full_path, path))
+            || (path.is_absolute() && path.is_file()))
 }
 
 pub(crate) fn source_file_present(path: &Path) -> bool {
@@ -940,6 +1014,31 @@ pub(crate) fn update_breakpoints(
     commit_breakpoints(points, mode, None);
 }
 
+fn sync_dap_source_breakpoints(
+    dap: &dyn DapService,
+    sid: &str,
+    old: &[SourceBreakpoint],
+    new: &[SourceBreakpoint],
+) -> CoreResult<()> {
+    let paths: std::collections::BTreeSet<&Path> =
+        old.iter().chain(new).map(|p| p.file.as_path()).collect();
+    for path in paths {
+        let group: Vec<SourceBreakpoint> = new
+            .iter()
+            .filter(|p| p.file.as_path() == path)
+            .cloned()
+            .collect();
+        if !old
+            .iter()
+            .filter(|p| p.file.as_path() == path)
+            .eq(group.iter())
+        {
+            dap.set_source_breakpoints(sid, path, &group)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn commit_breakpoints(
     points: Vec<SourceBreakpoint>,
     mode: Option<ExceptionBreakpoints>,
@@ -971,18 +1070,7 @@ pub(crate) fn commit_breakpoints(
         && read_debug(|s| s.backend == DebugBackendKind::LldbDap || s.peer_status.is_some())
             .unwrap_or(false);
     dispatch(move |dap, sid| {
-        let paths: std::collections::BTreeSet<_> =
-            old.iter().chain(&points).map(|p| &p.file).collect();
-        for path in paths {
-            let group = points
-                .iter()
-                .filter(|p| &p.file == path)
-                .cloned()
-                .collect::<Vec<_>>();
-            if !old.iter().filter(|p| &p.file == path).eq(group.iter()) {
-                dap.set_source_breakpoints(sid, path, &group)?;
-            }
-        }
+        sync_dap_source_breakpoints(dap, sid, &old, &points)?;
         if let Some(mode) = change {
             dap.set_exception_breakpoints(sid, mode)?;
         }
@@ -991,6 +1079,371 @@ pub(crate) fn commit_breakpoints(
         }
         Ok(())
     });
+}
+
+#[derive(Clone)]
+pub(super) struct BreakpointEditSync {
+    root: PathBuf,
+    data: DebugBreakpoints,
+    before: Vec<SourceBreakpoint>,
+    after: Vec<SourceBreakpoint>,
+    removed_notice: Option<String>,
+}
+
+const LINE_MATCH_MIN_PERMILLE: u32 = 600;
+const LINE_SIMILARITY_MAX_CHARS: usize = 160;
+const HUNK_ALIGN_MAX_CELLS: usize = 1024;
+const MAX_REMOVED_LINE_SNAPSHOTS: usize = 32;
+
+struct MigrationHunk {
+    before_start: u32,
+    before_end: u32,
+    after_start: u32,
+    after_len: u32,
+    line_map: Option<Vec<Option<u32>>>,
+}
+
+struct LineMigration {
+    whole_cleared: bool,
+    hunks: Vec<MigrationHunk>,
+}
+
+fn normalized_line_tokens(line: &str) -> Vec<char> {
+    let alnum: Vec<char> = line
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .take(LINE_SIMILARITY_MAX_CHARS)
+        .collect();
+    if !alnum.is_empty() {
+        return alnum;
+    }
+    line.chars()
+        .filter(|c| !c.is_whitespace())
+        .take(LINE_SIMILARITY_MAX_CHARS)
+        .collect()
+}
+
+fn line_similarity_permille(a: &str, b: &str) -> u32 {
+    let has_alnum_a = a.chars().any(|c| c.is_alphanumeric() || c == '_');
+    let has_alnum_b = b.chars().any(|c| c.is_alphanumeric() || c == '_');
+    if has_alnum_a != has_alnum_b {
+        return 0;
+    }
+    let lhs = normalized_line_tokens(a);
+    let rhs = normalized_line_tokens(b);
+    if lhs.is_empty() || rhs.is_empty() {
+        return 0;
+    }
+    let mut prev = vec![0usize; rhs.len() + 1];
+    let mut curr = vec![0usize; rhs.len() + 1];
+    for &ch_a in &lhs {
+        curr.fill(0);
+        for (j, &ch_b) in rhs.iter().enumerate() {
+            curr[j + 1] = if ch_a == ch_b {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(curr[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    let lcs = prev[rhs.len()];
+    ((lcs * 2000) / (lhs.len() + rhs.len())) as u32
+}
+
+fn align_replace_hunk(before_lines: &[&str], after_lines: &[&str]) -> Vec<Option<u32>> {
+    let m = before_lines.len();
+    let n = after_lines.len();
+    if m * n > HUNK_ALIGN_MAX_CELLS {
+        return (0..m)
+            .map(|i| if i < n { Some(i as u32) } else { None })
+            .collect();
+    }
+    let cols = n + 1;
+    let mut dp = vec![0u64; (m + 1) * cols];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            let skip = dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)]);
+            let sim = line_similarity_permille(before_lines[i], after_lines[j]);
+            let best = if sim >= LINE_MATCH_MIN_PERMILLE {
+                skip.max(u64::from(sim) + dp[(i + 1) * cols + (j + 1)])
+            } else {
+                skip
+            };
+            dp[i * cols + j] = best;
+        }
+    }
+    let mut mapping = vec![None; m];
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < m && j < n {
+        let cur = dp[i * cols + j];
+        let sim = line_similarity_permille(before_lines[i], after_lines[j]);
+        if sim >= LINE_MATCH_MIN_PERMILLE && cur == u64::from(sim) + dp[(i + 1) * cols + (j + 1)] {
+            mapping[i] = Some(j as u32);
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    mapping
+}
+
+impl LineMigration {
+    fn new(old: &str, new: &str) -> Self {
+        if new.is_empty() && !old.is_empty() {
+            return Self {
+                whole_cleared: true,
+                hunks: Vec::new(),
+            };
+        }
+        let old_lines: Vec<&str> = old
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let new_lines: Vec<&str> = new
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let mut input = imara_diff::InternedInput::default();
+        input.update_before(old_lines.iter().copied());
+        input.update_after(new_lines.iter().copied());
+        let mut diff = imara_diff::Diff::compute(imara_diff::Algorithm::Histogram, &input);
+        diff.postprocess_lines(&input);
+        let hunks = diff
+            .hunks()
+            .map(|hunk| {
+                let len_b = hunk.before.end.saturating_sub(hunk.before.start);
+                let len_a = hunk.after.end.saturating_sub(hunk.after.start);
+                let line_map = if len_b > 1 && len_a > 0 {
+                    let map = align_replace_hunk(
+                        &old_lines[hunk.before.start as usize..hunk.before.end as usize],
+                        &new_lines[hunk.after.start as usize..hunk.after.end as usize],
+                    );
+                    if len_b != len_a || map.iter().any(Option::is_some) {
+                        Some(map)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                MigrationHunk {
+                    before_start: hunk.before.start,
+                    before_end: hunk.before.end,
+                    after_start: hunk.after.start,
+                    after_len: len_a,
+                    line_map,
+                }
+            })
+            .collect();
+        Self {
+            whole_cleared: false,
+            hunks,
+        }
+    }
+
+    fn remap(&self, line1: u32) -> Option<u32> {
+        if self.whole_cleared {
+            return None;
+        }
+        let line0 = line1.saturating_sub(1);
+        let mut delta: i64 = 0;
+        for hunk in &self.hunks {
+            if line0 < hunk.before_start {
+                return Some(((i64::from(line0) + delta).max(0) as u32) + 1);
+            }
+            let before_len = hunk.before_end.saturating_sub(hunk.before_start);
+            if line0 < hunk.before_end {
+                if hunk.after_len == 0 {
+                    return None;
+                }
+                if before_len == 1 {
+                    return Some(hunk.after_start + 1);
+                }
+                let offset = (line0 - hunk.before_start) as usize;
+                if let Some(map) = &hunk.line_map {
+                    return map
+                        .get(offset)
+                        .copied()
+                        .flatten()
+                        .map(|mapped| hunk.after_start + mapped + 1);
+                }
+                return Some(hunk.after_start + offset as u32 + 1);
+            }
+            delta += i64::from(hunk.after_len) - i64::from(before_len);
+        }
+        Some(((i64::from(line0) + delta).max(0) as u32) + 1)
+    }
+}
+
+fn has_breakpoints_for_path(s: &IdeState, path: &Path) -> bool {
+    s.breakpoints.iter().any(|bp| {
+        (matches!(bp.target, BreakpointTarget::Source) && same_source_path(&bp.file, path))
+            || bp
+                .after
+                .as_ref()
+                .is_some_and(|(dep_file, _)| same_source_path(dep_file, path))
+    }) || s
+        .removed_line_breakpoints
+        .iter()
+        .any(|snap| same_source_path(&snap.path, path))
+}
+
+fn deleted_line_breakpoints_message(path: &Path, count: usize) -> String {
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| path.display().to_string());
+    if nsh_core::element::try_global::<()>().is_some() {
+        nsh_core::t!("debugger.removed_deleted_lines", count = count, file = file)
+    } else {
+        crate::i18n::startup_message(
+            crate::i18n::LanguageOption::En,
+            "debugger.removed_deleted_lines",
+        )
+        .replace("%{count}", &count.to_string())
+        .replace("%{file}", &file)
+    }
+}
+
+pub(super) fn migrate_breakpoints_on_edit(
+    s: &mut IdeState,
+    path: &Path,
+    old: &str,
+    new: &str,
+    allow_tombstones: bool,
+) -> Option<BreakpointEditSync> {
+    if !allow_tombstones {
+        s.removed_line_breakpoints
+            .retain(|snap| !same_source_path(&snap.path, path));
+    }
+    if old == new || !has_breakpoints_for_path(s, path) {
+        return None;
+    }
+    let restored = if allow_tombstones {
+        s.removed_line_breakpoints
+            .iter()
+            .rposition(|snap| {
+                same_source_path(&snap.path, path) && snap.restores_to.as_str() == new
+            })
+            .map(|idx| s.removed_line_breakpoints.remove(idx))
+    } else {
+        None
+    };
+
+    let migration = LineMigration::new(old, new);
+    let mut next = Vec::with_capacity(
+        s.breakpoints.len() + restored.as_ref().map_or(0, |snap| snap.points.len()),
+    );
+    let mut removed_now = Vec::new();
+    for bp in &s.breakpoints {
+        let mut updated = bp.clone();
+        let is_target_source = matches!(updated.target, BreakpointTarget::Source)
+            && same_source_path(&updated.file, path);
+        if is_target_source {
+            let Some(new_line) = migration.remap(updated.line) else {
+                removed_now.push(bp.clone());
+                continue;
+            };
+            if new_line != updated.line {
+                updated.line = new_line;
+                updated.verified = false;
+            }
+        }
+        if let Some((dep_file, dep_line)) = updated.after.as_mut()
+            && same_source_path(dep_file, path)
+        {
+            if let Some(new_dep) = migration.remap(*dep_line) {
+                *dep_line = new_dep;
+            } else {
+                updated.after = None;
+            }
+        }
+        next.push(updated);
+    }
+    if let Some(snap) = restored {
+        for point in snap.points {
+            if !next.iter().any(|existing| existing.same_location(&point)) {
+                next.push(point);
+            }
+        }
+    }
+    clear_dangling_dependencies(&mut next);
+
+    if allow_tombstones && !removed_now.is_empty() {
+        s.removed_line_breakpoints.push(RemovedBreakpointSnapshot {
+            path: path.to_path_buf(),
+            restores_to: SharedString::from(old.to_owned()),
+            points: removed_now.clone(),
+        });
+        if s.removed_line_breakpoints.len() > MAX_REMOVED_LINE_SNAPSHOTS {
+            s.removed_line_breakpoints.remove(0);
+        }
+    }
+
+    if next == s.breakpoints {
+        return None;
+    }
+
+    let before = std::mem::replace(&mut s.breakpoints, next);
+    let after = s.breakpoints.clone();
+    let removed_notice = if removed_now.is_empty() {
+        None
+    } else {
+        let msg = deleted_line_breakpoints_message(path, removed_now.len());
+        let prefixed = format!("[dap] {msg}");
+        push_log(s, prefixed.clone());
+        s.debug_console_logs.push(prefixed.into());
+        s.status_message = StatusText::DebugNotice(msg.clone().into());
+        Some(msg)
+    };
+    Some(BreakpointEditSync {
+        root: s.project.root.clone(),
+        data: snapshot_from_state(s),
+        before,
+        after,
+        removed_notice,
+    })
+}
+
+pub(super) fn apply_breakpoint_edit_sync(sync: Option<BreakpointEditSync>) {
+    if let Some(sync) = sync {
+        apply_breakpoint_edit_syncs(vec![sync]);
+    }
+}
+
+pub(super) fn apply_breakpoint_edit_syncs(mut syncs: Vec<BreakpointEditSync>) {
+    if syncs.is_empty() {
+        return;
+    }
+    let has_runtime = nsh_core::element::try_global::<()>().is_some();
+    for sync in &syncs {
+        if let Some(msg) = &sync.removed_notice
+            && has_runtime
+        {
+            notices::post_in(
+                notices::NotificationGroup::Debug,
+                notices::Level::Info,
+                msg.clone(),
+                None,
+            );
+        }
+    }
+    let Some(last) = syncs.pop() else {
+        return;
+    };
+    let before = syncs
+        .into_iter()
+        .next()
+        .map_or_else(|| last.before.clone(), |first| first.before);
+    persist_breakpoints_for(&last.root, &last.data);
+    let after = last.after;
+    dispatch(move |dap, sid| sync_dap_source_breakpoints(dap, sid, &before, &after));
 }
 
 pub(crate) fn watches() -> Vec<String> {
@@ -1027,7 +1480,7 @@ pub(crate) fn pane_points(split: impl Into<GroupId>) -> Vec<SourceBreakpoint> {
         };
         s.breakpoints
             .iter()
-            .filter(|bp| bp.file == file.full_path)
+            .filter(|bp| same_source_path(&bp.file, &file.full_path))
             .cloned()
             .collect()
     })
@@ -1110,6 +1563,9 @@ struct Queue {
 
 // Preserve edit and step order without blocking the desktop event loop.
 fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + 'static) {
+    if nsh_core::element::try_global::<()>().is_none() {
+        return;
+    }
     let Some(sid) = live_session_id() else {
         return;
     };

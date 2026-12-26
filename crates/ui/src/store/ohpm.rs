@@ -884,18 +884,27 @@ pub(super) fn sync_open_file_from_disk(path: &Path) {
     let Some(index) = super::editor::indexed_file(path) else {
         return;
     };
+    let mut bp_sync = None;
     state().update(|s| {
-        if let Some(entry) = s.files.get_mut(index) {
+        let prev = if let Some(entry) = s.files.get_mut(index) {
             if entry.dirty {
                 return;
             }
+            let prev = entry.content.clone();
             entry.content = Some(disk_text.clone().into());
             entry.dirty = false;
             let _ = services
                 .lsp
                 .change_document(&entry.full_path, entry.language, &disk_text);
-        }
+            prev
+        } else {
+            None
+        };
+        bp_sync = prev.and_then(|old| {
+            super::debug::migrate_breakpoints_on_edit(s, path, &old, &disk_text, false)
+        });
     });
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
 }
 
 pub fn ohpm_results() -> Vec<OhpmRegistryPackage> {

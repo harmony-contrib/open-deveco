@@ -447,11 +447,14 @@ pub fn format_active_file() {
         move |result| {
             // Publish only after the query guard has checked the revision.
             let result = result.map_err(|error| format_problem(&source, &error));
+            let mut bp_sync = None;
             state().update(|s| {
                 let Some(idx) = s.active_file_index else {
                     return;
                 };
-                let Some(file) = s.files.get(idx) else { return };
+                let Some(file) = s.files.get(idx) else {
+                    return;
+                };
                 let (full_path, rel_path, display_name, language, content) = (
                     file.full_path.clone(),
                     file.path.clone(),
@@ -464,16 +467,27 @@ pub fn format_active_file() {
                     Ok(formatted) => {
                         let formatted = super::format::encode(&s.formats, file, formatted.into());
                         if formatted != content {
-                            if let Some(file) = s.files.get_mut(idx) {
+                            let prev_content = if let Some(file) = s.files.get_mut(idx) {
                                 super::navigation::edited(
                                     &mut s.navigation,
                                     &full_path,
                                     &content,
                                     &formatted,
                                 );
+                                let prev = file.content.clone();
                                 file.content = Some(formatted.clone());
                                 file.dirty = true;
-                            }
+                                prev
+                            } else {
+                                None
+                            };
+                            bp_sync = super::debug::migrate_breakpoints_on_edit(
+                                s,
+                                &full_path,
+                                prev_content.as_deref().unwrap_or(&content),
+                                &formatted,
+                                true,
+                            );
                             let _ = services
                                 .lsp
                                 .change_document(&full_path, language, &formatted);
@@ -506,6 +520,7 @@ pub fn format_active_file() {
                     }
                 }
             });
+            super::debug::apply_breakpoint_edit_sync(bp_sync);
             super::navigation::flush();
         },
     );
@@ -2367,7 +2382,8 @@ impl PluginUndo {
     }
 
     /// No fallible work or external side effects between buffer assignments.
-    fn commit(&self, s: &mut IdeState, undo: bool) {
+    fn commit(&self, s: &mut IdeState, undo: bool) -> Vec<super::debug::BreakpointEditSync> {
+        let mut bp_syncs = Vec::new();
         if matches!(self.origin, EditOrigin::Kit) {
             s.status_message = StatusText::Key(if undo {
                 "inspection.undone"
@@ -2402,16 +2418,37 @@ impl PluginUndo {
         }
         for change in &self.changes {
             if change.disk {
+                let mut updated_pair = None;
+                let open = s.open_tabs.contains(&change.index);
                 if let Some(file) = s.files.get_mut(change.index)
-                    && s.open_tabs.contains(&change.index)
+                    && open
                 {
                     if undo && file.content.as_deref() == Some(change.after.as_str()) {
                         file.content = Some(change.before.clone());
                         file.dirty = change.was_dirty;
+                        updated_pair = Some((change.after.as_str(), change.before.as_str()));
                     } else if !undo && file.content.as_deref() == Some(change.before.as_str()) {
                         file.content = Some(change.after.clone());
                         file.dirty = change.after_dirty;
+                        updated_pair = Some((change.before.as_str(), change.after.as_str()));
                     }
+                } else {
+                    updated_pair = Some(if undo {
+                        (change.after.as_str(), change.before.as_str())
+                    } else {
+                        (change.before.as_str(), change.after.as_str())
+                    });
+                }
+                if let Some((old_text, new_text)) = updated_pair
+                    && let Some(sync) = super::debug::migrate_breakpoints_on_edit(
+                        s,
+                        &change.path,
+                        old_text,
+                        new_text,
+                        true,
+                    )
+                {
+                    bp_syncs.push(sync);
                 }
                 continue;
             }
@@ -2420,28 +2457,50 @@ impl PluginUndo {
                 .group_ids()
                 .into_iter()
                 .any(|id| s.pane_index(id) == Some(change.index));
-            let file = &mut s.files[change.index];
-            if undo {
-                // A save after the refactor made the new text the disk copy.
-                file.dirty = change.was_dirty || !file.dirty;
-                file.content = Some(change.before.clone());
-                if !change.was_open
-                    && !file.dirty
-                    && !file.pinned
-                    && s.active_file_index != Some(change.index)
-                    && !kept_elsewhere
-                {
-                    s.open_tabs.retain(|idx| *idx != change.index);
-                    file.content = None;
+            let (path, prev_content) = {
+                let file = &mut s.files[change.index];
+                let path = file.full_path.clone();
+                let prev = file.content.clone();
+                if undo {
+                    // A save after the refactor made the new text the disk copy.
+                    file.dirty = change.was_dirty || !file.dirty;
+                    file.content = Some(change.before.clone());
+                    if !change.was_open
+                        && !file.dirty
+                        && !file.pinned
+                        && s.active_file_index != Some(change.index)
+                        && !kept_elsewhere
+                    {
+                        s.open_tabs.retain(|idx| *idx != change.index);
+                        file.content = None;
+                    }
+                } else {
+                    if !s.open_tabs.contains(&change.index) {
+                        s.open_tabs.push(change.index);
+                    }
+                    file.dirty = change.after_dirty;
+                    file.content = Some(change.after.clone());
                 }
+                (path, prev)
+            };
+            let (old_text, new_text) = if undo {
+                (
+                    prev_content.as_deref().unwrap_or(change.after.as_str()),
+                    change.before.as_str(),
+                )
             } else {
-                if !s.open_tabs.contains(&change.index) {
-                    s.open_tabs.push(change.index);
-                }
-                file.dirty = change.after_dirty;
-                file.content = Some(change.after.clone());
+                (
+                    prev_content.as_deref().unwrap_or(change.before.as_str()),
+                    change.after.as_str(),
+                )
+            };
+            if let Some(sync) =
+                super::debug::migrate_breakpoints_on_edit(s, &path, old_text, new_text, true)
+            {
+                bp_syncs.push(sync);
             }
         }
+        bp_syncs
     }
 
     fn notify(&self, services: &AppServices, s: &mut IdeState) {
@@ -2531,6 +2590,7 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let mut applied = false;
+    let mut bp_syncs = Vec::new();
     state().update(|s| {
         if s.screen != AppScreen::Workspace
             || changes.iter().any(|c| {
@@ -2556,13 +2616,14 @@ fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
             label: String::new(),
             changes,
         };
-        batch.commit(s, false);
+        bp_syncs = batch.commit(s, false);
         batch.notify(&services, s);
         s.plugin_undo
             .get_or_insert_with(Default::default)
             .record(batch);
         applied = true;
     });
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     if applied {
         super::inspection::changed();
     }
@@ -2612,13 +2673,15 @@ fn apply_plugin_edit_labeled(
     {
         return Err(nsh_core::t!("refactor.stale"));
     }
+    let mut bp_syncs = Vec::new();
     state().update(|s| {
-        prepared.commit(s, false);
+        bp_syncs = prepared.commit(s, false);
         prepared.notify(services, s);
         s.plugin_undo
             .get_or_insert_with(Default::default)
             .record(prepared);
     });
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     Ok(count)
 }
 
@@ -2773,6 +2836,7 @@ fn apply_checked_edit_labeled(
         .into_iter()
         .map(|p| (p.file, p.original, p.updated, p.open, p.index, p.was_dirty))
         .collect();
+    let mut bp_syncs = Vec::new();
     state().update(|s| {
         let mut undo_changes = Vec::new();
         for (file, original, updated, open, index, was_dirty) in &file_list {
@@ -2791,6 +2855,11 @@ fn apply_checked_edit_labeled(
                 let _ = services
                     .lsp
                     .change_document(file, language, updated.as_str());
+            }
+            if let Some(sync) =
+                super::debug::migrate_breakpoints_on_edit(s, file, original, updated, true)
+            {
+                bp_syncs.push(sync);
             }
             let resolved = if *index == usize::MAX {
                 s.files
@@ -2842,6 +2911,7 @@ fn apply_checked_edit_labeled(
         );
         refresh_active_lsp_analysis(services, s);
     });
+    super::debug::apply_breakpoint_edit_syncs(bp_syncs);
     Ok(applied)
 }
 

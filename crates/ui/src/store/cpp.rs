@@ -267,29 +267,44 @@ fn create(root: PathBuf, mut t: CppClassTemplate, link: bool) {
         |plan| {
             close();
             let services = app_services();
+            let mut bp_syncs = Vec::new();
             state().update(|s| {
-                for file in &mut s.files {
-                    if file.dirty
-                        || file.content.is_none()
-                        || !plan.file_edits.iter().any(|e| e.file == file.full_path)
+                for i in 0..s.files.len() {
+                    let (dirty, has_content, full_path, language, old_content) = {
+                        let file = &s.files[i];
+                        (
+                            file.dirty,
+                            file.content.is_some(),
+                            file.full_path.clone(),
+                            file.language,
+                            file.content.clone(),
+                        )
+                    };
+                    if dirty || !has_content || !plan.file_edits.iter().any(|e| e.file == full_path)
                     {
                         continue;
                     }
-                    match services.project.read_project_file(&file.full_path) {
+                    match services.project.read_project_file(&full_path) {
                         Ok(text) => {
                             if let Err(e) =
-                                services
-                                    .lsp
-                                    .change_document(&file.full_path, file.language, &text)
+                                services.lsp.change_document(&full_path, language, &text)
                             {
                                 log::warn!("CMake reload: {e}");
                             }
-                            file.content = Some(text.into());
+                            if let Some(old) = old_content
+                                && let Some(sync) = super::debug::migrate_breakpoints_on_edit(
+                                    s, &full_path, &old, &text, false,
+                                )
+                            {
+                                bp_syncs.push(sync);
+                            }
+                            s.files[i].content = Some(text.into());
                         }
                         Err(e) => log::warn!("CMake read: {e}"),
                     }
                 }
             });
+            super::debug::apply_breakpoint_edit_syncs(bp_syncs);
             refresh_workspace_tree();
             if let Some(first) = plan.file_edits.first() {
                 open_tab_by_path(&first.file);

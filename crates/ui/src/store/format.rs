@@ -316,18 +316,27 @@ pub(crate) fn reload_with_encoding(target: FileEncoding) {
         return;
     };
     let decoded = decode_bytes(&bytes, target);
+    let mut bp_sync = None;
     state().update(|s| {
         let opts = s.formats.entry(path.clone()).or_default();
         opts.encoding = Some(target);
         opts.bom = Some(target == FileEncoding::Utf8Bom);
-        if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == path) {
-            entry.content = Some(decoded.into());
+        let prev = if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == path) {
+            let prev = entry.content.clone();
+            entry.content = Some(decoded.clone().into());
             entry.dirty = false;
-        }
+            prev
+        } else {
+            None
+        };
+        bp_sync = prev.and_then(|old| {
+            super::debug::migrate_breakpoints_on_edit(s, &path, &old, &decoded, false)
+        });
         s.status_message = super::StatusText::DebugNotice(
             format!("{} → {}", nsh_core::t!("navigation.reload"), target.label()).into(),
         );
     });
+    super::debug::apply_breakpoint_edit_sync(bp_sync);
 }
 pub(crate) fn convert_to_encoding(target: FileEncoding) {
     if locked(focused_group()) {

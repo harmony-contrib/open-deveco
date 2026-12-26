@@ -3175,6 +3175,7 @@ debugger:
   debugger: "Отладчик"
   pruned_missing_files: "Удалено точек останова (%{count}) из-за отсутствующих файлов: %{files}"
   missing_file: "Исходный файл больше не существует."
+  removed_deleted_lines: "Удалено точек останова (%{count}) на удалённых строках в %{file}"
 
   apply_code: "Применить изменения кода"
   apply_restart: "Применить и перезапустить"

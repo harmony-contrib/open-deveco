@@ -3175,6 +3175,7 @@ debugger:
   debugger: "调试器"
   pruned_missing_files: "已移除 %{count} 个断点（源文件已不存在）：%{files}"
   missing_file: "源文件已不存在。"
+  removed_deleted_lines: "已移除 %{file} 中已删除行上的 %{count} 个断点"
 
   apply_code: "应用代码变更"
   apply_restart: "应用变更并重启应用"
