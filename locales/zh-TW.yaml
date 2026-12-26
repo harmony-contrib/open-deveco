@@ -228,6 +228,7 @@ stripe:
   reset: "重設為預設"
   search: "搜尋工具視窗"
   empty: "沒有符合的工具視窗"
+  all_resident: "所有工具視窗均已位於側邊欄"
   remove: "從側邊欄移除"
   move_to: "移至"
   view_mode: "檢視模式"
