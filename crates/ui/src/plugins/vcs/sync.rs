@@ -187,6 +187,14 @@ pub(super) fn submit(
                     });
                 }
                 Ok(Ready::Applied(plan, outcome)) => {
+                    for root in &outcome.completed {
+                        let previous = plan
+                            .steps
+                            .iter()
+                            .find(|step| &step.root == root)
+                            .map(|step| step.branch.as_str());
+                        store::git::apply_branch_operation(root, &plan.operation, previous);
+                    }
                     if changes_worktree(&plan.operation)
                         || matches!(plan.operation, Operation::CreateBranch { .. })
                     {

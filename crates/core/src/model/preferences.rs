@@ -207,6 +207,9 @@ pub struct IdePreferences {
     pub dismissed_editor_banners: std::collections::BTreeSet<String>,
     /// Show VCS actions alongside matching branches when filtering the Git branches popup.
     pub branch_search_actions: bool,
+    /// Show recently visited branches above the local section in the Git branches popup.
+    #[serde(default = "default_true")]
+    pub branch_show_recent: bool,
     /// Group branches with `/` prefixes into collapsible folders in the Git branches popup.
     pub branch_group_by_prefix: bool,
 }
@@ -252,9 +255,14 @@ impl Default for IdePreferences {
             unloaded_modules: BTreeMap::new(),
             dismissed_editor_banners: Default::default(),
             branch_search_actions: true,
+            branch_show_recent: true,
             branch_group_by_prefix: true,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl IdePreferences {
@@ -463,5 +471,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(!restored.branch_group_by_prefix);
+    }
+
+    #[test]
+    fn branch_show_recent_defaults_enabled_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str("{}").unwrap();
+        assert!(old.branch_show_recent);
+        let mut prefs = IdePreferences::default();
+        assert!(prefs.branch_show_recent);
+        prefs.branch_show_recent = false;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(!restored.branch_show_recent);
     }
 }

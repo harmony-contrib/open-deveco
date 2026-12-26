@@ -730,6 +730,11 @@ fn submit_in_project(operation: Operation, intent: Intent) {
     let draft = crate::projects::local::<Draft>().get_untracked();
     let source_error = nsh_core::t!("failures.git_sources");
     let expired = nsh_core::t!("failures.git_expired");
+    let previous_branch = provider
+        .id
+        .is_empty()
+        .then(|| store::git::current_branch_for(&root))
+        .flatten();
     background_task(
         move |_| {
             if request.provider.is_empty() {
@@ -768,6 +773,13 @@ fn submit_in_project(operation: Operation, intent: Intent) {
                 store::git::refresh();
             }
             if applied {
+                if provider.id.is_empty() {
+                    store::git::apply_branch_operation(
+                        &root,
+                        &operation,
+                        previous_branch.as_deref(),
+                    );
+                }
                 if changes_worktree(&operation) {
                     store::refresh_after_branch_switch();
                 } else {
