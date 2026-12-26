@@ -182,6 +182,19 @@ impl State {
     fn page_count(&self) -> usize {
         self.current().result.total.div_ceil(self.current().limit())
     }
+    fn can_paginate(&self) -> bool {
+        self.database.is_some() && !self.current().executed.is_empty() && self.error.is_empty()
+    }
+    fn invalidate_active_query(&mut self, error: String) {
+        self.live = false;
+        self.selected_cell = None;
+        self.cell_detail = None;
+        let q = self.current_mut();
+        q.page = 0;
+        q.executed.clear();
+        q.result = Arc::default();
+        self.error = error;
+    }
 }
 
 fn state() -> Signal<State> {
@@ -196,6 +209,16 @@ fn connected() -> bool {
 fn job<T: Send + 'static>(
     task: impl FnOnce() -> CoreResult<T> + Send + 'static,
     done: impl FnOnce(&mut State, T) + 'static,
+) {
+    job_or_error(task, done, |s, error| {
+        s.live = false;
+        s.error = error;
+    });
+}
+fn job_or_error<T: Send + 'static>(
+    task: impl FnOnce() -> CoreResult<T> + Send + 'static,
+    done: impl FnOnce(&mut State, T) + 'static,
+    failed: impl FnOnce(&mut State, String) + 'static,
 ) {
     if busy() {
         return;
@@ -215,10 +238,7 @@ fn job<T: Send + 'static>(
                 s.busy = false;
                 match result {
                     Ok(data) => done(s, data),
-                    Err(error) => {
-                        s.live = false;
-                        s.error = error
-                    }
+                    Err(error) => failed(s, error),
                 }
             });
         },
@@ -588,7 +608,7 @@ fn execute(sql: String, page: usize, table: Option<String>) {
         )
     });
     let Some(db) = db else { return };
-    job(
+    job_or_error(
         move || {
             db.query(&sql, page * limit, limit)
                 .map(|result| (sql, result))
@@ -599,16 +619,18 @@ fn execute(sql: String, page: usize, table: Option<String>) {
                 s.table = Some(name);
             }
             s.selected_cell = None;
+            s.cell_detail = None;
             let q = s.current_mut();
             q.page = page;
             q.executed = sql;
             q.result = Arc::new(result);
         },
+        |s, error| s.invalidate_active_query(error),
     );
 }
 fn navigate(page: usize) {
-    let sql = state().with_untracked(|s| s.current().executed.clone());
-    if !sql.is_empty() {
+    let sql = state().with_untracked(|s| s.can_paginate().then(|| s.current().executed.clone()));
+    if let Some(sql) = sql {
         execute(sql, page, None)
     }
 }
@@ -993,5 +1015,44 @@ mod tests {
         assert_eq!(s.active, 0);
         assert_eq!(s.page_count(), 0);
         assert_eq!(table_query("a\"b"), "SELECT * FROM \"a\"\"b\"");
+    }
+
+    #[test]
+    fn failed_query_clears_previous_result_and_blocks_pagination() {
+        struct StubDb;
+        impl SandboxDatabase for StubDb {
+            fn tables(&self) -> &[open_deveco_core::SandboxDbTable] {
+                &[]
+            }
+            fn query(&self, _: &str, _: usize, _: usize) -> CoreResult<SandboxQueryResult> {
+                Ok(SandboxQueryResult::default())
+            }
+        }
+        let mut s = State {
+            database: Some(Arc::new(StubDb)),
+            ..Default::default()
+        };
+        let q = s.current_mut();
+        q.sql = "SELECT * FROM items".into();
+        q.executed = "SELECT * FROM items".into();
+        q.page = 1;
+        q.result = Arc::new(SandboxQueryResult {
+            columns: vec!["id".into()],
+            rows: vec![vec!["1".into()]],
+            total: 45,
+        });
+        assert!(s.can_paginate());
+
+        // New query B fails -> stale result A is cleared, editor text B stays, pagination is blocked.
+        s.current_mut().sql = "SELECT FROM".into();
+        s.invalidate_active_query("syntax error near FROM".into());
+        assert_eq!(s.current().sql, "SELECT FROM");
+        assert!(s.current().executed.is_empty());
+        assert_eq!(s.current().page, 0);
+        assert_eq!(s.current().result.total, 0);
+        assert!(s.current().result.rows.is_empty());
+        assert_eq!(s.error, "syntax error near FROM");
+        assert!(!s.can_paginate());
+        assert_eq!(s.page_count(), 0);
     }
 }
