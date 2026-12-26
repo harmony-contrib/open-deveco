@@ -1789,6 +1789,8 @@ panels:
   ohpm_readme_copy_code: "Copy code"
   ohpm_readme_retry: "Retry"
   ohpm_scope_empty: "No dependencies in this scope"
+  ohpm_scope_no_match: "No configured dependencies match this filter"
+  ohpm_clear_filter: "Clear filter"
   ohpm_source_active: "Registry source: %{source}"
   ohpm_source_stale_tip: "Results came from %{source}. Active registry differs; search again to refresh."
   ohpm_stale_source: "Showing results from %{source}. Press Search to query the active registry."
