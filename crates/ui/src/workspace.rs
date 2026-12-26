@@ -2042,6 +2042,77 @@ pub(crate) fn test_run_controls() -> impl IntoElement {
         .child(toolbar::run_actions())
 }
 
+fn row_more_menu(menu: ToolbarPopup, idx: usize, name: String) -> impl IntoElement {
+    let open = signal(false);
+    let focused = signal(false);
+    effect(move || {
+        if !focused.get() || open.get() {
+            return;
+        }
+        nsh_core::element::on_key_with(
+            "right",
+            nsh_core::element::KeyOptions {
+                when: nsh_core::keymap::When::NotEditing,
+                repeat: false,
+                for_focus: true,
+                ..Default::default()
+            },
+            move |_| open.set(true),
+        );
+    });
+    let header_name = SharedString::from(name.clone());
+    let edit_name = name.clone();
+    let reason_name = name.clone();
+    let can_name = name.clone();
+    let delete_name = name;
+    crate::controls::popup_menu()
+        .open(move || Some(open.get()))
+        .on_open_change(move |event: &nsh_base::MenuEvent| {
+            if let nsh_base::MenuEvent::OpenChange(value, _) = event {
+                open.set(*value);
+            }
+        })
+        .trigger(
+            view()
+                .test_id(&format!("toolbar.more-config.{idx}"))
+                .accessible(true)
+                .focusable(true)
+                .label(tr("toolbar.more_actions"))
+                .size(px(22.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .on_focus(move || focused.set(true))
+                .on_blur(move || focused.set(false))
+                .hover(|s| s.bg(|| theme().sidebar_primary))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("toolbar.more_actions")))
+                .child(lucide_icon(Lucide::EllipsisVertical, 13., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(toolbar::config_menu_section_header(header_name))
+        .child(toolbar::config_menu_edit_action(
+            format!("toolbar.edit-config.{idx}"),
+            || false,
+            move || {
+                open.set(false);
+                menu.dispatch(|| profiles::edit_config_named(idx, &edit_name));
+            },
+        ))
+        .child(toolbar::config_menu_delete_action(
+            format!("toolbar.delete-config.{idx}"),
+            move || profiles::config_delete_disabled_reason(idx, &reason_name),
+            move || profiles::can_delete_config(idx, &can_name),
+            move || {
+                open.set(false);
+                menu.dispatch(|| profiles::request_delete_config(idx, &delete_name));
+            },
+        ))
+}
+
 fn module_config_menu() -> impl IntoElement {
     let menu = ToolbarPopup::new();
     let configs = computed(profiles::summaries);
@@ -2137,7 +2208,7 @@ fn module_config_menu() -> impl IntoElement {
                                                     .min_w(px(0.))
                                                     .flex_col()
                                                     .child(
-                                                        text(cfg.name)
+                                                        text(cfg.name.clone())
                                                             .w_full()
                                                             .truncate()
                                                             .text_size(px(12.5))
@@ -2204,18 +2275,7 @@ fn module_config_menu() -> impl IntoElement {
                                                 )
                                                 .test_id(&format!("toolbar.debug-config.{idx}"))
                                             })
-                                            .child(
-                                                inline_mini_button(
-                                                    Lucide::SlidersHorizontal,
-                                                    || theme().muted_foreground,
-                                                    tr("run_config.edit"),
-                                                    || false,
-                                                    move || {
-                                                        menu.dispatch(|| store::edit_config(idx));
-                                                    },
-                                                )
-                                                .test_id(&format!("toolbar.edit-config.{idx}")),
-                                            ),
+                                            .child(row_more_menu(menu, idx, cfg.name)),
                                     )
                                     .into_element()
                             })
@@ -3269,15 +3329,23 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1280.), px(800.));
         let mut app = Headless::start(config).unwrap();
-        for action in ["id:toolbar.edit-config.0", "text:Edit Configurations…"] {
-            app.wait_for("id:toolbar.run_config")?;
-            app.press("id:toolbar.run_config")?;
-            app.wait_for(action)?;
-            app.press(action)?;
-            app.wait_for("id:configuration-name")?;
-            app.press("Cancel")?;
-            app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
-        }
+        app.wait_for("id:toolbar.run_config")?;
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("id:toolbar.more-config.0")?;
+        app.press("id:toolbar.more-config.0")?;
+        app.wait_for("id:toolbar.edit-config.0")?;
+        app.press("id:toolbar.edit-config.0")?;
+        app.wait_for("id:configuration-name")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
+
+        app.wait_for("id:toolbar.run_config")?;
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("text:Edit Configurations…")?;
+        app.press("text:Edit Configurations…")?;
+        app.wait_for("id:configuration-name")?;
+        app.press("Cancel")?;
+        app.wait_for_gone("id:configuration-name", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 
@@ -3875,12 +3943,14 @@ mod tests {
         app.wait_for("Debug — Use Run to launch an ArkUI-X app without the HarmonyOS debugger.")?;
         app.wait_for("active=HarmonyApp run_tabs=0 debug_tabs=0")?;
 
-        // Tab from window start past the trigger, Row 0 (select + run + debug + edit),
+        // Tab from window start past the trigger, Row 0 (select + run + debug + more),
         // and Row 1 (select + run); disabled Row 1 debug is skipped so Tab 8 lands
-        // directly on Row 1's edit button.
+        // directly on Row 1's More button, where Return opens its Edit/Delete submenu.
         for _ in 0..8 {
             app.press_key("tab")?;
         }
+        app.press_key("return")?;
+        app.wait_for("id:toolbar.edit-config.1")?;
         app.press_key("return")?;
         app.wait_for("id:configuration-name")?;
         assert_eq!(
@@ -4050,7 +4120,7 @@ mod tests {
                     .press_target("id:toolbar.run-config.1")?
                     .is_none()
             );
-            assert!(app.screen().enabled("id:toolbar.edit-config.1")?);
+            assert!(app.screen().enabled("id:toolbar.more-config.1")?);
             assert_eq!(
                 app.screen()
                     .view_style("id:toolbar.run-config.1")?
@@ -4068,7 +4138,7 @@ mod tests {
             );
 
             assert!(!app.screen().enabled("id:toolbar.run-config.2")?);
-            assert!(app.screen().enabled("id:toolbar.edit-config.2")?);
+            assert!(app.screen().enabled("id:toolbar.more-config.2")?);
             app.hover("id:toolbar.run-config.1")?;
             app.wait_for("Run — Build only. Choose an Android APK or iOS app to run.")?;
             app.wait_for("active=CrossApk run_tabs=0 debug_tabs=0")?;
@@ -4077,13 +4147,15 @@ mod tests {
         }
 
         // Open dropdown and navigate by keyboard: Tab past Build trigger, run_config trigger,
-        // Row 0 (select + run + edit; debug skipped), and Row 1 select -> disabled Run+Debug
-        // are skipped so Tab 7 lands straight on Row 1's Edit button without mutating active.
+        // Row 0 (select + run + more; debug skipped), and Row 1 select -> disabled Run+Debug
+        // are skipped so Tab 7 lands straight on Row 1's More button without mutating active.
         app.press("id:toolbar.run_config")?;
         app.wait_for("id:toolbar.run-config.1")?;
         for _ in 0..7 {
             app.press_key("tab")?;
         }
+        app.press_key("return")?;
+        app.wait_for("id:toolbar.edit-config.1")?;
         app.press_key("return")?;
         app.wait_for("id:configuration-name")?;
         assert_eq!(
@@ -4126,6 +4198,250 @@ mod tests {
             app.screen().view_style("id:toolbar.run")?.unwrap().opacity,
             1.0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn row_more_actions_edit_and_delete_target_rows_without_switching_active() -> Result<(), String>
+    {
+        use open_deveco_core::{RunConfiguration, RunConfigurations};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        fn three_configs(
+            root: &std::path::Path,
+        ) -> (open_deveco_core::ProjectInfo, RunConfigurations) {
+            let cfg = |name: &str| RunConfiguration {
+                name: name.into(),
+                module_name: "entry".into(),
+                product_name: "default".into(),
+                ability_name: "EntryAbility".into(),
+                ..Default::default()
+            };
+            (
+                arkui_x_test_project(root),
+                RunConfigurations {
+                    items: vec![cfg("HarmonyApp"), cfg("SecondConfig"), cfg("ThirdConfig")],
+                    active: 0,
+                },
+            )
+        }
+
+        for scheme in [
+            nsh_core::platform::ColorScheme::Light,
+            nsh_core::platform::ColorScheme::Dark,
+        ] {
+            let saves = Arc::new(AtomicUsize::new(0));
+            let mut services = crate::services::app_services();
+            let _restore = RestoreConfigServices(services.clone());
+            services.project = Arc::new(MockCrossConfigProject(saves.clone()));
+            crate::services::set_app_services(services);
+
+            #[component]
+            fn RowMoreActionsHarness() -> impl IntoElement {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::store::seed_plugin_editor();
+                store::simulate(None, None);
+                let root = std::env::temp_dir().join("open-deveco-test-row-more-actions");
+                let (project, configs) = three_configs(&root);
+                profiles::seed_profiles_for_test(project, configs);
+                let arm_drop = signal(false);
+                effect(move || {
+                    if arm_drop.get() && profiles::delete_confirm_open() {
+                        crate::projects::after_render(move || {
+                            if !arm_drop.get_untracked() {
+                                return;
+                            }
+                            arm_drop.set(false);
+                            let root =
+                                std::env::temp_dir().join("open-deveco-test-row-more-actions");
+                            let mut cfg = three_configs(&root).1;
+                            cfg.items.remove(1);
+                            profiles::seed_profiles_for_test(arkui_x_test_project(&root), cfg);
+                        });
+                    }
+                });
+                view()
+                    .w_full()
+                    .flex_col()
+                    .child(test_run_controls())
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(crate::controls::secondary_button("Simulate Run", || {
+                                store::simulate(Some(Activity::Run), None);
+                            }))
+                            .child(crate::controls::secondary_button("Clear Sim", || {
+                                store::simulate(None, None);
+                            }))
+                            .child(crate::controls::secondary_button(
+                                "Reset Three Configs",
+                                || {
+                                    let root = std::env::temp_dir()
+                                        .join("open-deveco-test-row-more-actions");
+                                    profiles::seed_profiles_for_test(
+                                        arkui_x_test_project(&root),
+                                        three_configs(&root).1,
+                                    );
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Arm External Drop",
+                                move || arm_drop.set(true),
+                            )),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(text(|| format!("active={}", profiles::active_name())))
+                            .child(text(|| format!("count={}", profiles::summaries().len()))),
+                    )
+                    .child(crate::windows::configurations::window())
+                    .child(crate::windows::configurations::delete_dialog())
+            }
+
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<RowMoreActionsHarness>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1240.), px(780.));
+            let mut app = Headless::start(config).expect("row more actions harness");
+            let gone = std::time::Duration::from_secs(1);
+
+            app.wait_for("id:toolbar.run_config")?;
+            app.wait_for("active=HarmonyApp")?;
+            app.wait_for("count=3")?;
+
+            // Open dropdown and navigate to Row 1's More button via keyboard Tab -> Right arrow,
+            // verify row header shows SecondConfig, then Escape cancels only the row submenu.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            for _ in 0..9 {
+                app.press_key("tab")?;
+            }
+            app.press_key("right")?;
+            app.wait_for("id:toolbar.edit-config.1")?;
+            assert!(app.screen().texts().contains(&"SecondConfig"));
+            assert!(app.screen().enabled("id:toolbar.edit-config.1")?);
+            assert!(app.screen().enabled("id:toolbar.delete-config.1")?);
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.edit-config.1", gone)?;
+            assert!(
+                app.screen()
+                    .layout("id:toolbar.run_config.actions")?
+                    .is_some()
+            );
+            app.wait_for("active=HarmonyApp")?;
+            app.press_key("return")?;
+            app.wait_for("id:toolbar.edit-config.1")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.edit-config.1", gone)?;
+
+            // Edit Row 1 (SecondConfig) without switching active HarmonyApp; Cancel leaves state untouched.
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.edit-config.1")?;
+            app.press("id:toolbar.edit-config.1")?;
+            app.wait_for("id:configuration-name")?;
+            assert_eq!(
+                app.screen().input_text("id:configuration-name")?,
+                Some("SecondConfig")
+            );
+            app.wait_for("active=HarmonyApp")?;
+            app.press("Cancel")?;
+            app.wait_for_gone("id:configuration-name", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), 0);
+
+            // Delete inactive Row 1 (SecondConfig) -> Cancel preserves count=3 and active=HarmonyApp.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            app.press("id:toolbar.delete-config.1")?;
+            app.wait_for("id:run-config-delete-dialog")?;
+            app.wait_for("Delete run configuration “SecondConfig”?")?;
+            app.press("id:run-config.cancel-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), 0);
+            app.wait_for("count=3")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            // Confirmed Delete on Row 1 removes SecondConfig while keeping HarmonyApp active.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            app.press("id:toolbar.delete-config.1")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), 1);
+            app.wait_for("count=2")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            // Busy task disables row Delete with explicit reason while Edit remains enabled.
+            app.press("Simulate Run")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            assert!(app.screen().enabled("id:toolbar.edit-config.1")?);
+            assert!(!app.screen().enabled("id:toolbar.delete-config.1")?);
+            app.wait_for("Stop the running task or debug session before deleting.")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.edit-config.1", gone)?;
+            app.press_key("escape")?;
+            app.press("Clear Sim")?;
+
+            // Delete Row 1 (now ThirdConfig) -> 1 remaining config keeps Edit enabled and disables Delete.
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            app.press("id:toolbar.delete-config.1")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), 2);
+            app.wait_for("count=1")?;
+            app.wait_for("active=HarmonyApp")?;
+
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.0")?;
+            app.press("id:toolbar.more-config.0")?;
+            app.wait_for("id:toolbar.delete-config.0")?;
+            assert!(app.screen().enabled("id:toolbar.edit-config.0")?);
+            assert!(!app.screen().enabled("id:toolbar.delete-config.0")?);
+            app.wait_for("Keep at least one run configuration.")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:toolbar.edit-config.0", gone)?;
+            app.press_key("escape")?;
+
+            // Snapshot protection: if Row 1 (SecondConfig) is removed externally after confirmation opens,
+            // confirming delete does not touch neighboring ThirdConfig.
+            app.press("Reset Three Configs")?;
+            app.wait_for("count=3")?;
+            app.press("Arm External Drop")?;
+            app.press("id:toolbar.run_config")?;
+            app.wait_for("id:toolbar.more-config.1")?;
+            app.press("id:toolbar.more-config.1")?;
+            app.wait_for("id:toolbar.delete-config.1")?;
+            app.press("id:toolbar.delete-config.1")?;
+            app.wait_for("id:run-config.confirm-delete")?;
+            app.wait_for("count=2")?;
+            app.press("id:run-config.confirm-delete")?;
+            app.wait_for_gone("id:run-config-delete-dialog", gone)?;
+            assert_eq!(saves.load(Ordering::Relaxed), 2);
+            app.wait_for("count=2")?;
+            app.wait_for("active=HarmonyApp")?;
+        }
         Ok(())
     }
 }

@@ -32,8 +32,8 @@ pub(crate) mod kit;
 pub(crate) mod programming_agent;
 pub(crate) mod run_output;
 pub(crate) use configurations::{
-    active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
-    run_config, selected_module_label,
+    active_product, active_target, apply_signing, debug_config, duplicate_active, run_config,
+    selected_module_label,
 };
 pub(crate) mod breadcrumbs;
 mod debug;

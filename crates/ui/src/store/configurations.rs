@@ -526,6 +526,18 @@ pub(crate) fn debug_config(index: usize) {
     }
 }
 
+fn resolve_config_index(
+    items: &[RunConfiguration],
+    index: usize,
+    expected_name: &str,
+) -> Option<usize> {
+    if items.get(index).is_some_and(|c| c.name == expected_name) {
+        Some(index)
+    } else {
+        items.iter().position(|c| c.name == expected_name)
+    }
+}
+
 pub(crate) fn has_active() -> bool {
     state().with(|s| !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len())
 }
@@ -556,6 +568,14 @@ pub(crate) fn edit_active() {
     }
 }
 
+pub(crate) fn edit_config_named(index: usize, expected_name: &str) {
+    let target =
+        state().with_untracked(|s| resolve_config_index(&s.profiles.items, index, expected_name));
+    if let Some(idx) = target {
+        edit_config(idx);
+    }
+}
+
 fn active_execution_busy() -> bool {
     super::run_output::conflicting_busy()
         || super::arkui_x::running()
@@ -563,14 +583,8 @@ fn active_execution_busy() -> bool {
         || super::testing::running()
 }
 
-pub(crate) fn delete_disabled_reason() -> Option<&'static str> {
-    let (active_valid, count) = state().with(|s| {
-        (
-            !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len(),
-            s.profiles.items.len(),
-        )
-    });
-    if !active_valid {
+fn delete_guard_reason(valid: bool, count: usize) -> Option<&'static str> {
+    if !valid {
         None
     } else if active_execution_busy() {
         Some("run_config.delete_busy")
@@ -581,17 +595,57 @@ pub(crate) fn delete_disabled_reason() -> Option<&'static str> {
     }
 }
 
+pub(crate) fn delete_disabled_reason() -> Option<&'static str> {
+    state().with(|s| {
+        let active_valid =
+            !s.profiles.items.is_empty() && s.profiles.active < s.profiles.items.len();
+        delete_guard_reason(active_valid, s.profiles.items.len())
+    })
+}
+
 pub(crate) fn can_delete_active() -> bool {
     has_active() && delete_disabled_reason().is_none()
 }
 
+pub(crate) fn config_delete_disabled_reason(
+    index: usize,
+    expected_name: &str,
+) -> Option<&'static str> {
+    state().with(|s| {
+        let valid = resolve_config_index(&s.profiles.items, index, expected_name).is_some();
+        delete_guard_reason(valid, s.profiles.items.len())
+    })
+}
+
+pub(crate) fn can_delete_config(index: usize, expected_name: &str) -> bool {
+    state().with(|s| {
+        resolve_config_index(&s.profiles.items, index, expected_name).is_some()
+            && delete_guard_reason(true, s.profiles.items.len()).is_none()
+    })
+}
+
 pub(crate) fn request_delete_active() {
-    if !can_delete_active() {
+    let target = state().with_untracked(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .map(|c| (s.profiles.active, c.name.clone()))
+    });
+    if let Some((index, expected_name)) = target {
+        request_delete_config(index, &expected_name);
+    }
+}
+
+pub(crate) fn request_delete_config(index: usize, expected_name: &str) {
+    if active_execution_busy() {
         return;
     }
     state().update(|s| {
-        if let Some(cfg) = s.profiles.items.get(s.profiles.active) {
-            s.profile_delete_confirm = Some((s.profiles.active, cfg.name.clone()));
+        if s.profiles.items.len() < 2 {
+            return;
+        }
+        if let Some(idx) = resolve_config_index(&s.profiles.items, index, expected_name) {
+            s.profile_delete_confirm = Some((idx, s.profiles.items[idx].name.clone()));
         }
     });
 }
@@ -626,13 +680,7 @@ pub(crate) fn confirm_delete() {
     if profiles.items.len() < 2 {
         return;
     }
-    let target = profiles
-        .items
-        .get(index)
-        .is_some_and(|c| c.name == expected_name)
-        .then_some(index)
-        .or_else(|| profiles.items.iter().position(|c| c.name == expected_name));
-    let Some(idx) = target else {
+    let Some(idx) = resolve_config_index(&profiles.items, index, &expected_name) else {
         return;
     };
     let was_active = profiles.active;
@@ -2085,5 +2133,141 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Active Actions")?;
         app.press("Verify Active Actions")
+    }
+
+    #[test]
+    fn row_target_edit_and_delete_preserve_active_and_handle_reindexing() -> Result<(), String> {
+        #[component]
+        fn RowTargetActionsGuard() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            let root = std::env::temp_dir().join("open-deveco-test-row-target-actions");
+            let project = ProjectInfo {
+                arkui_x: None,
+                name: "row-target-actions".into(),
+                root: root.clone(),
+                bundle_name: Some("com.example.rowtarget".into()),
+                modules: vec![ModuleInfo {
+                    name: "entry".into(),
+                    kind: ModuleKind::Entry,
+                    root: root.join("entry"),
+                    targets: Vec::new(),
+                    abilities: vec!["EntryAbility".into()],
+                    device_types: Vec::new(),
+                }],
+                products: Vec::new(),
+                build_modes: Vec::new(),
+            };
+            let named = |name: &str| RunConfiguration {
+                name: name.into(),
+                module_name: "entry".into(),
+                ability_name: "EntryAbility".into(),
+                ..Default::default()
+            };
+            view().child(crate::controls::primary_button(
+                "Verify Row Target Actions",
+                move || {
+                    crate::store::open_here(vec![root.clone()]);
+                    crate::store::simulate(None, None);
+
+                    // 3 configs [First, Middle, Last], active = 0 (First).
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: vec![named("First"), named("Middle"), named("Last")],
+                            active: 0,
+                        },
+                    );
+                    assert!(can_delete_config(1, "Middle"));
+                    assert_eq!(config_delete_disabled_reason(1, "Middle"), None);
+
+                    // Editing inactive Middle (1) keeps active on First (0) and selects row 1.
+                    edit_config_named(1, "Middle");
+                    assert_eq!(active_name(), "First");
+                    let selected = state().with_untracked(|s| {
+                        s.profile_editor
+                            .as_ref()
+                            .map(|e| (e.selected, e.rows[e.selected].config.name.clone()))
+                    });
+                    assert_eq!(selected, Some((1, "Middle".into())));
+                    close();
+
+                    // Deleting inactive Middle (1) preserves First (0) active.
+                    request_delete_config(1, "Middle");
+                    assert!(delete_confirm_open());
+                    assert_eq!(delete_confirm_name(), "Middle");
+                    confirm_delete();
+                    assert_eq!(
+                        summaries().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                        vec!["First", "Last"]
+                    );
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert_eq!(active_name(), "First");
+
+                    // Stale target check: Middle is now gone and Last sits at index 1.
+                    edit_config_named(1, "Middle");
+                    assert!(state().with_untracked(|s| s.profile_editor.is_none()));
+                    request_delete_config(1, "Middle");
+                    assert!(!delete_confirm_open());
+                    assert!(!can_delete_config(1, "Middle"));
+                    assert_eq!(config_delete_disabled_reason(1, "Middle"), None);
+
+                    // Reindexing protection: snapshot Middle at index 1 while First is removed
+                    // externally (so Middle slides to 0 and Last slides into index 1). Confirming
+                    // removes Middle by name and leaves Last intact & active at index 0.
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: vec![named("First"), named("Middle"), named("Last")],
+                            active: 2,
+                        },
+                    );
+                    request_delete_config(1, "Middle");
+                    assert_eq!(delete_confirm_name(), "Middle");
+                    state().update(|s| {
+                        s.profiles.items.remove(0);
+                        s.profiles.active = 1;
+                    });
+                    confirm_delete();
+                    assert_eq!(
+                        summaries().into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                        vec!["Last"]
+                    );
+                    assert_eq!(state().with_untracked(|s| s.profiles.active), 0);
+                    assert_eq!(active_name(), "Last");
+                    assert!(!can_delete_config(0, "Last"));
+                    assert_eq!(
+                        config_delete_disabled_reason(0, "Last"),
+                        Some("run_config.delete_last")
+                    );
+
+                    // Active running execution disables row deletion with busy reason.
+                    seed_profiles_for_test(
+                        project.clone(),
+                        RunConfigurations {
+                            items: vec![named("First"), named("Last")],
+                            active: 0,
+                        },
+                    );
+                    crate::store::simulate(Some(crate::store::Activity::Run), None);
+                    assert!(!can_delete_config(1, "Last"));
+                    assert_eq!(
+                        config_delete_disabled_reason(1, "Last"),
+                        Some("run_config.delete_busy")
+                    );
+                    request_delete_config(1, "Last");
+                    assert!(!delete_confirm_open());
+                    crate::store::simulate(None, None);
+                },
+            ))
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<RowTargetActionsGuard>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Row Target Actions")?;
+        app.press("Verify Row Target Actions")
     }
 }
