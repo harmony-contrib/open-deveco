@@ -1,8 +1,26 @@
 use super::*;
 use crate::controls::{
-    labeled_checkbox, menu_action, modal_backdrop, modal_shell, tab_item, text_field,
+    labeled_checkbox, lucide_icon, menu_action, modal_backdrop, modal_shell, tab_item, text_field,
 };
 use crate::i18n::tr_string;
+use nsh_core::LineHeight;
+
+#[derive(Default, Clone)]
+struct FocusedCheckoutPreview(u64);
+
+fn clear_checkout_feedback() {
+    let flow = crate::projects::local::<CheckoutFlow>();
+    if flow.with_untracked(|c| c.error.is_some() || c.preview.is_some()) {
+        flow.update(|c| {
+            c.error = None;
+            c.preview = None;
+        });
+    }
+}
+
+fn checkout_busy() -> bool {
+    crate::projects::local::<CheckoutFlow>().with(|c| c.busy)
+}
 
 fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, String)) -> AnyElement {
     let fields = crate::projects::local::<Fields>();
@@ -45,7 +63,12 @@ fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, Strin
                 .max_length(4096)
                 .placeholder(tr_string(key))
                 .value(move || fields.with(|s| get(s).to_string()))
-                .on_change(move |v: &str| fields.update(|s| set(s, v.into()))),
+                .on_change(move |v: &str| {
+                    if page == Dialog::Checkout {
+                        clear_checkout_feedback();
+                    }
+                    fields.update(|s| set(s, v.into()));
+                }),
         )
         .into_element()
 }
@@ -55,6 +78,7 @@ fn name(key: &'static str) -> AnyElement {
 }
 
 fn reference() -> AnyElement {
+    let page = crate::projects::local::<Route>().with_untracked(|r| r.page);
     let mut list = view().w_full().flex_col().gap_1().child(input(
         "vcs.revision",
         |s| &s.reference,
@@ -74,7 +98,10 @@ fn reference() -> AnyElement {
         );
         items.push(
             menu_action(SharedString::from(full.clone()), move || {
-                crate::projects::local::<Fields>().update(|s| s.reference = full.clone())
+                if page == Dialog::Checkout {
+                    clear_checkout_feedback();
+                }
+                crate::projects::local::<Fields>().update(|s| s.reference = full.clone());
             })
             .into_element(),
         );
@@ -727,7 +754,7 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
             }
         }
         Dialog::Tag => form = form.child(name("vcs.tag_name")).child(reference()),
-        Dialog::Checkout => form = form.child(reference()),
+        Dialog::Checkout => (),
         Dialog::Stash => {
             let keep_index = fields.with(|s| s.flag);
             form = form
@@ -1182,6 +1209,10 @@ fn approve(page: Dialog) {
                 .collect::<Vec<String>>()
         })
     };
+    if page == Dialog::Checkout {
+        review_checkout();
+        return;
+    }
     execute(match page {
         Dialog::Push => Workflow::Push(vcs::PushTarget {
             source: f.branch,
@@ -1254,7 +1285,6 @@ fn approve(page: Dialog) {
                 f.reference
             },
         },
-        Dialog::Checkout => Workflow::Checkout { id: f.reference },
         Dialog::Stash => {
             let selected = paths(Dialog::Stash, f.flag);
             let eligible = crate::projects::local::<Window>()
@@ -1290,75 +1320,459 @@ fn approve(page: Dialog) {
     });
 }
 
+fn error_message(value: String) -> AnyElement {
+    text(SharedString::from(value))
+        .test_id("git.form.error")
+        .w_full()
+        .text_size(px(12.))
+        .text_color(|| theme().destructive)
+        .into_element()
+}
+
+fn detached_head_notice() -> AnyElement {
+    view()
+        .test_id("git.checkout.detached_warning")
+        .w_full()
+        .p_2()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .rounded(px(6.))
+        .bg(|| theme().secondary)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(lucide_icon(Lucide::Info, 14., || {
+            color(crate::theme::warning())
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    text(tr("vcs.checkout_detached_title"))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(tr("vcs.checkout_detached_body"))
+                        .w_full()
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .into_element()
+}
+
+fn finish_checkout(root: &std::path::Path, operation: &Operation, previous_branch: Option<&str>) {
+    store::git::apply_branch_operation(root, operation, previous_branch);
+    store::refresh_after_branch_switch();
+    store::git::refresh();
+    super::super::diff_tabs::refresh_for_status(root, &[]);
+    store::notices::post(
+        store::notices::Level::Success,
+        nsh_core::t!("vcs.applied"),
+        Some(store::notices::Action::Git),
+    );
+}
+
+fn back_to_checkout_edit() {
+    if checkout_busy() {
+        return;
+    }
+    crate::projects::local::<CheckoutFlow>().update(|c| {
+        c.error = None;
+        c.preview = None;
+    });
+}
+
+fn review_checkout() {
+    let f = crate::projects::local::<Fields>().get_untracked();
+    let route = crate::projects::local::<Route>().get_untracked();
+    let Some(root) = route.root else {
+        return;
+    };
+    if super::super::writing()
+        || checkout_busy()
+        || route.page != Dialog::Checkout
+        || Some(&root) != store::git::selected().as_ref()
+        || validation(Dialog::Checkout, &f, &[]).is_some()
+    {
+        return;
+    }
+    let id = f.reference.trim().to_owned();
+    let operation = Operation::Workflow(Workflow::Checkout { id });
+    if super::super::dirty_editor_buffers(&root, None, &Provider::git(), &operation) {
+        crate::projects::local::<CheckoutFlow>().update(|c| {
+            c.busy = false;
+            c.error = Some(nsh_core::t!("vcs.save_first"));
+        });
+        return;
+    }
+    let serial =
+        crate::projects::local::<CheckoutFlow>().with_untracked(|c| c.serial.wrapping_add(1));
+    crate::projects::local::<CheckoutFlow>().set(CheckoutFlow {
+        serial,
+        busy: true,
+        error: None,
+        preview: None,
+    });
+    let generation = super::super::catalog().generation;
+    let services = super::super::app_services();
+    let worker_root = root.clone();
+    let worker_op = operation.clone();
+    let previous_branch = store::git::current_branch_for(&root);
+    super::super::background_task(
+        move |_| {
+            services
+                .project
+                .git_vcs(
+                    &worker_root,
+                    &Request {
+                        provider: String::new(),
+                        generation,
+                        operation: worker_op,
+                        git: None,
+                        confirmation: None,
+                    },
+                )
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            let current_route = crate::projects::local::<Route>().get_untracked();
+            let current_serial =
+                crate::projects::local::<CheckoutFlow>().with_untracked(|c| c.serial);
+            if current_serial != serial
+                || current_route.page != Dialog::Checkout
+                || current_route.root.as_ref() != Some(&root)
+                || store::git::selected().as_ref() != Some(&root)
+            {
+                return;
+            }
+            match result {
+                Ok(Response::Preview(plan)) => {
+                    crate::projects::local::<CheckoutFlow>().update(|c| {
+                        c.busy = false;
+                        c.error = None;
+                        c.preview = Some(plan);
+                    });
+                }
+                Ok(Response::Applied { .. }) => {
+                    finish_checkout(&root, &operation, previous_branch.as_deref());
+                    close();
+                }
+                Ok(_) => {
+                    crate::projects::local::<CheckoutFlow>().update(|c| {
+                        c.busy = false;
+                        c.error = Some(nsh_core::t!("failures.git_expired"));
+                    });
+                }
+                Err(error) => {
+                    crate::projects::local::<CheckoutFlow>().update(|c| {
+                        c.busy = false;
+                        c.error = Some(error);
+                    });
+                }
+            }
+        },
+    );
+}
+
+fn confirm_checkout() {
+    let route = crate::projects::local::<Route>().get_untracked();
+    let Some(root) = route.root else {
+        return;
+    };
+    let Some(plan) = crate::projects::local::<CheckoutFlow>().with_untracked(|c| c.preview.clone())
+    else {
+        return;
+    };
+    if super::super::writing()
+        || checkout_busy()
+        || route.page != Dialog::Checkout
+        || Some(&root) != store::git::selected().as_ref()
+    {
+        return;
+    }
+    if super::super::dirty_editor_buffers(&root, None, &Provider::git(), &plan.operation) {
+        crate::projects::local::<CheckoutFlow>().update(|c| {
+            c.busy = false;
+            c.error = Some(nsh_core::t!("vcs.save_first"));
+        });
+        return;
+    }
+    let serial =
+        crate::projects::local::<CheckoutFlow>().with_untracked(|c| c.serial.wrapping_add(1));
+    crate::projects::local::<CheckoutFlow>().update(|c| {
+        c.serial = serial;
+        c.busy = true;
+        c.error = None;
+    });
+    crate::projects::local::<super::super::IndexWrite>().set(super::super::IndexWrite(true));
+    let services = super::super::app_services();
+    let worker_root = root.clone();
+    let operation = plan.operation.clone();
+    let previous_branch = store::git::current_branch_for(&root);
+    super::super::background_task(
+        move |_| {
+            services
+                .project
+                .git_vcs(
+                    &worker_root,
+                    &Request {
+                        provider: String::new(),
+                        generation: plan.generation,
+                        operation: plan.operation.clone(),
+                        git: None,
+                        confirmation: Some(plan),
+                    },
+                )
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            crate::projects::local::<super::super::IndexWrite>()
+                .set(super::super::IndexWrite(false));
+            let current_route = crate::projects::local::<Route>().get_untracked();
+            let current_serial =
+                crate::projects::local::<CheckoutFlow>().with_untracked(|c| c.serial);
+            let active_same = current_serial == serial
+                && current_route.page == Dialog::Checkout
+                && current_route.root.as_ref() == Some(&root)
+                && store::git::selected().as_ref() == Some(&root);
+            match result {
+                Ok(Response::Applied { .. }) => {
+                    if store::git::selected().as_ref() == Some(&root) {
+                        finish_checkout(&root, &operation, previous_branch.as_deref());
+                    }
+                    if active_same {
+                        close();
+                    }
+                }
+                Ok(_) if active_same => {
+                    crate::projects::local::<CheckoutFlow>().update(|c| {
+                        c.busy = false;
+                        c.error = Some(nsh_core::t!("failures.git_expired"));
+                    });
+                }
+                Err(error) if active_same => {
+                    crate::projects::local::<CheckoutFlow>().update(|c| {
+                        c.busy = false;
+                        c.error = Some(error);
+                    });
+                }
+                _ => {}
+            }
+        },
+    );
+}
+
+fn checkout_dialog_parts() -> (AnyElement, AnyElement) {
+    let checkout = crate::projects::local::<CheckoutFlow>().get();
+    if let Some(plan) = checkout.preview {
+        let mut details = plan.detail.clone();
+        if let Some(patch) = plan.patch.as_deref().filter(|text| !text.trim().is_empty()) {
+            details.push('\n');
+            details.push_str(patch.trim_end());
+        }
+        let mut form = view()
+            .w_full()
+            .flex_col()
+            .gap_2()
+            .child(
+                text(tr("vcs.checkout_confirm_summary"))
+                    .w_full()
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(detached_head_notice())
+            .child(
+                view()
+                    .test_id("git.checkout.preview_detail")
+                    .w_full()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(|| theme().card)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        scroll().w_full().max_h(px(170.)).child(
+                            text(SharedString::from(details))
+                                .w_full()
+                                .text_size(px(12.))
+                                .line_height(LineHeight::Normal)
+                                .text_color(|| theme().foreground),
+                        ),
+                    ),
+            );
+        if checkout.busy {
+            form = form.child(
+                text(tr("vcs.busy"))
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            );
+        } else if let Some(err) = &checkout.error {
+            form = form.child(error_message(err.clone()));
+        }
+        let confirm_btn = element_ref();
+        let focused = crate::projects::local::<FocusedCheckoutPreview>();
+        if !checkout.busy
+            && checkout.error.is_none()
+            && focused.with_untracked(|f| f.0 != checkout.serial)
+        {
+            focused.set(FocusedCheckoutPreview(checkout.serial));
+            nsh_core::element::after_render(move || confirm_btn.focus());
+        }
+        let footer = button_row()
+            .justify_end()
+            .child(
+                secondary_button(tr("vcs.checkout_back"), back_to_checkout_edit)
+                    .test_id("git.form.back")
+                    .disabled(move || super::super::writing() || checkout_busy()),
+            )
+            .child(
+                secondary_button(tr("modals.cancel"), cancel_form)
+                    .test_id("git.form.cancel")
+                    .disabled(checkout_busy),
+            )
+            .child(
+                primary_button(tr("vcs.confirm"), confirm_checkout)
+                    .element_ref(&confirm_btn)
+                    .test_id("git.form.confirm")
+                    .disabled(move || super::super::writing() || checkout_busy()),
+            )
+            .into_element();
+        return (form.into_element(), footer);
+    }
+
+    let mut form = view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(reference())
+        .child(detached_head_notice());
+    if checkout.busy {
+        form = form.child(
+            text(tr("vcs.busy"))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+    } else if let Some(err) = &checkout.error {
+        form = form.child(error_message(err.clone()));
+    }
+    let invalid = computed(move || {
+        crate::projects::local::<Fields>().with(|f| validation(Dialog::Checkout, f, &[]))
+    });
+    let buttons = button_row()
+        .justify_end()
+        .child(secondary_button(tr("modals.cancel"), cancel_form).test_id("git.form.cancel"))
+        .child(
+            primary_button(tr("vcs.review_action"), || approve(Dialog::Checkout))
+                .test_id("git.form.submit")
+                .disabled(move || {
+                    super::super::writing() || checkout_busy() || invalid.get().is_some()
+                }),
+        );
+    let footer = view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(dynamic(move || {
+            invalid.get().filter(|key| *key != "vcs.empty").map(|key| {
+                text(tr(key))
+                    .test_id("git.form.validation")
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            })
+        }))
+        .child(buttons)
+        .into_element();
+    (form.into_element(), footer)
+}
+
 pub(crate) fn dialog() -> AnyElement {
     let page = crate::projects::local::<Route>().get().page;
-    let w = match page {
-        Dialog::Remotes
-        | Dialog::Push
-        | Dialog::PushUpTo
-        | Dialog::Submodules
-        | Dialog::PushTag
-        | Dialog::Worktrees
-        | Dialog::Messages
-        | Dialog::Interactive
-        | Dialog::Stash
-        | Dialog::Export
-        | Dialog::Shelve
-        | Dialog::Reword
-        | Dialog::CompareBranches
-        | Dialog::BrowseRevision => crate::projects::local::<Window>().get(),
-        _ => Window::default(),
-    };
-    let mut footer = button_row().justify_end().child(secondary_button(
-        tr(if page == Dialog::Checks {
-            "modals.close"
-        } else {
-            "modals.cancel"
-        }),
-        cancel_form,
-    ));
-    let body = if w.busy {
-        text(tr("vcs.busy")).into_element()
-    } else if let Some(error) = &w.error {
-        message(error.clone())
+    let heading_key = if page == Dialog::Checkout {
+        "vcs.checkout_tag_or_revision"
     } else {
-        if !matches!(
-            page,
-            Dialog::Operations
-                | Dialog::Submodules
-                | Dialog::PushTag
-                | Dialog::Remotes
-                | Dialog::Worktrees
-                | Dialog::Compare
-                | Dialog::CompareBranches
-                | Dialog::BrowseRevision
-                | Dialog::Messages
-                | Dialog::Checks
-        ) {
-            let changes = w.changes.clone();
-            let invalid = computed(move || {
-                crate::projects::local::<Fields>().with(|f| validation(page, f, &changes))
-            });
-            footer = footer.child(
-                primary_button(tr("vcs.review_action"), move || approve(page))
-                    .test_id("git.form.submit")
-                    .disabled(move || writing() || invalid.get().is_some()),
-            );
-            footer = view()
-                .w_full()
-                .flex_col()
-                .gap_1()
-                .child(dynamic(move || {
-                    invalid.get().filter(|key| *key != "vcs.empty").map(|key| {
-                        text(tr(key))
-                            .test_id("git.form.validation")
-                            .text_size(px(12.))
-                            .text_color(|| theme().destructive)
-                    })
-                }))
-                .child(footer);
-        }
-        content(page, &w)
+        page.key()
+    };
+    let (body, footer) = if page == Dialog::Checkout {
+        checkout_dialog_parts()
+    } else {
+        let w = match page {
+            Dialog::Remotes
+            | Dialog::Push
+            | Dialog::PushUpTo
+            | Dialog::Submodules
+            | Dialog::PushTag
+            | Dialog::Worktrees
+            | Dialog::Messages
+            | Dialog::Interactive
+            | Dialog::Stash
+            | Dialog::Export
+            | Dialog::Shelve
+            | Dialog::Reword
+            | Dialog::CompareBranches
+            | Dialog::BrowseRevision => crate::projects::local::<Window>().get(),
+            _ => Window::default(),
+        };
+        let mut footer = button_row().justify_end().child(secondary_button(
+            tr(if page == Dialog::Checks {
+                "modals.close"
+            } else {
+                "modals.cancel"
+            }),
+            cancel_form,
+        ));
+        let body = if w.busy {
+            text(tr("vcs.busy")).into_element()
+        } else if let Some(error) = &w.error {
+            message(error.clone())
+        } else {
+            if !matches!(
+                page,
+                Dialog::Operations
+                    | Dialog::Submodules
+                    | Dialog::PushTag
+                    | Dialog::Remotes
+                    | Dialog::Worktrees
+                    | Dialog::Compare
+                    | Dialog::CompareBranches
+                    | Dialog::BrowseRevision
+                    | Dialog::Messages
+                    | Dialog::Checks
+            ) {
+                let changes = w.changes.clone();
+                let invalid = computed(move || {
+                    crate::projects::local::<Fields>().with(|f| validation(page, f, &changes))
+                });
+                footer = footer.child(
+                    primary_button(tr("vcs.review_action"), move || approve(page))
+                        .test_id("git.form.submit")
+                        .disabled(move || writing() || invalid.get().is_some()),
+                );
+                footer = view()
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .child(dynamic(move || {
+                        invalid.get().filter(|key| *key != "vcs.empty").map(|key| {
+                            text(tr(key))
+                                .test_id("git.form.validation")
+                                .text_size(px(12.))
+                                .text_color(|| theme().destructive)
+                        })
+                    }))
+                    .child(footer);
+            }
+            content(page, &w)
+        };
+        (body, footer.into_element())
     };
     let width = match page {
         Dialog::Operations | Dialog::Checks => 360.,
@@ -1366,11 +1780,11 @@ pub(crate) fn dialog() -> AnyElement {
         _ => 620.,
     };
     modal_backdrop(
-        tr(page.key()),
+        tr(heading_key),
         modal_shell(width)
             .text_color(|| theme().foreground)
             .child(
-                text(tr(page.key()))
+                text(tr(heading_key))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(|| theme().foreground),
             )

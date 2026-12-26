@@ -1255,3 +1255,66 @@ fn tag_and_same_named_branch_disambiguate_and_checkout_detached() {
     assert_eq!(Repository(&repo.0).head().unwrap(), second);
     assert_eq!(Repository(&repo.0).branch().unwrap(), "v1.0");
 }
+
+#[test]
+fn checkout_revision_rejects_invalid_and_dirty_and_detaches_on_commit_sha_and_tag() {
+    let repo = Repo::new("checkout-rev");
+    commit(&repo, "file", "first-commit");
+    let first = Repository(&repo.0).head().unwrap();
+    let short_first = &first[..7];
+    repo.git(&["tag", "-a", "v1.0", "-m", "release v1.0"]);
+    commit(&repo, "file", "second-commit");
+    let second = Repository(&repo.0).head().unwrap();
+
+    // Invalid / unresolvable revision fails cleanly on review without altering HEAD or working tree.
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Workflow(Workflow::Checkout {
+                id: "missing-rev".into(),
+            }))
+        )
+        .is_err()
+    );
+    assert_eq!(Repository(&repo.0).head().unwrap(), second);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("file")).unwrap(),
+        "second-commit"
+    );
+
+    // Dirty worktree blocks checkout before overwriting tracked changes.
+    std::fs::write(repo.0.join("file"), "dirty-edit").unwrap();
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Workflow(Workflow::Checkout {
+                id: short_first.into(),
+            }))
+        )
+        .is_err()
+    );
+    assert_eq!(Repository(&repo.0).head().unwrap(), second);
+    repo.git(&["restore", "file"]);
+
+    // Short commit SHA detaches HEAD cleanly.
+    repo.apply(Operation::Workflow(Workflow::Checkout {
+        id: short_first.into(),
+    }));
+    assert_eq!(Repository(&repo.0).head().unwrap(), first);
+    assert!(Repository(&repo.0).branch().unwrap().starts_with("HEAD ("));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("file")).unwrap(),
+        "first-commit"
+    );
+
+    // Return to branch then checkout annotated tag name directly into detached HEAD.
+    repo.apply(Operation::SwitchBranch {
+        name: "main".into(),
+    });
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "main");
+    repo.apply(Operation::Workflow(Workflow::Checkout {
+        id: "v1.0".into(),
+    }));
+    assert_eq!(Repository(&repo.0).head().unwrap(), first);
+    assert!(Repository(&repo.0).branch().unwrap().starts_with("HEAD ("));
+}
