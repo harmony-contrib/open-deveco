@@ -584,7 +584,7 @@ fn account_menu() -> impl IntoElement {
                 }
             }
         })
-        .on_open(move || focus_first_enabled())
+        .on_open(focus_first_enabled)
         .trigger(
             view()
                 .test_id("toolbar.account")
@@ -750,7 +750,7 @@ fn account_menu() -> impl IntoElement {
                                 }
                                 action_refs.replace(refs);
                                 if pending_focus.get_untracked() {
-                                    crate::projects::after_render(move || focus_first_enabled());
+                                    crate::projects::after_render(focus_first_enabled);
                                 }
                                 entries
                             })),
