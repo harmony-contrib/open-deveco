@@ -303,12 +303,43 @@ pub(crate) fn review() {
     });
 }
 
-fn dirty(plan: &TransferReview) -> Option<String> {
-    state().with_untracked(|s| {
-        s.files
+fn export_source_root(mode: Mode, info: &ProjectInfo, module_name: &str) -> Option<PathBuf> {
+    match mode {
+        Mode::ExportModule => info
+            .modules
             .iter()
-            .find(|f| f.dirty && plan.files.contains(&f.full_path))
-            .map(|f| f.path.to_string())
+            .find(|m| m.name == module_name)
+            .map(|m| m.root.clone())
+            .or_else(|| (!module_name.is_empty()).then(|| info.root.join(module_name))),
+        Mode::ExportScope => Some(info.root.join("AppScope")),
+        _ => None,
+    }
+}
+
+fn find_dirty_path(
+    files: &[(&Path, bool, &str)],
+    plan_files: &[PathBuf],
+    export_root: Option<&Path>,
+) -> Option<String> {
+    files
+        .iter()
+        .find(|(full_path, is_dirty, _)| {
+            *is_dirty
+                && (plan_files.iter().any(|p| p == full_path)
+                    || export_root.is_some_and(|root| full_path.starts_with(root)))
+        })
+        .map(|(_, _, display)| (*display).to_owned())
+}
+
+fn dirty(mode: Mode, info: &ProjectInfo, plan: &TransferReview) -> Option<String> {
+    let export_root = export_source_root(mode, info, plan.module_name.as_deref().unwrap_or(""));
+    state().with_untracked(|s| {
+        let files: Vec<_> = s
+            .files
+            .iter()
+            .map(|f| (f.full_path.as_path(), f.dirty, f.path.as_ref()))
+            .collect();
+        find_dirty_path(&files, &plan.files, export_root.as_deref())
     })
 }
 
@@ -329,7 +360,7 @@ pub(crate) fn advance() {
     if !current(&d.cancel, &info.root) {
         return;
     }
-    if let Some(path) = dirty(&plan) {
+    if let Some(path) = dirty(d.mode, &info, &plan) {
         draft().update(|d| d.error = format!("{} {path}", nsh_core::t!("scaffold.save_first")));
         return;
     }
@@ -417,4 +448,77 @@ pub(crate) fn advance() {
             }
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_dirty_check_scopes_only_exported_sources() {
+        let root = PathBuf::from("/workspace/demo");
+        let entry_file = root.join("entry/src/main/ets/Index.ets");
+        let other_file = root.join("feature/src/main/ets/Page.ets");
+        let scope_file = root.join("AppScope/resources/base/element/string.json");
+        let zip_out = vec![PathBuf::from("/tmp/entry.zip")];
+        let info = ProjectInfo {
+            arkui_x: None,
+            name: "demo".into(),
+            root: root.clone(),
+            bundle_name: None,
+            modules: vec![open_deveco_core::ModuleInfo {
+                name: "entry".into(),
+                kind: open_deveco_core::ModuleKind::Entry,
+                root: root.join("entry"),
+                targets: Vec::new(),
+                abilities: Vec::new(),
+                device_types: Vec::new(),
+            }],
+            products: Vec::new(),
+            build_modes: Vec::new(),
+        };
+
+        let files_dirty_entry = vec![
+            (entry_file.as_path(), true, "entry/src/main/ets/Index.ets"),
+            (other_file.as_path(), false, "feature/src/main/ets/Page.ets"),
+        ];
+        let files_dirty_other = vec![
+            (entry_file.as_path(), false, "entry/src/main/ets/Index.ets"),
+            (other_file.as_path(), true, "feature/src/main/ets/Page.ets"),
+        ];
+        let files_dirty_scope = vec![
+            (
+                scope_file.as_path(),
+                true,
+                "AppScope/resources/base/element/string.json",
+            ),
+            (entry_file.as_path(), false, "entry/src/main/ets/Index.ets"),
+        ];
+
+        // Module export blocks dirty file inside module, ignores unrelated files.
+        let mod_root = export_source_root(Mode::ExportModule, &info, "entry");
+        assert_eq!(
+            find_dirty_path(&files_dirty_entry, &zip_out, mod_root.as_deref()).as_deref(),
+            Some("entry/src/main/ets/Index.ets")
+        );
+        assert_eq!(
+            find_dirty_path(&files_dirty_other, &zip_out, mod_root.as_deref()),
+            None
+        );
+        assert_eq!(
+            find_dirty_path(&files_dirty_scope, &zip_out, mod_root.as_deref()),
+            None
+        );
+
+        // AppScope export blocks dirty AppScope resource, ignores unrelated module files.
+        let scope_root = export_source_root(Mode::ExportScope, &info, "");
+        assert_eq!(
+            find_dirty_path(&files_dirty_scope, &zip_out, scope_root.as_deref()).as_deref(),
+            Some("AppScope/resources/base/element/string.json")
+        );
+        assert_eq!(
+            find_dirty_path(&files_dirty_entry, &zip_out, scope_root.as_deref()),
+            None
+        );
+    }
 }
