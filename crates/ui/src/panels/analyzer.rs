@@ -993,7 +993,9 @@ fn insights_view(report: Arc<BuildAnalysis>) -> impl IntoElement {
     let warnings = report
         .logs
         .iter()
-        .filter(|(kind, _)| kind.eq_ignore_ascii_case("warn") || kind.eq_ignore_ascii_case("error"))
+        .filter(|(kind, line)| {
+            matches!(analysis::effective_log_level(kind, line), "warn" | "error")
+        })
         .map(|(_, line)| line.clone())
         .collect::<Vec<_>>();
     let mut warning_list = column().w_full().gap_1();
@@ -2165,23 +2167,24 @@ fn tasks(
         .py_1()
         .child(label(tr("analysis.log")));
     let levels = ["info", "debug", "warn", "error"];
-    for (i, key) in [
-        "analysis.info",
-        "analysis.debug",
-        "analysis.warn",
-        "analysis.error",
+    for (i, (key, test_id)) in [
+        ("analysis.info", "analysis.log-info"),
+        ("analysis.debug", "analysis.log-debug"),
+        ("analysis.warn", "analysis.log-warn"),
+        ("analysis.error", "analysis.log-error"),
     ]
     .into_iter()
     .enumerate()
     {
-        toolbar = toolbar.child(scope_chip(
-            tr(key),
-            move || level.get() == i,
-            move || level.set(i),
-        ));
+        toolbar = toolbar.child(
+            scope_chip(tr(key), move || level.get() == i, move || level.set(i))
+                .test_id(test_id)
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring)),
+        );
     }
     let toolbar = toolbar.child(view().flex_1()).child(
         text_field()
+            .test_id("analysis.log-filter")
             .w(px(156.))
             .placeholder(tr_string("analysis.search"))
             .value(move || filter.get())
@@ -2195,7 +2198,7 @@ fn tasks(
             .logs
             .iter()
             .filter(|(kind, line)| {
-                kind == levels[level.get()]
+                analysis::effective_log_level(kind, line) == levels[level.get()]
                     && line.to_lowercase().contains(&query)
                     && target.as_ref().is_none_or(|name| line.contains(name))
             })
@@ -2203,6 +2206,7 @@ fn tasks(
             .collect::<Vec<_>>()
             .join("\n");
         nsh_base::editor()
+            .test_id("analysis.log-editor")
             .w_full()
             .flex_1()
             .min_h(px(0.))
@@ -2833,5 +2837,147 @@ mod tests {
         cfg.viewport = nsh_engine::Size::new(px(1080.), px(640.));
         let app = nsh_testing::Headless::start(cfg).unwrap();
         check_artifact_gating(app)
+    }
+
+    fn log_classification_harness(appearance: Appearance) -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        nsh_core::element::set_color_scheme(appearance);
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+
+        let model = Model {
+            disk: signal(Vec::new()),
+            imported: signal(Vec::new()),
+            index: signal(0),
+            error: signal(String::new()),
+            busy: signal(false),
+        };
+        let seed_report = button()
+            .test_id("seed-log-report")
+            .child(text("Seed Logs"))
+            .on_press(|| {
+                analysis::record_for_test(&open_deveco_core::BuildReport {
+                    success: true,
+                    elapsed_ms: 88,
+                    task_timings: vec![BuildTaskTiming {
+                        task: "CompileArkTS".into(),
+                        elapsed_ms: 88,
+                        ..Default::default()
+                    }],
+                    logs: vec![
+                        "output: build/debug/demo.hap".into(),
+                        "0 errors, 0 warnings".into(),
+                        "Compiling src/pages/warning_dialog.ets".into(),
+                        "[DEBUG] Daemon pool ready".into(),
+                        "[WARN] Deprecated API in Index.ets".into(),
+                        "> hvigor ERROR: CompileArkTS failed on error_code.ts".into(),
+                    ],
+                    ..Default::default()
+                });
+            });
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(row().child(seed_report))
+            .child(view().flex_1().min_h(px(0.)).child(analyzer(model)))
+    }
+
+    #[component]
+    fn LogClassificationLightHarness() -> impl IntoElement {
+        log_classification_harness(Appearance::Light)
+    }
+
+    #[component]
+    fn LogClassificationDarkHarness() -> impl IntoElement {
+        log_classification_harness(Appearance::Dark)
+    }
+
+    fn check_log_classification_ui(mut app: nsh_testing::Headless) -> Result<(), String> {
+        app.wait_for("No History")?;
+        app.press("id:seed-log-report")?;
+        app.wait_for("Total build duration")?;
+
+        // Switch to Tasks mode and verify level chips stay accurate without false positives.
+        app.press("Tasks")?;
+        app.wait_for("id:analysis.log-info")?;
+
+        for chip in [
+            "id:analysis.log-info",
+            "id:analysis.log-debug",
+            "id:analysis.log-warn",
+            "id:analysis.log-error",
+        ] {
+            let layout = app.screen().layout(chip)?.unwrap();
+            assert!(!layout.clipped, "chip {chip} must not be clipped");
+        }
+
+        // Info is active initially and must keep paths, zero summaries, and warning_dialog.ets.
+        app.wait_for("text:output: build/debug/demo.hap")?;
+        app.wait_for("text:0 errors, 0 warnings")?;
+        app.wait_for("text:Compiling src/pages/warning_dialog.ets")?;
+        assert_eq!(app.screen().count("text:[DEBUG] Daemon pool ready")?, 0);
+        assert_eq!(
+            app.screen()
+                .count("text:[WARN] Deprecated API in Index.ets")?,
+            0
+        );
+        assert_eq!(
+            app.screen()
+                .count("text:> hvigor ERROR: CompileArkTS failed on error_code.ts")?,
+            0
+        );
+
+        app.press("id:analysis.log-debug")?;
+        app.wait_for("text:[DEBUG] Daemon pool ready")?;
+        assert_eq!(app.screen().count("text:output: build/debug/demo.hap")?, 0);
+
+        app.press("id:analysis.log-warn")?;
+        app.wait_for("text:[WARN] Deprecated API in Index.ets")?;
+        assert_eq!(app.screen().count("text:0 errors, 0 warnings")?, 0);
+        assert_eq!(
+            app.screen()
+                .count("text:Compiling src/pages/warning_dialog.ets")?,
+            0
+        );
+
+        app.press("id:analysis.log-error")?;
+        app.wait_for("text:> hvigor ERROR: CompileArkTS failed on error_code.ts")?;
+        assert_eq!(app.screen().count("text:0 errors, 0 warnings")?, 0);
+
+        // Switch to Insights and check Warnings excludes info paths/zero summaries.
+        app.press("id:analysis.mode")?;
+        app.wait_for("Optimization Insights")?;
+        app.press("Optimization Insights")?;
+        app.wait_for("id:analysis.insights")?;
+        app.wait_for("id:analysis.warning-0")?;
+        app.wait_for("id:analysis.warning-1")?;
+        assert_eq!(app.screen().count("id:analysis.warning-2")?, 0);
+        app.wait_for("text:[WARN] Deprecated API in Index.ets")?;
+        app.wait_for("text:> hvigor ERROR: CompileArkTS failed on error_code.ts")?;
+        assert_eq!(app.screen().count("text:output: build/debug/demo.hap")?, 0);
+        assert_eq!(app.screen().count("text:0 errors, 0 warnings")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn analyzer_logs_and_warnings_exclude_paths_and_zero_summaries_in_light_theme()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            LogClassificationLightHarness,
+        >());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_log_classification_ui(app)
+    }
+
+    #[test]
+    fn analyzer_logs_and_warnings_exclude_paths_and_zero_summaries_in_dark_theme()
+    -> Result<(), String> {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            LogClassificationDarkHarness,
+        >());
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+        let app = nsh_testing::Headless::start(cfg).unwrap();
+        check_log_classification_ui(app)
     }
 }
