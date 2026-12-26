@@ -1958,6 +1958,7 @@ panels:
   ohpm_dirty: "Save %{file} first."
   ohpm_duplicate_scope: "This package occurs in multiple scopes. Remove the intended entry in the manifest."
   ohpm_deps_changed: "Unrelated dependencies changed or were removed (%{deps}). The open manifest was preserved; review oh-package.json5 and retry."
+  ohpm_scope_conflict: "%{package} is already declared in %{from} (%{version}). Moving it to %{to} is blocked; update or remove it in oh-package.json5 first."
   profiler_lane_time: "Time"
   profiler_lane_thread: "Thread"
   profiler_lane_frame: "Frame"

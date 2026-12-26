@@ -1958,6 +1958,7 @@ panels:
   ohpm_dirty: "Сначала сохраните %{file}."
   ohpm_duplicate_scope: "Пакет есть в нескольких разделах. Удалите нужную запись в манифесте."
   ohpm_deps_changed: "Сторонние зависимости изменены или удалены (%{deps}). Открытый манифест сохранён; проверьте oh-package.json5 и повторите попытку."
+  ohpm_scope_conflict: "%{package} уже объявлен в %{from} (%{version}). Перенос в %{to} заблокирован; сначала измените или удалите запись в oh-package.json5."
   profiler_lane_time: "Время"
   profiler_lane_thread: "Поток"
   profiler_lane_frame: "Кадр"
