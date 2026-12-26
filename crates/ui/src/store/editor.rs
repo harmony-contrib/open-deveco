@@ -2913,6 +2913,7 @@ mod tab_tests {
             kind: "function".into(),
             line: 1,
             depth: 0,
+            ..Default::default()
         });
         assert_eq!(retain_tabs(&mut s, |_, file| file.dirty), 1);
         reconcile_open_tabs(&mut s, None, Some(2));

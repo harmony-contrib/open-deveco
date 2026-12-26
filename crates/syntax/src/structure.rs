@@ -77,6 +77,13 @@ impl Snapshot {
             {
                 stack.pop();
             }
+            let start = position(item.extent.start);
+            let end = position(item.extent.end);
+            let end_line = if end.column == 0 && end.line > start.line {
+                end.line
+            } else {
+                end.line + 1
+            };
             let range = TextRange {
                 start: position(item.name.start),
                 end: position(item.name.end),
@@ -86,6 +93,9 @@ impl Snapshot {
                 kind: item.kind.clone(),
                 line: range.start.line + 1,
                 depth: stack.len(),
+                start_line: Some(start.line + 1),
+                end_line: Some(end_line),
+                range_exact: true,
             });
             structure.symbols.push(WorkspaceSymbol {
                 name: name.into(),

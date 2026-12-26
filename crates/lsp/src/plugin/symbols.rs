@@ -225,11 +225,37 @@ impl Symbols {
             if (range.start.line, range.start.column) > (range.end.line, range.end.column) {
                 return Err(invalid());
             }
+            let (full_range, range_exact) = if let Some(raw_full) = item.get("range") {
+                let full = jsonrpc::parse_range_value(raw_full).ok_or_else(invalid)?;
+                if (full.start.line, full.start.column) > (full.end.line, full.end.column) {
+                    return Err(invalid());
+                }
+                (full, true)
+            } else {
+                // Flat SymbolInformation location ranges often span only the identifier.
+                // Treat single-line flat ranges as heuristic rather than full body bounds.
+                (range, range.end.line > range.start.line)
+            };
+            let (start_line, end_line) = if range_exact {
+                let start = full_range.start.line.checked_add(1).ok_or_else(invalid)?;
+                let end =
+                    if full_range.end.column == 0 && full_range.end.line > full_range.start.line {
+                        full_range.end.line
+                    } else {
+                        full_range.end.line.checked_add(1).ok_or_else(invalid)?
+                    };
+                (Some(start), Some(end))
+            } else {
+                (None, None)
+            };
             self.outline.push(OutlineSymbol {
                 name: name.into(),
                 kind: KINDS[kind as usize - 1].into(),
                 line: range.start.line.checked_add(1).ok_or_else(invalid)?,
                 depth,
+                start_line,
+                end_line,
+                range_exact,
             });
             let container = parent
                 .or_else(|| item["containerName"].as_str())
@@ -269,5 +295,46 @@ mod tests {
         assert!(Symbols::decode(path, "🌍", &data).is_err());
         data[0]["location"]["range"]["start"]["character"] = json!(1);
         assert!(Symbols::decode(path, "🌍name", &data).is_err());
+    }
+
+    #[test]
+    fn document_symbols_record_full_range_while_single_line_flat_symbols_fall_back() {
+        let path = Path::new("Sample.ets");
+        let doc_data = json!([{
+            "name": "Widget",
+            "kind": 5,
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 8, "character": 1 }
+            },
+            "selectionRange": {
+                "start": { "line": 2, "character": 7 },
+                "end": { "line": 2, "character": 13 }
+            }
+        }]);
+        let doc_syms =
+            Symbols::decode(path, "a\nb\nstruct Widget {\n\n\n\n\n\n}", &doc_data).unwrap();
+        assert_eq!(doc_syms.outline[0].line, 3);
+        assert_eq!(doc_syms.outline[0].start_line, Some(1));
+        assert_eq!(doc_syms.outline[0].end_line, Some(9));
+        assert!(doc_syms.outline[0].range_exact);
+
+        let flat_data = json!([{
+            "name": "shortFn",
+            "kind": 12,
+            "location": {
+                "uri": "file:///other",
+                "range": {
+                    "start": { "line": 0, "character": 9 },
+                    "end": { "line": 0, "character": 16 }
+                }
+            }
+        }]);
+        let flat_syms =
+            Symbols::decode(path, "function shortFn() {\n  return 1;\n}", &flat_data).unwrap();
+        assert_eq!(flat_syms.outline[0].line, 1);
+        assert_eq!(flat_syms.outline[0].start_line, None);
+        assert_eq!(flat_syms.outline[0].end_line, None);
+        assert!(!flat_syms.outline[0].range_exact);
     }
 }

@@ -37,6 +37,13 @@ pub(crate) fn symbols(dialect: Dialect, text: &str) -> Vec<StructureSymbol> {
         .items()
         .map(|(item, parent)| {
             let selection = position(item.name.range.start);
+            let start = position(item.range.start);
+            let end = position(item.range.end);
+            let end_line = if end.column == 0 && end.line > start.line {
+                end.line
+            } else {
+                end.line + 1
+            };
             let suffix = &text[item.name.range.end..item.range.end];
             StructureSymbol {
                 symbol: OutlineSymbol {
@@ -44,6 +51,9 @@ pub(crate) fn symbols(dialect: Dialect, text: &str) -> Vec<StructureSymbol> {
                     kind: item.kind.into(),
                     line: selection.line + 1,
                     depth: usize::from(parent.is_some()),
+                    start_line: Some(start.line + 1),
+                    end_line: Some(end_line),
+                    range_exact: true,
                 },
                 detail: suffix
                     .split(['{', ';'])
@@ -51,10 +61,7 @@ pub(crate) fn symbols(dialect: Dialect, text: &str) -> Vec<StructureSymbol> {
                     .unwrap_or_default()
                     .trim()
                     .into(),
-                range: TextRange {
-                    start: position(item.range.start),
-                    end: position(item.range.end),
-                },
+                range: TextRange { start, end },
                 selection,
             }
         })

@@ -20,6 +20,15 @@ const KINDS: [&str; 8] = [
     "screenshot",
 ];
 const MAX_BYTES: usize = 256 * 1024;
+pub(crate) const SYMBOL_FALLBACK_LINES: usize = 20;
+pub(crate) const SYMBOL_MAX_LINES: usize = 200;
+pub(crate) const SYMBOL_MAX_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SymbolNotice {
+    pub fallback: bool,
+    pub truncated: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -34,6 +43,7 @@ pub(crate) enum Source {
 pub(crate) struct Item {
     pub title: String,
     pub source: Source,
+    pub notice: Option<SymbolNotice>,
 }
 
 #[derive(Clone)]
@@ -89,17 +99,94 @@ fn text_item(kind: &str, data: String) -> Choice {
     Choice::Attach(Item {
         title: format!("@{kind}"),
         source: Source::Text(data),
+        notice: None,
     })
+}
+
+fn slice_symbol_span(
+    text: &str,
+    symbol: &open_deveco_core::OutlineSymbol,
+    all: &[open_deveco_core::OutlineSymbol],
+) -> Option<(u32, u32, String, Option<SymbolNotice>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len() as u32;
+    if total == 0 {
+        return None;
+    }
+    let start_1 = symbol
+        .start_line
+        .unwrap_or(symbol.line)
+        .clamp(1, symbol.line.max(1));
+    if start_1 > total {
+        return None;
+    }
+    let (target_end_1, fallback) = if symbol.range_exact
+        && let Some(end) = symbol.end_line
+        && end >= start_1
+    {
+        (end.min(total), end > total)
+    } else {
+        let next_sibling = all
+            .iter()
+            .filter(|other| other.line > symbol.line && other.depth <= symbol.depth)
+            .map(|other| other.start_line.unwrap_or(other.line).max(1))
+            .filter(|&line| line > start_1)
+            .min();
+        let fallback_cap = start_1
+            .saturating_add(SYMBOL_FALLBACK_LINES as u32 - 1)
+            .min(total);
+        let bound = match next_sibling {
+            Some(next_line) => next_line.saturating_sub(1).max(start_1).min(fallback_cap),
+            None => fallback_cap,
+        };
+        (bound, true)
+    };
+    let start_idx = (start_1 - 1) as usize;
+    let end_idx = (target_end_1 as usize).min(lines.len());
+    let mut snippet = String::new();
+    let mut taken = 0usize;
+    let mut truncated = false;
+    for &line in &lines[start_idx..end_idx] {
+        if taken >= SYMBOL_MAX_LINES {
+            truncated = true;
+            break;
+        }
+        let added = line.len() + usize::from(!snippet.is_empty());
+        if !snippet.is_empty() && snippet.len() + added > SYMBOL_MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        if snippet.is_empty() && line.len() > SYMBOL_MAX_BYTES {
+            let cut = line.floor_char_boundary(SYMBOL_MAX_BYTES);
+            snippet.push_str(&line[..cut]);
+            taken = 1;
+            truncated = true;
+            break;
+        }
+        if !snippet.is_empty() {
+            snippet.push('\n');
+        }
+        snippet.push_str(line);
+        taken += 1;
+    }
+    let display_end_1 = start_1 + taken.saturating_sub(1) as u32;
+    let notice = (fallback || truncated).then_some(SymbolNotice {
+        fallback,
+        truncated,
+    });
+    Some((start_1, display_end_1, snippet, notice))
 }
 
 fn targets(kind: &str, query: &str) -> Vec<Choice> {
     let mut out = Vec::new();
-    let mut attach = |value: &str, source: Source| {
+    let mut attach_with = |value: &str, source: Source, notice: Option<SymbolNotice>| {
         out.push(Choice::Attach(Item {
             title: format!("@{kind} {value}"),
             source,
+            notice,
         }))
     };
+    let mut attach = |value: &str, source: Source| attach_with(value, source, None);
     match kind {
         "file" | "git-diff" => {
             for (name, path) in relative_files()
@@ -135,22 +222,17 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
         "symbol" => {
             if let Some((path, text)) = active_file_snapshot() {
                 let label = path.file_name().unwrap_or_default().to_string_lossy();
-                for symbol in project::outline_symbols()
-                    .into_iter()
-                    .filter(|s| fuzzy(&s.name, query))
-                    .take(12)
-                {
-                    let start = symbol.line.saturating_sub(1) as usize;
-                    let block = text
-                        .lines()
-                        .skip(start)
-                        .take(20)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    attach(
-                        &format!("{} · {label}:{}", symbol.name, symbol.line),
-                        Source::Text(block),
-                    )
+                let all = project::outline_symbols();
+                for symbol in all.iter().filter(|s| fuzzy(&s.name, query)).take(12) {
+                    if let Some((start_1, end_1, block, notice)) =
+                        slice_symbol_span(&text, symbol, &all)
+                    {
+                        attach_with(
+                            &format!("{} · {label}:{start_1}-{end_1}", symbol.name),
+                            Source::Text(block),
+                            notice,
+                        )
+                    }
                 }
             }
         }
@@ -526,14 +608,17 @@ mod tests {
             Item {
                 title: "@folder entry".into(),
                 source: Source::Folder("entry".into()),
+                notice: None,
             },
             Item {
                 title: "@file entry/main.ets".into(),
                 source: Source::File("entry/main.ets".into()),
+                notice: None,
             },
             Item {
                 title: "@problems".into(),
                 source: Source::Text("missing symbol".into()),
+                notice: None,
             },
         ];
         let mut req = AiRequest::default();
@@ -559,5 +644,127 @@ mod tests {
         cancel.store(true, Ordering::Release);
         assert_eq!(attach(&mut req).unwrap_err(), "absent");
         assert_eq!(req.context.tool_result, result);
+    }
+
+    #[test]
+    fn symbol_slicing_uses_exact_spans_and_flags_fallback_or_capped_symbols() {
+        use open_deveco_core::OutlineSymbol;
+
+        let mut lines = vec![
+            "fn short_fn() {".to_owned(),
+            "    let a = 1;".to_owned(),
+            "}".to_owned(),
+            "fn SISTER_MARKER() {".to_owned(),
+            "    let secret = 2;".to_owned(),
+            "}".to_owned(),
+        ];
+        let long_start = (lines.len() + 1) as u32;
+        lines.push("fn long_fn() {".to_owned());
+        for i in 1..=26 {
+            lines.push(format!("    let v{i} = {i};"));
+        }
+        lines.push("    LONG_TAIL_OK".to_owned());
+        lines.push("}".to_owned());
+        let long_end = lines.len() as u32;
+
+        let giant_start = (lines.len() + 1) as u32;
+        lines.push("fn giant_fn() {".to_owned());
+        for i in 1..=220 {
+            lines.push(format!("    let g{i} = {i};"));
+        }
+        lines.push("    GIANT_DROPPED_TAIL".to_owned());
+        lines.push("}".to_owned());
+        let giant_end = lines.len() as u32;
+
+        let fallback_start = (lines.len() + 1) as u32;
+        lines.push("fn unclosed_eof() {".to_owned());
+        lines.push("    EOF_FALLBACK_LINE".to_owned());
+
+        let text = lines.join("\n");
+        let symbols = vec![
+            OutlineSymbol {
+                name: "short_fn".into(),
+                kind: "function".into(),
+                line: 1,
+                depth: 0,
+                start_line: Some(1),
+                end_line: Some(3),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "SISTER_MARKER".into(),
+                kind: "function".into(),
+                line: 4,
+                depth: 0,
+                start_line: Some(4),
+                end_line: Some(6),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "long_fn".into(),
+                kind: "function".into(),
+                line: long_start,
+                depth: 0,
+                start_line: Some(long_start),
+                end_line: Some(long_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "giant_fn".into(),
+                kind: "function".into(),
+                line: giant_start,
+                depth: 0,
+                start_line: Some(giant_start),
+                end_line: Some(giant_end),
+                range_exact: true,
+            },
+            OutlineSymbol {
+                name: "unclosed_eof".into(),
+                kind: "function".into(),
+                line: fallback_start,
+                depth: 0,
+                start_line: Some(fallback_start),
+                end_line: None,
+                range_exact: false,
+            },
+        ];
+
+        let short = slice_symbol_span(&text, &symbols[0], &symbols).unwrap();
+        assert_eq!(short.0, 1);
+        assert_eq!(short.1, 3);
+        assert_eq!(short.3, None);
+        assert!(!short.2.contains("SISTER_MARKER"));
+        assert!(short.2.ends_with('}'));
+
+        let long = slice_symbol_span(&text, &symbols[2], &symbols).unwrap();
+        assert_eq!(long.0, long_start);
+        assert_eq!(long.1, long_end);
+        assert_eq!(long.3, None);
+        assert!(long.2.contains("LONG_TAIL_OK"));
+        assert_eq!(long.2.lines().count(), (long_end - long_start + 1) as usize);
+
+        let giant = slice_symbol_span(&text, &symbols[3], &symbols).unwrap();
+        assert_eq!(giant.0, giant_start);
+        assert_eq!(giant.1, giant_start + SYMBOL_MAX_LINES as u32 - 1);
+        assert_eq!(
+            giant.3,
+            Some(SymbolNotice {
+                fallback: false,
+                truncated: true,
+            })
+        );
+        assert!(!giant.2.contains("GIANT_DROPPED_TAIL"));
+
+        let fallback = slice_symbol_span(&text, &symbols[4], &symbols).unwrap();
+        assert_eq!(fallback.0, fallback_start);
+        assert_eq!(fallback.1, fallback_start + 1);
+        assert_eq!(
+            fallback.3,
+            Some(SymbolNotice {
+                fallback: true,
+                truncated: false,
+            })
+        );
+        assert!(fallback.2.contains("EOF_FALLBACK_LINE"));
     }
 }

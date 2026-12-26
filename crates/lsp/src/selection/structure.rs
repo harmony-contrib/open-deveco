@@ -140,6 +140,7 @@ pub(crate) fn symbols(path: &Path, text: &str) -> CoreResult<Vec<StructureSymbol
                 kind,
                 line: 0,
                 depth: ends.len(),
+                ..Default::default()
             },
             detail,
             range: TextRange::default(),
@@ -220,6 +221,17 @@ pub(crate) fn symbols(path: &Path, text: &str) -> CoreResult<Vec<StructureSymbol
             }
         }
     });
+    for item in &mut result {
+        item.symbol.start_line = Some(item.range.start.line + 1);
+        let end_line = if item.range.end.column == 0 && item.range.end.line > item.range.start.line
+        {
+            item.range.end.line
+        } else {
+            item.range.end.line + 1
+        };
+        item.symbol.end_line = Some(end_line);
+        item.symbol.range_exact = true;
+    }
     Ok(result)
 }
 
@@ -255,7 +267,13 @@ mod tests {
         );
         assert_eq!(items[0].range.start.line, 0);
         assert_eq!(items[0].symbol.line, 3);
+        assert_eq!(items[0].symbol.start_line, Some(1));
+        assert_eq!(items[0].symbol.end_line, Some(8));
+        assert!(items[0].symbol.range_exact);
         assert_eq!(items[2].range.end.line, 6);
+        assert_eq!(items[2].symbol.start_line, Some(5));
+        assert_eq!(items[2].symbol.end_line, Some(7));
+        assert!(items[2].symbol.range_exact);
         assert_eq!(items[1].detail, ": string");
         assert_eq!(items[2].detail, "()");
         for item in items {
