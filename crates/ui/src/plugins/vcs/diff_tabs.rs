@@ -16,6 +16,7 @@ struct Preview {
     result: Option<Result<Arc<Response>, String>>,
     line: Option<u32>,
     unified: bool,
+    loading: bool,
     stale: bool,
 }
 
@@ -86,7 +87,7 @@ pub(super) fn active_patch(split: bool) -> String {
         t.groups[split as usize]
             .preview
             .as_ref()
-            .filter(|p| !p.stale)
+            .filter(|p| !p.stale && !p.loading)
             .and_then(|p| p.patch())
             .unwrap_or_default()
             .to_owned()
@@ -246,6 +247,7 @@ fn read_preview(slot: usize, serial: u64, root: PathBuf, operation: Operation, j
                 return;
             }
             let Some(p) = &mut g.preview else { return };
+            p.loading = false;
             p.stale = false;
             p.result = Some(result.map(Arc::new));
             if jump
@@ -295,6 +297,7 @@ fn refresh_slot(slot: usize) {
             {
                 g.serial = serial;
                 p.line = None;
+                p.loading = false;
                 p.stale = true;
             }
         });
@@ -309,7 +312,8 @@ fn refresh_slot(slot: usize) {
         {
             g.serial = serial;
             p.line = None;
-            p.stale = true;
+            p.loading = true;
+            p.stale = false;
             p.result = None;
         }
     });
@@ -363,6 +367,7 @@ pub(crate) fn mark_stale(root: &Path) {
             {
                 g.serial += 1;
                 p.line = None;
+                p.loading = false;
                 p.stale = true;
             }
         }
@@ -413,6 +418,7 @@ fn open(root: PathBuf, operation: Operation, jump: bool, line: Option<u32>) {
             result: None,
             line,
             unified: g.preview.as_ref().is_some_and(|p| p.unified),
+            loading: true,
             stale: false,
         });
     });
@@ -703,10 +709,12 @@ fn side_badge(
 
 fn render(split: bool, p: Preview) -> AnyElement {
     use super::super::manager::note;
-    let Some(result) = &p.result else {
+    if !p.stale && (p.loading || p.result.is_none()) {
         return view().p_3().child(note(tr("vcs.busy"))).into_element();
-    };
-    if let Err(message) = result {
+    }
+    if !p.stale
+        && let Some(Err(message)) = &p.result
+    {
         return view()
             .p_3()
             .child(
@@ -716,7 +724,11 @@ fn render(split: bool, p: Preview) -> AnyElement {
             )
             .into_element();
     }
-    let Some(patch) = p.patch() else {
+    let patch = if p.stale {
+        p.patch().unwrap_or("")
+    } else if let Some(patch) = p.patch() {
+        patch
+    } else {
         return view().p_3().child(note(tr("vcs.no_diff"))).into_element();
     };
     let empty = patch.is_empty();
@@ -1000,7 +1012,10 @@ fn render(split: bool, p: Preview) -> AnyElement {
     if !p.stale
         && !empty
         && matches!(p.operation, Operation::Inspect { .. })
-        && matches!(result,Ok(r) if matches!(r.as_ref(), Response::Patch{hunks,..} if !hunks.is_empty()))
+        && matches!(
+            &p.result,
+            Some(Ok(r)) if matches!(r.as_ref(), Response::Patch { hunks, .. } if !hunks.is_empty())
+        )
     {
         toolbar = toolbar.child(secondary_button(tr("vcs.review_hunks"), move || {
             if store::git::select(p.root.clone()) {
@@ -1060,6 +1075,7 @@ mod tests {
                     patch: "Binary files differ".into(),
                 }))),
                 unified: false,
+                loading: false,
                 stale: false,
             },
         )
@@ -1109,6 +1125,7 @@ mod tests {
                             hunks: vec![],
                         }))),
                         unified: false,
+                        loading: false,
                         stale: false,
                     });
                 });
@@ -1484,6 +1501,7 @@ mod tests {
         compare_wt_patch: String,
         commit_patch: String,
         status_by_repo: std::collections::HashMap<PathBuf, Result<Vec<VcsChange>, String>>,
+        inspect_error_path: Option<String>,
         workspace_changes: Option<Vec<PathBuf>>,
         git_changed: bool,
         recorded: Vec<(PathBuf, Operation)>,
@@ -1721,6 +1739,11 @@ mod tests {
                     Ok(Response::Snapshot(vcs::Snapshot::Progress(None)))
                 }
                 Operation::Inspect { path, staged } => {
+                    if st.inspect_error_path.as_deref() == Some(path.as_str()) {
+                        return Err(open_deveco_core::CoreError::ProcessFailed(
+                            "inspect backend error".into(),
+                        ));
+                    }
                     let patch: Arc<str> = st
                         .patches
                         .get(&(root.to_path_buf(), path.clone(), *staged))
@@ -2484,6 +2507,192 @@ mod tests {
         assert!(screen_has(&app, "Unstaged: fast.ets"));
         assert!(!screen_has(&app, "slow_stale_patch"));
         assert!(screen_has(&app, "Content:original"));
+        Ok(())
+    }
+
+    #[test]
+    fn mark_stale_interrupting_inflight_open_or_error_shows_stale_banner_and_recovers()
+    -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+
+        let workdir = TempWorkdir::new("stale-inflight");
+        let root = workdir.0.clone();
+        std::fs::write(root.join("slow.ets"), "head\nline2\nline3\nslow\n")
+            .map_err(|e| e.to_string())?;
+        std::fs::write(root.join("err.ets"), "head\n").map_err(|e| e.to_string())?;
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+        let slow_gate = Arc::new(AsyncSlowGate {
+            entered_tx: std::sync::Mutex::new(Some(entered_tx)),
+            finished_tx: std::sync::Mutex::new(Some(finished_tx)),
+            release: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        });
+
+        let mut patches = std::collections::HashMap::new();
+        patches.insert(
+            (root.clone(), "slow.ets".into(), false),
+            make_patch("slow.ets", "line4", "slow_dropped_patch"),
+        );
+
+        let state = Arc::new(std::sync::Mutex::new(DiffMockState {
+            patches,
+            slow_gate: Some(slow_gate.clone()),
+            inspect_error_path: Some("err.ets".into()),
+            ..Default::default()
+        }));
+
+        let original = crate::services::app_services();
+        let _restore = RestoreDiffServices(original.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: Arc::new(DiffRefreshProject {
+                state: state.clone(),
+            }),
+            ..original
+        });
+
+        *HARNESS_CTX.lock().unwrap() = Some(HarnessContext {
+            root: root.clone(),
+            other_root: PathBuf::new(),
+            state: state.clone(),
+        });
+
+        #[component]
+        fn InflightStaleHarness() -> impl IntoElement {
+            let root = HARNESS_CTX.lock().unwrap().clone().unwrap().root;
+            let echo = signal(0usize);
+            let root_init = root.clone();
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                crate::projects::local::<store::git::Roots>().set(store::git::Roots {
+                    selected: root_init.clone(),
+                    repos: vec![root_init],
+                    ready: true,
+                    ..Default::default()
+                });
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(secondary_button("Open Slow", || {
+                            preview_change(&VcsChange {
+                                path: "slow.ets".into(),
+                                status: ChangeKind::Modified,
+                                staged: false,
+                                previous: None,
+                                message: String::new(),
+                            });
+                        }))
+                        .child(secondary_button("Open Err", || {
+                            preview_change(&VcsChange {
+                                path: "err.ets".into(),
+                                status: ChangeKind::Modified,
+                                staged: false,
+                                previous: None,
+                                message: String::new(),
+                            });
+                        }))
+                        .child(secondary_button("Mark Stale", || {
+                            super::live_status(Err("git status failed".into()));
+                        }))
+                        .child(secondary_button("Echo", move || {
+                            echo.update(|n| *n += 1);
+                        })),
+                )
+                .child(text(move || {
+                    SharedString::from(format!("Echo:{}", echo.get()))
+                }))
+                .child(strip(false))
+                .child(view().flex_1().min_h(px(0.)).child(content(false)))
+        }
+
+        let mut cfg =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<InflightStaleHarness>());
+        cfg.environment.os = Os::MacOs;
+        cfg.environment.idiom = Idiom::Desktop;
+        cfg.viewport = nsh_engine::Size::new(px(1080.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+        app.wait_for("Open Slow")?;
+
+        // 1. mark_stale while open() is still in flight (p.result == None) clears loading
+        //    and shows the stale banner + refresh action instead of sticking on Working….
+        app.press("Open Slow")?;
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "slow inspect did not enter git_vcs".to_string())?;
+        app.wait_for("Working…")?;
+
+        app.press("Mark Stale")?;
+        app.wait_for("id:git.diff.stale")?;
+        app.wait_for("Diff may be out of date. Refresh to load current changes.")?;
+        app.wait_for("id:git.diff.refresh")?;
+        assert!(!screen_has(&app, "Working…"));
+        for id in [
+            "id:git.diff.source",
+            "id:git.diff.prev",
+            "id:git.diff.next",
+            "id:git.diff.layout",
+        ] {
+            assert!(!app.screen().enabled(id)?, "{id} disabled while stale");
+        }
+
+        // Dropping the late response must leave the stale banner visible without overwriting it.
+        {
+            let (lock, cvar) = &slow_gate.release;
+            let mut released = lock.lock().unwrap();
+            *released = true;
+            cvar.notify_all();
+        }
+        finished_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "slow inspect did not finish git_vcs".to_string())?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        app.press("Echo")?;
+        app.wait_for("Echo:1")?;
+        app.press("Echo")?;
+        app.wait_for("Echo:2")?;
+        assert!(!screen_has(&app, "slow_dropped_patch"));
+        app.wait_for("id:git.diff.stale")?;
+
+        // Recovering via Refresh reloads the fresh patch.
+        {
+            let mut st = state.lock().unwrap();
+            st.slow_gate = None;
+            st.patches.insert(
+                (root.clone(), "slow.ets".into(), false),
+                make_patch("slow.ets", "line4", "slow_recovered_patch"),
+            );
+        }
+        app.press("id:git.diff.refresh")?;
+        app.wait_for("slow_recovered_patch")?;
+        app.wait_for_gone("id:git.diff.stale", std::time::Duration::from_secs(1))?;
+
+        // 2. mark_stale on a tab whose prior load errored (Some(Err(_))) also shows stale + Refresh.
+        app.press("Open Err")?;
+        app.wait_for("process failed: inspect backend error")?;
+        app.press("Mark Stale")?;
+        app.wait_for("id:git.diff.stale")?;
+        app.wait_for("id:git.diff.refresh")?;
+        assert!(!screen_has(&app, "inspect backend error"));
+
+        {
+            let mut st = state.lock().unwrap();
+            st.inspect_error_path = None;
+            st.patches.insert(
+                (root, "err.ets".into(), false),
+                make_patch("err.ets", "line4", "err_recovered_patch"),
+            );
+        }
+        app.press("id:git.diff.refresh")?;
+        app.wait_for("err_recovered_patch")?;
+        app.wait_for_gone("id:git.diff.stale", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }
