@@ -3110,7 +3110,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                                 text(tr("panels.ohpm_clear_filter"))
                                     .text_size(px(11.0))
                                     .line_height(LineHeight::Normal)
-                                    .text_color(|| crate::theme::link()),
+                                    .text_color(crate::theme::link),
                             ),
                     )
             },
