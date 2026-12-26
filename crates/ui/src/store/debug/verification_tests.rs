@@ -504,8 +504,10 @@ fn breakpoint_event_and_stopped_snapshot_update_and_clear_runtime_state() {
         enabled: false,
         ..Default::default()
     };
-    let mut ide = IdeState::default();
-    ide.breakpoints = vec![bp.clone(), disabled_bp.clone()];
+    let mut ide = IdeState {
+        breakpoints: vec![bp.clone(), disabled_bp.clone()],
+        ..Default::default()
+    };
     assert_eq!(
         breakpoint_runtime_status_in(&ide, &bp),
         BreakpointRuntimeStatus::Idle
