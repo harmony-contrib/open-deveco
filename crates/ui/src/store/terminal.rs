@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nsh_core::prelude::SharedString;
+use nsh_core::prelude::{SharedString, Signal};
 use open_deveco_core::TerminalService;
 
 use super::{BottomTab, current_project_root, select_bottom_stripe_tab};
@@ -352,6 +352,25 @@ pub(crate) fn focus(id: u64) {
             t.focus = id;
         }
     });
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FocusRequest(pub bool);
+
+pub(crate) fn focus_request() -> Signal<FocusRequest> {
+    crate::projects::local::<FocusRequest>()
+}
+
+pub(crate) fn request_focus() {
+    if nsh_core::element::try_os().is_some() {
+        focus_request().set(FocusRequest(true));
+    }
+}
+
+pub(crate) fn clear_focus_request() {
+    if nsh_core::element::try_os().is_some() {
+        focus_request().set(FocusRequest(false));
+    }
 }
 fn close_sessions(mut sessions: Vec<PaneSession>) {
     for session in &mut sessions {

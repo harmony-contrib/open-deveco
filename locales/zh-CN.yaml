@@ -1216,6 +1216,8 @@ window:
   hide_all_tools: "隐藏所有窗口"
   restore_all_tools: "恢复窗口"
   hide_all_tools_unavailable: "至少需要一个可见或可恢复的工具窗口"
+  jump_to_last_tool: "跳转到上一个工具窗口"
+  jump_to_last_tool_unavailable: "需要先聚焦过一个工具窗口"
   close_active_tab_unavailable: "当前活动标签页无法关闭"
   close_other_tabs_unavailable: "没有可关闭的其他标签页"
   close_all_tabs_unavailable: "没有可关闭的标签页"

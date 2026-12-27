@@ -541,6 +541,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.watches = watches;
             s.compact_pane = None;
             s.dock = Default::default();
+            s.dock_focus_history.clear();
             s.active_left_tab = LeftToolTab::Project;
             s.active_right_tab = RightPanelTab::Previewer;
             s.active_bottom_tab = BottomTab::BuildOutput;
@@ -1297,7 +1298,8 @@ pub fn back_to_welcome() {
         s.exceptions = Default::default();
         s.native_exceptions = (false, false);
         s.watches.clear();
-        // Do not carry a temporary presentation, zen, or hidden-tools snapshot across projects.
+        // Do not carry a temporary presentation, zen, focus history, or hidden-tools snapshot across projects.
+        s.dock_focus_history.clear();
         s.hidden_tools_snapshot = None;
         s.presentation_mode = None;
         s.zen_mode = None;

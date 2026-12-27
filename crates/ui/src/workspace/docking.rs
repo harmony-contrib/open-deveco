@@ -218,6 +218,33 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
             dock::set_active_tool(Some(tool));
         }
     });
+    let host = nsh_core::element::desktop::current_window();
+    effect(move || {
+        let Some((target, seq)) = dock::focus_request() else {
+            return;
+        };
+        if !target.mode().is_docked() || dock::at(slot) != Some(target) {
+            return;
+        }
+        dock::clear_focus_request(seq);
+        host.focus();
+        let has_inner_focus = matches!(
+            target,
+            Tool::Right(RightPanelTab::Notifications | RightPanelTab::ApiReference)
+                | Tool::Left(LeftToolTab::Bookmarks | LeftToolTab::Search)
+        ) || {
+            #[cfg(feature = "terminal")]
+            {
+                target == Tool::Bottom(BottomTab::Terminal)
+                    && !crate::companion::terminal_unavailable()
+            }
+            #[cfg(not(feature = "terminal"))]
+            false
+        };
+        if !has_inner_focus {
+            crate::projects::after_render(move || focus.focus());
+        }
+    });
     view()
         .size_full()
         .min_h(px(0.))
@@ -225,6 +252,7 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
         .flex_col()
         .test_id(&format!("dock.{slot:?}"))
         .element_ref(&focus)
+        .focusable(move || current.get().is_some())
         .bg(|| theme().card)
         .child(dynamic(move || match current.get() {
             Some(t) if t != terminal => untracked(|| panel(t)),
@@ -3616,6 +3644,767 @@ mod tests {
             "id:all-win-b >> text:winB vis=true restore=false proj=true preview=true docs=true plugin=true",
         )?;
         app.wait_for("id:all-win-a >> text:winA vis=true restore=false proj=true run=true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn jump_to_last_tool_restores_focus_reopens_hidden_and_switches_modes_and_themes()
+    -> Result<(), String> {
+        #[component]
+        fn JumpLastHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            store::seed_sample_workspace_tree();
+            crate::store::seed_plugin_editor();
+            store::set_ui_language(LanguageOption::En);
+
+            let project = dock::Tool::Left(LeftToolTab::Project);
+            let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+            let plugin = dock::Tool::Plugin(dock::PluginToolId::intern("demo.jump"));
+            let probe = signal(0u32);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    text(move || {
+                        let _ = probe.get();
+                        format!(
+                            "active={} last={} can={} proj={} bm={} bm_unpinned={} preview={} plugin={} content={}",
+                            dock::active_tool().map_or("none", |t| t.key()),
+                            dock::last_focused_tool().map_or("none", |t| t.key()),
+                            dock::can_jump_to_last_tool(),
+                            project.visible(),
+                            bookmarks.visible(),
+                            matches!(bookmarks.mode(), Mode::DockUnpinned),
+                            previewer.visible(),
+                            plugin.visible(),
+                            store::active_content().replace('\n', "|"),
+                        )
+                    })
+                    .test_id("jump-last-state"),
+                )
+                .child(workspace_shell())
+                .child(
+                    view()
+                        .absolute()
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button("Focus Editor", || {
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("jump-focus-editor"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Bookmarks", move || {
+                                if !bookmarks.visible() {
+                                    bookmarks.toggle();
+                                }
+                                dock::set_active_tool(Some(bookmarks));
+                                crate::panels::bookmarks::request_focus();
+                            })
+                            .test_id("jump-focus-bookmarks"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Unpin Bookmarks", move || {
+                                bookmarks.set_mode(Mode::DockUnpinned);
+                            })
+                            .test_id("jump-unpin-bookmarks"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Float Previewer", move || {
+                                previewer.set_mode(Mode::Float);
+                            })
+                            .test_id("jump-float-previewer"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Mount Plugin", move || {
+                                let catalog = open_deveco_core::plugin::Catalog {
+                                    extensions: vec![open_deveco_core::plugin::Extension {
+                                        id: "demo.jump".into(),
+                                        plugin_id: "demo".into(),
+                                        point: "ui.toolWindow".into(),
+                                        version: 1,
+                                        executable: false,
+                                        config: serde_json::json!({
+                                            "title": "Demo Jump",
+                                            "anchor": "left",
+                                            "dockable": true,
+                                            "text": "Demo Jump Body"
+                                        }),
+                                    }],
+                                    ..Default::default()
+                                };
+                                crate::plugins::dock_tools::sync_catalog(&catalog);
+                                plugin.set_mode(Mode::Dock);
+                                probe.update(|v| *v += 1);
+                            })
+                            .test_id("jump-mount-plugin"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Retire Plugin", move || {
+                                crate::plugins::dock_tools::retire_all();
+                                probe.update(|v| *v += 1);
+                            })
+                            .test_id("jump-retire-plugin"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Remove Top", move || {
+                                if let Some(top) = dock::last_focused_tool() {
+                                    top.remove();
+                                }
+                                probe.update(|v| *v += 1);
+                            })
+                            .test_id("jump-remove-top"),
+                        )
+                        .child(
+                            crate::controls::popup(Placement::Top)
+                                .trigger(
+                                    crate::controls::secondary_button("Open Popover", || {})
+                                        .test_id("jump-open-popover"),
+                                )
+                                .child(text("JumpPopoverBody").p_2()),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Theme Dark", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                            })
+                            .test_id("jump-theme-dark"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Theme Light", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                            })
+                            .test_id("jump-theme-light"),
+                        ),
+                )
+                .child(crate::plugins::plugin_window())
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<JumpLastHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("jump to last tool harness");
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("text:/active=none last=none can=false proj=true bm=false/")?;
+
+        // 1. Before any tool was focused, F12 is a no-op and typing stays in editor.
+        app.press("id:jump-focus-editor")?;
+        app.press_key("f12")?;
+        app.press_key("j")?;
+        app.wait_for("text:/active=none last=none can=false.*content=jabc/")?;
+
+        // 2. Focus Project (A) -> Bookmarks (B) -> already-open Project (A): MRU updates to A.
+        app.press("id:dock.LeftTop >> entry")?;
+        app.wait_for("text:/active=tabs\\.project last=tabs\\.project can=true/")?;
+        app.press("id:jump-focus-bookmarks")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks last=tabs\\.bookmarks can=true/")?;
+        app.press("id:dock.LeftTop >> entry")?;
+        app.wait_for("text:/active=tabs\\.project last=tabs\\.project can=true/")?;
+
+        // 3. Switch to Editor -> type 'k' -> F12 jumps back to Project and keeps keystrokes out of Editor.
+        app.press("id:jump-focus-editor")?;
+        app.press_key("k")?;
+        app.wait_for("text:/active=none last=tabs\\.project can=true.*content=jkabc/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.project last=tabs\\.project can=true/")?;
+        app.press_key("z")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none last=tabs\\.project can=true proj=false/")?;
+        app.press_key("m")?;
+        app.wait_for("text:/content=jkmabc/")?;
+
+        // 4. Open popover overlay -> F12 is ignored until Escape dismisses popover.
+        app.press("id:jump-open-popover")?;
+        app.wait_for("JumpPopoverBody")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=none.*proj=false/")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("JumpPopoverBody", Duration::from_secs(1))?;
+
+        // 5. Invoke via Main Menu -> Window -> Active Tool Window -> Jump to Last Tool Window.
+        app.press("Main Menu")?;
+        app.wait_for("Window")?;
+        app.press("Window")?;
+        app.wait_for("Active Tool Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Jump to Last Tool Window")?;
+        app.press("Jump to Last Tool Window")?;
+        app.wait_for("text:/active=tabs\\.project last=tabs\\.project.*proj=true/")?;
+
+        // 6. Focus stays in Project until Shift+Escape closes it back to Editor.
+        app.press_key("q")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*proj=false/")?;
+        app.press_key("n")?;
+        app.wait_for("text:/content=jkmnabc/")?;
+
+        // 7. Find Action supports Jump to Last Tool Window + Escape cancel + Dark theme reopen.
+        app.press("id:jump-theme-dark")?;
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Jump to Last Tool Window")?;
+        app.wait_for("id:workbench.result-0 >> Jump to Last Tool Window")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/proj=false/")?;
+
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Jump to Last Tool Window")?;
+        app.wait_for("id:workbench.result-0 >> Jump to Last Tool Window")?;
+        app.press_key("enter")?;
+        app.wait_for("text:/active=tabs\\.project.*proj=true/")?;
+
+        // 8. Bookmarks Dock (Escape returns to editor keeping Bookmarks visible -> F12 refocuses),
+        // then DockUnpinned (Focus Editor collapses Bookmarks -> F12 reopens & focuses -> Escape collapses).
+        app.press("id:jump-focus-bookmarks")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks last=tabs\\.bookmarks.*bm=true/")?;
+        app.press_key("escape")?;
+        app.wait_for("text:/active=none last=tabs\\.bookmarks.*bm=true/")?;
+        app.press_key("p")?;
+        app.wait_for("text:/content=jkmnpabc/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.bookmarks last=tabs\\.bookmarks.*bm=true/")?;
+
+        app.press("id:jump-unpin-bookmarks")?;
+        app.wait_for("text:/bm_unpinned=true/")?;
+        app.press("id:jump-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.bookmarks.*bm=false/")?;
+        app.press_key("f12")?;
+        app.wait_for("id:bookmarks.panel")?;
+        app.wait_for(
+            "text:/active=tabs\\.bookmarks last=tabs\\.bookmarks.*bm=true bm_unpinned=true/",
+        )?;
+        app.press_key("escape")?;
+        app.wait_for("text:/active=none.*bm=false/")?;
+
+        // 9. Detached Float tool focuses on F12 and reopens + focuses on F12 when closed.
+        app.press("id:jump-theme-light")?;
+        app.press("id:jump-float-previewer")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        app.press("id:preview.zoom-percent")?;
+        app.wait_for("text:/active=tabs\\.previewer last=tabs\\.previewer.*preview=true/")?;
+        app.press("id:jump-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.previewer.*preview=true/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.previewer last=tabs\\.previewer/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for_gone("id:preview.zoom-percent", Duration::from_secs(1))?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press_key("f12")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        app.wait_for("text:/active=tabs\\.previewer last=tabs\\.previewer.*preview=true/")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.previewer")),
+            "expected Float Previewer reopened in {:?}",
+            app.window_ids()?
+        );
+
+        // 10. Plugin tool opens & focuses via F12; retiring plugin skips safely to earlier MRU.
+        app.press("id:jump-mount-plugin")?;
+        app.wait_for("text:/active=plugin:demo\\.jump last=plugin:demo\\.jump.*plugin=true/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none last=plugin:demo\\.jump.*plugin=false/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=plugin:demo\\.jump.*plugin=true/")?;
+        app.press("id:jump-retire-plugin")?;
+        app.wait_for("text:/last=tabs\\.previewer can=true.*plugin=false/")?;
+
+        // 11. Removing MRU tools walks backward down history cleanly until empty & disabled.
+        app.press("id:jump-remove-top")?;
+        app.wait_for("text:/last=tabs\\.bookmarks can=true/")?;
+        app.press("id:jump-remove-top")?;
+        app.wait_for("text:/last=tabs\\.project can=true/")?;
+        app.press("id:jump-remove-top")?;
+        app.wait_for("text:/last=none can=false/")?;
+        app.press("id:jump-focus-editor")?;
+        app.press_key("f12")?;
+        app.press_key("w")?;
+        app.wait_for("text:/active=none last=none can=false.*content=jkmnpwabc/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn jump_to_last_tool_isolates_projects_across_windows() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("jump-win-a");
+        let root_b = holder.path().join("jump-win-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static MULTI_JUMP_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *MULTI_JUMP_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn MultiWindowJumpLastHarness() -> impl IntoElement {
+            let (root_a, root_b) = MULTI_JUMP_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("jump-win-a".to_owned())
+                        .title(|| "Jump Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                106,
+                                "jump-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let run = dock::Tool::Bottom(BottomTab::Run);
+                                    run.set_mode(Mode::Dock);
+                                    dock::set_active_tool(Some(run));
+                                    dock::hide_active_tool();
+                                    view()
+                                        .flex_col()
+                                        .child(text(move || {
+                                            format!(
+                                                "winA last={} active={} run={}",
+                                                dock::last_focused_tool()
+                                                    .map_or("none", |t| t.key()),
+                                                dock::active_tool().map_or("none", |t| t.key()),
+                                                run.visible(),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Jump A",
+                                                dock::jump_to_last_tool,
+                                            )
+                                            .test_id("win-a-jump-last"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("jump-win-b".to_owned())
+                        .title(|| "Jump Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                107,
+                                "jump-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Dark,
+                                || {
+                                    let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+                                    view()
+                                        .flex_col()
+                                        .child(text(move || {
+                                            format!(
+                                                "winB last={} can={} active={} bm={}",
+                                                dock::last_focused_tool()
+                                                    .map_or("none", |t| t.key()),
+                                                dock::can_jump_to_last_tool(),
+                                                dock::active_tool().map_or("none", |t| t.key()),
+                                                bookmarks.visible(),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Focus BM B",
+                                                move || {
+                                                    bookmarks.set_mode(Mode::Dock);
+                                                    dock::set_active_tool(Some(bookmarks));
+                                                    dock::hide_active_tool();
+                                                },
+                                            )
+                                            .test_id("win-b-seed-bm"),
+                                        )
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Jump B",
+                                                dock::jump_to_last_tool,
+                                            )
+                                            .test_id("win-b-jump-last"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<MultiWindowJumpLastHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("multi window jump last harness");
+
+        app.wait_for("id:jump-win-a >> text:winA last=tabs.run active=none run=false")?;
+        app.wait_for("id:jump-win-b >> text:winB last=none can=false active=none bm=false")?;
+
+        app.press("id:jump-win-b >> id:win-b-seed-bm")?;
+        app.wait_for(
+            "id:jump-win-b >> text:winB last=tabs.bookmarks can=true active=none bm=false",
+        )?;
+        app.wait_for("id:jump-win-a >> text:winA last=tabs.run active=none run=false")?;
+
+        app.press("id:jump-win-b >> id:win-b-jump-last")?;
+        app.wait_for(
+            "id:jump-win-b >> text:winB last=tabs.bookmarks can=true active=tabs.bookmarks bm=true",
+        )?;
+        app.wait_for("id:jump-win-a >> text:winA last=tabs.run active=none run=false")?;
+
+        app.press("id:jump-win-a >> id:win-a-jump-last")?;
+        app.wait_for("id:jump-win-a >> text:winA last=tabs.run active=tabs.run run=true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn jump_to_last_tool_restores_inner_focus_across_terminal_search_and_references()
+    -> Result<(), String> {
+        #[cfg(feature = "terminal")]
+        static PTY_INPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        #[cfg(feature = "terminal")]
+        struct PtyTerminalService;
+
+        #[cfg(feature = "terminal")]
+        impl open_deveco_core::TerminalService for PtyTerminalService {
+            fn name(&self) -> &'static str {
+                "recording-pty"
+            }
+
+            fn open_session(
+                &self,
+                _: &std::path::Path,
+                _: Option<&std::path::Path>,
+                _: u16,
+                _: u16,
+            ) -> open_deveco_core::CoreResult<u64> {
+                Ok(1)
+            }
+
+            fn write_input(&self, _: u64, data: &[u8]) -> open_deveco_core::CoreResult<()> {
+                PTY_INPUT.lock().expect("pty lock").extend_from_slice(data);
+                Ok(())
+            }
+
+            fn resize_session(&self, _: u64, _: u16, _: u16) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+
+            fn drain_output(&self, _: u64) -> open_deveco_core::CoreResult<Option<Vec<u8>>> {
+                Ok(Some(Vec::new()))
+            }
+
+            fn close_session(&self, _: u64) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        #[cfg(feature = "terminal")]
+        let original = crate::services::app_services();
+        #[cfg(feature = "terminal")]
+        let _restore = RestoreAppServices(original.clone());
+        #[cfg(feature = "terminal")]
+        {
+            PTY_INPUT.lock().expect("pty lock").clear();
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                terminal: std::sync::Arc::new(PtyTerminalService),
+                ..original
+            });
+        }
+
+        #[component]
+        fn JumpInnerFocusHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            store::seed_sample_workspace_tree();
+            crate::store::seed_plugin_editor();
+            #[cfg(feature = "terminal")]
+            crate::store::terminal::reset();
+            store::set_ui_language(LanguageOption::En);
+
+            let api_ref = dock::Tool::Right(RightPanelTab::ApiReference);
+            let bottom_refs = dock::Tool::Bottom(BottomTab::References);
+            let search = dock::Tool::Left(LeftToolTab::Search);
+            #[cfg(feature = "terminal")]
+            let term = dock::Tool::Bottom(BottomTab::Terminal);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    text(move || {
+                        #[cfg(feature = "terminal")]
+                        let term_vis = term.visible();
+                        #[cfg(not(feature = "terminal"))]
+                        let term_vis = false;
+                        format!(
+                            "active={} last={} api={} refs={} search={} term={} api_q={} content={}",
+                            dock::active_tool().map_or("none", |t| t.key()),
+                            dock::last_focused_tool().map_or("none", |t| t.key()),
+                            api_ref.visible(),
+                            bottom_refs.visible(),
+                            search.visible(),
+                            term_vis,
+                            crate::store::source::reference::browser().with(|s| s.query.clone()),
+                            store::active_content().replace('\n', "|"),
+                        )
+                    })
+                    .test_id("inner-jump-state"),
+                )
+                .child(workspace_shell())
+                .child(
+                    view()
+                        .absolute()
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button("Focus Editor", || {
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("inner-focus-editor"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open ApiRef", move || {
+                                if !api_ref.visible() {
+                                    api_ref.toggle();
+                                }
+                                dock::set_active_tool(Some(api_ref));
+                                crate::store::source::reference::request_focus();
+                            })
+                            .test_id("inner-open-api-ref"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open BottomRefs", move || {
+                                if !bottom_refs.visible() {
+                                    bottom_refs.toggle();
+                                }
+                                dock::set_active_tool(Some(bottom_refs));
+                            })
+                            .test_id("inner-open-refs"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open Search", move || {
+                                if !search.visible() {
+                                    search.toggle();
+                                }
+                                dock::set_active_tool(Some(search));
+                                crate::panels::search::focus_panel();
+                            })
+                            .test_id("inner-open-search"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open Terminal", move || {
+                                #[cfg(feature = "terminal")]
+                                {
+                                    if !term.visible() {
+                                        term.toggle();
+                                    }
+                                    dock::set_active_tool(Some(term));
+                                    crate::store::terminal::request_focus();
+                                }
+                            })
+                            .test_id("inner-open-term"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Preset VsCode", || {
+                                crate::workbench::apply_keymap(
+                                    open_deveco_core::KeymapSettings {
+                                        preset: open_deveco_core::KeymapPreset::VsCode,
+                                        ..Default::default()
+                                    },
+                                );
+                            })
+                            .test_id("inner-preset-vscode"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Preset DevEco", || {
+                                crate::workbench::apply_keymap(Default::default());
+                            })
+                            .test_id("inner-preset-deveco"),
+                        ),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<JumpInnerFocusHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("jump inner focus harness");
+
+        app.wait_for("id:stripe.more")?;
+
+        // 1. RightPanelTab::ApiReference receives input focus on F12 both when already visible
+        // and when reopened after Shift+Escape.
+        app.press("id:inner-open-api-ref")?;
+        app.wait_for("id:source.query")?;
+        app.wait_for("text:/active=source\\.api last=source\\.api/")?;
+        app.press("id:inner-focus-editor")?;
+        app.press_key("j")?;
+        app.wait_for("text:/active=none last=source\\.api.*content=jabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("text:/active=source\\.api/")?;
+        app.press_key("r")?;
+        app.press_key("u")?;
+        app.wait_for("text:/api_q=ru.*content=jabc/")?;
+
+        app.press_key("escape")?;
+        app.wait_for("text:/active=none last=source\\.api.*api=true/")?;
+        app.press_key("k")?;
+        app.wait_for("text:/content=jkabc/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=source\\.api/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*api=false/")?;
+        app.press_key("m")?;
+        app.wait_for("text:/content=jkmabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("id:source.query")?;
+        app.wait_for("text:/active=source\\.api.*api=true/")?;
+        app.press_key("z")?;
+        app.wait_for("text:/api_q=.*z.*content=jkmabc/")?;
+
+        // 2. BottomTab::References receives outer slot focus on F12 and keeps typing out of Editor.
+        app.press("id:inner-open-refs")?;
+        app.wait_for("text:/active=tabs\\.references last=tabs\\.references.*refs=true/")?;
+        app.press("id:inner-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.references/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.references.*refs=true/")?;
+        app.press_key("q")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*refs=false/")?;
+        app.press_key("p")?;
+        app.wait_for("text:/content=jkmpabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.references.*refs=true/")?;
+        app.press_key("v")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*refs=false/")?;
+        app.press_key("w")?;
+        app.wait_for("text:/content=jkmpwabc/")?;
+
+        // 3. LeftToolTab::Search focuses id:search.query on F12 when visible and when reopened.
+        app.press("id:inner-open-search")?;
+        app.wait_for("id:search.query")?;
+        app.wait_for("text:/active=tabs\\.search last=tabs\\.search.*search=true/")?;
+        app.press("id:inner-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.search/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.search.*search=true/")?;
+        app.press_key("h")?;
+        app.press_key("i")?;
+        app.wait_until("search query typed", Duration::from_secs(5), |screen| {
+            screen.input_text("id:search.query").ok().flatten() == Some("hi")
+        })?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*search=false/")?;
+        app.press_key("d")?;
+        app.wait_for("text:/content=jkmpwdabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("id:search.query")?;
+        app.wait_for("text:/active=tabs\\.search.*search=true/")?;
+        app.press_key("g")?;
+        app.wait_until(
+            "reopened search query typed",
+            Duration::from_secs(5),
+            |screen| {
+                screen
+                    .input_text("id:search.query")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| v.contains('g'))
+            },
+        )?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*search=false/")?;
+
+        // 4. Terminal PTY receives typing on F12 when already visible and when reopened,
+        // while VS Code preset leaves F12 free for editor GoToDefinition instead of jumping.
+        #[cfg(feature = "terminal")]
+        {
+            app.press("id:inner-open-term")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal last=tabs\\.terminal.*term=true/")?;
+            app.press("id:inner-focus-editor")?;
+            app.wait_for("text:/active=none last=tabs\\.terminal.*term=true/")?;
+
+            PTY_INPUT.lock().expect("pty lock").clear();
+            app.press_key("f12")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+            app.press_key("x")?;
+            app.wait_until("already-visible PTY input", Duration::from_secs(5), |_| {
+                String::from_utf8_lossy(&PTY_INPUT.lock().expect("pty lock")).contains('x')
+            })?;
+            app.press_key("shift+escape")?;
+            app.wait_for("text:/active=none.*term=false/")?;
+            app.press_key("e")?;
+            app.wait_for("text:/content=jkmpwdeabc/")?;
+
+            PTY_INPUT.lock().expect("pty lock").clear();
+            app.press_key("f12")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+            app.press_key("y")?;
+            app.wait_until("reopened PTY input", Duration::from_secs(5), |_| {
+                String::from_utf8_lossy(&PTY_INPUT.lock().expect("pty lock")).contains('y')
+            })?;
+            app.press_key("shift+escape")?;
+            app.wait_for("text:/active=none.*term=false/")?;
+            app.press_key("f")?;
+            app.wait_for("text:/content=jkmpwdefabc/")?;
+
+            app.press("id:inner-preset-vscode")?;
+            app.press("id:inner-focus-editor")?;
+            app.press_key("f12")?;
+            app.press_key("g")?;
+            app.wait_for(
+                "text:/active=none last=tabs\\.terminal.*term=false.*content=jkmpwdefgabc/",
+            )?;
+
+            app.press("id:inner-preset-deveco")?;
+            app.press("id:inner-focus-editor")?;
+            app.press_key("f12")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+        }
         Ok(())
     }
 }

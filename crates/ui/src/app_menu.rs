@@ -1495,9 +1495,14 @@ fn active_tool_menu() -> Item {
                 "window.hide_side_tools_unavailable",
             ),
             hide_all,
+            active_tool_tab_item(
+                "window.jump_to_last_tool",
+                state.can_jump_last,
+                "window.jump_to_last_tool_unavailable",
+            ),
         ],
     )
-    .disabled(active.is_none() && !has_side && !hide_all_enabled)
+    .disabled(active.is_none() && !has_side && !hide_all_enabled && !state.can_jump_last)
 }
 
 fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {

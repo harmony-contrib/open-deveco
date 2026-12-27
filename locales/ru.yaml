@@ -1216,6 +1216,8 @@ window:
   hide_all_tools: "Скрыть все окна"
   restore_all_tools: "Восстановить окна"
   hide_all_tools_unavailable: "Требуется хотя бы одно видимое или доступное для восстановления окно инструментов"
+  jump_to_last_tool: "Перейти к последнему окну инструментов"
+  jump_to_last_tool_unavailable: "Требуется ранее сфокусированное окно инструментов"
   close_active_tab_unavailable: "Активную вкладку нельзя закрыть"
   close_other_tabs_unavailable: "Нет других вкладок для закрытия"
   close_all_tabs_unavailable: "Нет вкладок для закрытия"

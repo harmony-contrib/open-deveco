@@ -121,6 +121,7 @@ pub(crate) fn track_tool_focus(key: &'static str) {
         }
     };
     let window = current_window();
+    let focus_window = window.clone();
     effect(move || {
         if window.state().is_some_and(|state| state.focused) {
             active.set(FocusedTool(Some(key)));
@@ -129,6 +130,16 @@ pub(crate) fn track_tool_focus(key: &'static str) {
             }
         } else {
             clear();
+        }
+    });
+    effect(move || {
+        let Some((target, seq)) = crate::store::dock::focus_request() else {
+            return;
+        };
+        if target.key() == key && !target.mode().is_docked() && target.visible() {
+            crate::store::dock::clear_focus_request(seq);
+            let target_window = focus_window.clone();
+            crate::projects::after_render(move || target_window.focus());
         }
     });
     effect(move || {
@@ -151,6 +162,16 @@ pub(crate) fn track_tool_focus(key: &'static str) {
                     && crate::store::dock::can_hide_or_restore_all_tools()
                 {
                     (crate::workbench::action("window.hide_all_tools").run)();
+                }
+            });
+        }
+        if let Some(shortcut) = crate::workbench::shortcut("window.jump_to_last_tool") {
+            crate::bind_main_shortcut(&shortcut, move || {
+                if crate::store::current_screen() == crate::store::AppScreen::Workspace
+                    && !crate::controls::any_overlay_open()
+                    && crate::store::dock::can_jump_to_last_tool()
+                {
+                    (crate::workbench::action("window.jump_to_last_tool").run)();
                 }
             });
         }
