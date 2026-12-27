@@ -722,8 +722,8 @@ pub(crate) fn panel() -> impl IntoElement {
 }
 
 fn standalone_body(dockable: bool) -> impl IntoElement {
-    track_tool_focus("tabs.ohpm");
     crate::controls::isolate_floating_menus();
+    track_tool_focus("tabs.ohpm");
     view()
         .test_id("ohpm.window")
         .relative()

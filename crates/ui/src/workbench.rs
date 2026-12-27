@@ -90,6 +90,16 @@ fn hide_active_tool_shortcut(fallback_inspection: bool) {
     }
 }
 
+fn hide_all_tools_shortcut() {
+    if crate::controls::any_overlay_open() {
+        return;
+    }
+    let command = action("window.hide_all_tools");
+    if (command.enabled)() {
+        (command.run)();
+    }
+}
+
 fn split(direction: SplitDirection) {
     if let Some(index) = store::active_file_index() {
         store::split_tab(index, direction);
@@ -297,6 +307,7 @@ actions! {
         "window.close_all_tabs", "", "", store::dock::can_close_all_tabs, store::dock::close_all_tabs;
         "window.hide_active_tool", "shift+escape", "", store::dock::can_hide_active_tool, store::dock::hide_active_tool;
         "window.hide_side_tools", "", "", store::dock::can_hide_side_tools, store::dock::hide_side_tools;
+        "window.hide_all_tools", "mod+shift+f12", "mod+shift+f12", store::dock::can_hide_or_restore_all_tools, store::dock::toggle_all_tools;
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
@@ -718,6 +729,13 @@ pub(crate) fn runtime_apple_keys() -> bool {
     nsh_core::element::try_apple_keys().unwrap_or(cfg!(target_os = "macos"))
 }
 
+pub(crate) fn action_label(id: &str) -> String {
+    if id == "window.hide_all_tools" && store::dock::can_restore_all_tools() {
+        return nsh_core::t!("window.restore_all_tools");
+    }
+    nsh_core::t!(id)
+}
+
 pub(crate) fn shortcut(id: &str) -> Option<String> {
     let prefs = settings();
     // Menus and stripes have shorter labels than their registered actions.
@@ -936,6 +954,8 @@ pub(crate) fn bind(welcome: bool) {
                 crate::bind_main_shortcut(key, move || {
                     hide_active_tool_shortcut(shared_hide_stroke);
                 });
+            } else if action.id == "window.hide_all_tools" {
+                crate::bind_main_shortcut(key, hide_all_tools_shortcut);
             } else {
                 crate::bind_main_shortcut(key, move || {
                     if (action.enabled)() {
