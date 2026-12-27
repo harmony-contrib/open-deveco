@@ -1210,6 +1210,7 @@ window:
   close_active_tab: "關閉使用中標籤頁"
   close_other_tabs: "關閉其他標籤頁"
   close_all_tabs: "關閉所有標籤頁"
+  hide_active_tool: "隱藏使用中工具視窗"
   close_active_tab_unavailable: "目前的使用中標籤頁無法關閉"
   close_other_tabs_unavailable: "沒有可關閉的其他標籤頁"
   close_all_tabs_unavailable: "沒有可關閉的標籤頁"

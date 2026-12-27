@@ -1210,6 +1210,7 @@ window:
   close_active_tab: "Close Active Tab"
   close_other_tabs: "Close Other Tabs"
   close_all_tabs: "Close All Tabs"
+  hide_active_tool: "Hide Active Tool Window"
   close_active_tab_unavailable: "The active tab cannot be closed"
   close_other_tabs_unavailable: "No other tabs can be closed"
   close_all_tabs_unavailable: "No tabs can be closed"

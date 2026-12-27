@@ -365,6 +365,23 @@ fn active_tool_untracked() -> Option<Tool> {
     crate::projects::local::<ActiveTool>().with_untracked(|active| active.0)
 }
 
+#[derive(Clone, Copy, Default)]
+struct DockMounted(usize);
+
+pub(crate) fn dock_mounted() -> bool {
+    crate::projects::local::<DockMounted>().with(|count| count.0 > 0)
+}
+
+pub(crate) fn mount_dock_area() {
+    let mounted = crate::projects::local::<DockMounted>();
+    mounted.update(|count| count.0 = count.0.saturating_add(1));
+    nsh_core::element::cleanup(move || {
+        if untracked(|| mounted.try_get()).is_some() {
+            mounted.update(|count| count.0 = count.0.saturating_sub(1));
+        }
+    });
+}
+
 pub(crate) fn sync_plugin_tools(active_ids: &[String]) {
     let active_keys: std::collections::HashSet<&'static str> = active_ids
         .iter()
@@ -931,6 +948,31 @@ pub(crate) fn close_all_tabs() {
         .filter(|tab| tab.closable)
         .collect();
     close_tabs(tool, CloseAction::All, tabs);
+}
+
+pub(crate) fn can_hide_active_tool() -> bool {
+    active_tool().is_some()
+}
+
+pub(crate) fn hide_tool_and_focus_editor(tool: Tool) {
+    if !tool.visible() {
+        clear_active_tool(tool);
+        return;
+    }
+    toggle(tool);
+    set_active_tool(None);
+    crate::projects::after_render(|| {
+        if !crate::modals::is_open() {
+            crate::plugins::EditorTarget::active().focus_source();
+        }
+    });
+}
+
+pub(crate) fn hide_active_tool() {
+    let Some(tool) = active_tool() else {
+        return;
+    };
+    hide_tool_and_focus_editor(tool);
 }
 
 fn restore_pending_origin(origin: crate::controls::viewport::InputFocus) {

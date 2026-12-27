@@ -4611,4 +4611,138 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn HideActiveToolMenuHarness() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let hide_item = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            let hide = active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.hide_active_tool"))
+                .expect("Hide Active Tool Window menu item");
+            (active.disabled, hide)
+        };
+
+        assert!(!(crate::workbench::action("window.hide_active_tool").enabled)());
+        assert_eq!(
+            crate::workbench::shortcut("window.hide_active_tool").as_deref(),
+            Some("shift+escape")
+        );
+
+        // Disabled when editor is focused / no active tool window.
+        let (menu_disabled, idle) = hide_item(false);
+        assert!(menu_disabled);
+        assert!(idle.disabled && idle.run.is_none());
+        assert_eq!(idle.label, "Hide Active Tool Window");
+        assert_eq!(idle.shortcut.as_deref(), Some("shift+escape"));
+        assert_eq!(
+            idle.detail.as_deref(),
+            Some("Requires an active tool window")
+        );
+
+        // Open Project + Bookmarks side by side; focusing Bookmarks enables Hide Active Tool Window
+        // and hiding it leaves Project visible while clearing active_tool.
+        let project = Tool::Left(store::LeftToolTab::Project);
+        let bookmarks = Tool::Left(store::LeftToolTab::Bookmarks);
+        project.set_mode(Mode::Dock);
+        bookmarks.set_mode(Mode::Dock);
+        assert_eq!(store::dock::active_tool(), Some(bookmarks));
+
+        let (menu_disabled, active) = hide_item(false);
+        assert!(!menu_disabled);
+        assert!(!active.disabled && active.run.is_some());
+        assert!(active.detail.is_none());
+        let (native_disabled, native_active) = hide_item(true);
+        assert!(!native_disabled && !native_active.disabled);
+        assert_eq!(active.label, native_active.label);
+
+        (active.run.as_ref().unwrap())();
+        assert!(!bookmarks.visible());
+        assert!(project.visible());
+        assert_eq!(store::dock::active_tool(), None);
+        assert!(hide_item(false).0);
+
+        // Live keymap override reflects immediately on the menu item.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.hide_active_tool".into(), "ctrl+shift+h".into());
+        crate::workbench::apply_keymap(keymap);
+        assert_eq!(hide_item(false).1.shortcut.as_deref(), Some("ctrl+shift+h"));
+
+        let summary = move || {
+            let label = nsh_core::t!("window.hide_active_tool");
+            let custom_item = hide_item(false).1;
+            let native_item = hide_item(true).1;
+            assert_eq!(custom_item.label, native_item.label);
+            assert_eq!(custom_item.label, label);
+            format!(
+                "HideToolMenu:{}:{}",
+                custom_item.label,
+                store::dock::active_tool().is_some()
+            )
+        };
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn hide_active_tool_window_menu_tracks_active_tool_shortcuts_and_all_locales()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<HideActiveToolMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("hide active tool menu");
+        app.wait_for("HideToolMenu:Hide Active Tool Window:false")?;
+        for (button, expected) in [
+            ("Lang ZhCn", "HideToolMenu:隐藏活动工具窗口:false"),
+            ("Lang ZhTw", "HideToolMenu:隱藏使用中工具視窗:false"),
+            (
+                "Lang Ru",
+                "HideToolMenu:Скрыть активное окно инструментов:false",
+            ),
+            ("Lang En", "HideToolMenu:Hide Active Tool Window:false"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 }
