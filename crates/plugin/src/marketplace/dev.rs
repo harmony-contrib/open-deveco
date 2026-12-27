@@ -151,12 +151,20 @@ mod tests {
         };
         #[cfg(windows)]
         let mut slow_cmd = {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "timeout /T 5 >nul"]);
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 5",
+            ]);
             c
         };
         let timeout_err =
             run_bounded_command(&mut slow_cmd, Duration::from_millis(60)).unwrap_err();
-        assert!(timeout_err.contains("timed out"));
+        assert!(
+            timeout_err.contains("timed out"),
+            "unexpected runner error: {timeout_err}"
+        );
     }
 }
