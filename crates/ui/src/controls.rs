@@ -2084,6 +2084,18 @@ pub(crate) fn context_submenu_with_state(
         .children(items)
 }
 
+pub(crate) fn context_submenu_with_id(
+    id: &'static str,
+    icon: Option<Lucide>,
+    label: impl IntoReactive<SharedString>,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> impl IntoElement {
+    submenu()
+        .offset(px(2.0))
+        .trigger(context_submenu_trigger(icon, label, false, None).test_id(id))
+        .children(items)
+}
+
 pub(crate) fn context_submenu_with_check(
     icon: Option<Lucide>,
     checked: bool,

@@ -904,7 +904,7 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
-    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2);
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 2);
     for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
         if idx > 0 {
             entries.push(menu_divider().into_element());
@@ -925,6 +925,21 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
             .into_element(),
         );
     }
+    let (theme_id, theme_prefix) = if overflow_menu {
+        ("toolbar.overflow.theme", "toolbar.overflow.theme")
+    } else {
+        ("toolbar.settings.theme", "toolbar.settings.theme")
+    };
+    entries.push(menu_divider().into_element());
+    entries.push(
+        crate::controls::context_submenu_with_id(
+            theme_id,
+            Some(Lucide::Palette),
+            tr("appearance.theme"),
+            crate::theme::quick_menu_entries(theme_prefix),
+        )
+        .into_element(),
+    );
     entries
 }
 
@@ -3529,6 +3544,78 @@ mod tests {
         app.press("id:toolbar.settings.plugins")?;
         app.wait_for("text:page=Plugins")?;
         app.wait_for("text:dirty=true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn settings_gear_menu_switches_theme_and_cancel_preserves_saved() -> Result<(), String> {
+        #[component]
+        fn GearThemeHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::initialize();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(settings_menu())
+                .child(text(|| format!("mode={:?}", crate::theme::saved().mode)))
+                .child(
+                    nsh_base::button()
+                        .test_id("seed-light")
+                        .on_press(|| {
+                            let prefs = open_deveco_core::ThemeSettings {
+                                mode: open_deveco_core::ThemeMode::Light,
+                                ..crate::theme::saved()
+                            };
+                            let _ = crate::theme::persist(Some(prefs), None);
+                        })
+                        .child(text("Seed Light")),
+                )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<GearThemeHarness>(),
+        ))
+        .unwrap();
+        let gone = std::time::Duration::from_secs(2);
+        app.wait_for("id:menu.settings")?;
+        app.press("id:seed-light")?;
+        app.wait_for("text:mode=Light")?;
+
+        // Open gear menu and Theme submenu, then cancel with Escape.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.theme")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:toolbar.settings.theme", gone)?;
+        app.wait_for("text:mode=Light")?;
+
+        // Open gear menu, open Theme submenu, switch to Dark.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.theme")?;
+        app.press("id:toolbar.settings.theme")?;
+        app.wait_for("id:toolbar.settings.theme.dark")?;
+        app.press("id:toolbar.settings.theme.dark")?;
+        app.wait_for("text:mode=Dark")?;
+
+        // Switch to HighContrast.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.theme")?;
+        app.press("id:toolbar.settings.theme")?;
+        app.wait_for("id:toolbar.settings.theme.contrast")?;
+        app.press("id:toolbar.settings.theme.contrast")?;
+        app.wait_for("text:mode=HighContrast")?;
+
+        // Switch back to Light.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.theme")?;
+        app.press("id:toolbar.settings.theme")?;
+        app.wait_for("id:toolbar.settings.theme.light")?;
+        app.press("id:toolbar.settings.theme.light")?;
+        app.wait_for("text:mode=Light")?;
         Ok(())
     }
 }
