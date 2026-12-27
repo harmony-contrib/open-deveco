@@ -324,4 +324,15 @@ pub(super) fn mutate_then(
 }
 
 #[cfg(test)]
+pub(super) fn set_test_service(service: Arc<dyn PluginService>) {
+    let owner = Owner::current();
+    let catalog = service.catalog();
+    crate::projects::local::<Host>().update(|host| {
+        host.owner = owner;
+        host.service = service;
+        host.catalog = catalog;
+    });
+}
+
+#[cfg(test)]
 mod tests;

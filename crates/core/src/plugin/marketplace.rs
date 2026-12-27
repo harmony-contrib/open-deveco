@@ -2,6 +2,87 @@
 use super::host::HostOptions;
 use serde::{Deserialize, Serialize};
 
+pub const ZED_OFFICIAL_REGISTRY_ID: &str = "zed.official";
+pub const ZED_OFFICIAL_REGISTRY_URL: &str = "https://api.zed.dev/extensions";
+pub const GITHUB_SOURCE_ID: &str = "github.archive";
+pub const LOCAL_DEV_SOURCE_ID: &str = "local.dev";
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketplaceSourceKind {
+    #[default]
+    OpenDevEcoSigned,
+    ZedRegistry,
+    GitHubArchive,
+    LocalDev,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketplaceTrustTier {
+    #[default]
+    OfficialSigned,
+    ZedCommunityRegistry,
+    GitHubArchive,
+    LocalDev,
+}
+
+impl MarketplaceTrustTier {
+    pub const fn for_source(kind: MarketplaceSourceKind) -> Self {
+        match kind {
+            MarketplaceSourceKind::OpenDevEcoSigned => Self::OfficialSigned,
+            MarketplaceSourceKind::ZedRegistry => Self::ZedCommunityRegistry,
+            MarketplaceSourceKind::GitHubArchive => Self::GitHubArchive,
+            MarketplaceSourceKind::LocalDev => Self::LocalDev,
+        }
+    }
+
+    pub const fn is_signed_verified(self) -> bool {
+        matches!(self, Self::OfficialSigned)
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveFormat {
+    #[default]
+    Zip,
+    TarGz,
+    Directory,
+}
+
+/// Public HTTP JSON registry endpoint speaking the Zed extensions registry schema.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ZedRegistrySource {
+    pub id: String,
+    pub api_url: String,
+    pub enabled: bool,
+}
+
+impl ZedRegistrySource {
+    pub fn official() -> Self {
+        Self {
+            id: ZED_OFFICIAL_REGISTRY_ID.into(),
+            api_url: ZED_OFFICIAL_REGISTRY_URL.into(),
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarketplaceDependency {
+    pub id: String,
+    pub version: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarketplaceSource {
@@ -44,6 +125,7 @@ impl std::fmt::Display for MarketplaceSourceError {
 #[serde(default, deny_unknown_fields)]
 pub struct MarketplaceSettings {
     pub sources: Vec<MarketplaceSource>,
+    pub zed_registries: Vec<ZedRegistrySource>,
     pub automatic: bool,
     pub offline: bool,
 }
@@ -87,6 +169,9 @@ pub struct MarketplaceRelease {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarketplaceEntry {
     pub source: String,
+    pub source_kind: MarketplaceSourceKind,
+    pub trust_tier: MarketplaceTrustTier,
+    pub archive_format: ArchiveFormat,
     pub release: MarketplaceRelease,
     pub history: Vec<MarketplaceRelease>,
     pub compatible: bool,
@@ -96,6 +181,12 @@ pub struct MarketplaceEntry {
     pub installed: Option<String>,
     /// The repository that owns the installed ID when this entry cannot replace it.
     pub conflicting_source: Option<String>,
+    pub icon_url: Option<String>,
+    pub repository_url: Option<String>,
+    pub readme: Option<String>,
+    pub downloads: Option<u64>,
+    pub provides: Vec<String>,
+    pub dependencies: Vec<MarketplaceDependency>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +215,7 @@ pub enum MarketplaceSort {
     Name,
     Publisher,
     Updated,
+    Downloads,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,6 +223,7 @@ pub struct MarketplaceQuery {
     pub text: String,
     pub category: String,
     pub source: String,
+    pub kind: Option<MarketplaceSourceKind>,
     pub sort: MarketplaceSort,
     pub compatible_only: bool,
 }
@@ -147,6 +240,8 @@ pub struct MarketplaceCatalog {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarketplaceInstall {
     pub source: String,
+    pub source_kind: MarketplaceSourceKind,
+    pub trust_tier: MarketplaceTrustTier,
     pub version: String,
     pub yanked: bool,
     pub rollback: Option<String>,

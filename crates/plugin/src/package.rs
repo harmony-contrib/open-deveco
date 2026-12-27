@@ -41,7 +41,10 @@ pub(crate) enum QuotaTier {
 impl QuotaTier {
     pub(crate) fn classify(relative: &str) -> Self {
         let lower = relative.to_ascii_lowercase();
-        if lower == "extension.wasm" {
+        let inner = lower
+            .split_once('/')
+            .map_or(lower.as_str(), |(_, rest)| rest);
+        if lower == "extension.wasm" || inner == "extension.wasm" {
             Self::ComponentWasm
         } else if lower.ends_with(".wasm") {
             Self::GrammarWasm
@@ -51,8 +54,10 @@ impl QuotaTier {
             || lower.ends_with(".ico")
         {
             Self::Icon
-        } else if (lower.starts_with("themes/") || lower.starts_with("icon_themes/"))
-            && lower.ends_with(".json")
+        } else if ((lower.starts_with("themes/") || lower.starts_with("icon_themes/"))
+            && lower.ends_with(".json"))
+            || ((inner.starts_with("themes/") || inner.starts_with("icon_themes/"))
+                && inner.ends_with(".json"))
         {
             Self::Theme
         } else {
@@ -220,6 +225,41 @@ pub(crate) fn read_manifest_dir(directory: &Path) -> Result<PluginManifest, Stri
     zed::read_manifest_file(&directory)
 }
 
+fn sanitize_archive_rel_path(
+    name: &str,
+    is_dir: bool,
+    allow_dot_slash: bool,
+) -> Result<Option<(String, PathBuf)>, String> {
+    if name.starts_with('/') || name.contains([':', '\\', '\0']) {
+        return Err("Invalid package archive path".into());
+    }
+    if allow_dot_slash && is_dir && matches!(name.trim_end_matches('/'), "" | ".") {
+        return Ok(None);
+    }
+    let stripped = if allow_dot_slash {
+        name.strip_prefix("./").unwrap_or(name)
+    } else {
+        name
+    };
+    let trimmed = if is_dir {
+        stripped.trim_end_matches('/')
+    } else {
+        stripped
+    };
+    if trimmed.is_empty()
+        || trimmed
+            .split('/')
+            .any(|s| s.is_empty() || matches!(s, "." | "..") || s.ends_with([' ', '.']))
+    {
+        return Err("Invalid package archive path or directory segment".into());
+    }
+    let mut rel = PathBuf::new();
+    for segment in trimmed.split('/') {
+        rel.push(segment);
+    }
+    Ok(Some((trimmed.to_owned(), rel)))
+}
+
 /// Unpack a ZIP archive into `root` while strictly forbidding zip-slip, symlinks,
 /// encrypted members, and tiered quota exhaustion / zip bombs.
 pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Result<(), String> {
@@ -232,33 +272,23 @@ pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Resul
         let mut item = zip.by_index(i).map_err(|e| e.to_string())?;
         let path = item.enclosed_name().ok_or("Invalid ZIP member")?;
         let name = item.name().map_err(|e| e.to_string())?;
-        let trimmed = if item.is_dir() {
-            name.trim_end_matches('/')
-        } else {
-            &name
-        };
         let non_regular_unix = item.unix_mode().is_some_and(|mode| {
             let file_type = mode & 0o170000;
             file_type != 0 && file_type != 0o100000 && file_type != 0o040000
         });
-        if item.is_symlink()
-            || item.encrypted()
-            || non_regular_unix
-            || name.starts_with('/')
-            || name.contains([':', '\\', '\0'])
-            || trimmed
-                .split('/')
-                .any(|s| s.is_empty() || matches!(s, "." | "..") || s.ends_with([' ', '.']))
-        {
+        if item.is_symlink() || item.encrypted() || non_regular_unix {
             return Err("Invalid package ZIP path or file type".into());
         }
+        let Some((normalized, _)) = sanitize_archive_rel_path(&name, item.is_dir(), false)? else {
+            continue;
+        };
         if item.is_dir() {
             continue;
         }
         if !item.is_file() {
             return Err("Package archive entry is not a regular file".into());
         }
-        let tier = QuotaTier::classify(&name);
+        let tier = QuotaTier::classify(&normalized);
         let allowed = quota.max_bytes_for(tier)?;
         if item.size() > allowed {
             return Err("Package resource size or count rejected".into());
@@ -274,6 +304,126 @@ pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Resul
     Ok(())
 }
 
+/// Unpack a `.tar.gz` archive into `root` while strictly forbidding path traversal,
+/// symlinks, hardlinks, special files, and gzip/tar decompression bombs.
+pub(crate) fn unpack_tar_gz(bytes: &[u8], root: &Path, total_slack: u64) -> Result<(), String> {
+    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes));
+    let mut archive = tar::Archive::new(gz);
+    let mut quota = PackageQuota::new(PACKAGE_LIMIT + total_slack, 0);
+    let mut members = 0usize;
+
+    let entries = archive.entries().map_err(|e| e.to_string())?;
+    for next in entries {
+        members += 1;
+        if members > MAX_ARCHIVE_MEMBERS {
+            return Err("Too many package archive members".into());
+        }
+        let mut entry = next.map_err(|e| e.to_string())?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
+            continue;
+        }
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return Err("Symlink or hardlink rejected in tar archive".into());
+        }
+        if !entry_type.is_dir() && !entry_type.is_file() {
+            return Err("Package archive entry is not a regular file".into());
+        }
+        let raw_path = entry.path().map_err(|e| e.to_string())?;
+        let raw_name = raw_path.to_str().ok_or("Invalid tar member path")?;
+        let Some((normalized, rel_path)) =
+            sanitize_archive_rel_path(raw_name, entry_type.is_dir(), true)?
+        else {
+            continue;
+        };
+        if entry_type.is_dir() {
+            let dest_dir = root.join(&rel_path);
+            fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let declared_size = entry.header().size().map_err(|e| e.to_string())?;
+        let tier = QuotaTier::classify(&normalized);
+        let allowed = quota.max_bytes_for(tier)?;
+        if declared_size > allowed {
+            return Err("Package resource size or count rejected".into());
+        }
+        let dest = root.join(&rel_path);
+        fs::create_dir_all(dest.parent().ok_or("Invalid tar target")?)
+            .map_err(|e| e.to_string())?;
+        let mut out = File::create_new(&dest).map_err(|e| e.to_string())?;
+        let written = std::io::copy(&mut entry.by_ref().take(allowed + 1), &mut out)
+            .map_err(|e| e.to_string())?;
+        quota.record(tier, written)?;
+    }
+    Ok(())
+}
+
+/// Unpack either a gzip tarball (`.tar.gz`) or ZIP package into `root` using bounded quotas.
+pub(crate) fn unpack_archive(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Result<(), String> {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        unpack_tar_gz(&bytes, root, total_slack)
+    } else if bytes.starts_with(b"PK") {
+        unpack_zip(bytes, root, total_slack)
+    } else {
+        Err("Unsupported package archive format (expected .tar.gz or .zip)".into())
+    }
+}
+
+/// Locate the package root inside an unpacked archive directory, unwrapping at most
+/// one single top-level wrapper folder (such as `<repo>-<rev>/extension.toml`).
+pub(crate) fn resolve_unpacked_root(dir: &Path) -> Result<PathBuf, String> {
+    let manifest_at_root = dir.join("extension.toml");
+    if let Ok(meta) = fs::symlink_metadata(&manifest_at_root)
+        && !meta.is_symlink()
+        && meta.is_file()
+    {
+        return dir.canonicalize().map_err(|e| e.to_string());
+    }
+    let mut subdirs = Vec::new();
+    let mut root_files = false;
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let lossy = name.to_string_lossy();
+        if matches!(lossy.as_ref(), "__MACOSX" | ".DS_Store") {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if meta.is_symlink() {
+            return Err("Symlink found at unpacked archive root".into());
+        }
+        if meta.is_dir() {
+            subdirs.push(entry.path());
+        } else {
+            root_files = true;
+        }
+    }
+    if !root_files && subdirs.len() == 1 {
+        let candidate = &subdirs[0];
+        let nested_manifest = candidate.join("extension.toml");
+        if let Ok(meta) = fs::symlink_metadata(&nested_manifest)
+            && !meta.is_symlink()
+            && meta.is_file()
+        {
+            return candidate.canonicalize().map_err(|e| e.to_string());
+        }
+    }
+    Err("extension.toml: missing package manifest in unpacked archive".into())
+}
+
+/// Read an optional `README.md` from an unpacked extension directory without modifying package digest.
+pub(crate) fn read_optional_readme(base: &Path) -> Option<String> {
+    for candidate in ["README.md", "readme.md", "Readme.md"] {
+        if let Ok(Some(path)) = zed::check_optional_file(base, candidate)
+            && let Ok(bytes) = read_bounded(&path, RESOURCE_LIMIT)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
 impl Package {
     pub fn read(base: &Path) -> Result<Self, String> {
         let base = base.canonicalize().map_err(|e| e.to_string())?;
@@ -283,7 +433,7 @@ impl Package {
         let optional_wasm = if table.contains_key("api_version") {
             None
         } else {
-            zed::read_optional_extension_wasm(&base)?
+            zed::read_optional_extension_wasm(&base, Some(&table))?
         };
         let format = zed::detect_dir_format(&base, &table, optional_wasm.as_deref())?;
 
@@ -1005,5 +1155,96 @@ mod tests {
                 .record(QuotaTier::Theme, THEME_RESOURCE_LIMIT + 1)
                 .is_err()
         );
+    }
+
+    fn build_tar_gz(builder_fn: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
+        let mut tar_buf = tar::Builder::new(Vec::new());
+        builder_fn(&mut tar_buf);
+        let tar_bytes = tar_buf.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, &tar_bytes).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn append_tar_file(builder: &mut tar::Builder<Vec<u8>>, path: &str, bytes: &[u8]) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, path, bytes).unwrap();
+    }
+
+    #[test]
+    fn unpack_tar_gz_unwraps_github_wrapper_and_reads_zed_package() {
+        let manifest = b"id = \"zed.sample\"\nname = \"Zed Sample\"\nversion = \"0.3.0\"\nauthors = [\"Zed\"]\n";
+        let theme = br#"{"name":"Sample","themes":[{"name":"Sample Light","appearance":"light","style":{}}]}"#;
+        let bytes = build_tar_gz(|tar| {
+            append_tar_file(tar, "./sample-main/extension.toml", manifest);
+            append_tar_file(tar, "./sample-main/themes/sample.json", theme);
+            append_tar_file(tar, "./sample-main/README.md", b"# Sample\nHello");
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        unpack_archive(bytes, root.path(), 0).unwrap();
+        let pkg_dir = resolve_unpacked_root(root.path()).unwrap();
+        let pkg = Package::read(&pkg_dir).unwrap();
+        assert_eq!(pkg.manifest.id, "zed.sample");
+        assert_eq!(pkg.themes.len(), 1);
+        assert!(read_optional_readme(&pkg_dir).unwrap().contains("# Sample"));
+    }
+
+    #[test]
+    fn unpack_tar_gz_rejects_traversal_symlinks_hardlinks_and_gz_bombs() {
+        for bad_path in ["../escape.toml", "sub/../../escape.toml", "/etc/passwd"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            let raw_hdr = header.as_mut_bytes();
+            let name_bytes = bad_path.as_bytes();
+            raw_hdr[..name_bytes.len()].copy_from_slice(name_bytes);
+            header.set_cksum();
+            let mut tar_data = Vec::from(header.as_bytes());
+            tar_data.extend_from_slice(b"evil");
+            tar_data.resize(512 * 4, 0);
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut gz, &tar_data).unwrap();
+            let gz_bytes = gz.finish().unwrap();
+
+            let root = tempfile::tempdir().unwrap();
+            assert!(
+                unpack_tar_gz(&gz_bytes, root.path(), 0).is_err(),
+                "expected rejection for {bad_path}"
+            );
+            assert!(root.path().read_dir().unwrap().next().is_none());
+        }
+
+        // Reject symlink and hardlink tar entries.
+        for link_type in [tar::EntryType::Symlink, tar::EntryType::Link] {
+            let bytes = build_tar_gz(|tar| {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(link_type);
+                header.set_size(0);
+                header.set_mode(0o777);
+                header
+                    .set_link_name("/etc/passwd")
+                    .expect("valid link target");
+                header.set_cksum();
+                tar.append_data(&mut header, "bad-link", std::io::empty())
+                    .unwrap();
+            });
+            let root = tempfile::tempdir().unwrap();
+            assert!(unpack_tar_gz(&bytes, root.path(), 0).is_err());
+        }
+
+        // Reject oversized text payload (compression bomb beyond RESOURCE_LIMIT).
+        let oversized = vec![b'x'; (RESOURCE_LIMIT as usize) + 1];
+        let gz_bomb = build_tar_gz(|tar| {
+            append_tar_file(tar, "README.md", &oversized);
+        });
+        let root = tempfile::tempdir().unwrap();
+        assert!(unpack_tar_gz(&gz_bomb, root.path(), 0).is_err());
     }
 }

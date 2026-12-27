@@ -434,7 +434,18 @@ fn plugin_card(
         card = card.child(note(tr("plugins.builtin_plugin")));
     }
     if let Some(item) = release.as_ref() {
-        card = card.child(note(SharedString::from(item.source.clone())));
+        let mut source_row = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(note(SharedString::from(item.source.clone())));
+        if item.trust_tier
+            != open_deveco_core::plugin::marketplace::MarketplaceTrustTier::OfficialSigned
+        {
+            source_row =
+                source_row.child(super::marketplace::browser::trust_badge(item.trust_tier));
+        }
+        card = card.child(source_row);
         if withdrawn {
             card = card.child(text(tr("marketplace.withdrawn")).text_color(|| theme().destructive));
         }
