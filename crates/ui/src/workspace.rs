@@ -3,6 +3,7 @@
 //! 两侧工具条之间是三栏编辑区和共用的全宽停靠面板，底部保留全局状态栏。
 
 mod docking;
+pub(crate) mod presentation_assistant;
 pub(crate) mod quick_start;
 mod stripes;
 pub(crate) mod tool_close;
@@ -240,6 +241,7 @@ pub fn workspace_shell() -> impl IntoElement {
             store::dock::close_confirm_in_workspace,
             tool_close::dialog,
         ))
+        .child(presentation_assistant::overlay())
         .child(floating_context_menu_layer())
 }
 

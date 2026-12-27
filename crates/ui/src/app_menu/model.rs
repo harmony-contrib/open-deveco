@@ -2565,7 +2565,7 @@ mod tests {
         use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::En);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         view()
@@ -2656,7 +2656,7 @@ mod tests {
         use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::En);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         store::update_active_content("unsaved".into());
@@ -3278,7 +3278,7 @@ mod tests {
         use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::En);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         store::set_ui_language(LanguageOption::En);
@@ -3412,7 +3412,7 @@ mod tests {
         use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::En);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         store::set_ui_language(LanguageOption::En);
@@ -4155,7 +4155,7 @@ mod tests {
         use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::En);
+        crate::i18n::init_i18n(crate::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         crate::workbench::apply_keymap(Default::default());
@@ -4245,16 +4245,16 @@ mod tests {
                 store::toggle_zen_mode();
             }))
             .child(crate::controls::secondary_button("Lang ZhCn", || {
-                store::set_ui_language(LanguageOption::ZhCn);
+                store::set_ui_language(crate::LanguageOption::ZhCn);
             }))
             .child(crate::controls::secondary_button("Lang ZhTw", || {
-                store::set_ui_language(LanguageOption::ZhTw);
+                store::set_ui_language(crate::LanguageOption::ZhTw);
             }))
             .child(crate::controls::secondary_button("Lang Ru", || {
-                store::set_ui_language(LanguageOption::Ru);
+                store::set_ui_language(crate::LanguageOption::Ru);
             }))
             .child(crate::controls::secondary_button("Lang En", || {
-                store::set_ui_language(LanguageOption::En);
+                store::set_ui_language(crate::LanguageOption::En);
             }))
     }
 
@@ -4294,6 +4294,167 @@ mod tests {
             app.wait_for(exit_expected)?;
             app.press("Toggle Zen")?;
             app.wait_for(enter_expected)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn PresentationAssistantMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let appearance_item = move |is_native: bool, expected: &str| {
+            let items = if is_native { native() } else { custom() };
+            let view_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.view"))
+                .expect("View menu");
+            let appearance = view_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("menu.appearance"))
+                .expect("Appearance submenu");
+            appearance
+                .children
+                .into_iter()
+                .find(|item| item.label == expected)
+        };
+
+        assert!((crate::workbench::action(
+            "appearance.presentation_assistant"
+        )
+        .enabled)());
+        assert_eq!(
+            crate::workbench::shortcut("appearance.presentation_assistant").as_deref(),
+            None
+        );
+        assert!(!store::presentation_assistant_enabled());
+
+        // Present in View -> Appearance, checkable, and completely independent from Presentation Mode.
+        let initial = appearance_item(false, "Presentation Assistant")
+            .expect("Presentation Assistant menu item");
+        assert_eq!(initial.checked, Some(false));
+        assert_eq!(initial.shortcut, None);
+        assert!(!initial.disabled);
+        (initial.run.as_ref().expect("toggle presentation assistant"))();
+        assert!(store::presentation_assistant_enabled());
+        assert!(store::preferences().presentation_assistant);
+        assert!(!store::presentation_mode_active());
+
+        let checked = appearance_item(false, "Presentation Assistant")
+            .expect("Checked Presentation Assistant menu item");
+        assert_eq!(checked.checked, Some(true));
+        let native_checked = appearance_item(true, "Presentation Assistant")
+            .expect("Native Checked Presentation Assistant menu item");
+        assert_eq!(native_checked.checked, Some(true));
+
+        // User-assigned keymap override appears cleanly on the Appearance menu item.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert(
+                "appearance.presentation_assistant".into(),
+                "ctrl+alt+p".into(),
+            );
+        crate::workbench::apply_keymap(keymap);
+        let with_override = appearance_item(false, "Presentation Assistant")
+            .expect("Overridden Presentation Assistant menu item");
+        assert_eq!(with_override.shortcut.as_deref(), Some("ctrl+alt+p"));
+
+        (appearance_item(false, "Presentation Assistant")
+            .expect("Checked Presentation Assistant menu item")
+            .run
+            .as_ref()
+            .expect("disable presentation assistant"))();
+        assert!(!store::presentation_assistant_enabled());
+        assert!(!store::preferences().presentation_assistant);
+
+        let summary = move || {
+            let menu_label = nsh_core::t!("menu.presentation_assistant");
+            let action_label = nsh_core::t!("appearance.presentation_assistant");
+            let custom_item = appearance_item(false, &menu_label).expect("custom item");
+            let native_item = appearance_item(true, &menu_label).expect("native item");
+            assert_eq!(custom_item.label, native_item.label);
+            assert_eq!(
+                custom_item.checked,
+                Some(store::presentation_assistant_enabled())
+            );
+            format!(
+                "AssistantMenu:{}:{}:{action_label}",
+                custom_item.label,
+                store::presentation_assistant_enabled()
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Toggle Assistant",
+                || {
+                    store::toggle_presentation_assistant();
+                },
+            ))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn presentation_assistant_appearance_menu_syncs_check_shortcut_and_all_locales()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<PresentationAssistantMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("presentation assistant appearance menu");
+        app.wait_for("AssistantMenu:Presentation Assistant:false:Toggle Presentation Assistant")?;
+        for (button, off_expected, on_expected) in [
+            (
+                "Lang ZhCn",
+                "AssistantMenu:演示操作提示:false:切换演示操作提示",
+                "AssistantMenu:演示操作提示:true:切换演示操作提示",
+            ),
+            (
+                "Lang ZhTw",
+                "AssistantMenu:演示操作提示:false:切換演示操作提示",
+                "AssistantMenu:演示操作提示:true:切換演示操作提示",
+            ),
+            (
+                "Lang Ru",
+                "AssistantMenu:Помощник презентации:false:Переключить помощник презентации",
+                "AssistantMenu:Помощник презентации:true:Переключить помощник презентации",
+            ),
+            (
+                "Lang En",
+                "AssistantMenu:Presentation Assistant:false:Toggle Presentation Assistant",
+                "AssistantMenu:Presentation Assistant:true:Toggle Presentation Assistant",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(off_expected)?;
+            app.press("Toggle Assistant")?;
+            app.wait_for(on_expected)?;
+            app.press("Toggle Assistant")?;
+            app.wait_for(off_expected)?;
         }
         Ok(())
     }
