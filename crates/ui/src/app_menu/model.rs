@@ -1175,6 +1175,7 @@ mod tests {
             [
                 ("Dock Pinned", true, true),
                 ("Dock Unpinned", true, true),
+                ("Undock", true, true),
                 ("Float", true, true),
                 ("Window", true, true),
             ]
@@ -1189,26 +1190,28 @@ mod tests {
         assert_eq!(view.children[0].checked, Some(true));
         assert_eq!(view.children[1].label, "Dock Unpinned");
         assert_eq!(view.children[1].checked, Some(false));
+        assert_eq!(view.children[2].label, "Undock");
         assert_eq!(view.children[2].checked, Some(false));
         assert_eq!(view.children[3].checked, Some(false));
-        (view.children[2].run.as_ref().unwrap())();
+        assert_eq!(view.children[4].checked, Some(false));
+        (view.children[3].run.as_ref().unwrap())();
         assert_eq!(previewer.mode(), Mode::Float);
         let active = active_menu();
         let view = &active.children[0];
         assert_eq!(view.children[0].checked, Some(false));
-        assert_eq!(view.children[2].checked, Some(true));
+        assert_eq!(view.children[3].checked, Some(true));
 
         let terminal = Tool::Bottom(store::BottomTab::Terminal);
         terminal.set_mode(Mode::Dock);
         let active = active_menu();
         let view = &active.children[0];
         assert_eq!(view.children[0].checked, Some(true));
-        assert_eq!(view.children[2].checked, Some(false));
-        (view.children[3].run.as_ref().unwrap())();
+        assert_eq!(view.children[3].checked, Some(false));
+        (view.children[4].run.as_ref().unwrap())();
         assert_eq!(terminal.mode(), Mode::Window);
         assert_eq!(previewer.mode(), Mode::Float);
         let active = active_menu();
-        assert_eq!(active.children[0].children[3].checked, Some(true));
+        assert_eq!(active.children[0].children[4].checked, Some(true));
 
         terminal.toggle();
         assert!(active_menu().disabled);
