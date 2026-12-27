@@ -177,6 +177,9 @@ pub struct IdePreferences {
     /// Show the left and right tool window icon bars.
     #[serde(default = "default_true")]
     pub tool_window_bars: bool,
+    /// Show the Presentation Assistant action/shortcut HUD overlay.
+    #[serde(default)]
+    pub presentation_assistant: bool,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -242,6 +245,7 @@ impl Default for IdePreferences {
             status_bar: true,
             toolbar: true,
             tool_window_bars: true,
+            presentation_assistant: false,
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),
@@ -426,8 +430,10 @@ mod interface_tests {
         assert_eq!(prefs.interface.zoom_percent, 125);
         assert_eq!(prefs.font_size, 19);
         assert!(prefs.spell_enabled);
+        assert!(!prefs.presentation_assistant);
         prefs.spell_enabled = false;
         prefs.interface.red_green = true;
+        prefs.presentation_assistant = true;
         prefs.interface.font_family = "Arial".into();
         let json = serde_json::to_string(&prefs).unwrap();
         assert_eq!(

@@ -32,8 +32,9 @@ fn presentation_mode_item() -> Item {
     } else {
         "menu.presentation_mode"
     };
+    let action = crate::workbench::action("appearance.presentation_mode");
     with_shortcut(
-        command(tr_string(key)(), true, store::toggle_presentation_mode),
+        command(tr_string(key)(), true, action.run),
         "appearance.presentation_mode",
     )
 }
@@ -44,9 +45,19 @@ fn zen_mode_item() -> Item {
     } else {
         "menu.zen_mode"
     };
+    let action = crate::workbench::action("appearance.zen_mode");
     with_shortcut(
-        command(tr_string(key)(), true, store::toggle_zen_mode),
+        command(tr_string(key)(), true, action.run),
         "appearance.zen_mode",
+    )
+}
+
+fn presentation_assistant_item() -> Item {
+    let action = crate::workbench::action("appearance.presentation_assistant");
+    with_shortcut(
+        command(tr_string("menu.presentation_assistant")(), true, action.run)
+            .checked(store::presentation_assistant_enabled()),
+        "appearance.presentation_assistant",
     )
 }
 
@@ -70,12 +81,18 @@ fn with_shortcut(item: Item, key: &str) -> Item {
 }
 
 fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item {
-    with_shortcut(command(tr_string(key)(), enabled, run), key)
+    with_shortcut(
+        command(tr_string(key)(), enabled, move || {
+            run();
+            crate::workspace::presentation_assistant::record_action(key);
+        }),
+        key,
+    )
 }
 
 fn registered_action(id: &'static str) -> Item {
     let action = crate::workbench::action(id);
-    action_if((action.enabled)(), id, action.run)
+    with_shortcut(command(tr_string(id)(), (action.enabled)(), action.run), id)
 }
 
 fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
@@ -495,6 +512,7 @@ fn view_menu() -> Item {
                     toggle_distraction_free,
                 ),
                 zen_mode_item(),
+                presentation_assistant_item(),
                 Item::role(Role::ToggleFullScreen),
                 zoom_menu(),
                 registered_action("appearance.ui_font"),
@@ -1493,6 +1511,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     distraction_free(),
                     store::presentation_mode_active(),
                     store::zen_mode_active(),
+                    store::presentation_assistant_enabled(),
                 ),
                 store::can_undo_plugin_workspace_edit(),
                 store::can_redo_plugin_workspace_edit(),

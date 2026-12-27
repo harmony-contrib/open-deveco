@@ -88,7 +88,17 @@ fn split_move(direction: SplitDirection) {
 
 macro_rules! actions {
     ($($group:literal { $($id:literal, $deveco:literal, $vscode:literal, $enabled:expr, $run:expr;)* })*) => {
-        pub(crate) const ACTIONS: &[Action] = &[$($(Action {id:$id,group:$group,deveco:$deveco,vscode:$vscode,enabled:$enabled,run:$run},)*)*];
+        pub(crate) const ACTIONS: &[Action] = &[$($(Action {
+            id: $id,
+            group: $group,
+            deveco: $deveco,
+            vscode: $vscode,
+            enabled: $enabled,
+            run: || {
+                ($run)();
+                crate::workspace::presentation_assistant::record_action($id);
+            },
+        },)*)*];
     };
 }
 
@@ -277,6 +287,7 @@ actions! {
         "appearance.ui_font", "", "", always, store::open_preferences;
         "appearance.presentation_mode", "mod+alt+shift+p", "mod+alt+shift+p", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_mode;
         "appearance.zen_mode", "mod+alt+shift+z", "mod+alt+shift+z", || store::current_screen() == store::AppScreen::Workspace, store::toggle_zen_mode;
+        "appearance.presentation_assistant", "", "", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_assistant;
         "menu.status_bar", "", "", || !store::distraction_free_layout(), store::toggle_status_bar;
         "menu.tool_window_bars", "", "", || !store::distraction_free_layout(), store::toggle_tool_window_bars;
         "menu.toolbar", "", "", || !store::distraction_free_layout(), store::toggle_toolbar;
@@ -704,6 +715,22 @@ pub(crate) fn shortcut(id: &str) -> Option<String> {
         "kit.ohpm" => shortcut_for("menu.open_ohpm", &prefs),
         _ => None,
     })
+}
+
+pub(crate) fn shortcut_display(id: &str) -> Option<String> {
+    let keys = shortcut(id)?;
+    let formatted = match keys.trim() {
+        "mouse:middle" | "mouse:wheel" => crate::i18n::tr_string("workbench.mouse_middle")(),
+        "mouse:back" | "mouse:button3" => crate::i18n::tr_string("workbench.mouse_back")(),
+        "mouse:forward" | "mouse:button4" => crate::i18n::tr_string("workbench.mouse_forward")(),
+        s if s.starts_with("mouse:button") => crate::i18n::tr_string("workbench.mouse_button")(),
+        other => other
+            .split_whitespace()
+            .map(key_label)
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    Some(formatted)
 }
 
 fn shortcut_for(id: &str, prefs: &KeymapSettings) -> Option<String> {

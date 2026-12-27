@@ -368,6 +368,21 @@ pub(crate) fn toggle_zen_mode() {
     }
 }
 
+pub(crate) fn presentation_assistant_enabled() -> bool {
+    state().with(|s| s.preferences.presentation_assistant)
+}
+
+pub(crate) fn set_presentation_assistant(enabled: bool) {
+    quick_preference(|prefs| prefs.presentation_assistant = enabled);
+    if !enabled {
+        crate::workspace::presentation_assistant::clear();
+    }
+}
+
+pub(crate) fn toggle_presentation_assistant() {
+    set_presentation_assistant(!presentation_assistant_enabled());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
