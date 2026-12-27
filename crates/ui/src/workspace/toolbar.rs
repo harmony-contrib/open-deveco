@@ -1,8 +1,12 @@
 //! Responsive project, device and execution controls in the native title bar.
 use super::*;
 
-const BUILD_WIDTH: f32 = 640.;
-const FULL_WIDTH: f32 = 920.;
+// Available title-bar space after native chrome, the system menu, extensions
+// and the controls that only appear while a task or debug session is live.
+const BUILD_WIDTH: f32 = 612.;
+const FULL_WIDTH: f32 = 760.;
+// Keep selectors readable before trading their space for text menus.
+const EXPANDED_MENU_RESERVE: f32 = 920.;
 const MENU_BUTTON_WIDTH: f32 = 30.;
 
 type Action = (Lucide, &'static str, fn());
@@ -40,7 +44,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
         let show_toolbar = toolbar_visible.get();
         let used_plugins = if show_toolbar { plugin_width.get() } else { 0. };
         let min_room = if show_toolbar {
-            FULL_WIDTH + width
+            EXPANDED_MENU_RESERVE + width
         } else {
             width + 24.
         };
@@ -62,16 +66,27 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                 0.
             }
     });
-    // Reserve space for pause/resume, stop and rerun while debugging.
-    let compact = computed(move || {
-        room.get()
-            < BUILD_WIDTH
-                + if store::debug_active() {
-                    3. * MENU_BUTTON_WIDTH
-                } else {
-                    0.
-                }
+    // Give all variable-width selectors one budget. A long device serial
+    // must never displace the project, the branch or the last utility.
+    let usable = computed(move || {
+        let debug = store::debug_active() && store::activity() != Some(Activity::Debug);
+        let sync = matches!(store::activity(), Some(Activity::Sync | Activity::Packages));
+        let stops = usize::from(store::build_busy())
+            + usize::from(store::arkui_x::running())
+            + usize::from(run_stop_visible());
+        room.get() - 32. * (stops + usize::from(sync) + 3 * usize::from(debug)) as f32
     });
+    let compact = computed(move || usable.get() < BUILD_WIDTH);
+    let full = computed(move || usable.get() >= FULL_WIDTH);
+    let spare = computed(move || usable.get() - if full.get() { FULL_WIDTH } else { BUILD_WIDTH });
+    let project_width = computed(move || {
+        if compact.get() {
+            (usable.get() * 0.39).clamp(64., 174.)
+        } else {
+            (100. + spare.get() * 0.24).min(194.)
+        }
+    });
+    let branch_width = computed(move || (88. + spare.get() * 0.15).min(184.));
     let system_menu = move || {
         when(
             move || !mac,
@@ -100,6 +115,14 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                 .max(px(if toolbar_visible.get() { 40. } else { 34. }))
         })
         .bg(|| theme().sidebar)
+        .bg_linear_to_r()
+        .gradient_from(move || {
+            theme()
+                .primary
+                .opacity(if toolbar_visible.get() { 0.14 } else { 0. })
+        })
+        .gradient_to(|| theme().primary.opacity(0.))
+        .gradient_to_position(nsh_core::geometry::percentage(0.34))
         .border_b_1()
         .border_color(|| theme().border)
         .child(
@@ -113,34 +136,25 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                         })
                         .flex_1()
                         .min_w(px(0.))
-                        .px_2()
+                        .px_1()
                         .flex_row()
                         .items_center()
                         .gap_1()
                         .child(system_menu())
                         .child(
                             view()
-                                .flex_1()
-                                .min_w(px(0.))
+                                .test_id("toolbar.project-group")
+                                .flex_shrink_0()
                                 .flex_row()
                                 .items_center()
-                                .gap_1()
-                                .child(project_menu(room))
+                                .gap_2()
+                                .child(project_menu(project_width))
                                 .child(when(
                                     move || !compact.get(),
-                                    move || {
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_0p5()
-                                            .child(crate::plugins::vcs::branch_menu(room))
-                                            .child(when(
-                                                || store::git_branch().is_some(),
-                                                vcs_quick_actions,
-                                            ))
-                                    },
+                                    move || crate::plugins::vcs::branch_menu(branch_width),
                                 )),
                         )
+                        .child(view().flex_1().min_w(px(0.)))
                         .child(when(
                             move || plugins.get(),
                             move || {
@@ -161,22 +175,25 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                         .items_center()
                                         .gap_1()
                                         .child(device_menu(move || {
-                                            px((room.get() - 265.).clamp(60., 190.))
+                                            px((usable.get() - project_width.get() - 132.)
+                                                .clamp(58., 210.))
                                         }))
                                         .child(run_actions())
                                 },
                             )
-                            .otherwise(move || run_toolbar(room)),
+                            .otherwise(move || run_toolbar(spare)),
                         )
+                        .child(view().flex_1().min_w(px(0.)))
                         .child(
                             when(
-                                move || room.get() >= FULL_WIDTH,
+                                move || full.get(),
                                 || {
                                     view()
+                                        .test_id("toolbar.utilities")
+                                        .flex_shrink_0()
                                         .flex_row()
                                         .items_center()
-                                        .gap_1()
-                                        .child(separator())
+                                        .child(variant_menu())
                                         .children(
                                             LEADING_UTILITIES.map(|(icon, key, run)| {
                                                 toolbar_action(icon, key, run)
@@ -963,6 +980,12 @@ fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
                 })),
         )
         .child(when(move || compact.get(), compact_items))
+        .child(context_submenu(
+            Some(Lucide::Layers),
+            tr("run_config.product_menu"),
+            variant_items(),
+        ))
+        .child(menu_divider())
         .children(
             LEADING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
         )
@@ -1083,52 +1106,64 @@ fn compact_items() -> impl IntoElement {
                 .into_element(),
             ],
         ))
-        .child(
-            command_menu_action(
-                Some(Lucide::RotateCw),
-                "debugger.apply_code",
-                store::apply_changes,
-            )
-            .disabled(|| !store::can_reload()),
-        )
-        .child(
-            command_menu_action(
-                Some(Lucide::RefreshCw),
-                "debugger.apply_restart",
-                store::apply_changes_and_restart,
-            )
-            .disabled(|| !store::can_reload()),
-        )
         .child(attach_menu_action())
-        .child(command_menu_action(
+        .children(secondary_actions())
+}
+
+// These actions belong to the run group. Keep them in More Actions on
+// desktop and in the same order in the compact overflow.
+fn secondary_actions() -> Vec<AnyElement> {
+    vec![
+        command_menu_action(
             Some(Lucide::Gauge),
             "toolbar.profile",
             store::trigger_profiler,
-        ))
-        .child(context_submenu(
-            Some(Lucide::Layers),
-            tr("run_config.product_menu"),
-            variant_items(),
-        ))
-        .child(command_menu_action(
+        )
+        .test_id("toolbar.profile")
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::RotateCw),
+            "debugger.apply_code",
+            store::apply_changes,
+        )
+        .test_id("toolbar.apply-code")
+        .disabled(|| !store::can_reload())
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::RefreshCw),
+            "debugger.apply_restart",
+            store::apply_changes_and_restart,
+        )
+        .test_id("toolbar.apply-restart")
+        .disabled(|| !store::can_reload())
+        .into_element(),
+        command_menu_action(
             Some(Lucide::ShieldCheck),
             "toolbar.lint",
             store::trigger_lint,
-        ))
-        .child(menu_divider())
+        )
+        .test_id("toolbar.lint")
+        .into_element(),
+    ]
 }
 
-fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
+fn run_toolbar(spare: Memo<f32>) -> impl IntoElement {
     view()
+        .test_id("toolbar.execution")
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap_0p5()
-        .child(task_action(
-            Lucide::RefreshCw,
-            "toolbar.sync",
-            store::trigger_sync,
-            |job| matches!(job, Some(Activity::Sync | Activity::Packages)),
+        .child(when(
+            || matches!(store::activity(), Some(Activity::Sync | Activity::Packages)),
+            || {
+                task_action(
+                    Lucide::RefreshCw,
+                    "toolbar.sync",
+                    store::trigger_sync,
+                    |job| matches!(job, Some(Activity::Sync | Activity::Packages)),
+                )
+            },
         ))
         .child(build_menu())
         .child(when(store::arkui_x::running, || {
@@ -1142,101 +1177,16 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             )
             .disabled(store::cancelling)
         }))
-        .child(separator())
-        .child(module_config_menu())
+        .child(view().w(px(12.)).flex_shrink_0())
+        .child(module_config_menu(move || {
+            px((84. + spare.get() * 0.16).clamp(84., 174.))
+        }))
         .child(device_menu(move || {
-            px(((available.get() - 800.) * 0.50 + 144.).clamp(120., 420.))
+            px((100. + spare.get() * 0.45).clamp(100., 360.))
         }))
         .child(run_actions())
-        .child(config_more_menu())
-        .child(toolbar_action(
-            Lucide::Gauge,
-            "toolbar.profile",
-            store::trigger_profiler,
-        ))
-        .child(apply_menu())
         .child(attach_action())
-        .child(variant_menu())
-        .child(toolbar_action(
-            Lucide::ShieldCheck,
-            "toolbar.lint",
-            store::trigger_lint,
-        ))
-}
-
-fn vcs_quick_actions() -> impl IntoElement {
-    view()
-        .test_id("toolbar.vcs-actions")
-        .flex_row()
-        .items_center()
-        .gap_0p5()
-        .child(
-            toolbar_action(
-                Lucide::ArrowDownToLine,
-                "toolbar.vcs_update",
-                crate::plugins::vcs::workflows::pull,
-            )
-            .disabled(crate::plugins::vcs::writing),
-        )
-        .child(toolbar_action(
-            Lucide::GitCommitHorizontal,
-            "toolbar.vcs_commit",
-            crate::plugins::vcs::open,
-        ))
-        .child(
-            toolbar_action(
-                Lucide::ArrowUpFromLine,
-                "toolbar.vcs_push",
-                crate::plugins::vcs::workflows::push,
-            )
-            .disabled(crate::plugins::vcs::writing),
-        )
-}
-
-fn apply_menu() -> impl IntoElement {
-    popup_menu()
-        .trigger(
-            view()
-                .test_id("toolbar.apply-menu")
-                .accessible(true)
-                .focusable(true)
-                .disabled(|| !store::can_reload())
-                .disabled_style(|s| s.opacity(0.45))
-                .cursor_pointer()
-                .h(px(28.))
-                .px_1p5()
-                .gap_0p5()
-                .flex_row()
-                .items_center()
-                .rounded(|| theme().radius)
-                .hover(|s| s.bg(|| theme().accent))
-                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .tooltip(hint_tooltip(tr("debugger.apply")))
-                .child(lucide_icon(Lucide::RotateCw, 15.5, || {
-                    color(theme().sidebar_foreground)
-                }))
-                .child(lucide_icon(Lucide::ChevronDown, 10., || {
-                    color(theme().muted_foreground)
-                })),
-        )
-        .child(
-            command_menu_action(
-                Some(Lucide::RotateCw),
-                "debugger.apply_code",
-                store::apply_changes,
-            )
-            .test_id("toolbar.apply-code")
-            .disabled(|| !store::can_reload()),
-        )
-        .child(
-            command_menu_action(
-                Some(Lucide::RefreshCw),
-                "debugger.apply_restart",
-                store::apply_changes_and_restart,
-            )
-            .test_id("toolbar.apply-restart")
-            .disabled(|| !store::can_reload()),
-        )
+        .child(config_more_menu())
 }
 
 pub(super) fn config_menu_section_header(
@@ -1380,6 +1330,8 @@ fn config_more_menu() -> impl IntoElement {
         .child(active_config_section_header())
         .child(active_config_edit_action("toolbar.config-more.edit"))
         .child(active_config_delete_action("toolbar.config-more.delete"))
+        .child(menu_divider())
+        .children(secondary_actions())
 }
 
 fn attach_disabled() -> bool {
@@ -1556,11 +1508,11 @@ pub(super) fn build_menu() -> impl IntoElement {
                 .focusable(true)
                 .label(tr("toolbar.build"))
                 .cursor_pointer()
-                .h(px(30.))
-                .px_1p5()
-                .flex_row()
+                .relative()
+                .size(px(30.))
+                .flex_shrink_0()
                 .items_center()
-                .gap_0p5()
+                .justify_center()
                 .rounded(|| theme().radius)
                 .style_when(building, |s| s.bg(|| theme().ring.opacity(0.12)))
                 .hover(|s| s.bg(|| theme().accent))
@@ -1582,9 +1534,11 @@ pub(super) fn build_menu() -> impl IntoElement {
                         ))
                     }),
                 )
-                .child(lucide_icon(Lucide::ChevronDown, 10., || {
-                    color(theme().muted_foreground)
-                })),
+                .child(view().absolute().right_0().bottom_0().child(lucide_icon(
+                    Lucide::ChevronDown,
+                    10.,
+                    || color(theme().muted_foreground),
+                ))),
         )
         .children(build_items())
 }
@@ -1633,6 +1587,7 @@ fn build_items() -> Vec<AnyElement> {
             "menu.sync_project",
             store::trigger_sync,
         )
+        .test_id("toolbar.sync")
         .disabled(store::build_busy)
         .into_element(),
         menu_divider().into_element(),
@@ -1651,20 +1606,16 @@ fn variant_menu() -> impl IntoElement {
                 .focusable(true)
                 .cursor_pointer()
                 .label(tr("run_config.product_menu"))
-                .h(px(28.))
-                .px_1p5()
-                .gap_1()
-                .flex_row()
+                .tooltip(hint_tooltip(profiles::summary))
+                .size(px(30.))
+                .flex_shrink_0()
                 .items_center()
+                .justify_center()
                 .rounded(|| theme().radius)
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .tooltip(hint_tooltip(profiles::summary))
-                .child(lucide_icon(Lucide::Layers, 16., || {
+                .child(lucide_icon(Lucide::LocateFixed, 17., || {
                     color(theme().sidebar_foreground)
-                }))
-                .child(lucide_icon(Lucide::ChevronDown, 11., || {
-                    color(theme().muted_foreground)
                 })),
         )
         .children(variant_items())
@@ -1805,10 +1756,17 @@ mod tests {
             app.wait_for("id:workbench.everywhere")?;
             assert!(app.screen().layout("id:toolbar.overflow")?.is_none());
             assert_eq!(app.screen().layout("主菜单")?.is_some(), os != Os::MacOs);
-            for width in [840., 490., 1160., 490.] {
+            for width in [730., 840., 490., 1160., 490.] {
                 app.set_viewport(Size::new(px(width), px(610.)))?;
-                let compact = width < BUILD_WIDTH;
-                let overflow = width < FULL_WIDTH;
+                let header = app.screen().layout("id:workspace-toolbar")?.unwrap().bounds;
+                let usable = header.size.width.0
+                    - if os == Os::MacOs {
+                        0.
+                    } else {
+                        MENU_BUTTON_WIDTH
+                    };
+                let compact = usable < BUILD_WIDTH;
+                let overflow = usable < FULL_WIDTH;
                 for id in [
                     "toolbar.project",
                     "toolbar.device",
@@ -1821,7 +1779,11 @@ mod tests {
                         "{os:?} {id} at {width}"
                     );
                 }
-                assert_eq!(app.screen().layout("id:toolbar.sync")?.is_some(), !compact);
+                if !compact {
+                    app.press("id:toolbar.build")?;
+                    app.wait_for("id:toolbar.sync")?;
+                    app.press_key("escape")?;
+                }
                 assert_eq!(
                     app.screen().layout("id:workbench.everywhere")?.is_some(),
                     !overflow
@@ -1871,7 +1833,7 @@ mod tests {
                     "toolbar.device",
                     "toolbar.run",
                     "toolbar.debug",
-                    "toolbar.profile",
+                    "toolbar.config-more",
                     "select-product",
                     "workbench.everywhere",
                 ] {
@@ -1946,7 +1908,12 @@ mod tests {
     #[test]
     fn profile_action_opens_profiler_from_main_toolbar() -> Result<(), String> {
         let mut app = toolbar(Os::Linux, 1120.);
+        app.wait_for("id:toolbar.config-more")?;
+        app.press("id:toolbar.config-more")?;
         app.wait_for("id:toolbar.profile")?;
+        app.wait_for("id:toolbar.lint")?;
+        assert!(!app.screen().enabled("id:toolbar.apply-code")?);
+        assert!(!app.screen().enabled("id:toolbar.apply-restart")?);
         app.press("id:toolbar.profile")?;
         app.wait_for("profiler opened")?;
         Ok(())
@@ -2104,8 +2071,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_attach_button_sits_after_apply_opens_project_processes_and_cancels()
-    -> Result<(), String> {
+    fn attach_between_debug_and_more_opens_project_processes_and_cancels() -> Result<(), String> {
         use nsh_core::platform::ColorScheme;
 
         for scheme in [ColorScheme::Light, ColorScheme::Dark] {
@@ -2118,17 +2084,19 @@ mod tests {
             let mut app = Headless::start(config).expect("attach toolbar harness");
             let gone = std::time::Duration::from_secs(1);
 
-            app.wait_for("id:toolbar.apply-menu")?;
+            app.wait_for("id:toolbar.config-more")?;
             app.wait_for("id:attach.menu")?;
             app.press("Refresh Targets")?;
             app.wait_for("ready=true")?;
 
-            let apply = app.screen().layout("id:toolbar.apply-menu")?.unwrap();
+            let debug = app.screen().layout("id:toolbar.debug")?.unwrap();
+            let more = app.screen().layout("id:toolbar.config-more")?.unwrap();
             let attach = app.screen().layout("id:attach.menu")?.unwrap();
             let variant = app.screen().layout("id:select-product")?.unwrap();
             assert!(!attach.clipped);
-            assert!(apply.bounds.right() <= attach.bounds.origin.x);
-            assert!(attach.bounds.right() <= variant.bounds.origin.x);
+            assert!(debug.bounds.right() <= attach.bounds.origin.x);
+            assert!(attach.bounds.right() <= more.bounds.origin.x);
+            assert!(more.bounds.right() <= variant.bounds.origin.x);
             assert!(app.screen().enabled("id:attach.menu")?);
 
             let idle_bg = app
@@ -2645,6 +2613,9 @@ mod tests {
             app.wait_for("id:toolbar.config-more")?;
             app.press("Seed Empty")?;
             app.wait_for("count=0")?;
+            app.wait_for("id:toolbar.run_config >> Add Configuration")?;
+            assert!(!app.screen().enabled("id:toolbar.run")?);
+            assert!(!app.screen().enabled("id:toolbar.debug")?);
             app.press("id:toolbar.config-more")?;
             app.wait_for("id:toolbar.config-more.edit")?;
             assert!(!app.screen().enabled("id:toolbar.config-more.edit")?);

@@ -37,7 +37,6 @@ use nsh_core::element::desktop::{current_window, window};
 use nsh_core::geometry::{Points, Size};
 use nsh_core::prelude::*;
 
-use crate::controls::tool_title;
 use crate::icons::Lucide;
 
 /// The app shell hosts inline tools above a safe, full-size page. Other
@@ -247,7 +246,10 @@ pub fn window_title_bar(
         .child(
             crate::controls::viewport::centered_title()
                 .gap_2()
-                .child(tool_title(icon, title))
+                .child(crate::controls::title_row(
+                    title,
+                    (!nsh_core::element::apple_keys()).then(|| icon.into_reactive()),
+                ))
                 .child(subtitle.map(|text_value| {
                     text(text_value)
                         .min_w(px(0.))

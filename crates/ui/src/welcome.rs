@@ -10,7 +10,7 @@ use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
     app_icon, field_frame, hint_tooltip, icon_menu_action, icon_menu_action_detail, inline_input,
-    item_background, lucide_icon, menu_divider, popup_menu, primary_icon_button,
+    item_background, lucide_icon, menu_divider, popup_menu, secondary_button,
     secondary_icon_button, section_header, version_badge, with_context_menu,
 };
 use crate::i18n::{tr, tr_string};
@@ -30,14 +30,38 @@ pub fn welcome_screen() -> impl IntoElement {
         .h_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .flex_row()
+        .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(
-            when(move || compact.get(), || welcome_sidebar(true))
-                .otherwise(|| welcome_sidebar(false)),
+            crate::controls::viewport::title_bar(34.)
+                .bg(|| theme().sidebar)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(
+                    crate::controls::viewport::centered_title().child(
+                        text(tr("app.welcome_title"))
+                            .test_id("welcome-title")
+                            .truncate()
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().foreground),
+                    ),
+                ),
         )
-        .child(welcome_content())
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .flex_row()
+                .child(
+                    when(move || compact.get(), || welcome_sidebar(true))
+                        .otherwise(|| welcome_sidebar(false)),
+                )
+                .child(welcome_content()),
+        )
         .child(crate::maintenance::settings_transfer())
 }
 
@@ -45,7 +69,6 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
     let mut nav = view()
         .w_full()
         .flex_col()
-        .gap_1()
         .px(px(if compact { 4. } else { 12. }))
         .py_2();
     for tab in WelcomeTab::ALL {
@@ -73,9 +96,9 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             .selected(selected)
             .on_press(move || store::set_welcome_tab(tab))
             .w_full()
-            .h(px(38.0))
-            .px_3()
-            .rounded(move || theme().radius)
+            .h(px(36.0))
+            .px(px(22.))
+            .rounded(px(4.))
             .cursor_pointer()
             .flex_row()
             .items_center()
@@ -84,10 +107,10 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             .bg(move || item_background(selected(), false))
             .hover(|s| s.bg(move || item_background(selected(), true)))
             .active(|s| s.opacity(0.85))
-            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-            .child(lucide_icon(icon, 16.0, move || color(foreground())));
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
         nav = nav.child(if compact {
             action
+                .child(lucide_icon(icon, 17.0, move || color(foreground())))
                 .tooltip(hint_tooltip(move || tab.label()))
                 .justify_center()
                 .px_0()
@@ -102,7 +125,6 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
         });
     }
 
-    // Each pane reserves only its intersection with the window controls.
     // Keep the gear fixed even when navigation has to scroll.
     view()
         .test_id("welcome-sidebar")
@@ -114,7 +136,6 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
         .bg(|| theme().sidebar)
         .border_r_1()
         .border_color(|| theme().sidebar_border)
-        .child(crate::controls::viewport::title_bar(34.).bg(|| theme().sidebar))
         .child(
             scroll().flex_1().min_h(px(0.)).w_full().child(
                 view()
@@ -130,12 +151,12 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
 fn brand_header() -> impl IntoElement {
     view()
         .px_6()
-        .pt_2()
+        .pt(px(26.))
         .pb_4()
         .flex_row()
         .items_center()
         .gap_3()
-        .child(app_icon(36.0))
+        .child(app_icon(28.0))
         .child(
             view()
                 .flex_col()
@@ -307,26 +328,6 @@ fn welcome_content() -> impl IntoElement {
         .h_full()
         .flex_col()
         .bg(move || theme().background)
-        .child(
-            crate::controls::viewport::title_bar(34.)
-                .bg(|| theme().background)
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            text(tr("app.welcome_title"))
-                                .test_id("welcome-title")
-                                .truncate()
-                                .text_size(px(12.5))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(|| theme().foreground),
-                        ),
-                ),
-        )
         .child(when(
             move || store::welcome_tab() == WelcomeTab::Projects,
             projects_panel,
@@ -391,10 +392,10 @@ fn projects_top_bar() -> impl IntoElement {
     let small = signal(false);
     view()
         .on_layout(move |b: &Bounds<Points>| small.set(b.size.width.0 < 540.))
-        .h(px(68.0))
+        .h(px(64.0))
         .w_full()
         .min_w(px(0.0))
-        .px(move || px(if small.get() { 8. } else { 24. }))
+        .px(move || px(if small.get() { 8. } else { 12. }))
         .flex_row()
         .items_center()
         .justify_between()
@@ -404,11 +405,10 @@ fn projects_top_bar() -> impl IntoElement {
         .child(
             field_frame()
                 .flex_1()
-                .max_w(px(440.0))
-                .h(px(34.0))
-                .px_3()
+                .h(px(32.0))
+                .px_1()
                 .gap_2()
-                .bg(move || theme().card)
+                .border_color(|| theme().background)
                 .child(lucide_icon(Lucide::Search, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
@@ -450,12 +450,13 @@ fn project_actions(compact: bool) -> impl IntoElement {
     ] {
         let action = if compact {
             crate::controls::icon_button(icon, tr(key), || false, run).w(px(30.))
-        } else if key == "welcome.new_project" {
-            primary_icon_button(icon, tr(key), run)
         } else {
-            secondary_icon_button(icon, tr(key), run)
+            secondary_button(tr(key), run)
+                .min_w(px(72.))
+                .min_h(px(26.))
+                .py(px(3.))
         };
-        row = row.child(action.test_id(key).h(px(34.)));
+        row = row.child(action.test_id(key));
     }
     row.child(
         popup_menu()
@@ -683,6 +684,10 @@ fn recent_project_row(
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
     let badge = computed(badge);
+    let root = std::path::PathBuf::from(path.as_str());
+    let name = name
+        .into_reactive()
+        .map(move |name| crate::controls::project_label(name, &root));
     let on_open: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(on_open);
     let on_remove: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(on_remove);
     let actions = recent::actions(path.clone(), on_open.clone(), on_remove.clone());
@@ -694,7 +699,7 @@ fn recent_project_row(
         .w_full()
         .min_w(px(0.0))
         .pr_3()
-        .rounded(px(8.0))
+        .rounded(px(4.0))
         .flex_row()
         .items_center()
         .hover(|s| s.bg(move || theme().foreground.opacity(0.06)))
@@ -706,28 +711,14 @@ fn recent_project_row(
                 .flex_1()
                 .min_w(px(0.0))
                 .px_3()
-                .py_2p5()
-                .rounded(px(8.0))
+                .py(px(9.))
+                .rounded(px(4.0))
                 .flex_row()
                 .items_center()
                 .gap_3()
                 .active(|s| s.opacity(0.85))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(
-                    view()
-                        .w(px(36.0))
-                        .h(px(36.0))
-                        .flex_shrink_0()
-                        .rounded(px(9.0))
-                        .bg(move || badge.get().tone.color().opacity(0.13))
-                        .items_center()
-                        .justify_center()
-                        .child(lucide_icon(
-                            move || badge.get().glyph,
-                            20.0,
-                            move || color(badge.get().tone.color()),
-                        )),
-                )
+                .child(crate::controls::project_badge(name.clone()).self_start())
                 .child(
                     view()
                         .flex_1()
@@ -747,7 +738,7 @@ fn recent_project_row(
                                         .flex_1()
                                         .min_w(px(64.))
                                         .truncate()
-                                        .text_size(px(14.5))
+                                        .text_size(px(13.5))
                                         .line_height(LineHeight::Points(px(20.0)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().foreground)
@@ -755,6 +746,16 @@ fn recent_project_row(
                                             s.text_color(move || theme().accent_foreground)
                                         }),
                                 )
+                                .child(when(
+                                    move || badge.get().glyph != Lucide::FolderCode,
+                                    move || {
+                                        lucide_icon(
+                                            move || badge.get().glyph,
+                                            14.,
+                                            move || color(badge.get().tone.color()),
+                                        )
+                                    },
+                                ))
                                 .child(recent_badges(path.clone())),
                         )
                         .child(
@@ -1443,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_sidebar_reaches_the_top_and_local_devices_open_without_a_project()
+    fn welcome_title_spans_both_panes_and_local_devices_open_without_a_project()
     -> Result<(), String> {
         for (width, height, rail) in [(920., 680., 230.), (640., 460., 48.)] {
             let mut config = EngineConfig::new(Root::of::<crate::App>());
@@ -1453,7 +1454,9 @@ mod tests {
             app.wait_for("id:welcome-options")?;
             app.set_viewport(Size::new(Points(width), Points(height)))?;
             let sidebar = app.screen().layout("id:welcome-sidebar")?.unwrap().bounds;
-            assert_eq!(sidebar.top(), px(0.));
+            let title = app.screen().layout("id:welcome-title")?.unwrap().bounds;
+            assert!(title.bottom() <= sidebar.top());
+            assert!((title.center().x.0 - width / 2.).abs() < 1.);
             assert_eq!(sidebar.bottom(), px(height));
             assert_eq!(sidebar.size.width, px(rail));
             let gear = app.screen().layout("id:welcome-options")?.unwrap().bounds;

@@ -97,7 +97,7 @@ fn vcs_setup_menu(room: Memo<f32>) -> AnyElement {
                 .label(tr("vcs.toolbar_label"))
                 .min_w(px(0.))
                 .overflow_hidden()
-                .max_w(move || px(((room.get() - 640.) * 0.45).clamp(64., 168.)))
+                .max_w(move || px(room.get()))
                 .h(px(30.))
                 .px_2()
                 .flex_row()
@@ -107,9 +107,6 @@ fn vcs_setup_menu(room: Memo<f32>) -> AnyElement {
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .tooltip(hint_tooltip(tr("vcs.enable_hint")))
-                .child(lucide_icon(Lucide::GitBranch, 15., || {
-                    color(theme().muted_foreground)
-                }))
                 .child(
                     text(tr("vcs.toolbar_label"))
                         .min_w(px(0.))
@@ -220,9 +217,7 @@ fn chooser(room: Option<Memo<f32>>) -> AnyElement {
             ))
             .child(
                 text(label)
-                    .max_w(move || {
-                        px(room.map_or(86., |m| ((m.get() - 640.) * 0.45).clamp(64., 160.)))
-                    })
+                    .max_w(move || px(room.map_or(86., |m| (m.get() - 54.).max(0.))))
                     .truncate()
                     .text_size(px(if top { 13.5 } else { 12. }))
                     .font_weight(if top {

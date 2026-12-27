@@ -664,39 +664,116 @@ fn severity_rank(severity: DiagnosticSeverity) -> u8 {
     }
 }
 
-pub(super) fn layer(
-    split: impl Into<crate::store::GroupId>,
-    handle: Handle,
-    focused: Signal<bool>,
-    viewport: Signal<Option<Viewport>>,
-    doc: Memo<Option<Rc<Document>>>,
-) -> View {
-    let _ = focused;
-    let split = split.into();
-    let test_left = computed(move || {
-        viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_TEST)))
-    });
-    let preview_left = computed(move || {
-        viewport.with(|v| {
-            v.as_ref()
-                .map_or(px(0.), |view| slot_left(view, SLOT_PREVIEW))
+fn nav_slot(kind: GutterNavigationKind) -> usize {
+    match kind {
+        GutterNavigationKind::Declaration | GutterNavigationKind::Definition => SLOT_CPP,
+        _ => SLOT_NAV,
+    }
+}
+
+// Column occupancy belongs to the document, never to the visible rows.
+// Only colors are discovered while scrolling and need a permanent slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Columns([bool; SLOTS]);
+
+impl Columns {
+    fn before(self, slot: usize) -> usize {
+        self.0[..slot].iter().filter(|used| **used).count()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::editor) struct Layout {
+    pub(super) split: store::GroupId,
+    columns: Memo<Columns>,
+    lints: Memo<Vec<LintRow>>,
+}
+
+impl Layout {
+    pub(in crate::editor) fn new(
+        split: store::GroupId,
+        has_breakpoints: impl Fn() -> bool + 'static,
+    ) -> Self {
+        let lints = computed(move || {
+            let Some(path) = store::pane_path(split) else {
+                return Vec::new();
+            };
+            let mut chosen: BTreeMap<u32, LintRow> = BTreeMap::new();
+            let mut consider = |diagnostic: &Diagnostic| {
+                if !diagnostic_matches(diagnostic, &path) || diagnostic.line == 0 {
+                    return;
+                }
+                let line = diagnostic.line.saturating_sub(1);
+                let row = LintRow {
+                    line,
+                    top: px(0.),
+                    severity: diagnostic.severity,
+                    message: diagnostic.message.clone(),
+                    code: diagnostic.code.clone(),
+                    range: diagnostic_range(diagnostic),
+                };
+                if let Some(existing) = chosen.get(&line)
+                    && severity_rank(existing.severity) <= severity_rank(row.severity)
+                {
+                    return;
+                }
+                chosen.insert(line, row);
+            };
+            if let Some(items) =
+                crate::store::inspection::linter::results().with(|state| state.items.clone())
+            {
+                for item in items.iter() {
+                    consider(item);
+                }
+            }
+            for item in crate::store::pane_diagnostics(split) {
+                consider(&item);
+            }
+
+            chosen.into_values().collect()
+        });
+        let columns = computed(move || {
+            let set = store::gutter::markers(split);
+            let mut used = [false; SLOTS];
+            used[SLOT_COLOR] = true;
+            used[SLOT_TEST] = !set.tests.is_empty();
+            used[SLOT_PREVIEW] = !set.previews.is_empty();
+            for marker in set.navigation {
+                used[nav_slot(marker.kind)] = true;
+            }
+            used[SLOT_LINT] = lints.with(|rows| !rows.is_empty());
+            used[SLOT_BREAKPOINT] = has_breakpoints();
+            Columns(used)
+        });
+        Self {
+            split,
+            columns,
+            lints,
+        }
+    }
+
+    pub(super) fn width(self) -> f32 {
+        ICON_COLUMN * self.columns.get().before(SLOTS) as f32
+    }
+}
+
+pub(super) fn layer(layout: Layout, handle: Handle, viewport: Signal<Option<Viewport>>) -> View {
+    let split = layout.split;
+    let left = move |slot| {
+        computed(move || {
+            viewport.with(|v| {
+                v.as_ref().map_or(px(0.), |view| {
+                    slot_left(view, layout.columns.get().before(slot))
+                })
+            })
         })
-    });
-    let nav_left = computed(move || {
-        viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_NAV)))
-    });
-    let cpp_left = computed(move || {
-        viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_CPP)))
-    });
-    let lint_left = computed(move || {
-        viewport.with(|v| v.as_ref().map_or(px(0.), |view| slot_left(view, SLOT_LINT)))
-    });
-    let bp_left = computed(move || {
-        viewport.with(|v| {
-            v.as_ref()
-                .map_or(px(0.), |view| slot_left(view, SLOT_BREAKPOINT))
-        })
-    });
+    };
+    let test_left = left(SLOT_TEST);
+    let preview_left = left(SLOT_PREVIEW);
+    let nav_left = left(SLOT_NAV);
+    let cpp_left = left(SLOT_CPP);
+    let lint_left = left(SLOT_LINT);
+    let bp_left = left(SLOT_BREAKPOINT);
 
     let tests = computed(move || {
         let set = store::gutter::markers(split);
@@ -759,54 +836,22 @@ pub(super) fn layer(
             .collect::<Vec<_>>()
     });
     let lints = computed(move || {
-        let Some(document) = doc.get() else {
-            return Vec::new();
-        };
-        let path = document.path.clone();
         let Some(view) = viewport.get() else {
             return Vec::new();
         };
         let Some(api) = handle.api::<EditorApi>() else {
             return Vec::new();
         };
-        let mut chosen: BTreeMap<u32, LintRow> = BTreeMap::new();
-        let mut consider = |diagnostic: &Diagnostic| {
-            if !diagnostic_matches(diagnostic, &path) || diagnostic.line == 0 {
-                return;
-            }
-            let line = diagnostic.line.saturating_sub(1);
-            let row = LintRow {
-                line,
-                top: px(0.),
-                severity: diagnostic.severity,
-                message: diagnostic.message.clone(),
-                code: diagnostic.code.clone(),
-                range: diagnostic_range(diagnostic),
-            };
-            if let Some(existing) = chosen.get(&line)
-                && severity_rank(existing.severity) <= severity_rank(row.severity)
-            {
-                return;
-            }
-            chosen.insert(line, row);
-        };
-        if let Some(items) =
-            crate::store::inspection::linter::results().with(|state| state.items.clone())
-        {
-            for item in items.iter() {
-                consider(item);
-            }
-        }
-        for item in crate::store::pane_diagnostics(split) {
-            consider(&item);
-        }
-        chosen
-            .into_values()
-            .filter_map(|mut row| {
-                row.top = visible_row(&api, &view, row.line)?;
-                Some(row)
-            })
-            .collect::<Vec<_>>()
+        layout.lints.with(|rows| {
+            rows.iter()
+                .filter(|row| (view.first..=view.last).contains(&row.line))
+                .cloned()
+                .filter_map(|mut row| {
+                    row.top = visible_row(&api, &view, row.line)?;
+                    Some(row)
+                })
+                .collect::<Vec<_>>()
+        })
     });
     let breakpoints = computed(move || {
         let Some(view) = viewport.get() else {
@@ -841,11 +886,6 @@ pub(super) fn layer(
             })
             .collect::<Vec<_>>()
     });
-
-    let nav_slot = |kind: GutterNavigationKind| match kind {
-        GutterNavigationKind::Declaration | GutterNavigationKind::Definition => SLOT_CPP,
-        _ => SLOT_NAV,
-    };
 
     view()
         .absolute()
@@ -955,6 +995,19 @@ pub(super) fn layer(
                     }))
             },
         ))
+}
+
+#[test]
+fn packed_columns_keep_distinct_targets_for_every_marker_combination() {
+    for mask in 0..(1 << SLOTS) {
+        let used = std::array::from_fn(|i| mask & (1 << i) != 0);
+        let columns = Columns(used);
+        let positions: Vec<_> = (0..SLOTS)
+            .filter(|i| used[*i])
+            .map(|i| columns.before(i))
+            .collect();
+        assert_eq!(positions, (0..columns.before(SLOTS)).collect::<Vec<_>>());
+    }
 }
 
 #[cfg(test)]

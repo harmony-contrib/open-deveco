@@ -598,10 +598,6 @@ fn toolbar_action_with_hint(
         }))
 }
 
-fn separator() -> View {
-    view().w(px(1.)).h(px(18.)).mx_1().bg(|| theme().border)
-}
-
 fn project_menu_entry(name: SharedString, path: SharedString) -> View {
     view()
         .w(px(314.))
@@ -647,7 +643,11 @@ fn project_menu_heading(key: &'static str) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 
-fn project_menu(room: Memo<f32>) -> impl IntoElement {
+fn project_label() -> SharedString {
+    crate::controls::project_label(store::project_name(), &store::current_project_root())
+}
+
+fn project_menu(max_width: Memo<f32>) -> impl IntoElement {
     crate::controls::popup_menu()
         .trigger(
             view()
@@ -657,7 +657,7 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
                 .cursor_pointer()
                 .min_w(px(0.))
                 .overflow_hidden()
-                .max_w(move || px(((room.get() - 540.) * 0.5).clamp(100., 200.)))
+                .max_w(move || px(max_width.get()))
                 .h(px(30.))
                 .px_1()
                 .flex_row()
@@ -669,31 +669,9 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
                 .tooltip(hint_tooltip(|| {
                     SharedString::from(store::current_project_root().display().to_string())
                 }))
+                .child(crate::controls::project_badge(project_label))
                 .child(
-                    view()
-                        .w(px(20.))
-                        .h(px(20.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .bg(|| theme().color("project-badge").unwrap_or(theme().primary))
-                        .child(
-                            text(|| {
-                                store::project_name()
-                                    .chars()
-                                    .next()
-                                    .unwrap_or('·')
-                                    .to_uppercase()
-                                    .to_string()
-                            })
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(|| theme().primary_foreground),
-                        ),
-                )
-                .child(
-                    text(store::project_name)
+                    text(project_label)
                         .min_w(px(0.))
                         .flex_shrink(1.)
                         .truncate()
@@ -708,7 +686,7 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
         .child(project_menu_heading("menu.open_projects"))
         .child(dynamic(|| {
             project_menu_entry(
-                store::project_name(),
+                project_label(),
                 store::current_project_root().display().to_string().into(),
             )
         }))
@@ -884,7 +862,7 @@ fn task_action(
         let deploy_action = matches!(key, "toolbar.run" | "toolbar.debug");
         let disabled = move || {
             store::build_busy()
-                || (deploy_action && store::run_output::stopping())
+                || (deploy_action && (!profiles::has_active() || store::run_output::stopping()))
                 || match key {
                     "toolbar.debug" => {
                         !store::debug_sessions::can_launch() || !store::arkui_x::allows_debug()
@@ -909,7 +887,7 @@ fn task_action(
     })
 }
 
-fn toolbar_pill_trigger(
+fn toolbar_selector(
     id: &'static str,
     max_width: impl Fn() -> Points + Copy + 'static,
     hint: impl IntoReactive<SharedString>,
@@ -923,7 +901,8 @@ fn toolbar_pill_trigger(
         .label(label.clone())
         .focusable(true)
         .cursor_pointer()
-        .h(px(28.))
+        .h(px(30.))
+        .min_w(px(0.))
         .max_w(max_width)
         .overflow_hidden()
         .px_2()
@@ -931,9 +910,6 @@ fn toolbar_pill_trigger(
         .items_center()
         .gap_1p5()
         .rounded(|| theme().radius)
-        .bg(|| theme().card.opacity(0.65))
-        .border_1()
-        .border_color(|| theme().border)
         .hover(|s| s.bg(|| theme().accent))
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .tooltip(hint_tooltip(hint))
@@ -1561,24 +1537,31 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
             .unwrap_or(Lucide::Smartphone)
     };
     menu.surface()
-        .trigger(toolbar_pill_trigger(
+        .trigger(toolbar_selector(
             "toolbar.device",
             max_width,
             store::device_summary_tooltip,
             view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(view().w(px(6.)).h(px(6.)).rounded_full().bg(move || {
-                    if has_online.get() {
-                        crate::theme::success()
-                    } else {
-                        theme().muted_foreground.opacity(0.45)
-                    }
+                .relative()
+                .size(px(16.))
+                .flex_shrink_0()
+                .child(lucide_icon(active_icon, 16., || {
+                    color(theme().sidebar_foreground)
                 }))
-                .child(lucide_icon(active_icon, 14.5, || {
-                    color(theme().muted_foreground)
-                })),
+                .child(when(
+                    move || has_online.get(),
+                    || {
+                        view()
+                            .absolute()
+                            .right_0()
+                            .bottom_0()
+                            .size(px(6.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(|| theme().sidebar)
+                            .bg(crate::theme::success)
+                    },
+                )),
             store::device_summary,
         ))
         .child(when(
@@ -2043,7 +2026,7 @@ pub(crate) fn test_run_controls() -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1()
-        .child(module_config_menu())
+        .child(module_config_menu(|| px(140.)))
         .child(toolbar::run_actions())
 }
 
@@ -2766,7 +2749,7 @@ fn config_menu_row(
         )
 }
 
-fn module_config_menu() -> impl IntoElement {
+fn module_config_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let menu = ToolbarPopup::new();
     let nav = ConfigMenuNav::new(menu);
     let configs = computed(profiles::summaries);
@@ -2862,10 +2845,13 @@ fn module_config_menu() -> impl IntoElement {
         })
         .on_open(move || nav.apply_pending_entry())
         .trigger(
-            toolbar_pill_trigger(
+            toolbar_selector(
                 "toolbar.run_config",
-                || px(140.),
+                max_width,
                 move || {
+                    if !profiles::has_active() {
+                        return tr("run_config.new")();
+                    }
                     SharedString::from(format!(
                         "{}  ({})",
                         store::selected_module_label(),
@@ -3042,35 +3028,43 @@ fn module_config_menu() -> impl IntoElement {
 }
 
 fn status_bar() -> impl IntoElement {
+    let width = signal(px(0.));
     view()
         .test_id("workspace-footer")
         .h(px(32.))
         .w_full()
         .flex_shrink_0()
-        .child(crate::controls::viewport::horizontal(640., status_items()))
+        .child(
+            scroll()
+                .horizontal()
+                .size_full()
+                .on_layout(move |b: &Bounds<Points>| width.set(b.size.width))
+                .child(status_items(width)),
+        )
 }
 
-fn status_items() -> impl IntoElement {
+fn status_items(width: Signal<Points>) -> impl IntoElement {
+    let compact = move || width.get() < px(700.);
+    let spacing = move || px(if compact() { 0. } else { 4. });
     view()
         .h(px(32.0))
         .flex_shrink_0()
-        .w_full()
-        .min_w(px(0.0))
-        .px_2p5()
+        .min_w(move || width.get())
+        .px(move || px(if compact() { 4. } else { 10. }))
         .flex_row()
         .items_center()
         .justify_between()
-        .gap_3()
+        .gap(spacing)
         .bg(move || theme().sidebar)
         .border_t_1()
         .border_color(move || theme().border)
         .child(
             view()
-                .flex_1()
-                .min_w(px(0.0))
+                .test_id("status.messages")
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
-                .gap_2p5()
+                .gap(spacing)
                 .child(when(
                     || {
                         crate::editor::status::widget_visible(
@@ -3100,7 +3094,7 @@ fn status_items() -> impl IntoElement {
                             .cursor_pointer()
                             .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
                             .h(px(18.0))
-                            .px_1p5()
+                            .px_1()
                             .flex_shrink_0()
                             .flex_row()
                             .items_center()
@@ -3169,14 +3163,14 @@ fn status_items() -> impl IntoElement {
                 ))
                 .child(when(
                     move || store::sdk_notice().is_some(),
-                    || {
+                    move || {
                         crate::controls::button()
                             .accessibility_label(tr("health.sdk_manager"))
                             .cursor_pointer()
                             .tooltip(hint_tooltip(|| store::sdk_notice().unwrap_or_default()))
                             .on_press(store::open_sdk_manager)
                             .h(px(18.0))
-                            .px_1p5()
+                            .px_1()
                             .flex_shrink_0()
                             .flex_row()
                             .items_center()
@@ -3188,14 +3182,17 @@ fn status_items() -> impl IntoElement {
                                 11.5,
                                 move || color(crate::theme::warning()),
                             ))
-                            .child(
-                                text(move || store::sdk_notice().unwrap_or_default())
-                                    .max_w(px(240.0))
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().foreground),
-                            )
+                            .child(when(
+                                move || width.get() >= px(1000.),
+                                || {
+                                    text(move || store::sdk_notice().unwrap_or_default())
+                                        .max_w(px(240.0))
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().foreground)
+                                },
+                            ))
                     },
                 ))
                 .child(crate::plugins::command_menu("statusBar"))
@@ -3204,14 +3201,13 @@ fn status_items() -> impl IntoElement {
                 }))
                 .child(
                     view()
-                        .max_w(relative(0.32))
+                        .max_w(move || px(((width.get().0 - 640.) * 0.44).clamp(22., 320.)))
                         .min_w(px(0.))
                         .overflow_hidden()
                         .tooltip(hint_tooltip(store::status_message))
                         .child(
                             text(store::status_message)
                                 .test_id("workspace-status")
-                                .w_full()
                                 .truncate()
                                 .text_size(px(11.5))
                                 .line_height(LineHeight::Normal)
@@ -3221,10 +3217,11 @@ fn status_items() -> impl IntoElement {
         )
         .child(
             view()
+                .test_id("status.widgets")
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
-                .gap_3()
+                .gap(spacing)
                 .child(crate::maintenance::status())
                 .child(
                     crate::controls::popup_menu()
@@ -3244,18 +3241,20 @@ fn status_items() -> impl IntoElement {
                                 .hover(|s| s.bg(|| theme().accent))
                                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                                 .tooltip(hint_tooltip(tr("menu.language")))
-                                .child(lucide_icon(Lucide::Globe, 12., || {
-                                    color(theme().muted_foreground)
-                                }))
+                                .child(when(
+                                    move || !compact(),
+                                    || {
+                                        lucide_icon(Lucide::Globe, 12., || {
+                                            color(theme().muted_foreground)
+                                        })
+                                    },
+                                ))
                                 .child(
                                     text(move || {
                                         SharedString::from(store::ui_language().short_code())
                                     })
                                     .text_size(px(12.)),
-                                )
-                                .child(lucide_icon(Lucide::ChevronDown, 11., || {
-                                    color(theme().muted_foreground)
-                                })),
+                                ),
                         )
                         .children(LanguageOption::ALL.into_iter().map(|lang| {
                             icon_menu_radio_action(
@@ -3271,7 +3270,7 @@ fn status_items() -> impl IntoElement {
                             crate::editor::status::StatusWidget::Lsp,
                         )
                     },
-                    crate::editor::status::lsp_status_control,
+                    move || crate::editor::status::lsp_status_control(width),
                 ))
                 .child(crate::editor::status::controls())
                 .child(when(
@@ -3875,7 +3874,12 @@ mod tests {
             app.wait_for_gone(&format!("id:toolbar.{id}"), timeout)?;
             app.wait_for("id:build-panel-progress")?;
             app.wait_for("id:panels.build_cancel")?;
-            assert!(!app.screen().layout("id:toolbar.lint")?.unwrap().clipped);
+            assert!(
+                !app.screen()
+                    .layout("id:toolbar.config-more")?
+                    .unwrap()
+                    .clipped
+            );
             if action == "Build" {
                 app.press("id:panels.build_cancel")?;
                 app.wait_for("正在停止任务…")?;
@@ -3903,7 +3907,7 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1160.0), px(560.0));
         let mut app = Headless::start(config).expect("start toolbar");
-        app.wait_for("同步")?;
+        app.wait_for("id:toolbar.project")?;
         for width in [1160.0, 840.0, 1500.0, 840.0] {
             app.set_viewport(Size::new(px(width), px(560.0)))?;
             app.wait_for_gone("主菜单", Duration::from_secs(1))?;
@@ -3913,11 +3917,15 @@ mod tests {
             app.wait_for("id:tasks.trigger")?;
             let mut right = px(0.0);
             for label in [
-                "toolbar.sync",
+                "toolbar.project",
+                "toolbar.vcs",
                 "toolbar.build",
+                "toolbar.run_config",
+                "toolbar.device",
                 "toolbar.run",
                 "toolbar.debug",
-                "toolbar.lint",
+                "attach.menu",
+                "toolbar.config-more",
             ] {
                 let label = &format!("id:{label}");
                 let layout = app
@@ -3932,6 +3940,25 @@ mod tests {
                 right = layout.bounds.origin.x + layout.bounds.size.width;
                 assert!(right <= px(width), "{label} outside the toolbar at {width}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn status_messages_and_widgets_do_not_overlap_on_resize() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            ToolbarHarness,
+        >()))
+        .unwrap();
+        app.wait_for("id:status.widgets")?;
+        for width in [1160., 840., 490., 1400.] {
+            app.set_viewport(Size::new(px(width), px(560.)))?;
+            let messages = app.screen().layout("id:status.messages")?.unwrap().bounds;
+            let widgets = app.screen().layout("id:status.widgets")?.unwrap().bounds;
+            assert!(
+                messages.right() <= widgets.left(),
+                "status collision at {width}"
+            );
         }
         Ok(())
     }

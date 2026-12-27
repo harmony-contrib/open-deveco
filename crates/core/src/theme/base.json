@@ -4,7 +4,7 @@
       "radius": "6px"
     },
     "light": {
-      "project-badge": "#667934",
+      "project-badge": "#275ecc",
       "icon-code": "#007077",
       "icon-data": "#7744ab",
       "icon-success": "#127248",
@@ -101,7 +101,7 @@
       "chart-high": "#ff8c84"
     },
     "dark": {
-      "project-badge": "#687c3f",
+      "project-badge": "#3064d4",
       "icon-code": "#68cfdb",
       "icon-data": "#c6a5fc",
       "icon-success": "#68d6a4",

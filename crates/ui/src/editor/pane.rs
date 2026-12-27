@@ -87,30 +87,85 @@ pub fn editor_pane() -> impl IntoElement {
                     .child(dynamic(move || layout_node(layout.get(), Vec::new())))
             },
         ))
-        .child(when(
-            move || !occupied.get(),
-            || {
-                view()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(
-                        text(tr("editor.no_open_file"))
-                            .text_size(px(14.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(
-                        text(tr("editor.no_open_file_hint"))
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
-                    )
-            },
-        ))
+        .child(when(move || !occupied.get(), empty_editor))
         .child(when(super::conflict::is_open, super::conflict::dialog))
+}
+
+fn empty_editor() -> impl IntoElement {
+    let roomy = signal(false);
+    view()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            roomy.set(bounds.size.width >= px(300.) && bounds.size.height >= px(180.));
+        })
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            when(
+                move || roomy.get(),
+                || {
+                    let mut actions = view().flex_col().max_w(relative(0.92)).gap_1();
+                    for id in [
+                        "workbench.everywhere",
+                        "menu.find_in_files",
+                        "navigation.recent_locations",
+                        "workbench.commands",
+                    ] {
+                        let action = crate::workbench::action(id);
+                        actions = actions.child(
+                            crate::controls::button()
+                                .test_id(&format!("empty-editor.{id}"))
+                                .accessibility_label(tr(id))
+                                .on_press(action.run)
+                                .disabled(move || !(action.enabled)())
+                                .cursor_pointer()
+                                .flex_row()
+                                .items_center()
+                                .justify_start()
+                                .gap_2()
+                                .px_2()
+                                .min_h(px(28.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .child(
+                                    text(tr(id))
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .text_color(|| theme().muted_foreground),
+                                )
+                                .child(
+                                    text(move || crate::controls::command_shortcut_label(id))
+                                        .flex_shrink_0()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(|| theme().foreground),
+                                ),
+                        );
+                    }
+                    actions
+                },
+            )
+            .otherwise(|| {
+                text(tr("editor.no_open_file"))
+                    .test_id("empty-editor.placeholder")
+                    .truncate()
+                    .text_size(px(14.))
+                    .text_color(|| theme().muted_foreground)
+            }),
+        )
+        .child(
+            text(tr("editor.no_open_file_hint"))
+                .max_w(relative(0.92))
+                .truncate()
+                .mt_2()
+                .text_size(px(12.5))
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().muted_foreground),
+        )
 }
 
 /// Render the recursive split tree. Weights are read reactively by each
@@ -1183,6 +1238,9 @@ fn code_editor_pane(
             store::pane_debug_paused_line(group),
         )
     });
+    let gutter = super::gutter::Layout::new(group, move || {
+        debug_marks.with(|(points, _)| !points.is_empty())
+    });
     let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if active()
@@ -1372,7 +1430,7 @@ fn code_editor_pane(
                         })
                         .test_id(&editor_test_id(group))
                         .classes(crate::theme::editor_classes())
-                        .styles(move || super::gutter::styles(store::git::annotated()))
+                        .styles(move || super::gutter::styles(store::git::annotated(), gutter))
                         .bg(|| crate::theme::role("editor-background"))
                         .text_color(|| crate::theme::role("editor-foreground"))
                         .font_family(|| {
@@ -1640,7 +1698,7 @@ fn code_editor_pane(
                         }),
                 )
                 .child(super::gutter::overlay(
-                    group,
+                    gutter,
                     editor_ref,
                     focused,
                     syntax_viewport,
@@ -1681,6 +1739,49 @@ fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod empty_tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn EmptyEditorHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        store::seed_plugin_editor();
+        // A timer, unlike a button press, starts outside NSH's event batch.
+        // The menu observes both disk conflicts and the active document.
+        let _timer = set_timeout(Duration::from_millis(20), store::close_unmodified_tabs);
+        view()
+            .size_full()
+            .flex_col()
+            .child(when(
+                || !store::disk_conflict_open() && store::active_file_index().is_none(),
+                super::empty_editor,
+            ))
+            .child(when(store::navigation::recent_locations_open, || {
+                text("locations open")
+            }))
+    }
+
+    #[test]
+    fn shortcuts_fit_after_resize_and_dispatch_workbench_actions() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EmptyEditorHarness>());
+        config.viewport = Size::new(px(260.), px(150.));
+        let mut app = Headless::start(config).unwrap();
+        let id = "id:empty-editor.navigation.recent_locations";
+        app.wait_for("id:empty-editor.placeholder")?;
+        assert!(app.screen().layout(id)?.is_none());
+        app.set_viewport(Size::new(px(620.), px(420.)))?;
+        app.wait_for(id)?;
+        assert!(!app.screen().layout(id)?.unwrap().clipped);
+        app.press(id)?;
+        app.wait_for("locations open")
+    }
 }
 
 #[cfg(test)]
