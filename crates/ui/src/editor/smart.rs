@@ -117,6 +117,30 @@ pub(super) fn bind(target: EditorTarget, focused: Signal<bool>) -> Signal<u64> {
                 });
             }
         }
+        if super::templates::has_session(target) {
+            register("shift+tab", move || {
+                if focused.get_untracked() && !target.locked() && !crate::modals::is_open() {
+                    super::templates::retreat_tabstop(target);
+                }
+            });
+            register("escape", move || {
+                if focused.get_untracked() && !target.locked() && !crate::modals::is_open() {
+                    super::templates::cancel_tabstop(target);
+                }
+            });
+            if super::templates::active_has_choices(target) {
+                register("alt+]", move || {
+                    if focused.get_untracked() && !target.locked() && !crate::modals::is_open() {
+                        super::templates::cycle_choice(target, true);
+                    }
+                });
+                register("alt+[", move || {
+                    if focused.get_untracked() && !target.locked() && !crate::modals::is_open() {
+                        super::templates::cycle_choice(target, false);
+                    }
+                });
+            }
+        }
         // NSH has one switch for both quote and bracket pairing. Keep its
         // language-aware behavior, bypassing only disabled families.
         if !(options.paired_quotes || options.paired_brackets) {

@@ -364,3 +364,143 @@ fn five_thousand_line_arkts_file_queries_and_subtrees_without_truncation() {
     assert!(!sub_ast_only.nodes.iter().any(|n| n.kind == "trivia"));
     assert!(!sub_ast_only.nodes.iter().any(|n| !n.named));
 }
+
+#[derive(Default)]
+struct MockPluginHost(open_deveco_core::plugin::Catalog);
+impl open_deveco_core::plugin::PluginService for MockPluginHost {
+    fn catalog(&self) -> Arc<open_deveco_core::plugin::Catalog> {
+        Arc::new(self.0.clone())
+    }
+}
+
+#[test]
+fn zed_outline_tasks_overrides_redactions_and_first_line_pattern_work() {
+    use open_deveco_core::plugin::{Catalog, GrammarQueries, Language, PluginInfo};
+    let catalog = Catalog {
+        generation: 7,
+        plugins: vec![PluginInfo {
+            id: "zed.demo".into(),
+            enabled: true,
+            ..Default::default()
+        }],
+        languages: vec![Language {
+            plugin_id: "zed.demo".into(),
+            id: "demo_ts".into(),
+            name: "DemoTS".into(),
+            extensions: vec!["dts".into()],
+            first_line_pattern: r"^#!.*\bdemo-runtime\b".into(),
+            grammar: "typescript".into(),
+            queries: GrammarQueries {
+                // Zed outline.scm style: @context + @name + @item without #set! kind, plus standalone @annotation.
+                outline: r#"
+                    (function_declaration "function" @context name: (identifier) @name) @item
+                    (class_declaration "class" @context name: (type_identifier) @name) @item
+                    (decorator) @annotation
+                "#
+                .into(),
+                // Zed tasks.scm style: @run + #set! tag / #set! tags
+                tasks: r#"
+                    ((function_declaration name: (identifier) @name) @run
+                     (#set! tag "ts-run"))
+                "#
+                .into(),
+                overrides: "(comment) @comment (string) @string".into(),
+                redactions: "(string) @redact".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let service = SyntaxManager::new(Arc::new(MockPluginHost(catalog)));
+    let src = "function main() { return \"secret\"; }\nclass Widget {}\n// note\n";
+    let tree = service
+        .structure("plugin:demo_ts", Path::new("app.dts"), src)
+        .unwrap();
+    assert_eq!(tree.outline.len(), 2);
+    assert_eq!(tree.outline[0].name, "main");
+    assert_eq!(tree.outline[0].kind, "function");
+    assert_eq!(tree.outline[1].name, "Widget");
+    assert_eq!(tree.outline[1].kind, "class");
+    assert_eq!(tree.runnables.len(), 1);
+    assert_eq!(tree.runnables[0].kind, "ts-run");
+    assert_eq!(tree.runnables[0].name, "main");
+    assert!(tree.overrides.iter().any(|r| r.kind == "comment"));
+    assert!(tree.overrides.iter().any(|r| r.kind == "string"));
+    assert_eq!(tree.redactions.len(), 1);
+    assert_eq!(&src[tree.redactions[0].clone()], "\"secret\"");
+
+    assert_eq!(
+        service.language_for_content(Path::new("bin/runner"), "#!/usr/bin/env demo-runtime\n"),
+        Some("plugin:demo_ts".into())
+    );
+    assert_eq!(
+        service.language_for_content(Path::new("bin/py"), "#!/usr/bin/env python3\nprint(1)\n"),
+        Some("python".into())
+    );
+}
+
+#[test]
+fn cross_extension_injections_support_zed_captures_and_combined_blocks() {
+    use open_deveco_core::plugin::{Catalog, GrammarQueries, Language, PluginInfo};
+    let catalog = Catalog {
+        generation: 9,
+        plugins: vec![PluginInfo {
+            id: "zed.bundle".into(),
+            enabled: true,
+            ..Default::default()
+        }],
+        languages: vec![
+            Language {
+                plugin_id: "zed.bundle".into(),
+                id: "zed_html".into(),
+                name: "ZedHTML".into(),
+                extensions: vec!["zhtml".into()],
+                grammar: "html".into(),
+                queries: GrammarQueries {
+                    // Use Zed's @language/@content plus #set! injection.combined across multiple <script> blocks.
+                    injections: r#"
+                        ((script_element
+                          (raw_text) @content)
+                         (#set! language "zed-script")
+                         (#set! injection.combined))
+                    "#
+                    .into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Language {
+                plugin_id: "zed.bundle".into(),
+                id: "zed_ts".into(),
+                name: "ZedTS".into(),
+                code_fence_block_name: "zed-script".into(),
+                extensions: vec!["zts".into()],
+                grammar: "typescript".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let service = SyntaxManager::new(Arc::new(MockPluginHost(catalog)));
+    // Split a function declaration across two separate <script> tags to verify #set! injection.combined
+    // resolves another plugin language (`zed-script` -> `plugin:zed_ts`) and maps offsets accurately.
+    let doc = "<script>function greet(x: number) {</script><p>hi</p><script>return x; }</script>";
+    let tokens = service.highlight("plugin:zed_html", doc).unwrap();
+    let fn_start = doc.find("function").unwrap();
+    let ret_start = doc.find("return").unwrap();
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.range == (fn_start..fn_start + "function".len())
+                && t.scope.contains("keyword")),
+        "missing cross-extension keyword in first script fragment: {tokens:?}"
+    );
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.range == (ret_start..ret_start + "return".len())
+                && t.scope.contains("keyword")),
+        "missing combined cross-extension keyword in second script fragment: {tokens:?}"
+    );
+}

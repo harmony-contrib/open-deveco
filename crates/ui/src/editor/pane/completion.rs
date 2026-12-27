@@ -2,6 +2,7 @@
 //! an import, accept an empty insertion at the caret and submit one atomic
 //! edit after resolution. Ordinary items keep native snippets and multicaret.
 use super::*;
+use crate::editor::templates;
 use nsh_base::editor::{EditorCompletionAcceptEvent, EditorEdit};
 use open_deveco_core::{CompletionItem, TextEdit};
 use std::{collections::HashMap, path::PathBuf, rc::Rc};
@@ -90,6 +91,7 @@ pub(super) fn refresh(menu: Stored<Menu>, target: EditorTarget) {
             if store::pane_path(split).as_ref() != Some(&path) || EditorTarget::active() != target {
                 return;
             }
+            let single_caret = api.selections().len() == 1;
             let mut pending = HashMap::new();
             let mut entries = Vec::with_capacity(items.len());
             for (i, (item, code_label)) in items.into_iter().enumerate() {
@@ -102,7 +104,10 @@ pub(super) fn refresh(menu: Stored<Menu>, target: EditorTarget) {
                     .and_then(|l| l.filter_text())
                     .or_else(|| item.filter_text.clone())
                     .map(Into::into);
-                if item.resolve_id.is_some() || !item.additional_text_edits.is_empty() {
+                if item.resolve_id.is_some()
+                    || !item.additional_text_edits.is_empty()
+                    || (single_caret && item.kind == CompletionKind::Snippet)
+                {
                     // sortText is not rendered. Preserve the server ordering and
                     // distinguish identical names imported from different modules.
                     let order = item.sort_text.as_ref().unwrap_or(&item.label);
@@ -110,9 +115,6 @@ pub(super) fn refresh(menu: Stored<Menu>, target: EditorTarget) {
                     entry.sort_text = Some(key.clone().into());
                     entry.insert_text = Some("".into());
                     entry.range = Some(EditorRange::new(caret, caret));
-                    if item.kind == CompletionKind::Snippet {
-                        entry.kind = Some(EditorCompletionKind::Function)
-                    }
                     pending.insert(
                         key,
                         Candidate {
@@ -124,7 +126,19 @@ pub(super) fn refresh(menu: Stored<Menu>, target: EditorTarget) {
                     );
                 } else {
                     entry.range = item.range.map(span);
-                    entry.insert_text = item.insert_text.map(Into::into);
+                    entry.insert_text = item.insert_text.map(|text| {
+                        let normalized = text.replace("\r\n", "\n");
+                        if item.kind == CompletionKind::Snippet && normalized.contains('\n') {
+                            let indent = templates::line_indent(
+                                snapshot.as_ref(),
+                                item.range.map_or(range.start.line, |r| r.start.line),
+                            );
+                            if !indent.is_empty() {
+                                return normalized.replace('\n', &format!("\n{indent}")).into();
+                            }
+                        }
+                        normalized.into()
+                    });
                     entry.sort_text = item.sort_text.map(Into::into);
                 }
                 entries.push(entry);
@@ -166,11 +180,12 @@ pub(super) fn accept(
         return;
     };
     let caret = EditorSelection::caret(position(range.end));
+    let current_path = path.clone();
     let current = move |api: &EditorApi| {
         target == EditorTarget::active()
             && target.visible()
             && !target.locked()
-            && store::pane_path(target.split()).as_ref() == Some(&path)
+            && store::pane_path(target.split()).as_ref() == Some(&current_path)
             && store::pane_content(target.split()) == snapshot
             && api.selections() == [caret]
     };
@@ -189,15 +204,37 @@ pub(super) fn accept(
         {
             return;
         }
-        let Some((edits, offset)) = transaction(&text, range, resolved) else {
+        let Some(plan) = transaction(&text, range, resolved) else {
             log::warn!("Ignored invalid completion edit ranges");
             return;
         };
-        editor.edit(edits);
-        editor.set_selections(vec![EditorSelection::caret(
-            editor.offset_to_position(offset),
-        )]);
+        editor.edit(plan.edits);
+        if let Some(snippet_session) = plan.snippet {
+            templates::activate_snippet_session(
+                target,
+                &path,
+                snippet_session.primary_utf16,
+                snippet_session.expanded,
+                &snippet_session.choices,
+            );
+        } else {
+            editor.set_selections(vec![EditorSelection::caret(
+                editor.offset_to_position(plan.caret_utf16),
+            )]);
+        }
     });
+}
+
+struct CompletionSnippetPlan {
+    primary_utf16: usize,
+    expanded: open_deveco_core::ExpandedTemplate,
+    choices: Vec<(u32, Vec<String>)>,
+}
+
+struct CompletionTransaction {
+    edits: Vec<EditorEdit>,
+    caret_utf16: u32,
+    snippet: Option<CompletionSnippetPlan>,
 }
 
 // Compute offsets in the pre-edit snapshot. Sorting zero-width insertions
@@ -206,7 +243,7 @@ fn transaction(
     text: &str,
     query: TextRange,
     item: CompletionItem,
-) -> Option<(Vec<EditorEdit>, u32)> {
+) -> Option<CompletionTransaction> {
     let main = item.range.unwrap_or(query);
     let at = |p: TextPosition| (p.line, p.column);
     if at(main.start) > at(query.end)
@@ -222,8 +259,23 @@ fn transaction(
         .collect::<Vec<_>>();
     let mut replacement = item.insert_text.unwrap_or(item.label);
     replacement = replacement.replace("\r\n", "\n");
-    let (replacement, stop) = if item.kind == CompletionKind::Snippet {
-        snippet(&replacement)
+    let indent = templates::line_indent(text, main.start.line);
+    let (replacement, parsed_snippet) = if item.kind == CompletionKind::Snippet {
+        let mut parsed = templates::parse_snippet(&replacement);
+        if !indent.is_empty() && parsed.expanded.text.contains('\n') {
+            parsed.expanded = templates::indent_expanded(parsed.expanded, &indent);
+            let first = parsed
+                .expanded
+                .tabstops
+                .iter()
+                .filter(|s| s.index != 0)
+                .min_by_key(|s| (s.index, s.start))
+                .map(|s| s.start)
+                .unwrap_or(parsed.expanded.end);
+            parsed.first_stop = Some(first);
+        }
+        let body = parsed.expanded.text.clone();
+        (body, Some(parsed))
     } else {
         (replacement, None)
     };
@@ -237,14 +289,17 @@ fn transaction(
     changes.sort_by_key(|(edit, _)| (at(edit.range.start), at(edit.range.end)));
     let bytes = TextRange::byte_ranges(text, changes.iter().map(|(e, _)| e.range)).ok()?;
     let mut edits = Vec::<EditorEdit>::new();
-    let mut offset = 0;
-    let mut last = 0;
+    let mut offset = 0usize;
+    let mut last = 0usize;
     let mut caret = None;
+    let mut primary_utf16 = None;
     for ((edit, primary), original) in changes.into_iter().zip(bytes) {
         let added = edit.new_text.replace("\r\n", "\n");
         offset += text[last..original.start].encode_utf16().count();
         let len = added.encode_utf16().count();
         if primary {
+            primary_utf16 = Some(offset);
+            let stop = parsed_snippet.as_ref().and_then(|s| s.first_stop);
             caret = Some(offset + stop.unwrap_or(len));
         }
         offset += len;
@@ -257,54 +312,29 @@ fn transaction(
             edits.push(EditorEdit::new(range, added));
         }
     }
-    Some((edits, u32::try_from(caret?).ok()?))
+    let snippet_plan = parsed_snippet.and_then(|parsed| {
+        let primary_utf16 = primary_utf16?;
+        (!parsed.expanded.tabstops.is_empty()).then_some(CompletionSnippetPlan {
+            primary_utf16,
+            expanded: parsed.expanded,
+            choices: parsed.choices,
+        })
+    });
+    Some(CompletionTransaction {
+        edits,
+        caret_utf16: u32::try_from(caret?).ok()?,
+        snippet: snippet_plan,
+    })
 }
 
-// Native snippets are kept intact for ordinary proposals. On the atomic
-// import path expand numbered defaults and place the caret at the first stop.
+#[cfg(test)]
 fn snippet(input: &str) -> (String, Option<usize>) {
-    let mut text = String::new();
-    let mut stop = None;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' && chars.peek().is_some_and(|c| matches!(c, '$' | '\\' | '}')) {
-            text.push(chars.next().unwrap());
-            continue;
-        }
-        if ch != '$' {
-            text.push(ch);
-            continue;
-        }
-        let mut next = chars.clone();
-        let bracket = next.next_if_eq(&'{').is_some();
-        let mut digits = String::new();
-        while let Some(d) = next.next_if(char::is_ascii_digit) {
-            digits.push(d)
-        }
-        let Ok(n) = digits.parse::<u32>() else {
-            text.push(ch);
-            continue;
-        };
-        let mut value = String::new();
-        if bracket {
-            if next.next_if_eq(&':').is_some() {
-                while let Some(c) = next.next_if(|c| *c != '}') {
-                    value.push(c)
-                }
-            }
-            if next.next_if_eq(&'}').is_none() {
-                text.push(ch);
-                continue;
-            }
-        }
-        let rank = if n == 0 { u32::MAX } else { n };
-        if stop.is_none_or(|(old, _)| rank < old) {
-            stop = Some((rank, text.encode_utf16().count()));
-        }
-        text.push_str(&value);
-        chars = next;
-    }
-    (text, stop.map(|(_, p)| p))
+    let parsed = templates::parse_snippet(input);
+    let stop =
+        (!parsed.expanded.tabstops.is_empty() || input.contains("$0") || input.contains("${0"))
+            .then_some(parsed.first_stop)
+            .flatten();
+    (parsed.expanded.text, stop)
 }
 
 #[cfg(test)]
@@ -341,10 +371,10 @@ mod tests {
     }
     #[test]
     fn first_word_and_import_share_a_start() {
-        let (edits, offset) = transaction("Tre", range(0, 3), proposal(range(0, 0))).unwrap();
-        assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].text.as_str(), "import 🌱\nTree");
-        assert_eq!(offset, 14);
+        let plan = transaction("Tre", range(0, 3), proposal(range(0, 0))).unwrap();
+        assert_eq!(plan.edits.len(), 1);
+        assert_eq!(plan.edits[0].text.as_str(), "import 🌱\nTree");
+        assert_eq!(plan.caret_utf16, 14);
     }
     #[test]
     fn unicode_ranges_reject_surrogate_splits_and_overlaps_before_editing() {
@@ -352,10 +382,14 @@ mod tests {
         let word = range(3, 6);
         assert!(transaction(text, word, proposal(range(1, 1))).is_none());
         assert!(transaction(text, word, proposal(range(2, 4))).is_none());
-        let (edits, offset) = transaction(text, word, proposal(range(0, 0))).unwrap();
-        assert_eq!(edits.len(), 2);
-        assert_eq!(offset, 17);
+        let plan = transaction(text, word, proposal(range(0, 0))).unwrap();
+        assert_eq!(plan.edits.len(), 2);
+        assert_eq!(plan.caret_utf16, 17);
         assert_eq!(snippet("run(${1:args})$0"), ("run(args)".into(), Some(4)));
+        assert_eq!(
+            snippet("log.${1|info,warn,error|}($2)$0"),
+            ("log.info()".into(), Some(4))
+        );
     }
 }
 
@@ -543,5 +577,151 @@ mod integration {
         ui.press_key("enter")?;
         ui.wait_for("buffer=[greet]")?;
         Ok(())
+    }
+
+    struct SnippetBackend;
+    impl LspService for SnippetBackend {
+        fn name(&self) -> &'static str {
+            "snippet completion fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![])
+        }
+        fn complete(
+            &self,
+            _: &Path,
+            text: &str,
+            _: TextPosition,
+        ) -> CoreResult<Vec<CompletionItem>> {
+            if !text.ends_with("fn") {
+                return Ok(vec![]);
+            }
+            Ok(vec![CompletionItem {
+                label: "fn(...)".into(),
+                kind: CompletionKind::Snippet,
+                detail: Some("snippet".into()),
+                documentation: None,
+                insert_text: Some("fn ${1:name}(${2|str,num|}) { $0 }".into()),
+                range: None,
+                filter_text: None,
+                sort_text: None,
+                resolve_id: Some(19),
+                additional_text_edits: vec![],
+            }])
+        }
+        fn resolve_completion(
+            &self,
+            _: &Path,
+            _: &str,
+            item: &CompletionItem,
+        ) -> CoreResult<CompletionItem> {
+            Ok(item.clone())
+        }
+    }
+
+    #[test]
+    fn deferred_snippet_supports_editing_tab_shift_tab_choices_and_final_stop() -> Result<(), String>
+    {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(SnippetBackend),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CompletionEditor>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(930.), px(450.));
+        let mut ui = nsh_testing::Headless::start(config).expect("editor");
+        ui.wait_for("buffer=[]")?;
+        ui.type_text("label:代码编辑器", "fn")?;
+        ui.wait_for("fn(...)")?;
+        ui.press_key("enter")?;
+        ui.wait_for("buffer=[fn name(str) {  }]")?;
+        ui.type_text("label:代码编辑器", "greet")?;
+        ui.wait_for("buffer=[fn greet(str) {  }]")?;
+        ui.press_key("tab")?;
+        ui.press_key("alt+]")?;
+        ui.wait_for("buffer=[fn greet(num) {  }]")?;
+        ui.press_key("shift+tab")?;
+        ui.type_text("label:代码编辑器", "hi")?;
+        ui.wait_for("buffer=[fn hi(num) {  }]")?;
+        ui.press_key("tab")?;
+        ui.press_key("tab")?;
+        ui.type_text("label:代码编辑器", "ok")?;
+        ui.wait_for("buffer=[fn hi(num) { ok }]")
+    }
+
+    struct DirectSnippetBackend;
+    impl LspService for DirectSnippetBackend {
+        fn name(&self) -> &'static str {
+            "direct zed snippet fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![])
+        }
+        fn complete(
+            &self,
+            _: &Path,
+            text: &str,
+            _: TextPosition,
+        ) -> CoreResult<Vec<CompletionItem>> {
+            if !text.ends_with("lg") {
+                return Ok(vec![]);
+            }
+            Ok(vec![CompletionItem {
+                label: "lg".into(),
+                kind: CompletionKind::Snippet,
+                detail: Some("Zed snippet".into()),
+                documentation: None,
+                insert_text: Some("log.${1|info,warn,error|}(${2:msg})$0".into()),
+                range: None,
+                filter_text: None,
+                sort_text: None,
+                resolve_id: None,
+                additional_text_edits: vec![],
+            }])
+        }
+    }
+
+    #[test]
+    fn zed_plugin_snippet_without_resolve_id_activates_choices_and_tabstops() -> Result<(), String>
+    {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(DirectSnippetBackend),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CompletionEditor>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(930.), px(450.));
+        let mut ui = nsh_testing::Headless::start(config).expect("editor");
+        ui.wait_for("buffer=[]")?;
+        ui.type_text("label:代码编辑器", "lg")?;
+        ui.wait_for("Zed snippet")?;
+        ui.press_key("enter")?;
+        ui.wait_for("buffer=[log.info(msg)]")?;
+        ui.press_key("alt+]")?;
+        ui.wait_for("buffer=[log.warn(msg)]")?;
+        ui.press_key("tab")?;
+        ui.type_text("label:代码编辑器", "hello")?;
+        ui.wait_for("buffer=[log.warn(hello)]")?;
+        ui.press_key("tab")?;
+        ui.type_text("label:代码编辑器", ";")?;
+        ui.wait_for("buffer=[log.warn(hello);]")
     }
 }

@@ -1230,7 +1230,7 @@ impl Document<'_> {
                 None,
             ));
         }
-        if !language.snippet_source.is_empty() {
+        if !language.snippet_source.is_empty() || !language.extra_snippet_sources.is_empty() {
             let assets = self
                 .manager
                 .plugins

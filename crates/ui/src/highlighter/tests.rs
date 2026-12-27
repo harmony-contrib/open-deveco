@@ -558,3 +558,81 @@ fn zed_syntax_styles_preserve_italic_bold_and_exceed_64kib_and_1000_lines() -> R
     assert_eq!(cm_deco.style, Some(cm_expected));
     Ok(())
 }
+
+#[test]
+fn plugin_slot_maps_full_zed_config_and_first_line_pattern() {
+    struct ContentPluginSyntax;
+    impl SyntaxService for ContentPluginSyntax {
+        fn languages(&self) -> &'static [&'static str] {
+            IDS
+        }
+        fn language_for_path(&self, path: &Path) -> Option<&'static str> {
+            Syntax.language_for_path(path)
+        }
+        fn language_for_content(&self, _path: &Path, text: &str) -> Option<String> {
+            text.starts_with("// mode: zedlang\n")
+                .then(|| "plugin:zedlang".into())
+        }
+    }
+
+    let mut lang = Language {
+        id: "zedlang".into(),
+        name: "ZedLang".into(),
+        line_comments: vec!["# ".into(), "; ".into()],
+        block_comment: Some(("#|".into(), "|#".into())),
+        word_characters: vec!["$".into(), "-".into()],
+        hard_tabs: true,
+        tab_size: 2,
+        // Use Oniguruma lookahead to confirm Onig support for first_line_pattern and indents.
+        first_line_pattern: r"^#!.*\bzedlang\b(?!.*--no-syntax)".into(),
+        increase_indent_pattern: r"(?!.*;\s*$)\{\s*$".into(),
+        decrease_indent_pattern: r"^\s*\}".into(),
+        code_fence_block_name: "zl".into(),
+        grammar_wasm: "grammars/zedlang.wasm".into(),
+        ..Default::default()
+    };
+    lang.push_bracket("{", "}", true, true, vec![]);
+    lang.push_bracket("\"", "\"", true, false, vec!["string".into()]);
+
+    let first = plugin::slot(0, 1, &lang);
+    assert!(std::ptr::eq(first, plugin::slot(0, 3, &lang)));
+    assert!(!std::ptr::eq(first, plugin::slot(0, 2, &lang)));
+
+    let catalog = Arc::new(Catalog {
+        generation: 15,
+        languages: vec![lang],
+        ..Default::default()
+    });
+    let syntax: Arc<dyn SyntaxService> = Arc::new(Syntax);
+    let plugins: Arc<dyn PluginService> = Arc::new(Host(catalog.clone()));
+    let (slot_name, label) = resolve_mode_with_content(
+        Path::new("bin/extensionless"),
+        "#!/usr/bin/env zedlang\nlet x = 1\n",
+        LanguageId::PlainText,
+        syntax.as_ref(),
+        plugins.as_ref(),
+    );
+    assert_eq!(slot_name, first.name());
+    assert_eq!(label.as_deref(), Some("ZedLang"));
+    assert_eq!(
+        resolve_with_content(
+            Path::new("bin/extensionless"),
+            "#!/usr/bin/env zedlang --no-syntax\nlet x = 1\n",
+            LanguageId::PlainText,
+            syntax.as_ref(),
+            plugins.as_ref(),
+        ),
+        "plaintext"
+    );
+
+    let fallback_syntax: Arc<dyn SyntaxService> = Arc::new(ContentPluginSyntax);
+    let (mode_slot, mode_label) = resolve_mode_with_content(
+        Path::new("bin/header-detected"),
+        "// mode: zedlang\n{}",
+        LanguageId::PlainText,
+        fallback_syntax.as_ref(),
+        plugins.as_ref(),
+    );
+    assert_eq!(mode_slot, first.name());
+    assert_eq!(mode_label.as_deref(), Some("ZedLang"));
+}

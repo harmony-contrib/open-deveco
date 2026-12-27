@@ -20,6 +20,12 @@ use tree_sitter::{
 #[cfg(not(target_env = "ohos"))]
 use tree_sitter::{WasmStore, wasmtime};
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct CombinedInjection {
+    pub language: String,
+    pub ranges: Vec<Range<usize>>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     pub has_syntax_errors: bool,
@@ -30,7 +36,11 @@ pub(crate) struct Snapshot {
     pub indents: Vec<Range<usize>>,
     pub textobjects: Vec<SyntaxRegion>,
     pub runnables: Vec<SyntaxRegion>,
+    pub tasks: Vec<SyntaxRegion>,
+    pub overrides: Vec<SyntaxRegion>,
+    pub redactions: Vec<Range<usize>>,
     pub injections: Vec<(Range<usize>, String)>,
+    pub combined_injections: Vec<CombinedInjection>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -50,6 +60,9 @@ enum Role {
     Indents,
     TextObjects,
     Runnables,
+    Tasks,
+    Overrides,
+    Redactions,
 }
 
 /// One grammar instance owns the parser, compiled queries, and last syntax tree.
@@ -73,6 +86,9 @@ impl Engine {
             (&mut defaults.indents, &overrides.indents),
             (&mut defaults.textobjects, &overrides.textobjects),
             (&mut defaults.runnables, &overrides.runnables),
+            (&mut defaults.tasks, &overrides.tasks),
+            (&mut defaults.overrides, &overrides.overrides),
+            (&mut defaults.redactions, &overrides.redactions),
         ] {
             if !source.is_empty() {
                 target.clone_from(source);
@@ -108,6 +124,9 @@ impl Engine {
             (Role::Indents, "indents", &source.indents),
             (Role::TextObjects, "textobjects", &source.textobjects),
             (Role::Runnables, "runnables", &source.runnables),
+            (Role::Tasks, "tasks", &source.tasks),
+            (Role::Overrides, "overrides", &source.overrides),
+            (Role::Redactions, "redactions", &source.redactions),
         ] {
             if !query.is_empty() {
                 queries.push((
@@ -582,6 +601,8 @@ impl Snapshot {
             text.as_bytes(),
             QueryCursorOptions::new().progress_callback(&mut progress),
         );
+        let mut combined_groups: std::collections::BTreeMap<(usize, String), Vec<Range<usize>>> =
+            std::collections::BTreeMap::new();
         while let Some(m) = results.next() {
             if check_time(deadline).is_break() {
                 return Err("Tree-sitter query timed out".into());
@@ -593,15 +614,69 @@ impl Snapshot {
                     .find(|p| p.key.as_ref() == key)
                     .and_then(|p| p.value.as_deref())
             };
-            let capture = |key: &str| {
+            let has_property = |key: &str| {
+                query
+                    .property_settings(m.pattern_index)
+                    .iter()
+                    .any(|p| p.key.as_ref() == key)
+            };
+            let capture_node = |key: &str| {
                 m.captures()
                     .iter()
                     .find(|c| query.capture_names()[c.index as usize] == key)
-                    .map(|c| c.node.byte_range())
+                    .map(|c| c.node)
             };
+            let capture = |key: &str| capture_node(key).map(|node| node.byte_range());
+            if matches!(role, Role::Outline) {
+                if self.items.len() < 4096 {
+                    let name_node = capture_node("name");
+                    let item_node = capture_node("item");
+                    if name_node.is_some() || item_node.is_some() {
+                        let name_range = name_node.map(|n| n.byte_range()).or_else(|| {
+                            item_node.and_then(|item| outline_name_fallback(item, text))
+                        });
+                        if let Some(name_range) = name_range
+                            && !name_range.is_empty()
+                            && name_range.len() <= 1024
+                        {
+                            let extent = item_node
+                                .map(|n| n.byte_range())
+                                .filter(|r| !r.is_empty())
+                                .unwrap_or_else(|| name_range.clone());
+                            if name_range.start >= extent.start && name_range.end <= extent.end {
+                                let contexts: Vec<&str> = m
+                                    .captures()
+                                    .iter()
+                                    .filter_map(|c| {
+                                        let cap_name = query.capture_names()[c.index as usize];
+                                        matches!(cap_name, "context" | "context.extra")
+                                            .then(|| text.get(c.node.byte_range()))
+                                            .flatten()
+                                    })
+                                    .collect();
+                                let kind = property("kind")
+                                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                                    .unwrap_or_else(|| {
+                                        infer_outline_kind(item_node, name_node, &contexts)
+                                    });
+                                self.items.push(Item {
+                                    extent,
+                                    name: name_range,
+                                    kind: kind.into(),
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let injected = capture("injection.language")
+                .or_else(|| capture("language"))
                 .and_then(|r| text.get(r))
-                .or_else(|| property("injection.language"));
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| property("injection.language").or_else(|| property("language")));
+            let combined = has_property("injection.combined") || has_property("combined");
             for c in m.captures() {
                 let scope = query.capture_names()[c.index as usize];
                 let range = c.node.byte_range();
@@ -619,18 +694,7 @@ impl Snapshot {
                             self.folds.push((start as u32, end as u32));
                         }
                     }
-                    Role::Outline
-                        if scope == "name" && self.items.len() < 4096 && range.len() <= 1024 =>
-                    {
-                        let kind = property("kind")
-                            .filter(|s| s.len() <= 64)
-                            .unwrap_or("symbol");
-                        self.items.push(Item {
-                            extent: capture("item").unwrap_or_else(|| range.clone()),
-                            name: range,
-                            kind: kind.into(),
-                        });
-                    }
+                    Role::Outline => {}
                     Role::Brackets if scope == "open" && self.brackets.len() < 8192 => {
                         if let Some(close) =
                             capture("close").filter(|r| r.start >= range.end && !r.is_empty())
@@ -657,27 +721,63 @@ impl Snapshot {
                             name: String::new(),
                         });
                     }
-                    Role::Runnables if scope == "run" && self.runnables.len() < 256 => {
-                        if let Some(id) =
-                            property("command").filter(|s| !s.is_empty() && s.len() <= 128)
-                        {
+                    Role::Runnables | Role::Tasks
+                        if scope == "run"
+                            && matches!(role, Role::Runnables)
+                                .then(|| self.runnables.len())
+                                .unwrap_or(self.tasks.len())
+                                < 256 =>
+                    {
+                        let id = property("command")
+                            .or_else(|| property("tags"))
+                            .or_else(|| property("tag"))
+                            .or_else(|| property("task"))
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .or_else(|| matches!(role, Role::Tasks).then_some("task"));
+                        if let Some(id) = id {
                             let name = capture("run.name")
                                 .or_else(|| capture("name"))
+                                .or_else(|| capture("title"))
                                 .and_then(|r| text.get(r))
                                 .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control))
                                 .unwrap_or_default();
-                            self.runnables.push(SyntaxRegion {
+                            let target = match role {
+                                Role::Tasks => &mut self.tasks,
+                                _ => &mut self.runnables,
+                            };
+                            target.push(SyntaxRegion {
                                 range,
                                 kind: id.into(),
                                 name: name.into(),
                             });
                         }
                     }
-                    Role::Injection
-                        if scope == "injection.content" && self.injections.len() < 64 =>
+                    Role::Overrides if scope.len() <= 128 && self.overrides.len() < 8192 => {
+                        self.overrides.push(SyntaxRegion {
+                            range,
+                            kind: scope.into(),
+                            name: String::new(),
+                        });
+                    }
+                    Role::Redactions
+                        if matches!(scope, "redact" | "redaction")
+                            && self.redactions.len() < 4096 =>
                     {
+                        self.redactions.push(range);
+                    }
+                    Role::Injection if matches!(scope, "injection.content" | "content") => {
                         if let Some(id) = injected.filter(|s| s.len() <= 128) {
-                            self.injections.push((range, id.into()));
+                            if combined {
+                                let total: usize = combined_groups.values().map(Vec::len).sum();
+                                if total < 1024 && combined_groups.len() < 64 {
+                                    combined_groups
+                                        .entry((m.pattern_index, id.to_owned()))
+                                        .or_default()
+                                        .push(range);
+                                }
+                            } else if self.injections.len() < 64 {
+                                self.injections.push((range, id.into()));
+                            }
                         }
                     }
                     _ => {}
@@ -685,10 +785,119 @@ impl Snapshot {
             }
         }
         drop(results);
+        if !combined_groups.is_empty() {
+            for ((_, language), mut ranges) in combined_groups {
+                ranges.sort_by_key(|r| (r.start, r.end));
+                let mut filtered: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+                for range in ranges {
+                    if let Some(last) = filtered.last()
+                        && range.start < last.end
+                    {
+                        continue;
+                    }
+                    filtered.push(range);
+                }
+                if !filtered.is_empty() && self.combined_injections.len() < 64 {
+                    self.combined_injections.push(CombinedInjection {
+                        language,
+                        ranges: filtered,
+                    });
+                }
+            }
+        }
         if cursor.did_exceed_match_limit() || check_time(deadline).is_break() {
             return Err("Tree-sitter query exceeded its budget".into());
         }
         Ok(())
+    }
+}
+
+fn outline_name_fallback(item: tree_sitter::Node<'_>, text: &str) -> Option<Range<usize>> {
+    if let Some(named) = item.child_by_field_name("name") {
+        let range = named.byte_range();
+        if !range.is_empty() && range.len() <= 1024 {
+            return Some(range);
+        }
+    }
+    let full = item.byte_range();
+    let slice = text.get(full.clone())?;
+    let first_line = slice.lines().next().unwrap_or(slice);
+    let trimmed = first_line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rel_start = first_line.len() - first_line.trim_start().len();
+    let rel_end = (rel_start + trimmed.len()).min(rel_start + 128);
+    let start = full.start + rel_start;
+    let end = if text.is_char_boundary(full.start + rel_end) {
+        full.start + rel_end
+    } else {
+        text[..full.start + rel_end]
+            .char_indices()
+            .next_back()
+            .map(|(idx, ch)| idx + ch.len_utf8())
+            .filter(|&e| e > start)
+            .unwrap_or(start)
+    };
+    (end > start && text.get(start..end).is_some()).then_some(start..end)
+}
+
+fn infer_outline_kind(
+    item: Option<tree_sitter::Node<'_>>,
+    name: Option<tree_sitter::Node<'_>>,
+    contexts: &[&str],
+) -> &'static str {
+    for raw in contexts {
+        for word in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            match word.to_ascii_lowercase().as_str() {
+                "fn" | "func" | "function" | "def" => return "function",
+                "method" => return "method",
+                "struct" => return "struct",
+                "class" | "impl" => return "class",
+                "interface" | "protocol" | "trait" => return "interface",
+                "enum" => return "enum",
+                "mod" | "module" | "namespace" => return "module",
+                "type" => return "type",
+                "const" => return "constant",
+                "let" | "var" => return "variable",
+                "section" | "table" => return "table",
+                _ => {}
+            }
+        }
+    }
+    let kind = item
+        .map(|n| n.kind())
+        .or_else(|| name.and_then(|n| n.parent()).map(|n| n.kind()))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if kind.contains("method") {
+        "method"
+    } else if kind.contains("function") || kind.contains("func") || kind.contains("lambda") {
+        "function"
+    } else if kind.contains("struct") {
+        "struct"
+    } else if kind.contains("interface") || kind.contains("trait") || kind.contains("protocol") {
+        "interface"
+    } else if kind.contains("enum") {
+        "enum"
+    } else if kind.contains("class") || kind.contains("impl") {
+        "class"
+    } else if kind.contains("mod") || kind.contains("namespace") {
+        "module"
+    } else if kind.contains("type") {
+        "type"
+    } else if kind.contains("heading") || kind.contains("section") {
+        "heading"
+    } else if kind.contains("table") {
+        "table"
+    } else if kind.contains("const") {
+        "constant"
+    } else if kind.contains("field") || kind.contains("property") || kind.contains("pair") {
+        "property"
+    } else if kind.contains("var") || kind.contains("let") {
+        "variable"
+    } else {
+        "symbol"
     }
 }
 

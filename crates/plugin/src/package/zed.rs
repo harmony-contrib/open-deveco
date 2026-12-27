@@ -13,7 +13,10 @@ use open_deveco_core::plugin::{
 use serde_json::{Map, Value};
 
 use super::languages::CORE_WASM_HEADER;
-use super::{COMPONENT_LIMIT, Package, QuotaTier, RESOURCE_LIMIT, check_resource, valid_id};
+use super::{
+    COMPONENT_LIMIT, GRAMMAR_LIMIT, MAX_ENTRIES, MAX_GRAMMAR_ENTRIES, PACKAGE_LIMIT, Package,
+    QuotaTier, RESOURCE_LIMIT, check_resource, valid_id,
+};
 
 const COMPONENT_WASM_HEADER: &[u8; 8] = b"\0asm\x0d\0\x01\0";
 
@@ -627,6 +630,18 @@ fn load_zed_languages(
                     query_files.runnables = scm_rel.clone();
                     queries.runnables = text;
                 }
+                "tasks.scm" => {
+                    query_files.tasks = scm_rel.clone();
+                    queries.tasks = text;
+                }
+                "overrides.scm" => {
+                    query_files.overrides = scm_rel.clone();
+                    queries.overrides = text;
+                }
+                "redactions.scm" => {
+                    query_files.redactions = scm_rel.clone();
+                    queries.redactions = text;
+                }
                 _ => {}
             }
             files.insert(PathBuf::from(scm_rel), bytes);
@@ -796,6 +811,51 @@ pub(super) fn read_zed_package(
             executable: false,
         });
     }
+    let mut seen_cached = BTreeSet::new();
+    for (grammar_name, meta) in &zed.grammars {
+        let wasm_path = format!("grammars/{grammar_name}.wasm");
+        if grammars.contains_key(&wasm_path)
+            || !valid_id(grammar_name)
+            || grammar_name.contains('.')
+        {
+            continue;
+        }
+        let Some(bytes) = crate::grammar_cache::lookup_default_cached(grammar_name, meta)? else {
+            continue;
+        };
+        if !seen_cached.insert(wasm_path.to_ascii_lowercase())
+            || files
+                .keys()
+                .any(|existing| existing.to_string_lossy().eq_ignore_ascii_case(&wasm_path))
+        {
+            return Err(format!("Duplicate resource: {wasm_path}"));
+        }
+        account_cached_grammar(&grammars, &optional_wasm, files, bytes.len() as u64)?;
+        files.insert(PathBuf::from(&wasm_path), Arc::clone(&bytes));
+        grammars.insert(wasm_path.clone(), bytes);
+        let id = unique_scoped_id(
+            &manifest.id,
+            &format!("grammar-{grammar_name}"),
+            &mut used_ext_ids,
+        );
+        let mut config = Map::new();
+        config.insert("grammar".into(), Value::String(grammar_name.clone()));
+        config.insert("path".into(), Value::String(wasm_path));
+        config.insert("repository".into(), Value::String(meta.repository.clone()));
+        config.insert("rev".into(), Value::String(meta.rev.clone()));
+        if let Some(subpath) = &meta.path {
+            config.insert("subpath".into(), Value::String(subpath.clone()));
+        }
+        config.insert("cached".into(), Value::Bool(true));
+        manifest.extensions.push(Extension {
+            plugin_id: manifest.id.clone(),
+            id,
+            point: "zed.grammar".into(),
+            version: 1,
+            config: Value::Object(config),
+            executable: false,
+        });
+    }
 
     // 4. Languages (`languages/*/config.toml` + `*.scm`)
     let discovered_lang_dirs = discover_language_dirs(base)?;
@@ -822,7 +882,9 @@ pub(super) fn read_zed_package(
     let snippet_paths = merge_paths(&explicit_snippets, discovered_snippets)?;
     for snippet_path in snippet_paths {
         let bytes = load(&snippet_path, QuotaTier::TextResource)?;
-        let _parsed = parse_json_lenient(&bytes, &snippet_path)?;
+        let parsed = parse_json_lenient(&bytes, &snippet_path)?;
+        let normalized_json =
+            serde_json::to_string(&parsed).map_err(|e| format!("{snippet_path}: {e}"))?;
         let stem = Path::new(&snippet_path)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -838,21 +900,29 @@ pub(super) fn read_zed_package(
             config: Value::Object(config),
             executable: false,
         });
-        if manifest.languages.len() == 1 && manifest.languages[0].snippet_file.is_empty() {
-            manifest.languages[0].snippet_file = snippet_path.clone();
-            manifest.languages[0].snippet_source = std::str::from_utf8(&bytes)
-                .map_err(|e| format!("{snippet_path}: invalid UTF-8: {e}"))?
-                .to_owned();
-        } else if let Some(lang) = manifest
+        let matched_idx = manifest
             .languages
-            .iter_mut()
-            .find(|lang| lang.id.eq_ignore_ascii_case(stem))
-            && lang.snippet_file.is_empty()
-        {
-            lang.snippet_file = snippet_path.clone();
-            lang.snippet_source = std::str::from_utf8(&bytes)
-                .map_err(|e| format!("{snippet_path}: invalid UTF-8: {e}"))?
-                .to_owned();
+            .iter()
+            .position(|lang| lang.id.eq_ignore_ascii_case(stem));
+        if let Some(idx) = matched_idx {
+            let lang = &mut manifest.languages[idx];
+            if lang.snippet_file.is_empty() {
+                lang.snippet_file = snippet_path.clone();
+                lang.snippet_source = normalized_json;
+            } else {
+                lang.extra_snippet_files.push(snippet_path.clone());
+                lang.extra_snippet_sources.push(normalized_json);
+            }
+        } else {
+            for lang in &mut manifest.languages {
+                if lang.snippet_file.is_empty() {
+                    lang.snippet_file = snippet_path.clone();
+                    lang.snippet_source = normalized_json.clone();
+                } else {
+                    lang.extra_snippet_files.push(snippet_path.clone());
+                    lang.extra_snippet_sources.push(normalized_json.clone());
+                }
+            }
         }
         files.insert(PathBuf::from(snippet_path), bytes);
     }
@@ -901,14 +971,10 @@ pub(super) fn read_zed_package(
         manifest.component = Some("extension.wasm".into());
     }
 
-    if !grammars.is_empty()
-        || manifest.languages.iter().any(|lang| {
-            !lang.grammar_wasm.is_empty() || lang.query_files != GrammarQueries::default()
-        })
-    {
-        manifest.permissions.push("editor.read-document".into());
-    }
+    // Pure Tree-sitter Wasm grammars and query packs run strictly inside the
+    // isolated `--syntax-worker` child process and need no document permissions.
 
+    verify_package_totals(&grammars, manifest.component.is_some(), files)?;
     let digest = super::compute_digest(files)?;
     Ok(Package {
         manifest,
@@ -918,6 +984,61 @@ pub(super) fn read_zed_package(
         grammars,
         files: files.clone(),
     })
+}
+
+fn account_cached_grammar(
+    grammars: &BTreeMap<String, Arc<[u8]>>,
+    optional_wasm: &Option<Arc<[u8]>>,
+    files: &BTreeMap<PathBuf, Arc<[u8]>>,
+    bytes_len: u64,
+) -> Result<(), String> {
+    if bytes_len > GRAMMAR_LIMIT {
+        return Err("Package resource exceeds size limit".into());
+    }
+    let wasm_entries = grammars.len() + usize::from(optional_wasm.is_some());
+    if wasm_entries + 1 > MAX_GRAMMAR_ENTRIES {
+        return Err("Too many Wasm package entries".into());
+    }
+    let non_icon_entries = files
+        .keys()
+        .filter(|path| QuotaTier::classify(&path.to_string_lossy()) != QuotaTier::Icon)
+        .count();
+    if non_icon_entries + 1 > MAX_ENTRIES {
+        return Err("Too many non-icon package entries".into());
+    }
+    let total_bytes: u64 = files.values().map(|b| b.len() as u64).sum();
+    if total_bytes
+        .checked_add(bytes_len)
+        .is_none_or(|sum| sum > PACKAGE_LIMIT)
+    {
+        return Err("Package exceeds size limit".into());
+    }
+    Ok(())
+}
+
+fn verify_package_totals(
+    grammars: &BTreeMap<String, Arc<[u8]>>,
+    has_component: bool,
+    files: &BTreeMap<PathBuf, Arc<[u8]>>,
+) -> Result<(), String> {
+    if grammars.len() + usize::from(has_component) > MAX_GRAMMAR_ENTRIES {
+        return Err("Too many Wasm package entries".into());
+    }
+    let non_icon_entries = files
+        .keys()
+        .filter(|path| QuotaTier::classify(&path.to_string_lossy()) != QuotaTier::Icon)
+        .count();
+    if non_icon_entries > MAX_ENTRIES {
+        return Err("Too many non-icon package entries".into());
+    }
+    let total_bytes = files
+        .values()
+        .try_fold(0u64, |acc, b| acc.checked_add(b.len() as u64))
+        .ok_or_else(|| "Package exceeds size limit".to_owned())?;
+    if total_bytes > PACKAGE_LIMIT {
+        return Err("Package exceeds size limit".into());
+    }
+    Ok(())
 }
 
 /// Read an `extension.wasm` binary if present inside `base`, or locate a built
@@ -983,5 +1104,52 @@ pub(super) fn read_manifest_file(directory: &Path) -> Result<super::PluginManife
                 toml::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
             zed.into_plugin_manifest()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_zed_grammars_respect_package_quota_limits() {
+        let mut grammars = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        assert!(
+            account_cached_grammar(&grammars, &None, &files, GRAMMAR_LIMIT + 1)
+                .unwrap_err()
+                .contains("size limit")
+        );
+        for idx in 0..MAX_GRAMMAR_ENTRIES {
+            grammars.insert(
+                format!("grammars/g{idx}.wasm"),
+                Arc::<[u8]>::from(b"\0asm\x01\0\0\0".as_slice()),
+            );
+        }
+        assert!(
+            account_cached_grammar(&grammars, &None, &files, 8)
+                .unwrap_err()
+                .contains("Wasm package entries")
+        );
+        grammars.clear();
+        files.insert(
+            PathBuf::from("big.bin"),
+            Arc::from(vec![0u8; PACKAGE_LIMIT as usize - 4]),
+        );
+        assert!(
+            account_cached_grammar(&grammars, &None, &files, 8)
+                .unwrap_err()
+                .contains("size limit")
+        );
+        assert!(
+            verify_package_totals(&grammars, false, &files).is_ok(),
+            "within 32 MiB limit"
+        );
+        files.insert(PathBuf::from("extra.bin"), Arc::from(vec![0u8; 8]));
+        assert!(
+            verify_package_totals(&grammars, false, &files)
+                .unwrap_err()
+                .contains("size limit")
+        );
     }
 }

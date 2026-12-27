@@ -586,6 +586,38 @@ pub struct GrammarQueries {
     pub indents: String,
     pub textobjects: String,
     pub runnables: String,
+    pub tasks: String,
+    pub overrides: String,
+    pub redactions: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Bracket / auto-close delimiter rule aligned with Zed `languages/*/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LanguageBracket {
+    pub start: String,
+    pub end: String,
+    #[serde(default = "default_true")]
+    pub close: bool,
+    #[serde(default = "default_true")]
+    pub newline: bool,
+    pub not_in: Vec<String>,
+}
+
+impl Default for LanguageBracket {
+    fn default() -> Self {
+        Self {
+            start: String::new(),
+            end: String::new(),
+            close: true,
+            newline: true,
+            not_in: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -597,13 +629,28 @@ pub struct Language {
     pub name: String,
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
+    pub path_suffixes: Vec<String>,
+    pub first_line_pattern: String,
     pub line_comment: String,
+    pub line_comments: Vec<String>,
+    pub block_comment: Option<(String, String)>,
+    pub brackets: Vec<LanguageBracket>,
+    pub autoclose_before: String,
+    pub collapsed_placeholder: String,
+    pub word_characters: Vec<String>,
+    pub hard_tabs: bool,
+    pub increase_indent_pattern: String,
+    pub decrease_indent_pattern: String,
+    pub code_fence_block_name: String,
     pub keywords: Vec<String>,
     pub patterns: BTreeMap<String, String>,
     pub snippets: BTreeMap<String, String>,
     pub snippet_file: String,
+    pub extra_snippet_files: Vec<String>,
     #[serde(skip)]
     pub snippet_source: String,
+    #[serde(skip)]
+    pub extra_snippet_sources: Vec<String>,
     pub grammar_file: String,
     #[serde(skip)]
     pub grammar_source: String,
@@ -636,6 +683,62 @@ impl Language {
             || !self.grammar_source.is_empty()
             || self.providers.iter().any(|p| p == "semanticTokens")
     }
+
+    /// Configured line-comment prefixes in declaration order.
+    pub fn effective_line_comments(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .line_comments
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !c.trim().is_empty())
+            .collect();
+        if !self.line_comment.trim().is_empty() && !out.contains(&self.line_comment.as_str()) {
+            out.insert(0, self.line_comment.as_str());
+        }
+        out
+    }
+
+    /// All JSON snippet payloads discovered for this language (`snippet_source` + extras).
+    pub fn all_snippet_sources(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        if !self.snippet_source.trim().is_empty() {
+            out.push(self.snippet_source.as_str());
+        }
+        for source in &self.extra_snippet_sources {
+            if !source.trim().is_empty() {
+                out.push(source.as_str());
+            }
+        }
+        out
+    }
+
+    /// Whether this language exposes inline, primary file, or auxiliary snippet files.
+    pub fn has_snippet_resources(&self) -> bool {
+        !self.snippets.is_empty()
+            || !self.snippet_source.trim().is_empty()
+            || self
+                .extra_snippet_sources
+                .iter()
+                .any(|s| !s.trim().is_empty())
+    }
+
+    /// Register a bracket delimiter rule without naming internal DTO fields directly.
+    pub fn push_bracket(
+        &mut self,
+        start: impl Into<String>,
+        end: impl Into<String>,
+        close: bool,
+        newline: bool,
+        not_in: Vec<String>,
+    ) {
+        self.brackets.push(LanguageBracket {
+            start: start.into(),
+            end: end.into(),
+            close,
+            newline,
+            not_in,
+        });
+    }
 }
 
 impl Default for Language {
@@ -646,12 +749,26 @@ impl Default for Language {
             name: String::new(),
             extensions: vec![],
             filenames: vec![],
+            path_suffixes: vec![],
+            first_line_pattern: String::new(),
             line_comment: String::new(),
+            line_comments: vec![],
+            block_comment: None,
+            brackets: vec![],
+            autoclose_before: String::new(),
+            collapsed_placeholder: String::new(),
+            word_characters: vec![],
+            hard_tabs: false,
+            increase_indent_pattern: String::new(),
+            decrease_indent_pattern: String::new(),
+            code_fence_block_name: String::new(),
             keywords: vec![],
             patterns: BTreeMap::new(),
             snippets: BTreeMap::new(),
             snippet_file: String::new(),
+            extra_snippet_files: vec![],
             snippet_source: String::new(),
+            extra_snippet_sources: vec![],
             grammar_file: String::new(),
             grammar_source: String::new(),
             providers: vec![],

@@ -683,19 +683,45 @@ fn render_inline(children: &[Node], base_file: &Path, anchors: AnchorRegistry) -
 }
 
 fn code_language(hint: &str) -> SharedString {
-    let hint = hint.trim().to_ascii_lowercase();
-    match hint.as_str() {
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    code_language_for(hint, &catalog, services.syntax.as_ref())
+}
+
+fn code_language_for(
+    hint: &str,
+    catalog: &open_deveco_core::plugin::Catalog,
+    syntax: &dyn open_deveco_core::SyntaxService,
+) -> SharedString {
+    let raw = hint.trim();
+    let token = raw
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';'))
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    let lower = token.to_ascii_lowercase();
+    if let Some((index, lang)) = catalog.languages.iter().enumerate().find(|(_, l)| {
+        l.targets.is_empty()
+            && l.is_highlighted()
+            && ((!l.code_fence_block_name.is_empty()
+                && l.code_fence_block_name.eq_ignore_ascii_case(token))
+                || l.id.eq_ignore_ascii_case(token)
+                || l.name.eq_ignore_ascii_case(token)
+                || l.extensions.iter().any(|e| e.eq_ignore_ascii_case(token)))
+    }) {
+        return crate::highlighter::plugin_slot_name(index, catalog.generation, lang).into();
+    }
+    match lower.as_str() {
         "" | "txt" | "text" => "plaintext".into(),
         "c++" => "cpp".into(),
         "shell" => "bash".into(),
         "ets" => "arkts".into(),
         "ts" => "typescript".into(),
         "js" => "javascript".into(),
-        _ => app_services()
-            .syntax
-            .language_for_path(Path::new(&format!("snippet.{hint}")))
+        _ => syntax
+            .language_for_path(Path::new(&format!("snippet.{lower}")))
             .map(SharedString::from)
-            .unwrap_or_else(|| hint.into()),
+            .unwrap_or_else(|| lower.into()),
     }
 }
 
@@ -1126,6 +1152,31 @@ mod tests {
         assert_eq!(
             resolve_project_path(base, root, "../assets/a.png?raw=1#x"),
             Some(root.join("assets/a.png"))
+        );
+    }
+
+    #[test]
+    fn code_fence_block_name_resolves_plugin_slot_language() {
+        use open_deveco_core::{
+            NoSyntax,
+            plugin::{Catalog, Language},
+        };
+        let lang = Language {
+            id: "zed_zig".into(),
+            name: "Zig".into(),
+            code_fence_block_name: "ziglang".into(),
+            grammar_wasm: "grammars/zig.wasm".into(),
+            ..Default::default()
+        };
+        let catalog = Catalog {
+            generation: 3,
+            languages: vec![lang.clone()],
+            ..Default::default()
+        };
+        let expected = crate::highlighter::plugin_slot_name(0, 3, &lang);
+        assert_eq!(
+            code_language_for("ziglang,no_run", &catalog, &NoSyntax).as_ref(),
+            expected
         );
     }
 

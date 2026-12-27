@@ -118,7 +118,267 @@ fn position_at(base: EditorPosition, text: &str, target_units: usize) -> EditorP
     pos
 }
 
-fn line_indent(text: &str, line: u32) -> String {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedSnippet {
+    pub expanded: ExpandedTemplate,
+    pub choices: Vec<(u32, Vec<String>)>,
+    pub first_stop: Option<usize>,
+}
+
+/// Parse LSP/Zed snippet text (`$0`, `$n`, `${n}`, `${n:default}`, `${n|a,b|}`)
+/// into expanded text and sorted UTF-16 tabstop offsets.
+pub(crate) fn parse_snippet(input: &str) -> ParsedSnippet {
+    let normalized = if input.contains('\r') {
+        std::borrow::Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    };
+    let mut parser = SnippetParser {
+        src: &normalized,
+        at: 0,
+        out: String::new(),
+        raw_stops: Vec::new(),
+        choices: BTreeMap::new(),
+    };
+    parser.parse_until(false);
+    let mut end = None;
+    let mut first_stop: Option<(u32, usize)> = None;
+    let mut tabstops = Vec::new();
+    for (index, start, stop_end) in &parser.raw_stops {
+        if *index == 0 {
+            end.get_or_insert(*start);
+        } else {
+            if first_stop.is_none_or(|(best_idx, _)| *index < best_idx) {
+                first_stop = Some((*index, *start));
+            }
+            tabstops.push(TemplateTabstop {
+                index: *index,
+                start: *start,
+                end: *stop_end,
+            });
+        }
+    }
+    tabstops.sort_by_key(|s| (s.index, s.start, s.end));
+    let total_end = parser.out.encode_utf16().count();
+    let choices = parser.choices.into_iter().collect();
+    let first_stop = first_stop.map(|(_, pos)| pos).or(end);
+    ParsedSnippet {
+        expanded: ExpandedTemplate {
+            text: parser.out,
+            tabstops,
+            end: end.unwrap_or(total_end),
+        },
+        choices,
+        first_stop,
+    }
+}
+
+struct SnippetParser<'a> {
+    src: &'a str,
+    at: usize,
+    out: String,
+    raw_stops: Vec<(u32, usize, usize)>,
+    choices: std::collections::BTreeMap<u32, Vec<String>>,
+}
+
+impl SnippetParser<'_> {
+    fn utf16_len(&self) -> usize {
+        self.out.encode_utf16().count()
+    }
+
+    fn parse_until(&mut self, stop_at_brace: bool) {
+        while let Some(ch) = self.src[self.at..].chars().next() {
+            match ch {
+                '}' if stop_at_brace => return,
+                '\\' => self.parse_escape(false),
+                '$' => self.parse_dollar(),
+                _ => {
+                    self.out.push(ch);
+                    self.at += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn parse_escape(&mut self, choice_mode: bool) {
+        self.at += 1;
+        match self.src[self.at..].chars().next() {
+            Some(c @ ('$' | '}' | '\\')) => {
+                self.out.push(c);
+                self.at += c.len_utf8();
+            }
+            Some(c @ (',' | '|')) if choice_mode => {
+                self.out.push(c);
+                self.at += c.len_utf8();
+            }
+            _ => self.out.push('\\'),
+        }
+    }
+
+    fn parse_dollar(&mut self) {
+        let after = self.at + 1;
+        let Some(next) = self.src.as_bytes().get(after).copied() else {
+            self.out.push('$');
+            self.at += 1;
+            return;
+        };
+        if next.is_ascii_digit() {
+            self.at = after;
+            let num = self.read_number();
+            let pos = self.utf16_len();
+            self.raw_stops.push((num, pos, pos));
+        } else if next == b'{' {
+            self.parse_braced();
+        } else if next.is_ascii_alphabetic() || next == b'_' {
+            let start = self.at;
+            self.at = after;
+            while self
+                .src
+                .as_bytes()
+                .get(self.at)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                self.at += 1;
+            }
+            // Leave unknown bare `$NAME` tokens untouched (matching live/legacy variables).
+            self.out.push_str(&self.src[start..self.at]);
+        } else {
+            self.out.push('$');
+            self.at += 1;
+        }
+    }
+
+    fn parse_braced(&mut self) {
+        let open = self.at;
+        self.at += 2;
+        match self.src.as_bytes().get(self.at).copied() {
+            Some(b) if b.is_ascii_digit() => {
+                let num = self.read_number();
+                match self.src.as_bytes().get(self.at).copied() {
+                    Some(b'}') => {
+                        self.at += 1;
+                        let pos = self.utf16_len();
+                        self.raw_stops.push((num, pos, pos));
+                    }
+                    Some(b':') => {
+                        self.at += 1;
+                        let start = self.utf16_len();
+                        self.parse_until(true);
+                        if self.src.as_bytes().get(self.at) == Some(&b'}') {
+                            self.at += 1;
+                        }
+                        let end = self.utf16_len();
+                        self.raw_stops.push((num, start, end));
+                    }
+                    Some(b'|') => {
+                        self.at += 1;
+                        let start = self.utf16_len();
+                        let opts = self.parse_choices();
+                        if let Some(first) = opts.first() {
+                            self.out.push_str(first);
+                        }
+                        let end = self.utf16_len();
+                        self.raw_stops.push((num, start, end));
+                        if !opts.is_empty() {
+                            self.choices.entry(num).or_insert(opts);
+                        }
+                    }
+                    _ => {
+                        self.out.push_str("${");
+                        self.at = open + 2;
+                    }
+                }
+            }
+            Some(b) if b.is_ascii_alphabetic() || b == b'_' => {
+                let var_start = self.at;
+                while self
+                    .src
+                    .as_bytes()
+                    .get(self.at)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    self.at += 1;
+                }
+                match self.src.as_bytes().get(self.at).copied() {
+                    Some(b'}') => {
+                        self.at += 1;
+                    }
+                    Some(b':') => {
+                        self.at += 1;
+                        self.parse_until(true);
+                        if self.src.as_bytes().get(self.at) == Some(&b'}') {
+                            self.at += 1;
+                        }
+                    }
+                    Some(b'|') => {
+                        self.at += 1;
+                        let opts = self.parse_choices();
+                        if let Some(first) = opts.first() {
+                            self.out.push_str(first);
+                        }
+                    }
+                    _ => {
+                        self.out.push_str(&self.src[open..=var_start]);
+                        self.at = var_start + 1;
+                    }
+                }
+            }
+            _ => {
+                self.out.push_str("${");
+                self.at = open + 2;
+            }
+        }
+    }
+
+    fn read_number(&mut self) -> u32 {
+        let mut n = 0u32;
+        while let Some(b) = self.src.as_bytes().get(self.at).copied() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            n = n.saturating_mul(10).saturating_add(u32::from(b - b'0'));
+            self.at += 1;
+        }
+        n
+    }
+
+    fn parse_choices(&mut self) -> Vec<String> {
+        let mut items = Vec::new();
+        let mut current = String::new();
+        while let Some(ch) = self.src[self.at..].chars().next() {
+            match ch {
+                '|' => {
+                    self.at += 1;
+                    if self.src.as_bytes().get(self.at) == Some(&b'}') {
+                        self.at += 1;
+                    }
+                    items.push(current);
+                    return items;
+                }
+                ',' => {
+                    self.at += 1;
+                    items.push(std::mem::take(&mut current));
+                }
+                '\\' => {
+                    let saved = self.out.len();
+                    self.parse_escape(true);
+                    current.push_str(&self.out[saved..]);
+                    self.out.truncate(saved);
+                }
+                _ => {
+                    current.push(ch);
+                    self.at += ch.len_utf8();
+                }
+            }
+        }
+        items.push(current);
+        items
+    }
+}
+
+use std::collections::BTreeMap;
+
+pub(crate) fn line_indent(text: &str, line: u32) -> String {
     text.split('\n')
         .nth(line as usize)
         .unwrap_or_default()
@@ -127,7 +387,7 @@ fn line_indent(text: &str, line: u32) -> String {
         .collect()
 }
 
-fn indent_expanded(expanded: ExpandedTemplate, indent: &str) -> ExpandedTemplate {
+pub(crate) fn indent_expanded(expanded: ExpandedTemplate, indent: &str) -> ExpandedTemplate {
     let ExpandedTemplate {
         text: raw_text,
         tabstops: raw_stops,
@@ -174,16 +434,186 @@ fn indent_expanded(expanded: ExpandedTemplate, indent: &str) -> ExpandedTemplate
 }
 
 #[derive(Clone, Default)]
+struct SnippetStop {
+    start: usize,
+    end: usize,
+    choices: Vec<String>,
+    choice_index: usize,
+}
+
+#[derive(Clone, Default)]
 struct TabSession {
     target: Option<EditorTarget>,
     path: Option<PathBuf>,
-    stops: Vec<(EditorPosition, EditorPosition)>,
-    active: Option<EditorSelection>,
-    end: EditorPosition,
+    stops: Vec<SnippetStop>,
+    current: usize,
+    end: usize,
+    last_text: String,
 }
 
 fn session() -> Signal<TabSession> {
     crate::projects::local::<TabSession>()
+}
+
+fn utf16_offset_at(text: &str, pos: EditorPosition) -> usize {
+    let mut line_start = 0usize;
+    for (idx, part) in text.split_inclusive('\n').enumerate() {
+        if idx as u32 == pos.line {
+            let trimmed = part.strip_suffix('\n').unwrap_or(part);
+            let mut units = 0u32;
+            let mut byte_in_line = 0usize;
+            for ch in trimmed.chars() {
+                if units >= pos.column {
+                    break;
+                }
+                units += ch.len_utf16() as u32;
+                byte_in_line += ch.len_utf8();
+            }
+            return text[..line_start + byte_in_line].encode_utf16().count();
+        }
+        line_start += part.len();
+    }
+    text.encode_utf16().count()
+}
+
+fn position_at_utf16(text: &str, target_units: usize) -> EditorPosition {
+    position_at(EditorPosition::default(), text, target_units)
+}
+
+fn single_utf16_edit(old: &str, new: &str) -> Option<(usize, usize, usize)> {
+    let prefix_bytes: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix_bytes: usize = old[prefix_bytes..]
+        .chars()
+        .rev()
+        .zip(new[prefix_bytes..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let old_end = old.len().checked_sub(suffix_bytes)?;
+    let new_end = new.len().checked_sub(suffix_bytes)?;
+    (old_end >= prefix_bytes && new_end >= prefix_bytes).then(|| {
+        (
+            old[..prefix_bytes].encode_utf16().count(),
+            old[..old_end].encode_utf16().count(),
+            new[..new_end].encode_utf16().count(),
+        )
+    })
+}
+
+fn selection_for_stop(text: &str, stop: &SnippetStop) -> EditorSelection {
+    let start = position_at_utf16(text, stop.start);
+    let end = position_at_utf16(text, stop.end);
+    if start == end {
+        EditorSelection::caret(start)
+    } else {
+        EditorSelection::new(start, end)
+    }
+}
+
+fn sync_session_with_buffer(
+    state: &mut TabSession,
+    current_text: &str,
+    selections: &[EditorSelection],
+) -> bool {
+    let [sel] = selections else {
+        return false;
+    };
+    let Some(active) = state.stops.get(state.current).cloned() else {
+        return false;
+    };
+    let sel_a = utf16_offset_at(current_text, sel.anchor);
+    let sel_b = utf16_offset_at(current_text, sel.head);
+    let (sel_start, sel_end) = (sel_a.min(sel_b), sel_a.max(sel_b));
+    if current_text == state.last_text {
+        return sel_start >= active.start && sel_end <= active.end;
+    }
+    let Some((edit_start, old_end, new_end)) = single_utf16_edit(&state.last_text, current_text)
+    else {
+        return false;
+    };
+    if edit_start < active.start || old_end > active.end {
+        return false;
+    }
+    let delta = new_end as isize - old_end as isize;
+    let updated_end = (active.end as isize + delta).max(active.start as isize) as usize;
+    if sel_start < active.start || sel_end > updated_end {
+        return false;
+    }
+    let old_stop_end = active.end;
+    if let Some(current_stop) = state.stops.get_mut(state.current) {
+        current_stop.end = updated_end;
+    }
+    for (idx, stop) in state.stops.iter_mut().enumerate() {
+        if idx != state.current && stop.start >= old_stop_end {
+            stop.start = (stop.start as isize + delta).max(0) as usize;
+            stop.end = (stop.end as isize + delta).max(stop.start as isize) as usize;
+        }
+    }
+    if state.end >= old_stop_end {
+        state.end = (state.end as isize + delta).max(0) as usize;
+    }
+    state.last_text = current_text.to_owned();
+    true
+}
+
+/// Start an interactive snippet tabstop session for an already-applied edit.
+pub(crate) fn activate_snippet_session(
+    target: EditorTarget,
+    path: &Path,
+    base_utf16: usize,
+    expanded: ExpandedTemplate,
+    choices: &[(u32, Vec<String>)],
+) -> bool {
+    let Some((_, api)) = target.api() else {
+        return false;
+    };
+    let mut stops = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for stop in &expanded.tabstops {
+        if stop.index == 0 || !seen.insert(stop.index) {
+            continue;
+        }
+        let stop_choices = choices
+            .iter()
+            .find(|(idx, _)| *idx == stop.index)
+            .map(|(_, list)| list.clone())
+            .unwrap_or_default();
+        stops.push(SnippetStop {
+            start: base_utf16 + stop.start,
+            end: base_utf16 + stop.end,
+            choices: stop_choices,
+            choice_index: 0,
+        });
+    }
+    let end = base_utf16 + expanded.end;
+    let current_text = api.value();
+    let first = stops
+        .first()
+        .map(|stop| selection_for_stop(&current_text, stop))
+        .unwrap_or_else(|| EditorSelection::caret(position_at_utf16(&current_text, end)));
+    api.set_selections(vec![first]);
+    api.focus();
+    if stops.len() > 1
+        || (stops.len() == 1 && end != stops[0].end)
+        || stops.iter().any(|s| s.choices.len() > 1)
+    {
+        session().set(TabSession {
+            target: Some(target),
+            path: Some(path.to_path_buf()),
+            stops,
+            current: 0,
+            end,
+            last_text: current_text,
+        });
+    } else {
+        session().set(TabSession::default());
+    }
+    true
 }
 
 /// Apply a rendered expansion at `range` and select its first tabstop.
@@ -200,94 +630,153 @@ fn apply_expanded(
     if api.value() != text.as_str() {
         return false;
     }
+    let base_utf16 = utf16_offset_at(&text, range.start);
     let indent = line_indent(&text, range.start.line);
     expanded = indent_expanded(expanded, &indent);
-    let mut stops = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for stop in &expanded.tabstops {
-        if stop.index == 0 || !seen.insert(stop.index) {
-            continue;
-        }
-        let start = position_at(range.start, &expanded.text, stop.start);
-        let end = position_at(range.start, &expanded.text, stop.end);
-        stops.push((start, end));
-    }
-    let end = position_at(range.start, &expanded.text, expanded.end);
-    let first = stops
-        .first()
-        .map(|&(start, end)| {
-            if start == end {
-                EditorSelection::caret(start)
-            } else {
-                EditorSelection::new(start, end)
-            }
-        })
-        .unwrap_or_else(|| EditorSelection::caret(end));
-    api.edit(vec![EditorEdit::new(range, expanded.text)]);
-    api.set_selections(vec![first]);
-    api.focus();
-    if stops.len() > 1 || (stops.len() == 1 && end != stops[0].1) {
-        session().set(TabSession {
-            target: Some(target),
-            path: Some(path.to_path_buf()),
-            stops,
-            active: Some(first),
-            end,
-        });
-    } else {
-        session().set(TabSession::default());
-    }
-    true
+    api.edit(vec![EditorEdit::new(range, expanded.text.clone())]);
+    activate_snippet_session(target, path, base_utf16, expanded, &[])
 }
 
 pub(crate) fn has_session(target: EditorTarget) -> bool {
     let path = store::pane_path(target.split());
-    session().with(|s| s.target == Some(target) && s.path == path)
+    session().with(|s| s.target == Some(target) && s.path == path && !s.stops.is_empty())
+}
+
+pub(crate) fn active_has_choices(target: EditorTarget) -> bool {
+    let path = store::pane_path(target.split());
+    session().with(|s| {
+        s.target == Some(target)
+            && s.path == path
+            && s.stops
+                .get(s.current)
+                .is_some_and(|stop| stop.choices.len() > 1)
+    })
 }
 
 /// Move to the next tabstop of the active template session.
 pub(crate) fn advance_tabstop(target: EditorTarget) -> bool {
+    step_tabstop(target, true)
+}
+
+/// Move to the previous tabstop of the active template session.
+pub(crate) fn retreat_tabstop(target: EditorTarget) -> bool {
+    step_tabstop(target, false)
+}
+
+fn step_tabstop(target: EditorTarget, forward: bool) -> bool {
     let path = store::pane_path(target.split());
     let Some((_, api)) = target.api() else {
         return false;
     };
     let selections = api.selections();
-    let state = session().with_untracked(|s| s.clone());
+    let current_text = api.value();
+    let mut state = session().with_untracked(|s| s.clone());
     if state.target != Some(target) || state.path != path {
         return false;
     }
-    let Some(active) = state.active else {
-        return false;
-    };
-    if selections.len() != 1 || selections[0] != active {
+    if !sync_session_with_buffer(&mut state, &current_text, &selections) {
         session().set(TabSession::default());
         return false;
     }
-    let current = state
-        .stops
-        .iter()
-        .position(|&(start, end)| {
-            let sel = if start == end {
-                EditorSelection::caret(start)
-            } else {
-                EditorSelection::new(start, end)
-            };
-            sel == active
-        })
-        .unwrap_or(0);
-    if let Some(&(start, end)) = state.stops.get(current + 1) {
-        let selection = if start == end {
-            EditorSelection::caret(start)
+    if forward {
+        if let Some(next_stop) = state.stops.get(state.current + 1) {
+            state.current += 1;
+            let selection = selection_for_stop(&current_text, next_stop);
+            api.set_selections(vec![selection]);
+            session().set(state);
         } else {
-            EditorSelection::new(start, end)
-        };
+            let end_pos = position_at_utf16(&current_text, state.end);
+            api.set_selections(vec![EditorSelection::caret(end_pos)]);
+            session().set(TabSession::default());
+        }
+    } else if state.current > 0 {
+        state.current -= 1;
+        let selection = selection_for_stop(&current_text, &state.stops[state.current]);
         api.set_selections(vec![selection]);
-        session().update(|s| s.active = Some(selection));
+        session().set(state);
     } else {
-        api.set_selections(vec![EditorSelection::caret(state.end)]);
-        session().set(TabSession::default());
+        let selection = selection_for_stop(&current_text, &state.stops[0]);
+        api.set_selections(vec![selection]);
+        session().set(state);
     }
     api.focus();
+    true
+}
+
+/// Cycle options on a `${n|a,b,c|}` choice placeholder within an active session.
+pub(crate) fn cycle_choice(target: EditorTarget, forward: bool) -> bool {
+    let path = store::pane_path(target.split());
+    let Some((_, api)) = target.api() else {
+        return false;
+    };
+    let selections = api.selections();
+    let current_text = api.value();
+    let mut state = session().with_untracked(|s| s.clone());
+    if state.target != Some(target) || state.path != path {
+        return false;
+    }
+    if !sync_session_with_buffer(&mut state, &current_text, &selections) {
+        session().set(TabSession::default());
+        return false;
+    }
+    let Some(stop) = state.stops.get(state.current).cloned() else {
+        return false;
+    };
+    if stop.choices.len() < 2 {
+        return false;
+    }
+    let len = stop.choices.len();
+    let next_idx = if forward {
+        (stop.choice_index + 1) % len
+    } else {
+        (stop.choice_index + len - 1) % len
+    };
+    let replacement = stop.choices[next_idx].clone();
+    let new_units = replacement.encode_utf16().count();
+    let old_end = stop.end;
+    let delta = new_units as isize - (stop.end - stop.start) as isize;
+    let range = EditorRange::new(
+        position_at_utf16(&current_text, stop.start),
+        position_at_utf16(&current_text, stop.end),
+    );
+    api.edit(vec![EditorEdit::new(range, replacement)]);
+    let next_text = api.value();
+    if let Some(active) = state.stops.get_mut(state.current) {
+        active.end = active.start + new_units;
+        active.choice_index = next_idx;
+    }
+    for (idx, other) in state.stops.iter_mut().enumerate() {
+        if idx != state.current && other.start >= old_end {
+            other.start = (other.start as isize + delta).max(0) as usize;
+            other.end = (other.end as isize + delta).max(other.start as isize) as usize;
+        }
+    }
+    if state.end >= old_end {
+        state.end = (state.end as isize + delta).max(0) as usize;
+    }
+    state.last_text = next_text.clone();
+    let sel = selection_for_stop(&next_text, &state.stops[state.current]);
+    api.set_selections(vec![sel]);
+    session().set(state);
+    api.focus();
+    true
+}
+
+/// Exit the active snippet tabstop session while preserving buffer text.
+pub(crate) fn cancel_tabstop(target: EditorTarget) -> bool {
+    let path = store::pane_path(target.split());
+    let should_clear = session()
+        .with_untracked(|s| s.target == Some(target) && s.path == path && !s.stops.is_empty());
+    if !should_clear {
+        return false;
+    }
+    if let Some((_, api)) = target.api() {
+        if let Some(sel) = api.selections().first() {
+            api.set_selections(vec![EditorSelection::caret(sel.head)]);
+        }
+        api.focus();
+    }
+    session().set(TabSession::default());
     true
 }
 
@@ -713,6 +1202,77 @@ mod tests {
         );
         assert_eq!(out.text, "selected in Home (Index.ets) ");
         assert_eq!(out.end, out.text.encode_utf16().count());
+    }
+
+    #[test]
+    fn parse_snippet_extracts_nested_placeholders_choices_and_escapes() {
+        let parsed = parse_snippet(r"match ${1:val} { ${2|ok,err|} => ${3:run($4)}, \$0 }");
+        assert_eq!(parsed.expanded.text, "match val { ok => run(), $0 }");
+        let text = &parsed.expanded.text;
+        let stop_slice = |idx: u32| -> &str {
+            let stop = parsed
+                .expanded
+                .tabstops
+                .iter()
+                .find(|s| s.index == idx)
+                .unwrap();
+            let a = utf16_to_byte(text, stop.start);
+            let b = utf16_to_byte(text, stop.end);
+            &text[a..b]
+        };
+        fn utf16_to_byte(s: &str, units: usize) -> usize {
+            let mut seen = 0;
+            for (idx, ch) in s.char_indices() {
+                if seen >= units {
+                    return idx;
+                }
+                seen += ch.len_utf16();
+            }
+            s.len()
+        }
+        assert_eq!(stop_slice(1), "val");
+        assert_eq!(stop_slice(2), "ok");
+        assert_eq!(stop_slice(3), "run()");
+        assert_eq!(stop_slice(4), "");
+        assert_eq!(
+            parsed.choices,
+            vec![(2, vec!["ok".to_owned(), "err".to_owned()])]
+        );
+    }
+
+    #[test]
+    fn single_edit_sync_tracks_live_placeholder_replacements() {
+        let mut session = TabSession {
+            target: Some(EditorTarget::Primary),
+            path: Some(PathBuf::from("demo.ets")),
+            stops: vec![
+                SnippetStop {
+                    start: 3,
+                    end: 7,
+                    choices: vec![],
+                    choice_index: 0,
+                },
+                SnippetStop {
+                    start: 8,
+                    end: 11,
+                    choices: vec![],
+                    choice_index: 0,
+                },
+            ],
+            current: 0,
+            end: 13,
+            last_text: "fn name(arg) {}".into(),
+        };
+        let edited = "fn greet(arg) {}";
+        let ok = sync_session_with_buffer(
+            &mut session,
+            edited,
+            &[EditorSelection::caret(EditorPosition::new(0, 8))],
+        );
+        assert!(ok);
+        assert_eq!(session.stops[0].end, 8);
+        assert_eq!((session.stops[1].start, session.stops[1].end), (9, 12));
+        assert_eq!(session.end, 14);
     }
 }
 

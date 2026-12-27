@@ -348,11 +348,7 @@ impl Registry {
                 let server = (language.server || matches!(source, Source::Native(_)))
                     && (language.methods.is_empty() || language.methods.iter().any(|s| s == name));
                 let declarative = match method {
-                    Completion => {
-                        !language.snippets.is_empty()
-                            || !language.snippet_source.is_empty()
-                            || !language.keywords.is_empty()
-                    }
+                    Completion => language.has_snippet_resources() || !language.keywords.is_empty(),
                     FoldingRange => !language.queries.folds.is_empty(),
                     DocumentSymbol => !language.queries.outline.is_empty(),
                     _ => false,

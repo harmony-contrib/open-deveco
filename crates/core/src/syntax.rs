@@ -19,6 +19,8 @@ pub struct SyntaxStructure {
     pub indents: Vec<Range<usize>>,
     pub textobjects: Vec<SyntaxRegion>,
     pub runnables: Vec<SyntaxRegion>,
+    pub overrides: Vec<SyntaxRegion>,
+    pub redactions: Vec<Range<usize>>,
 }
 
 pub trait SyntaxService: Send + Sync {
@@ -27,6 +29,10 @@ pub trait SyntaxService: Send + Sync {
     }
     fn language_for_path(&self, _path: &Path) -> Option<&'static str> {
         None
+    }
+    /// Resolve a language using path hints and first-line shebang/header patterns.
+    fn language_for_content(&self, path: &Path, _text: &str) -> Option<String> {
+        self.language_for_path(path).map(str::to_owned)
     }
     /// Named Tree-sitter nodes for one exact UTF-8 document.
     fn syntax_tree(
