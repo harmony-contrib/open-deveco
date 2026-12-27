@@ -61,9 +61,11 @@ fn transient_escape_ui() -> bool {
         || crate::editor::find::is_open()
         || store::source::visible()
         || store::source::reference::form().with(|f| f.visible)
+        || crate::controls::any_overlay_open()
 }
 
 pub fn workspace_shell() -> impl IntoElement {
+    store::bind_workspace_window(nsh_core::element::desktop::current_window());
     store::git::watch();
     store::vision::watch(false);
     store::vision::watch(true);
@@ -77,12 +79,12 @@ pub fn workspace_shell() -> impl IntoElement {
         store::view_debugging::sync();
     });
     crate::plugins::bind_shortcuts();
-    let presentation = computed(store::presentation_mode_active);
+    let immersive = computed(|| store::presentation_mode_active() || store::zen_mode_active());
     effect(move || {
-        if !presentation.get() {
+        if !immersive.get() {
             return;
         }
-        nsh_core::element::on_key_with(
+        let handle = nsh_core::element::on_key_with_handle(
             "escape",
             nsh_core::element::KeyOptions {
                 when: nsh_core::keymap::When::Always,
@@ -90,10 +92,17 @@ pub fn workspace_shell() -> impl IntoElement {
             },
             move |_| {
                 if !crate::modals::is_open() && !transient_escape_ui() {
-                    store::exit_presentation_mode();
+                    if store::presentation_mode_active() {
+                        store::exit_presentation_mode();
+                    } else if store::zen_mode_active() {
+                        store::exit_zen_mode();
+                    }
                 }
             },
         );
+        effect(move || {
+            handle.set_pass_through(crate::modals::is_open() || transient_escape_ui());
+        });
     });
     let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
@@ -112,8 +121,12 @@ pub fn workspace_shell() -> impl IntoElement {
                 store::clear_hover_tooltip();
                 store::hide_signature();
                 store::close_quick_eval();
-                if !transient && store::presentation_mode_active() {
-                    store::exit_presentation_mode();
+                if !transient {
+                    if store::presentation_mode_active() {
+                        store::exit_presentation_mode();
+                    } else if store::zen_mode_active() {
+                        store::exit_zen_mode();
+                    }
                 }
             }
             crate::workbench::key(shift, e)
@@ -3608,6 +3621,301 @@ mod tests {
         app.wait_for("id:workspace-footer")?;
         app.press_key("y")?;
         app.wait_for("text:/content=.*y/")?;
+        Ok(())
+    }
+
+    #[component]
+    fn ZenModeHarness() -> impl IntoElement {
+        crate::project_window("zen".into(), String::from("Zen"))
+            .default_size(size(px(1160.), px(740.)))
+            .content(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+                crate::workbench::apply_keymap(Default::default());
+                crate::workbench::bind(false);
+                store::seed_plugin_editor_arkts("const zenProbe = 1;\n");
+                store::quick_preference(|p| {
+                    p.font_size = 18;
+                    p.interface.zoom_percent = 125;
+                });
+                store::toggle_bottom_panel();
+                let window = nsh_core::element::desktop::current_window();
+                let probe = |key: &'static str, value: fn() -> String| {
+                    text(move || format!("{key}={}", value()))
+                };
+                view()
+                    .relative()
+                    .size_full()
+                    .flex_col()
+                    .child(crate::theme::display::attach())
+                    .child(
+                        when(
+                            || store::current_screen() == store::AppScreen::Workspace,
+                            workspace_shell,
+                        )
+                        .otherwise(|| text("screen=Welcome")),
+                    )
+                    .child(crate::plugins::plugin_window())
+                    .child(crate::controls::floating_context_menu_layer())
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(2.))
+                            .bottom(px(2.))
+                            .flex_col()
+                            .child(probe("zen", || store::zen_mode_active().to_string()))
+                            .child(probe("df", || store::distraction_free().to_string()))
+                            .child(probe("pres", || {
+                                store::presentation_mode_active().to_string()
+                            }))
+                            .child(probe("font", || store::pane_font_size(false).to_string()))
+                            .child(probe("zoom", || crate::theme::display::zoom().to_string()))
+                            .child(probe("content", || {
+                                store::active_content().replace('\n', "|")
+                            }))
+                            .child(
+                                crate::controls::secondary_button("Host Fullscreen", {
+                                    let w = window.clone();
+                                    move || w.set_mode(nsh_core::desktop::WindowMode::FullScreen)
+                                })
+                                .test_id("zen-host-fullscreen"),
+                            )
+                            .child(
+                                crate::controls::secondary_button("Host Normal", {
+                                    let w = window.clone();
+                                    move || w.set_mode(nsh_core::desktop::WindowMode::Normal)
+                                })
+                                .test_id("zen-host-normal"),
+                            )
+                            .child(
+                                crate::controls::secondary_button("Theme Dark", || {
+                                    nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                                })
+                                .test_id("zen-theme-dark"),
+                            )
+                            .child(
+                                crate::controls::secondary_button("Toggle DF", || {
+                                    store::toggle_distraction_free();
+                                })
+                                .test_id("zen-toggle-df"),
+                            )
+                            .child(
+                                crate::controls::popup(Placement::Bottom)
+                                    .trigger(
+                                        crate::controls::secondary_button("Zen Popover", || {})
+                                            .test_id("zen-popover-trigger"),
+                                    )
+                                    .child(text("ZenPopoverBody")),
+                            )
+                            .child(
+                                crate::controls::secondary_button(
+                                    "Back Welcome",
+                                    store::back_to_welcome,
+                                )
+                                .test_id("zen-back-welcome"),
+                            ),
+                    )
+            })
+    }
+
+    fn wait_window_mode(
+        app: &mut Headless,
+        id: &str,
+        expected: nsh_core::desktop::WindowMode,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while app
+            .window_state(id)?
+            .is_none_or(|state| state.mode != expected)
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "window {id} did not reach {expected:?}: {:?}",
+                    app.window_state(id)?
+                ));
+            }
+            let _ = app.next_change(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zen_mode_toggles_from_windowed_and_fullscreen_starts_and_restores_layout_menu_and_focus()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ZenModeHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1600.), px(960.));
+        let mut app = Headless::start(config).expect("zen mode start");
+        app.wait_for("zen=false")?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("id:workspace-toolbar")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+
+        let left_bounds = app.screen().layout("id:workspace-left")?.unwrap().bounds;
+        let dock_bounds = app.screen().layout("id:workspace-dock")?.unwrap().bounds;
+
+        // Phase 1: Enter Zen Mode from Windowed state via View -> Appearance menu.
+        presentation_menu(&mut app, "Enter Zen Mode")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.wait_for("font=18")?;
+        app.wait_for("zoom=125")?;
+        app.wait_for_gone("id:workspace-left", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-dock", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-footer", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-toolbar", Duration::from_secs(1))?;
+
+        // Editor holds focus while in Zen Mode.
+        app.press_key("z")?;
+        app.wait_for("text:/content=.*z/")?;
+
+        // Opening Find in File and pressing Escape closes transient Find first without leaving Zen Mode.
+        app.press_key("ctrl+f")?;
+        app.wait_for("id:find.query")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:find.query", Duration::from_secs(1))?;
+        app.wait_for("zen=true")?;
+
+        // Opening the top-level View menu while in Zen Mode and pressing Escape dismisses the menu
+        // first without leaving Zen Mode.
+        app.press("View")?;
+        app.wait_for("Appearance")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Appearance", Duration::from_secs(1))?;
+        app.wait_for("zen=true")?;
+
+        // Opening a tracked Popover while in Zen Mode and pressing Escape closes the popover first.
+        app.press("id:zen-popover-trigger")?;
+        app.wait_for("ZenPopoverBody")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("ZenPopoverBody", Duration::from_secs(1))?;
+        app.wait_for("zen=true")?;
+
+        // Next Escape exits Zen Mode and restores Normal window, tool windows, toolbar/menu, and focus.
+        app.press_key("escape")?;
+        app.wait_for("zen=false")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("id:workspace-toolbar")?;
+        assert_eq!(
+            app.screen().layout("id:workspace-left")?.unwrap().bounds,
+            left_bounds
+        );
+        assert_eq!(
+            app.screen().layout("id:workspace-dock")?.unwrap().bounds,
+            dock_bounds
+        );
+        app.press_key("a")?;
+        app.wait_for("text:/content=.*a/")?;
+
+        // Verify View -> Appearance shows "Enter Zen Mode" again after exit.
+        presentation_menu(&mut app, "Enter Zen Mode")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=false")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+
+        // Phase 2: Enter Zen Mode from already FullScreen (+ Dark theme) and exit via shortcut / Find Action.
+        app.press("id:zen-theme-dark")?;
+        app.press("id:zen-host-fullscreen")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=true")?;
+        app.wait_for_gone("id:workspace-left", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-toolbar", Duration::from_secs(1))?;
+
+        // Exit Zen Mode with keyboard shortcut: stays in FullScreen, restores panels, menu & editor focus.
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=false")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("id:workspace-toolbar")?;
+        app.press_key("b")?;
+        app.wait_for("text:/content=.*b/")?;
+
+        // Phase 3: FullScreen + Distraction Free -> Find Action -> Toggle Zen Mode -> Escape keeps DF=true & FullScreen.
+        app.press("id:zen-toggle-df")?;
+        app.wait_for("df=true")?;
+        app.press_key("ctrl+shift+a")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Toggle Zen Mode")?;
+        app.wait_for("Toggle Zen Mode")?;
+        app.press_key("enter")?;
+        app.wait_for("zen=true")?;
+        app.press_key("escape")?;
+        app.wait_for("zen=false")?;
+        app.wait_for("df=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        Ok(())
+    }
+
+    #[test]
+    fn zen_mode_exits_cleanly_on_external_fullscreen_exit_and_mode_switch() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ZenModeHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1600.), px(960.));
+        let mut app = Headless::start(config).expect("zen mode external exit");
+        app.wait_for("zen=false")?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-toolbar")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+
+        // Enter Zen Mode from windowed start via View -> Appearance (`Normal` -> `FullScreen`).
+        presentation_menu(&mut app, "Enter Zen Mode")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.wait_for_gone("id:workspace-left", Duration::from_secs(1))?;
+        app.wait_for_gone("id:workspace-toolbar", Duration::from_secs(1))?;
+
+        // Simulating OS / external fullscreen exit automatically leaves Zen Mode and restores UI.
+        app.press("id:zen-host-normal")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+        app.wait_for("zen=false")?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("id:workspace-toolbar")?;
+        app.press_key("m")?;
+        app.wait_for("text:/content=.*m/")?;
+        app.press("Main Menu")?;
+        app.wait_for("View")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("View", Duration::from_secs(1))?;
+
+        // Switching Zen Mode -> Presentation Mode -> Escape cleanly resets window and restores panels.
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press_key("ctrl+alt+shift+p")?;
+        app.wait_for("pres=true")?;
+        app.wait_for("zen=false")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+        app.press_key("escape")?;
+        app.wait_for("pres=false")?;
+        app.wait_for("id:workspace-left")?;
+        app.wait_for("id:workspace-dock")?;
+        app.wait_for("id:workspace-toolbar")?;
+
+        // Leaving a project back to Welcome while in Zen Mode cleanly exits Zen Mode & FullScreen.
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press("id:zen-back-welcome")?;
+        app.wait_for("screen=Welcome")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+        app.wait_for("zen=false")?;
         Ok(())
     }
 

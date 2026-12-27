@@ -522,6 +522,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         };
     let (missing_breakpoint_files, cleaned_breakpoints) =
         super::debug::reconcile_loaded_breakpoints(&files, &mut debug_breakpoints);
+    if state().with_untracked(|s| s.screen == AppScreen::Welcome || s.project.root != project.root)
+    {
+        super::exit_zen_mode_for_navigation();
+    }
 
     state().update(|s| {
         if !recent_projects.is_empty() {
@@ -540,8 +544,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.active_left_tab = LeftToolTab::Project;
             s.active_right_tab = RightPanelTab::Previewer;
             s.active_bottom_tab = BottomTab::BuildOutput;
-            // A presentation session belongs to the previous project's dock.
+            // A presentation or zen session belongs to the previous project's dock.
             s.presentation_mode = None;
+            s.zen_mode = None;
         }
         s.breakpoints = debug_breakpoints.breakpoints.clone();
         s.removed_line_breakpoints.clear();
@@ -1271,6 +1276,7 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    super::exit_zen_mode_for_navigation();
     crate::windows::breakpoints::close();
     super::inspection::reset();
     super::todo::reset();
@@ -1291,8 +1297,9 @@ pub fn back_to_welcome() {
         s.exceptions = Default::default();
         s.native_exceptions = (false, false);
         s.watches.clear();
-        // Do not carry a temporary presentation session across projects.
+        // Do not carry a temporary presentation or zen session across projects.
         s.presentation_mode = None;
+        s.zen_mode = None;
     });
 }
 
@@ -3075,6 +3082,92 @@ mod tests {
         app.wait_for("Run Watcher Sync Check")?;
         app.press("Run Watcher Sync Check")?;
         app.wait_for("watcher-sync-ok")?;
+        Ok(())
+    }
+
+    #[test]
+    fn zen_mode_exits_cleanly_on_back_to_welcome_and_project_switch() -> Result<(), String> {
+        #[component]
+        fn Harness() -> impl IntoElement {
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+            let root_a = open_deveco_core::path::normalize_workspace_path(dir_a.path());
+            let root_b = open_deveco_core::path::normalize_workspace_path(dir_b.path());
+            std::fs::write(root_a.join("build-profile.json5"), "{}").unwrap();
+            std::fs::write(root_b.join("build-profile.json5"), "{}").unwrap();
+            let dirs = std::rc::Rc::new((dir_a, dir_b));
+            crate::project_window("proj-zen".into(), String::from("ProjZen")).content(move || {
+                let _keep = dirs.clone();
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                crate::plugins::initialize();
+                super::bind_workspace_window(nsh_core::element::desktop::current_window());
+                open_here(vec![root_a.clone()]);
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(text(move || {
+                        format!(
+                            "screen={:?}:zen={}:root={}",
+                            super::current_screen(),
+                            super::zen_mode_active(),
+                            super::current_project_root().display()
+                        )
+                    }))
+                    .child(crate::controls::secondary_button("Enter Zen", || {
+                        super::toggle_zen_mode();
+                    }))
+                    .child(crate::controls::secondary_button("Switch Project", {
+                        let root_b = root_b.clone();
+                        move || open_here(vec![root_b.clone()])
+                    }))
+                    .child(crate::controls::secondary_button(
+                        "Close Project",
+                        back_to_welcome,
+                    ))
+            })
+        }
+
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        let wait_mode = |app: &mut nsh_testing::Headless,
+                         expected: nsh_core::desktop::WindowMode|
+         -> Result<(), String> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while app
+                .window_state("proj-zen")?
+                .is_none_or(|state| state.mode != expected)
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("window did not reach {expected:?}"));
+                }
+                let _ = app.next_change(std::time::Duration::from_millis(20));
+            }
+            Ok(())
+        };
+
+        app.wait_for("text:/screen=Workspace:zen=false:/")?;
+        wait_mode(&mut app, nsh_core::desktop::WindowMode::Normal)?;
+
+        // Switching projects while in Zen Mode exits Zen Mode & restores Normal window.
+        app.press("Enter Zen")?;
+        app.wait_for("text:/screen=Workspace:zen=true:/")?;
+        wait_mode(&mut app, nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press("Switch Project")?;
+        app.wait_for("text:/screen=Workspace:zen=false:/")?;
+        wait_mode(&mut app, nsh_core::desktop::WindowMode::Normal)?;
+
+        // Closing to Welcome while in Zen Mode exits Zen Mode & restores Normal window.
+        app.press("Enter Zen")?;
+        app.wait_for("text:/screen=Workspace:zen=true:/")?;
+        wait_mode(&mut app, nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press("Close Project")?;
+        app.wait_for("text:/screen=Welcome:zen=false:/")?;
+        wait_mode(&mut app, nsh_core::desktop::WindowMode::Normal)?;
         Ok(())
     }
 }

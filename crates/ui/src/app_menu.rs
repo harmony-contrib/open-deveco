@@ -38,6 +38,18 @@ fn presentation_mode_item() -> Item {
     )
 }
 
+fn zen_mode_item() -> Item {
+    let key = if store::zen_mode_active() {
+        "menu.exit_zen_mode"
+    } else {
+        "menu.zen_mode"
+    };
+    with_shortcut(
+        command(tr_string(key)(), true, store::toggle_zen_mode),
+        "appearance.zen_mode",
+    )
+}
+
 // AppKit may still dispatch a disabled menu item through accessibility.
 // Omit the callback as well as dimming the native item.
 pub(crate) fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
@@ -474,7 +486,7 @@ fn view_menu() -> Item {
             [
                 presentation_mode_item(),
                 action_if(
-                    !store::presentation_mode_active(),
+                    !store::presentation_mode_active() && !store::zen_mode_active(),
                     if distraction_free() {
                         "menu.exit_distraction_free"
                     } else {
@@ -482,6 +494,7 @@ fn view_menu() -> Item {
                     },
                     toggle_distraction_free,
                 ),
+                zen_mode_item(),
                 Item::role(Role::ToggleFullScreen),
                 zoom_menu(),
                 registered_action("appearance.ui_font"),
@@ -1474,10 +1487,13 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                 store::breadcrumbs::position(),
                 store::breadcrumbs::members(),
                 store::status_bar_visible(),
-                store::toolbar_visible(),
+                (store::toolbar_visible(), store::tool_window_bars_visible()),
                 crate::theme::display::zoom(),
-                distraction_free(),
-                store::presentation_mode_active(),
+                (
+                    distraction_free(),
+                    store::presentation_mode_active(),
+                    store::zen_mode_active(),
+                ),
                 store::can_undo_plugin_workspace_edit(),
                 store::can_redo_plugin_workspace_edit(),
                 (plugins::menu_revision(), store::tool_running()),

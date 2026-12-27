@@ -4,6 +4,7 @@
 //! overlaid on the persisted preferences, while the dock and file presentation
 //! state are captured so leaving restores them exactly.
 use super::{dock, editor::CompactPane, groups::Presentation, *};
+use nsh_core::desktop::WindowMode;
 use open_deveco_core::model::InterfacePreferences;
 use std::path::PathBuf;
 
@@ -28,7 +29,7 @@ pub(super) fn presentation_font_size(prefs: &IdePreferences) -> u16 {
 }
 
 #[derive(Clone)]
-pub(super) struct PresentationMode {
+pub(super) struct LayoutSnapshot {
     /// The complete dock model, including open tabs, placements, sizes, split
     /// ratios, pins, grouped tabs and removal history.
     pub(super) dock: dock::Layout,
@@ -38,21 +39,28 @@ pub(super) struct PresentationMode {
     pub(super) maximized_tool: Option<dock::Tool>,
     pub(super) compact_pane: Option<CompactPane>,
     pub(super) distraction_free: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PresentationMode {
+    pub(super) layout: LayoutSnapshot,
     pub(super) editor_font_size: u16,
     pub(super) zoom_percent: u16,
     pub(super) presentations: std::collections::HashMap<PathBuf, Presentation>,
 }
 
-impl IdeState {
-    pub(super) fn is_presentation_mode(&self) -> bool {
-        self.presentation_mode.is_some()
-    }
+#[derive(Clone)]
+pub(super) struct ZenMode {
+    pub(super) layout: LayoutSnapshot,
+    pub(super) prior_window_mode: Option<WindowMode>,
+}
 
-    pub(super) fn begin_presentation_mode(&mut self) {
-        if self.presentation_mode.is_some() {
-            return;
-        }
-        let session = PresentationMode {
+#[derive(Clone, Default)]
+struct WorkspaceWindow(Option<nsh_core::element::desktop::WindowRef>);
+
+impl IdeState {
+    fn capture_layout(&self) -> LayoutSnapshot {
+        LayoutSnapshot {
             dock: self.dock.clone(),
             active_left_tab: self.active_left_tab,
             active_right_tab: self.active_right_tab,
@@ -60,6 +68,40 @@ impl IdeState {
             maximized_tool: self.maximized_tool,
             compact_pane: self.compact_pane,
             distraction_free: self.distraction_free,
+        }
+    }
+
+    fn restore_layout(&mut self, layout: LayoutSnapshot) {
+        self.dock = layout.dock;
+        self.active_left_tab = layout.active_left_tab;
+        self.active_right_tab = layout.active_right_tab;
+        self.active_bottom_tab = layout.active_bottom_tab;
+        self.maximized_tool = layout.maximized_tool;
+        self.compact_pane = layout.compact_pane;
+        self.distraction_free = layout.distraction_free;
+    }
+
+    pub(super) fn is_presentation_mode(&self) -> bool {
+        self.presentation_mode.is_some()
+    }
+
+    pub(super) fn is_zen_mode(&self) -> bool {
+        self.zen_mode.is_some()
+    }
+
+    pub(super) fn is_distraction_free_layout(&self) -> bool {
+        self.distraction_free || self.is_presentation_mode() || self.is_zen_mode()
+    }
+
+    pub(super) fn begin_presentation_mode(&mut self) {
+        if self.presentation_mode.is_some() {
+            return;
+        }
+        if let Some(zen) = self.zen_mode.take() {
+            self.restore_layout(zen.layout);
+        }
+        let session = PresentationMode {
+            layout: self.capture_layout(),
             editor_font_size: presentation_font_size(&self.preferences),
             zoom_percent: PRESENTATION_ZOOM_PERCENT,
             presentations: self.groups.presentation.clone(),
@@ -71,14 +113,28 @@ impl IdeState {
         let Some(mode) = self.presentation_mode.take() else {
             return;
         };
-        self.dock = mode.dock;
-        self.active_left_tab = mode.active_left_tab;
-        self.active_right_tab = mode.active_right_tab;
-        self.active_bottom_tab = mode.active_bottom_tab;
-        self.maximized_tool = mode.maximized_tool;
-        self.compact_pane = mode.compact_pane;
-        self.distraction_free = mode.distraction_free;
+        self.restore_layout(mode.layout);
         self.groups.presentation = mode.presentations;
+    }
+
+    pub(super) fn begin_zen_mode(&mut self, prior_window_mode: Option<WindowMode>) {
+        if self.zen_mode.is_some() {
+            return;
+        }
+        if self.presentation_mode.is_some() {
+            self.end_presentation_mode();
+        }
+        let session = ZenMode {
+            layout: self.capture_layout(),
+            prior_window_mode,
+        };
+        self.zen_mode = Some(session);
+    }
+
+    pub(super) fn end_zen_mode(&mut self) -> Option<Option<WindowMode>> {
+        let mode = self.zen_mode.take()?;
+        self.restore_layout(mode.layout);
+        Some(mode.prior_window_mode)
     }
 
     /// The editor preference or presentation override, before per-file zoom.
@@ -116,17 +172,24 @@ pub(crate) fn presentation_mode_active() -> bool {
     state().with(|s| s.is_presentation_mode())
 }
 
+pub(crate) fn zen_mode_active() -> bool {
+    state().with(|s| s.is_zen_mode())
+}
+
 pub(crate) fn distraction_free() -> bool {
     state().with(|s| s.distraction_free)
 }
 
-/// Panels and stripes are hidden in both distraction-free and presentation
-/// modes, but their dock state is only entered/restored by presentation mode.
+/// Panels and stripes are hidden in distraction-free, presentation, and zen
+/// modes, while dock state is snapshotted and restored by presentation and zen.
 pub(crate) fn distraction_free_layout() -> bool {
-    state().with(|s| s.distraction_free || s.is_presentation_mode())
+    state().with(|s| s.is_distraction_free_layout())
 }
 
 pub(crate) fn toggle_distraction_free() {
+    if presentation_mode_active() || zen_mode_active() {
+        return;
+    }
     state().update(|s| s.distraction_free = !s.distraction_free);
 }
 
@@ -135,7 +198,7 @@ pub(crate) fn status_bar_preference() -> bool {
 }
 
 pub(crate) fn status_bar_visible() -> bool {
-    state().with(|s| !s.distraction_free && !s.is_presentation_mode() && s.preferences.status_bar)
+    state().with(|s| !s.is_distraction_free_layout() && s.preferences.status_bar)
 }
 
 pub(crate) fn toggle_status_bar() {
@@ -151,7 +214,7 @@ pub(crate) fn toolbar_preference() -> bool {
 }
 
 pub(crate) fn toolbar_visible() -> bool {
-    state().with(|s| !s.distraction_free && !s.is_presentation_mode() && s.preferences.toolbar)
+    state().with(|s| !s.is_distraction_free_layout() && s.preferences.toolbar)
 }
 
 pub(crate) fn toggle_toolbar() {
@@ -167,9 +230,7 @@ pub(crate) fn tool_window_bars_preference() -> bool {
 }
 
 pub(crate) fn tool_window_bars_visible() -> bool {
-    state().with(|s| {
-        !s.distraction_free && !s.is_presentation_mode() && s.preferences.tool_window_bars
-    })
+    state().with(|s| !s.is_distraction_free_layout() && s.preferences.tool_window_bars)
 }
 
 pub(crate) fn toggle_tool_window_bars() {
@@ -200,9 +261,36 @@ fn focus_editor() {
     });
 }
 
+fn workspace_window() -> Option<nsh_core::element::desktop::WindowRef> {
+    crate::projects::local::<WorkspaceWindow>().with_untracked(|slot| slot.0.clone())
+}
+
+/// Bind the workspace host window so Zen Mode can snapshot and restore
+/// full-screen state and exit cleanly if OS full-screen ends externally.
+pub(crate) fn bind_workspace_window(window: nsh_core::element::desktop::WindowRef) {
+    crate::projects::local::<WorkspaceWindow>().set(WorkspaceWindow(Some(window.clone())));
+    let was_fullscreen = std::cell::Cell::new(false);
+    effect(move || {
+        let is_fullscreen = window
+            .state()
+            .is_some_and(|s| s.mode == WindowMode::FullScreen);
+        let was = was_fullscreen.replace(is_fullscreen);
+        if was && !is_fullscreen {
+            untracked(|| {
+                if zen_mode_active() {
+                    finish_zen_mode(false, true);
+                }
+            });
+        }
+    });
+}
+
 pub(crate) fn enter_presentation_mode() {
     if presentation_mode_active() {
         return;
+    }
+    if zen_mode_active() {
+        exit_zen_mode();
     }
     state().update(|s| s.begin_presentation_mode());
     dock::set_active_tool(None);
@@ -223,6 +311,60 @@ pub(crate) fn toggle_presentation_mode() {
         exit_presentation_mode();
     } else {
         enter_presentation_mode();
+    }
+}
+
+pub(crate) fn enter_zen_mode() {
+    if zen_mode_active() {
+        return;
+    }
+    if presentation_mode_active() {
+        exit_presentation_mode();
+    }
+    let window = workspace_window();
+    let prior_mode = window.as_ref().and_then(|w| w.state()).map(|s| s.mode);
+    state().update(|s| s.begin_zen_mode(prior_mode));
+    dock::set_active_tool(None);
+    focus_editor();
+    if prior_mode != Some(WindowMode::FullScreen)
+        && let Some(window) = window
+    {
+        window.set_mode(WindowMode::FullScreen);
+    }
+}
+
+fn finish_zen_mode(restore_window: bool, restore_focus: bool) {
+    if !zen_mode_active() {
+        return;
+    }
+    let mut prior = None;
+    state().update(|s| prior = s.end_zen_mode());
+    dock::set_active_tool(None);
+    if restore_focus {
+        focus_editor();
+    }
+    if restore_window
+        && let Some(Some(prev)) = prior
+        && prev != WindowMode::FullScreen
+        && let Some(window) = workspace_window()
+    {
+        window.set_mode(prev);
+    }
+}
+
+pub(crate) fn exit_zen_mode() {
+    finish_zen_mode(true, true);
+}
+
+pub(crate) fn exit_zen_mode_for_navigation() {
+    finish_zen_mode(true, false);
+}
+
+pub(crate) fn toggle_zen_mode() {
+    if zen_mode_active() {
+        exit_zen_mode();
+    } else {
+        enter_zen_mode();
     }
 }
 
@@ -459,5 +601,85 @@ mod tests {
         s.end_presentation_mode();
         assert!(visible(&s));
         assert!(s.preferences.toolbar);
+    }
+
+    #[test]
+    fn zen_mode_snapshots_and_restores_window_mode_distraction_free_and_dock_without_font_overrides()
+     {
+        let mut s = state_with_file();
+        s.preferences.font_size = 18;
+        s.preferences.interface.font_size = 16;
+        s.preferences.interface.zoom_percent = 125;
+        s.distraction_free = false;
+        s.open_tool(dock::Tool::Bottom(BottomTab::Terminal));
+        s.active_left_tab = LeftToolTab::Project;
+        s.active_right_tab = RightPanelTab::Assistant;
+        s.active_bottom_tab = BottomTab::Terminal;
+        s.maximized_tool = Some(dock::Tool::Bottom(BottomTab::Terminal));
+        s.compact_pane = Some(CompactPane::Editor);
+        let saved_dock = s.dock.snapshot();
+
+        // 1. Enter from windowed state (`WindowMode::Normal`) with `distraction_free = false`.
+        s.begin_zen_mode(Some(WindowMode::Normal));
+        assert!(s.is_zen_mode());
+        assert!(s.is_distraction_free_layout());
+        // Zen mode hides chrome without forcing Presentation Mode font/zoom scaling.
+        assert!(!s.distraction_free);
+        assert_eq!(s.editor_base_size(), 18);
+        assert_eq!(s.effective_interface().zoom_percent, 125);
+
+        // Mutate dock/tabs transiently during Zen Mode.
+        s.open_tool(dock::Tool::Bottom(BottomTab::Problems));
+        s.active_left_tab = LeftToolTab::Bookmarks;
+        s.active_right_tab = RightPanelTab::Previewer;
+        s.active_bottom_tab = BottomTab::Problems;
+        s.maximized_tool = None;
+        s.compact_pane = Some(CompactPane::Left);
+
+        let restored = s.end_zen_mode();
+        assert_eq!(restored, Some(Some(WindowMode::Normal)));
+        assert!(!s.is_zen_mode());
+        assert!(!s.is_distraction_free_layout());
+        assert!(!s.distraction_free);
+        assert_eq!(s.dock.snapshot(), saved_dock);
+        assert_eq!(s.active_left_tab, LeftToolTab::Project);
+        assert_eq!(s.active_right_tab, RightPanelTab::Assistant);
+        assert_eq!(s.active_bottom_tab, BottomTab::Terminal);
+        assert_eq!(
+            s.maximized_tool,
+            Some(dock::Tool::Bottom(BottomTab::Terminal))
+        );
+        assert_eq!(s.compact_pane, Some(CompactPane::Editor));
+
+        // 2. Enter from already FullScreen + already Distraction Free (`true`).
+        s.distraction_free = true;
+        s.begin_zen_mode(Some(WindowMode::FullScreen));
+        assert!(s.is_zen_mode());
+        assert!(s.is_distraction_free_layout());
+        let restored_fs = s.end_zen_mode();
+        assert_eq!(restored_fs, Some(Some(WindowMode::FullScreen)));
+        assert!(!s.is_zen_mode());
+        assert!(s.distraction_free);
+        assert!(s.is_distraction_free_layout());
+
+        // 3. Interplay with Presentation Mode never stacks or loses original dock state.
+        s.distraction_free = false;
+        s.begin_presentation_mode();
+        assert!(s.is_presentation_mode());
+        assert_eq!(s.editor_base_size(), 31);
+        s.begin_zen_mode(Some(WindowMode::Maximized));
+        assert!(!s.is_presentation_mode());
+        assert!(s.is_zen_mode());
+        assert_eq!(s.editor_base_size(), 18);
+        assert_eq!(s.effective_interface().zoom_percent, 125);
+        assert!(!s.distraction_free);
+
+        s.begin_presentation_mode();
+        assert!(!s.is_zen_mode());
+        assert!(s.is_presentation_mode());
+        s.end_presentation_mode();
+        assert!(!s.is_presentation_mode());
+        assert_eq!(s.dock.snapshot(), saved_dock);
+        assert!(!s.distraction_free);
     }
 }
