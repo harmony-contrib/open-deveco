@@ -90,11 +90,11 @@ fn hide_active_tool_shortcut(fallback_inspection: bool) {
     }
 }
 
-fn hide_all_tools_shortcut() {
+fn run_dock_shortcut(id: &'static str) {
     if crate::controls::any_overlay_open() {
         return;
     }
-    let command = action("window.hide_all_tools");
+    let command = action(id);
     if (command.enabled)() {
         (command.run)();
     }
@@ -308,6 +308,7 @@ actions! {
         "window.hide_active_tool", "shift+escape", "", store::dock::can_hide_active_tool, store::dock::hide_active_tool;
         "window.hide_side_tools", "", "", store::dock::can_hide_side_tools, store::dock::hide_side_tools;
         "window.hide_all_tools", "mod+shift+f12", "mod+shift+f12", store::dock::can_hide_or_restore_all_tools, store::dock::toggle_all_tools;
+        "window.jump_to_last_tool", "f12", "", store::dock::can_jump_to_last_tool, store::dock::jump_to_last_tool;
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
@@ -955,7 +956,12 @@ pub(crate) fn bind(welcome: bool) {
                     hide_active_tool_shortcut(shared_hide_stroke);
                 });
             } else if action.id == "window.hide_all_tools" {
-                crate::bind_main_shortcut(key, hide_all_tools_shortcut);
+                crate::bind_main_shortcut(key, || run_dock_shortcut("window.hide_all_tools"));
+            } else if action.id == "window.jump_to_last_tool" {
+                // DevEco binds F12 here; override NSH editor's built-in F12 GoToDefinition.
+                crate::bind_main_shortcut_over_focused(key, || {
+                    run_dock_shortcut("window.jump_to_last_tool")
+                });
             } else {
                 crate::bind_main_shortcut(key, move || {
                     if (action.enabled)() {

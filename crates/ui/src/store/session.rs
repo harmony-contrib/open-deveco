@@ -148,6 +148,7 @@ pub(super) fn open_tabs(
 pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>) {
     s.split_ratio = None;
     s.dock = Default::default();
+    s.dock_focus_history.clear();
     s.hidden_tools_snapshot = None;
     s.cursor_line = 0;
     s.cursor_column = 0;

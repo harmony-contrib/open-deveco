@@ -1216,6 +1216,8 @@ window:
   hide_all_tools: "Hide All Windows"
   restore_all_tools: "Restore Windows"
   hide_all_tools_unavailable: "Requires at least one visible or restorable tool window"
+  jump_to_last_tool: "Jump to Last Tool Window"
+  jump_to_last_tool_unavailable: "Requires a previously focused tool window"
   close_active_tab_unavailable: "The active tab cannot be closed"
   close_other_tabs_unavailable: "No other tabs can be closed"
   close_all_tabs_unavailable: "No tabs can be closed"

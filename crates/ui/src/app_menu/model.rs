@@ -1219,10 +1219,13 @@ mod tests {
         assert_eq!(active.children[0].children[4].checked, Some(true));
 
         terminal.toggle();
-        // Float Previewer stays visible so Active Tool Window remains open for Hide All Windows;
-        // once Previewer is closed as well and no snapshot is stored, the submenu disables.
         assert!(!active_menu().disabled);
         previewer.toggle();
+        // Jump to Last Tool Window keeps Active Tool Window enabled while a focused tool stays in
+        // MRU; removing both focused tools disables the submenu completely.
+        assert!(!active_menu().disabled);
+        previewer.remove();
+        terminal.remove();
         assert!(active_menu().disabled);
         text("Active tool menu")
     }
@@ -4693,6 +4696,10 @@ mod tests {
         assert!(!hide_item(false).0);
         assert!(hide_item(false).1.disabled);
         store::dock::hide_side_tools();
+        assert!(!hide_item(false).0);
+        assert!(hide_item(false).1.disabled);
+        bookmarks.remove();
+        project.remove();
         assert!(hide_item(false).0);
 
         // Live keymap override reflects immediately on the menu item.
@@ -4841,6 +4848,15 @@ mod tests {
         assert!(!(crate::workbench::action("window.hide_side_tools").enabled)());
         Tool::Bottom(store::BottomTab::Run).toggle();
         previewer.toggle();
+        assert!(!side_item(false).0);
+        for tool in [
+            Tool::Left(store::LeftToolTab::Project),
+            terminal,
+            previewer,
+            Tool::Bottom(store::BottomTab::Run),
+        ] {
+            tool.remove();
+        }
         assert!(side_item(false).0);
 
         // Keymap override updates custom and native shortcuts immediately.
@@ -4994,11 +5010,12 @@ mod tests {
         assert!(project.visible() && terminal.visible());
         assert_eq!(all_item(false).1.label, "Hide All Windows");
 
-        // Closing tools without a snapshot disables both submenu and Hide All Windows with detail.
+        // Closing tools without a snapshot disables Hide All Windows with detail, while parent
+        // Active Tool Window remains enabled as long as a focused tool stays in MRU.
         terminal.toggle();
         store::dock::hide_side_tools();
         let (idle_disabled, idle_item) = all_item(false);
-        assert!(idle_disabled && idle_item.disabled && idle_item.run.is_none());
+        assert!(!idle_disabled && idle_item.disabled && idle_item.run.is_none());
         assert_eq!(idle_item.label, "Hide All Windows");
         assert_eq!(
             idle_item.detail.as_deref(),
@@ -5109,5 +5126,194 @@ mod tests {
         app.wait_for(
             "HideAllMenu:Hide All Windows:Requires at least one visible or restorable tool window",
         )
+    }
+
+    #[component]
+    fn JumpLastToolMenuHarness() -> impl IntoElement {
+        use store::dock::Tool;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let jump_item = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            let jump = active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.jump_to_last_tool"))
+                .expect("Jump to Last Tool Window item");
+            (active.disabled, jump)
+        };
+
+        // Initially Project is open on the left edge so Active Tool Window stays enabled for
+        // Hide Side / Hide All, while Jump to Last Tool Window is disabled until a tool focuses;
+        // hiding Project without focusing any tool disables the submenu completely.
+        let (menu_disabled, idle) = jump_item(false);
+        assert!(!menu_disabled && idle.disabled && idle.run.is_none());
+        assert_eq!(idle.label, "Jump to Last Tool Window");
+        assert_eq!(idle.shortcut.as_deref(), Some("f12"));
+        assert_eq!(
+            idle.detail.as_deref(),
+            Some("Requires a previously focused tool window")
+        );
+        assert_eq!(
+            crate::workbench::action_label("window.jump_to_last_tool"),
+            "Jump to Last Tool Window"
+        );
+        assert!(!(crate::workbench::action("window.jump_to_last_tool").enabled)());
+        store::dock::hide_side_tools();
+        assert!(jump_item(false).0);
+        Tool::Left(store::LeftToolTab::Project).toggle();
+        store::dock::set_active_tool(None);
+
+        // VS Code preset leaves Jump to Last Tool Window unbound so F12 stays free for Go to Definition.
+        let vscode_keymap = open_deveco_core::KeymapSettings {
+            preset: open_deveco_core::KeymapPreset::VsCode,
+            ..Default::default()
+        };
+        crate::workbench::apply_keymap(vscode_keymap);
+        assert!(jump_item(false).1.shortcut.is_none());
+        assert_eq!(
+            crate::workbench::shortcut("workbench.definition").as_deref(),
+            Some("f12")
+        );
+
+        // Restore DevEco preset -> F12 active; focusing A -> B -> A records MRU and survives editor focus & hide.
+        crate::workbench::apply_keymap(Default::default());
+        assert_eq!(jump_item(false).1.shortcut.as_deref(), Some("f12"));
+
+        let project = Tool::Left(store::LeftToolTab::Project);
+        let run = Tool::Bottom(store::BottomTab::Run);
+        run.toggle();
+        store::dock::set_active_tool(Some(project));
+        store::dock::set_active_tool(Some(run));
+        store::dock::set_active_tool(Some(project));
+        store::dock::toggle_all_tools();
+        assert!(!project.visible() && !run.visible());
+
+        let (active_menu_disabled, enabled_item) = jump_item(false);
+        assert!(!active_menu_disabled && !enabled_item.disabled && enabled_item.run.is_some());
+        assert!(enabled_item.detail.is_none());
+        assert!((crate::workbench::action("window.jump_to_last_tool").enabled)());
+
+        // Invoking via native menu restores and activates Project (last focused).
+        let (native_menu_disabled, native_item) = jump_item(true);
+        assert!(!native_menu_disabled && !native_item.disabled);
+        assert_eq!(native_item.label, enabled_item.label);
+        (native_item.run.as_ref().unwrap())();
+        assert!(project.visible() && !run.visible());
+        assert_eq!(store::dock::active_tool(), Some(project));
+
+        // Removing all MRU tools disables both Jump to Last Tool Window and Active Tool Window.
+        project.remove();
+        run.remove();
+        let (empty_menu_disabled, empty_item) = jump_item(false);
+        assert!(empty_menu_disabled && empty_item.disabled && empty_item.run.is_none());
+
+        // Verify live keymap override reflects on custom and native menu items.
+        let mut override_keymap = open_deveco_core::KeymapSettings::default();
+        override_keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.jump_to_last_tool".into(), "alt+f12".into());
+        crate::workbench::apply_keymap(override_keymap);
+        assert_eq!(jump_item(false).1.shortcut.as_deref(), Some("alt+f12"));
+        assert_eq!(jump_item(true).1.shortcut.as_deref(), Some("alt+f12"));
+
+        // Re-seed BuildOutput so enabled locale formatting can be verified as well, then clear again for disabled locales.
+        Tool::Bottom(store::BottomTab::BuildOutput).toggle();
+        let probe = signal(false);
+        let summary = move || {
+            let _ = probe.get();
+            let custom_item = jump_item(false).1;
+            let native_item = jump_item(true).1;
+            assert_eq!(custom_item.label, native_item.label);
+            format!(
+                "JumpMenu:{}:{}",
+                custom_item.label,
+                custom_item.detail.unwrap_or_default()
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button("Clear MRU", move || {
+                Tool::Bottom(store::BottomTab::BuildOutput).remove();
+                probe.update(|v| *v = !*v);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn jump_to_last_tool_menu_tracks_mru_removal_shortcuts_and_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<JumpLastToolMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("jump to last tool menu");
+        app.wait_for("JumpMenu:Jump to Last Tool Window:")?;
+        for (button, expected) in [
+            ("Lang ZhCn", "JumpMenu:跳转到上一个工具窗口:"),
+            ("Lang ZhTw", "JumpMenu:跳到上一個工具視窗:"),
+            (
+                "Lang Ru",
+                "JumpMenu:Перейти к последнему окну инструментов:",
+            ),
+            ("Lang En", "JumpMenu:Jump to Last Tool Window:"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+
+        app.press("Clear MRU")?;
+        for (button, expected) in [
+            (
+                "Lang En",
+                "JumpMenu:Jump to Last Tool Window:Requires a previously focused tool window",
+            ),
+            (
+                "Lang ZhCn",
+                "JumpMenu:跳转到上一个工具窗口:需要先聚焦过一个工具窗口",
+            ),
+            (
+                "Lang ZhTw",
+                "JumpMenu:跳到上一個工具視窗:需要先聚焦過一個工具視窗",
+            ),
+            (
+                "Lang Ru",
+                "JumpMenu:Перейти к последнему окну инструментов:Требуется ранее сфокусированное окно инструментов",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
     }
 }

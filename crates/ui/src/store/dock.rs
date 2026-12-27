@@ -338,6 +338,78 @@ fn side(slot: Slot) -> Option<CompactPane> {
 #[derive(Clone, Copy, Default)]
 struct ActiveTool(Option<Tool>);
 
+#[derive(Clone, Copy, Default)]
+struct FocusRequest {
+    tool: Option<Tool>,
+    seq: u64,
+}
+
+fn focus_request_signal() -> Signal<FocusRequest> {
+    crate::projects::local::<FocusRequest>()
+}
+
+pub(crate) fn focus_request() -> Option<(Tool, u64)> {
+    nsh_core::element::try_os()?;
+    focus_request_signal()
+        .get()
+        .tool
+        .map(|tool| (tool, focus_request_signal().get_untracked().seq))
+}
+
+pub(crate) fn clear_focus_request(seq: u64) {
+    if nsh_core::element::try_os().is_none() {
+        return;
+    }
+    let sig = focus_request_signal();
+    if sig.with_untracked(|req| req.tool.is_some() && req.seq == seq) {
+        sig.set(FocusRequest { tool: None, seq });
+    }
+}
+
+fn request_ui_focus(tool: Tool) {
+    if tool == Tool::Right(RightPanelTab::Notifications) {
+        super::notices::request_focus();
+    } else if tool == Tool::Left(LeftToolTab::Bookmarks) {
+        crate::panels::bookmarks::request_focus();
+    } else if tool == Tool::Bottom(BottomTab::References) {
+        super::source::reference::request_focus();
+    }
+    if nsh_core::element::try_os().is_some() {
+        focus_request_signal().update(|req| {
+            req.tool = Some(tool);
+            req.seq = req.seq.wrapping_add(1);
+        });
+    }
+}
+
+fn is_tool_available_in_focus_history(s: &IdeState, tool: Tool) -> bool {
+    if s.dock.removed.contains(&tool) {
+        return false;
+    }
+    match tool {
+        Tool::Left(LeftToolTab::Git) => crate::plugins::vcs::commit_available(),
+        Tool::Plugin(p) => crate::plugins::dock_tools::exists(p.id()),
+        _ => true,
+    }
+}
+
+fn record_tool_focus(tool: Tool) {
+    if state().with_untracked(|s| {
+        s.dock_focus_history.last() == Some(&tool) || !is_tool_available_in_focus_history(s, tool)
+    }) {
+        return;
+    }
+    state().update(|s| {
+        if s.dock_focus_history.last() == Some(&tool)
+            || !is_tool_available_in_focus_history(s, tool)
+        {
+            return;
+        }
+        s.dock_focus_history.retain(|t| *t != tool);
+        s.dock_focus_history.push(tool);
+    });
+}
+
 pub(crate) fn active_tool() -> Option<Tool> {
     crate::projects::local::<ActiveTool>()
         .with(|active| active.0)
@@ -347,6 +419,9 @@ pub(crate) fn active_tool() -> Option<Tool> {
 pub(crate) fn set_active_tool(tool: Option<Tool>) {
     if nsh_core::element::try_os().is_some() {
         crate::projects::local::<ActiveTool>().set(ActiveTool(tool));
+        if let Some(tool) = tool {
+            record_tool_focus(tool);
+        }
     }
 }
 
@@ -416,6 +491,8 @@ pub(crate) fn sync_plugin_tools(active_ids: &[String]) {
         s.dock
             .removed
             .retain(|t| t.plugin_id().is_none() || active_keys.contains(t.key()));
+        s.dock_focus_history
+            .retain(|t| t.plugin_id().is_none() || active_keys.contains(t.key()));
         let mut still_pending = Vec::new();
         let pending_ids = std::mem::take(&mut s.dock.pending_plugin_open);
         for key in pending_ids {
@@ -452,6 +529,7 @@ pub(crate) fn retire_plugin_tools() {
         }
         s.dock.recent.retain(|t| t.plugin_id().is_none());
         s.dock.removed.retain(|t| t.plugin_id().is_none());
+        s.dock_focus_history.retain(|t| t.plugin_id().is_none());
         s.dock.pending_plugin_open.clear();
         if s.maximized_tool.is_some_and(|t| t.plugin_id().is_some()) {
             s.maximized_tool = None;
@@ -579,6 +657,7 @@ pub(crate) struct MenuState {
     pub has_visible_side: bool,
     pub has_visible_tools: bool,
     pub can_restore_all: bool,
+    pub can_jump_last: bool,
     pub mode: Option<Mode>,
     pub resize: ResizeState,
     pub maximize: MaximizeAvailability,
@@ -810,6 +889,7 @@ pub(crate) fn menu_state() -> MenuState {
         has_visible_side: has_visible_side_tools(),
         has_visible_tools: has_visible_tools(),
         can_restore_all: can_restore_all_tools(),
+        can_jump_last: can_jump_to_last_tool(),
         mode: active.map(Tool::mode),
         resize: resize_state(),
         maximize: maximize_availability_for(active),
@@ -1014,6 +1094,40 @@ pub(crate) fn can_restore_all_tools() -> bool {
 
 pub(crate) fn can_hide_or_restore_all_tools() -> bool {
     has_visible_tools() || can_restore_all_tools()
+}
+
+pub(crate) fn last_focused_tool() -> Option<Tool> {
+    if nsh_core::prelude::try_global::<()>().is_none() || super::distraction_free_layout() {
+        return None;
+    }
+    state().with(|s| {
+        s.dock_focus_history
+            .iter()
+            .rev()
+            .copied()
+            .find(|&tool| is_tool_available_in_focus_history(s, tool))
+    })
+}
+
+pub(crate) fn can_jump_to_last_tool() -> bool {
+    last_focused_tool().is_some()
+}
+
+pub(crate) fn jump_to_last_tool() {
+    let Some(tool) = last_focused_tool() else {
+        return;
+    };
+    if !tool.visible() {
+        tool.toggle();
+        if !tool.visible() {
+            toggle(tool);
+        }
+    }
+    if !tool.visible() {
+        return;
+    }
+    set_active_tool(Some(tool));
+    request_ui_focus(tool);
 }
 
 fn return_focus_to_editor() {
@@ -1327,6 +1441,7 @@ impl Tool {
                 s.hidden_tools_snapshot = None;
             }
             s.dock.recent.retain(|t| *t != self);
+            s.dock_focus_history.retain(|t| *t != self);
             if !s.dock.removed.contains(&self) {
                 s.dock.removed.push(self);
             }
@@ -3064,5 +3179,141 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("hide all tools unit tests")
             .wait_for("hide-all-tools-state-ok")
+    }
+
+    #[test]
+    fn jump_to_last_tool_tracks_mru_reopens_hidden_and_filters_removed() -> Result<(), String> {
+        #[component]
+        fn JumpLastStateHarness() -> impl IntoElement {
+            let project = Tool::Left(LeftToolTab::Project);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let run = Tool::Bottom(BottomTab::Run);
+            let git_commit = Tool::Left(LeftToolTab::Git);
+            let plugin = Tool::Plugin(PluginToolId::intern("demo.jump"));
+            let jump_catalog = open_deveco_core::plugin::Catalog {
+                extensions: vec![open_deveco_core::plugin::Extension {
+                    id: "demo.jump".into(),
+                    plugin_id: "demo".into(),
+                    point: "ui.toolWindow".into(),
+                    version: 1,
+                    executable: false,
+                    config: serde_json::json!({
+                        "title": "Demo Jump",
+                        "anchor": "left",
+                        "dockable": true,
+                        "text": "Demo Jump Body"
+                    }),
+                }],
+                ..Default::default()
+            };
+            crate::plugins::dock_tools::sync_catalog(&jump_catalog);
+
+            assert_eq!(last_focused_tool(), None);
+            assert!(!can_jump_to_last_tool());
+
+            // Focusing unavailable LeftToolTab::Git without a repo is not recorded.
+            if !crate::plugins::vcs::commit_available() {
+                set_active_tool(Some(git_commit));
+                assert_eq!(last_focused_tool(), None);
+            }
+
+            // Record A -> B -> A MRU order even when re-focusing an already open panel.
+            for tool in [project, bookmarks, previewer, run] {
+                if !tool.visible() {
+                    tool.toggle();
+                }
+            }
+            set_active_tool(Some(project));
+            set_active_tool(Some(previewer));
+            set_active_tool(Some(project));
+            assert_eq!(last_focused_tool(), Some(project));
+            assert!(can_jump_to_last_tool());
+
+            // Focusing editor clears active_tool while preserving MRU history.
+            set_active_tool(None);
+            assert_eq!(active_tool(), None);
+            assert_eq!(last_focused_tool(), Some(project));
+
+            // Jumping focuses an already-open MRU tool.
+            jump_to_last_tool();
+            assert_eq!(active_tool(), Some(project));
+            assert!(focus_request().is_some_and(|(t, _)| t == project));
+
+            // Shift+Escape / Hide Side / Hide All closes tools; F12 reopens and activates MRU tool.
+            hide_active_tool();
+            assert!(!project.visible());
+            assert_eq!(active_tool(), None);
+            assert_eq!(last_focused_tool(), Some(project));
+            jump_to_last_tool();
+            assert!(project.visible());
+            assert_eq!(active_tool(), Some(project));
+
+            hide_side_tools();
+            assert!(!project.visible() && !previewer.visible());
+            jump_to_last_tool();
+            assert!(project.visible() && !previewer.visible());
+            assert_eq!(active_tool(), Some(project));
+
+            toggle_all_tools();
+            assert!(!has_visible_tools() && can_jump_to_last_tool());
+            jump_to_last_tool();
+            assert!(project.visible());
+            assert_eq!(active_tool(), Some(project));
+            assert!(!can_restore_all_tools());
+
+            // DockUnpinned mode survives hide & F12 reopen.
+            bookmarks.set_mode(Mode::DockUnpinned);
+            set_active_tool(Some(bookmarks));
+            hide_active_tool();
+            assert!(!bookmarks.visible());
+            jump_to_last_tool();
+            assert!(bookmarks.visible());
+            assert_eq!(bookmarks.mode(), Mode::DockUnpinned);
+            assert_eq!(active_tool(), Some(bookmarks));
+
+            // Float & Plugin tools reopen cleanly when MRU; retiring plugin falls back to earlier tool.
+            plugin.set_mode(Mode::Float);
+            set_active_tool(Some(plugin));
+            plugin.toggle();
+            assert!(!plugin.visible());
+            jump_to_last_tool();
+            assert!(plugin.visible());
+            assert_eq!(plugin.mode(), Mode::Float);
+            assert_eq!(active_tool(), Some(plugin));
+
+            crate::plugins::dock_tools::retire_all();
+            assert_eq!(last_focused_tool(), Some(bookmarks));
+
+            // Sidebar removal skips removed tools cleanly and falls back down MRU until empty.
+            bookmarks.remove();
+            assert_eq!(last_focused_tool(), Some(project));
+            project.remove();
+            assert_eq!(last_focused_tool(), Some(previewer));
+            previewer.remove();
+            assert_eq!(last_focused_tool(), Some(run));
+            run.remove();
+            assert_eq!(last_focused_tool(), None);
+            assert!(!can_jump_to_last_tool());
+
+            // Distraction-free disables jumping temporarily without erasing MRU history.
+            let structure = Tool::Left(LeftToolTab::Structure);
+            structure.toggle();
+            assert_eq!(last_focused_tool(), Some(structure));
+            crate::store::toggle_distraction_free();
+            assert!(!can_jump_to_last_tool());
+            assert_eq!(last_focused_tool(), None);
+            crate::store::toggle_distraction_free();
+            assert!(can_jump_to_last_tool());
+            assert_eq!(last_focused_tool(), Some(structure));
+
+            text("jump-last-state-ok")
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<JumpLastStateHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("jump to last tool unit tests")
+            .wait_for("jump-last-state-ok")
     }
 }

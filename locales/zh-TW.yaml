@@ -1216,6 +1216,8 @@ window:
   hide_all_tools: "隱藏所有視窗"
   restore_all_tools: "還原視窗"
   hide_all_tools_unavailable: "至少需要一個可見或可還原的工具視窗"
+  jump_to_last_tool: "跳到上一個工具視窗"
+  jump_to_last_tool_unavailable: "需要先聚焦過一個工具視窗"
   close_active_tab_unavailable: "目前的使用中標籤頁無法關閉"
   close_other_tabs_unavailable: "沒有可關閉的其他標籤頁"
   close_all_tabs_unavailable: "沒有可關閉的標籤頁"
