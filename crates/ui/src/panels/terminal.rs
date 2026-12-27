@@ -174,7 +174,7 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
     let tab_view = view()
         .element_ref(&anchor)
         .relative()
-        .h(px(40.))
+        .h(move || px(crate::theme::display::dock_header_height()))
         .pl_3()
         .pr_1p5()
         .flex_row()
@@ -458,7 +458,7 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
         // The double-click handler on the heading is pointer-only. Tab
         // should reach the first session, not an inert container.
         .focusable(false)
-        .h(px(40.))
+        .h(move || px(crate::theme::display::dock_header_height()))
         .child(super::panel_title(crate::store::BottomTab::Terminal).pr_4())
         .child(when(grouped, grouped_toolbar_tabs).otherwise(move || {
             scroll()

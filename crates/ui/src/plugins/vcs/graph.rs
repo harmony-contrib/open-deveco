@@ -1115,7 +1115,7 @@ fn workbench() -> AnyElement {
     let console_open = signal(false);
     let bar = crate::panels::tool_header()
         .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
-        .h(px(40.))
+        .h(move || px(crate::theme::display::dock_header_height()))
         .gap_1()
         .border_b_1()
         .border_color(|| theme().border)

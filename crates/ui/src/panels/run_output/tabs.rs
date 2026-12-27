@@ -48,7 +48,7 @@ impl Tabs {
         };
         let tab = view()
             .element_ref(&anchor)
-            .h(px(39.))
+            .h(move || px(crate::theme::display::dock_tab_height()))
             .px_1()
             .flex_shrink_0()
             .flex_row()
@@ -180,7 +180,7 @@ impl Tabs {
                 when(move || grouped.get(), move || self.grouped()).otherwise(move || {
                     scroll()
                         .horizontal()
-                        .h(px(40.))
+                        .h(move || px(crate::theme::display::dock_header_height()))
                         .flex_1()
                         .min_w(px(0.))
                         .child(view().flex_row().items_center().child(each(

@@ -61,6 +61,14 @@ fn presentation_assistant_item() -> Item {
     )
 }
 
+fn compact_mode_item() -> Item {
+    let action = crate::workbench::action("appearance.compact_mode");
+    with_shortcut(
+        command(tr_string("menu.compact_mode")(), true, action.run).checked(store::compact_mode()),
+        "appearance.compact_mode",
+    )
+}
+
 // AppKit may still dispatch a disabled menu item through accessibility.
 // Omit the callback as well as dimming the native item.
 pub(crate) fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
@@ -513,6 +521,7 @@ fn view_menu() -> Item {
                     toggle_distraction_free,
                 ),
                 zen_mode_item(),
+                compact_mode_item(),
                 presentation_assistant_item(),
                 Item::role(Role::ToggleFullScreen),
                 zoom_menu(),
@@ -1512,6 +1521,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     distraction_free(),
                     store::presentation_mode_active(),
                     store::zen_mode_active(),
+                    store::compact_mode(),
                     store::presentation_assistant_enabled(),
                 ),
                 store::can_undo_plugin_workspace_edit(),

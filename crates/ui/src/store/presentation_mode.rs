@@ -383,6 +383,18 @@ pub(crate) fn toggle_presentation_assistant() {
     set_presentation_assistant(!presentation_assistant_enabled());
 }
 
+pub(crate) fn compact_mode() -> bool {
+    state().with(|s| s.preferences.compact_mode)
+}
+
+pub(crate) fn set_compact_mode(enabled: bool) {
+    quick_preference(|prefs| prefs.compact_mode = enabled);
+}
+
+pub(crate) fn toggle_compact_mode() {
+    set_compact_mode(!compact_mode());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

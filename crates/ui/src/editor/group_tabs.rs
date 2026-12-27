@@ -116,7 +116,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         })
         .relative()
         .when(vertical, |v| v.w_full().pr_2())
-        .h(px(40.))
+        .h(move || px(crate::theme::display::editor_tab_height()))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -175,9 +175,9 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
                 )
                 .h_full()
                 .flex_row()
-                .gap_1p5()
-                .pl_2p5()
-                .pr_1p5()
+                .gap(move || px(crate::theme::display::editor_tab_gap()))
+                .pl(move || px(crate::theme::display::editor_tab_padding_left()))
+                .pr(move || px(crate::theme::display::editor_tab_padding_right()))
                 .when(group.index() > 1, |v| {
                     v.child(
                         text(group.label())
@@ -426,10 +426,11 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
         .when(!vertical, |v| {
             v.w_full()
                 .h(move || {
+                    let bar_h = crate::theme::display::editor_tab_bar_height();
                     px(if layout.get() == TabsLayout::MultipleRows {
-                        height.get().clamp(40., 120.)
+                        height.get().clamp(bar_h, 120.)
                     } else {
-                        40.
+                        bar_h
                     })
                 })
                 .flex_row()

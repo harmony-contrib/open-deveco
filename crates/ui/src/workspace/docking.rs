@@ -24,7 +24,7 @@ fn auxiliary_tools() -> View {
         .child(
             crate::panels::on_header_double_click(
                 view()
-                    .h(px(40.0))
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .flex_shrink_0()
                     .bg(|| theme().sidebar)
                     .px_3()
@@ -102,7 +102,7 @@ fn plugin_panel(tool: Tool, id: &str) -> AnyElement {
             crate::panels::on_header_double_click(
                 view()
                     .w_full()
-                    .h(px(40.))
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .flex_shrink_0()
                     .bg(|| theme().sidebar)
                     .px_3()
@@ -550,7 +550,7 @@ pub(super) fn work_area() -> impl IntoElement {
     let height = signal(px(660.));
     let stripe = move |left| {
         view()
-            .w(px(40.))
+            .w(move || px(crate::theme::display::stripe_rail_width()))
             .h(move || height.get())
             .flex_shrink_0()
             .overflow_hidden()

@@ -35,7 +35,7 @@ pub(super) fn header() -> impl IntoElement {
                     view()
                         .w_full()
                         .min_w(px(0.))
-                        .h(px(40.))
+                        .h(move || px(crate::theme::display::dock_header_height()))
                         .flex_row()
                         .items_center()
                         .child(tabs.strip())
