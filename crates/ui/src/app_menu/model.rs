@@ -4152,7 +4152,6 @@ mod tests {
 
     #[component]
     fn ZenModeMenuHarness() -> impl IntoElement {
-        use crate::i18n::LanguageOption;
         crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::LanguageOption::En);
