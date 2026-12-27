@@ -1546,6 +1546,10 @@ fn choices_grouped(
         .collect()
 }
 
+fn can_fetch_from_refs(has_repo: bool, writing: bool, refs: &[GitRef]) -> bool {
+    has_repo && !writing && refs.iter().any(|r| r.kind == RefKind::Remote)
+}
+
 fn list(
     shown: Signal<bool>,
     refs: impl Fn() -> Vec<GitRef> + Copy + 'static,
@@ -2231,7 +2235,29 @@ fn list(
                                 choose(selected.get_untracked())
                             }
                         }),
-                ),
+                )
+                .child(when(
+                    move || !creating.get(),
+                    move || {
+                        let can_fetch = move || {
+                            can_fetch_from_refs(store::git::selected().is_some(), writing(), &refs())
+                        };
+                        crate::controls::icon_button(
+                            Lucide::Download,
+                            tr("vcs.fetch"),
+                            || false,
+                            move || {
+                                if can_fetch() {
+                                    dispatch(Operation::Fetch);
+                                }
+                            },
+                        )
+                        .test_id("branch-fetch")
+                        .w(px(22.))
+                        .h(px(22.))
+                        .disabled(move || !can_fetch())
+                    },
+                )),
         )
         .child(when(
             move || !creating.get(),
@@ -7357,6 +7383,61 @@ mod tests {
                 "HEAD (tag1111)"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn search_bar_fetch_button_tracks_remote_state_and_preserves_query() -> Result<(), String> {
+        let local_only = [GitRef {
+            kind: RefKind::Local,
+            name: "main".into(),
+        }];
+        let with_remote = [
+            GitRef {
+                kind: RefKind::Local,
+                name: "main".into(),
+            },
+            GitRef {
+                kind: RefKind::Remote,
+                name: "origin/main".into(),
+            },
+        ];
+        assert!(!can_fetch_from_refs(false, false, &with_remote));
+        assert!(!can_fetch_from_refs(true, false, &local_only));
+        assert!(!can_fetch_from_refs(true, true, &with_remote));
+        assert!(can_fetch_from_refs(true, false, &with_remote));
+
+        #[component]
+        fn FetchButtonHarness() -> impl IntoElement {
+            let shown = signal(true);
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::LanguageOption::En);
+            });
+            list(
+                shown,
+                || {
+                    vec![GitRef {
+                        kind: RefKind::Local,
+                        name: "main".into(),
+                    }]
+                },
+                |_| {},
+            )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<FetchButtonHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:branch-search")?;
+        app.wait_for("id:branch-fetch")?;
+        assert!(!app.screen().enabled("id:branch-fetch")?);
+        app.type_text("id:branch-search", "main")?;
+        app.wait_for("id:branch-fetch")?;
+        assert!(!app.screen().enabled("id:branch-fetch")?);
+        assert_eq!(app.screen().input_text("id:branch-search")?, Some("main"));
         Ok(())
     }
 }
