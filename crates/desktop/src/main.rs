@@ -20,7 +20,9 @@ use nsh_core::platform::Appearance;
 use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
 use open_deveco_cj::CangjieManager;
-use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectService, SdkService};
+use open_deveco_core::{
+    AppServices, DapService, DeviceService, LogRecordLevel, ProjectService, SdkService,
+};
 use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
@@ -109,6 +111,17 @@ fn assemble_workspace(
         project.clone(),
         [cj.clone(), rs.clone(), cpp.clone()],
     );
+    if let Some(ai_svc) = &ai
+        && let Some(provider) = dap.plugin_dap_ai_provider()
+    {
+        ai_svc.attach_plugin_context(plugins.clone(), provider);
+        let weak_ai = Arc::downgrade(ai_svc);
+        dap.set_plugin_change_listener(Arc::new(move || {
+            if let Some(ai) = weak_ai.upgrade() {
+                let _ = ai.sync_plugin_context_servers();
+            }
+        }));
+    }
     let sdk: Arc<dyn SdkService> = project.clone();
     let build = BuildRunner::new();
     let build = match project.load_preferences() {

@@ -849,3 +849,213 @@ fn inspect_context_menus_toggle_instruction_breakpoints_interleave_and_copy() ->
     ui.wait_for("id:debug.source.header")?;
     Ok(())
 }
+
+struct PluginDapMockService {
+    started: Mutex<Option<DebugSessionSnapshot>>,
+    rejected_configs: Mutex<Vec<String>>,
+    locator_adapters: Mutex<Vec<String>>,
+    fail_locator: Mutex<bool>,
+}
+
+impl DapService for PluginDapMockService {
+    fn name(&self) -> &'static str {
+        "plugin-dap-mock"
+    }
+    fn start_session(&self, _: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+        unreachable!()
+    }
+    fn stop_session(&self, _: &DebugSessionHandle) -> CoreResult<()> {
+        *self.started.lock().unwrap() = None;
+        Ok(())
+    }
+    fn snapshot(&self, id: &str) -> Option<DebugSessionSnapshot> {
+        self.started
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|s| s.session_id == id)
+    }
+    fn plugin_debug_adapters(&self) -> Vec<open_deveco_core::PluginDebugAdapterSpec> {
+        vec![open_deveco_core::PluginDebugAdapterSpec {
+            plugin_id: "zed.mock".into(),
+            adapter_name: "mock-dap".into(),
+            schema_path: Some("schemas/dap.json".into()),
+        }]
+    }
+    fn plugin_debug_locators(&self) -> Vec<open_deveco_core::PluginDebugLocatorSpec> {
+        vec![open_deveco_core::PluginDebugLocatorSpec {
+            plugin_id: "zed.mock".into(),
+            locator_name: "mock-loc".into(),
+        }]
+    }
+    fn validate_debug_adapter_config(
+        &self,
+        _plugin_id: &str,
+        _adapter_name: &str,
+        config: &str,
+    ) -> CoreResult<()> {
+        let v: serde_json::Value = serde_json::from_str(config)
+            .map_err(|e| open_deveco_core::CoreError::InvalidInput(e.to_string()))?;
+        if v.get("program").and_then(|p| p.as_str()).is_none() {
+            self.rejected_configs
+                .lock()
+                .unwrap()
+                .push(config.to_owned());
+            return Err(open_deveco_core::CoreError::InvalidInput(
+                "Missing required field 'program'".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn plugin_dap_config_to_scenario(
+        &self,
+        plugin_id: &str,
+        config: &open_deveco_core::PluginDebugConfig,
+    ) -> CoreResult<open_deveco_core::PluginDebugScenario> {
+        Ok(open_deveco_core::PluginDebugScenario {
+            plugin_id: plugin_id.to_owned(),
+            label: config.label.clone(),
+            adapter: config.adapter.clone(),
+            build: None,
+            config: r#"{"program":"/bin/app"}"#.into(),
+            tcp_connection: None,
+        })
+    }
+    fn plugin_dap_locator_scenario(
+        &self,
+        plugin_id: &str,
+        _locator_name: &str,
+        _template: &open_deveco_core::PluginTaskTemplate,
+        resolved_label: &str,
+        debug_adapter_name: &str,
+    ) -> CoreResult<Option<open_deveco_core::PluginDebugScenario>> {
+        self.locator_adapters
+            .lock()
+            .unwrap()
+            .push(debug_adapter_name.to_owned());
+        if *self.fail_locator.lock().unwrap() {
+            return Err(open_deveco_core::CoreError::ProcessFailed(
+                "Mock locator failure".into(),
+            ));
+        }
+        Ok(Some(open_deveco_core::PluginDebugScenario {
+            plugin_id: plugin_id.to_owned(),
+            label: resolved_label.to_owned(),
+            adapter: debug_adapter_name.to_owned(),
+            build: None,
+            config: r#"{"program":"/bin/located"}"#.into(),
+            tcp_connection: None,
+        }))
+    }
+    fn start_plugin_debug_session(
+        &self,
+        request: &open_deveco_core::PluginDebugLaunchRequest,
+        config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        let snap = DebugSessionSnapshot {
+            session_id: "plugin-dap-1".into(),
+            backend: DebugBackendKind::Plugin,
+            status: Status::Running,
+            breakpoints: config.initial_breakpoints,
+            console_lines: vec![format!("[dap] started {}", request.adapter_name)],
+            ..Default::default()
+        };
+        *self.started.lock().unwrap() = Some(snap);
+        Ok(DebugSessionHandle {
+            session_id: "plugin-dap-1".into(),
+        })
+    }
+}
+
+#[component]
+fn PluginDapHarness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    pane()
+        .child(text(|| {
+            store::read_debug(|s| format!("dap-state:{}:{:?}", s.session_id, s.backend))
+                .unwrap_or_else(|| "dap-state:idle".into())
+        }))
+        .child(text(|| {
+            store::debug_console_logs()
+                .last()
+                .map(|line| line.to_string())
+                .unwrap_or_default()
+        }))
+        .child(debug_panel())
+}
+
+#[test]
+fn plugin_adapters_menu_validates_schema_and_launches_zed_dap_session() -> Result<(), String> {
+    let original = app_services();
+    let _restore = Restore(original.clone());
+    let mock_dap = Arc::new(PluginDapMockService {
+        started: Mutex::new(None),
+        rejected_configs: Mutex::new(Vec::new()),
+        locator_adapters: Mutex::new(Vec::new()),
+        fail_locator: Mutex::new(false),
+    });
+    set_app_services(AppServices {
+        dap: mock_dap.clone(),
+        ..original
+    });
+
+    // Schema validation strictly rejects empty/invalid configs without special-casing `{}`.
+    assert!(store::validate_plugin_debug_config("zed.mock", "mock-dap", "{}").is_err());
+    assert!(
+        store::validate_plugin_debug_config("zed.mock", "mock-dap", r#"{"program":123}"#).is_err()
+    );
+    let scen = store::resolve_plugin_debug_scenario(
+        "zed.mock",
+        &open_deveco_core::PluginDebugConfig {
+            label: "Run App".into(),
+            adapter: "mock-dap".into(),
+            request: open_deveco_core::PluginDebugRequest::Launch {
+                program: "/bin/app".into(),
+                cwd: None,
+                args: vec![],
+                envs: Default::default(),
+            },
+            stop_on_entry: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(scen.adapter, "mock-dap");
+
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<PluginDapHarness>());
+    cfg.environment.os = nsh_core::platform::Os::MacOs;
+    cfg.viewport = Size::new(px(1080.), px(460.));
+    let mut ui = Headless::start(cfg).unwrap();
+    ui.wait_for("id:debugger.plugin_adapters")?;
+    ui.press("id:debugger.plugin_adapters")?;
+    ui.wait_for("mock-dap (zed.mock)")?;
+    ui.wait_for("@locator: mock-loc (zed.mock)")?;
+    ui.press("mock-dap (zed.mock)")?;
+    ui.wait_for("text:dap-state:plugin-dap-1:Plugin")?;
+    assert!(mock_dap.started.lock().unwrap().is_some());
+
+    // Stop active session, then launch via @locator: verify it resolves the matching adapter
+    // name ("mock-dap", NOT "mock-loc") off the UI thread.
+    ui.press("Stop Debug")?;
+    ui.wait_for("text:dap-state:idle")?;
+    ui.press("id:debugger.plugin_adapters")?;
+    ui.wait_for("@locator: mock-loc (zed.mock)")?;
+    ui.press("@locator: mock-loc (zed.mock)")?;
+    ui.wait_for("text:dap-state:plugin-dap-1:Plugin")?;
+    assert_eq!(
+        *mock_dap.locator_adapters.lock().unwrap(),
+        vec!["mock-dap".to_owned()]
+    );
+
+    // Stop again and verify locator errors surface to UI state instead of being swallowed.
+    ui.press("Stop Debug")?;
+    ui.wait_for("text:dap-state:idle")?;
+    *mock_dap.fail_locator.lock().unwrap() = true;
+    ui.press("id:debugger.plugin_adapters")?;
+    ui.wait_for("@locator: mock-loc (zed.mock)")?;
+    ui.press("@locator: mock-loc (zed.mock)")?;
+    ui.wait_for("text:/Mock locator failure/")?;
+    Ok(())
+}

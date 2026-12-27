@@ -857,6 +857,32 @@ pub(super) fn read_zed_package(
         files.insert(PathBuf::from(snippet_path), bytes);
     }
 
+    // 5b. Debug adapter schemas (`[debug_adapters.<name>].schema_path`)
+    for adapter in zed.debug_adapters.values() {
+        let Some(raw_schema) = adapter
+            .schema_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let normalized = raw_schema.strip_prefix("./").unwrap_or(raw_schema);
+        if normalized.contains('\\')
+            || Path::new(normalized)
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!("Invalid debug adapter schema_path: {raw_schema}"));
+        }
+        if check_optional_file(base, normalized)?.is_some() {
+            let bytes = load(normalized, QuotaTier::TextResource)?;
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| format!("{normalized}: invalid JSON schema: {e}"))?;
+            files.insert(PathBuf::from(normalized), bytes);
+        }
+    }
+
     // 6. Optional Wasm component (`extension.wasm` or built `target/wasm32-wasip2/release/<crate>.wasm`)
     if let Some(wasm_bytes) = optional_wasm {
         if !(wasm_bytes.starts_with(CORE_WASM_HEADER)

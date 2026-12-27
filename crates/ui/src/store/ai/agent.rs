@@ -125,6 +125,7 @@ pub(super) enum Event {
     },
     Ask(Consent),
     ClearAsk(u64),
+    SlashSections(Vec<open_deveco_core::PluginSlashCommandSection>),
     Done(Result<(), String>),
 }
 
@@ -582,6 +583,11 @@ pub(super) fn poll() {
                 Event::Text(s) => {
                     if let Some(turn) = c.turns.last_mut() {
                         turn.reply.push_str(&s);
+                    }
+                }
+                Event::SlashSections(sections) => {
+                    if let Some(turn) = c.turns.last_mut() {
+                        turn.slash_sections = sections;
                     }
                 }
                 Event::Usage(usage) => {

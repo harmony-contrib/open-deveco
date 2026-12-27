@@ -56,6 +56,7 @@ fn apply_sandbox_filter(settings: &mut AiSettings) {
     settings.mcp_args.clear();
     settings.mcp_env.clear();
     settings.mcp_servers.retain(|s| s.command.is_empty());
+    settings.trusted_plugin_mcp.clear();
 }
 
 fn read_profile(path: &Path) -> CoreResult<Option<(Vec<u8>, [u8; 32])>> {
@@ -243,6 +244,7 @@ impl Assistant {
             .session
             .get_mut()
             .unwrap_or_else(|e| e.into_inner());
+        session.sandboxed = true;
         apply_sandbox_filter(&mut session.settings);
         Ok(assistant)
     }
@@ -328,12 +330,14 @@ impl Assistant {
         if !stale_rev && (!detect_external || digest == prev_digest) {
             return Ok(());
         }
-        let session = parse_session(
+        let mut session = parse_session(
             loaded.as_ref().map(|(b, _)| b.as_slice()),
             path,
             self.vault.as_deref(),
             self.sandboxed,
         )?;
+        session.sandboxed = self.sandboxed;
+        session.plugin_bridge = self.plugin_bridge_opt();
         *self.session.write().unwrap_or_else(|e| e.into_inner()) = session;
         *self
             .synced_digest
@@ -352,7 +356,8 @@ impl Assistant {
         if self.sandboxed
             && (!settings.mcp_command.is_empty()
                 || !settings.mcp_args.is_empty()
-                || settings.mcp_servers.iter().any(|s| !s.command.is_empty()))
+                || settings.mcp_servers.iter().any(|s| !s.command.is_empty())
+                || !settings.trusted_plugin_mcp.is_empty())
         {
             return Err(invalid(
                 "Only HTTP MCP servers are available in the app sandbox",
@@ -625,12 +630,31 @@ impl Assistant {
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = persisted_digest;
         }
+        let static_mcp_unchanged = old.settings.enabled == settings.enabled
+            && old.settings.mcp_endpoint == settings.mcp_endpoint
+            && old.settings.mcp_header == settings.mcp_header
+            && old.settings.mcp_command == settings.mcp_command
+            && old.settings.mcp_args == settings.mcp_args
+            && old.settings.mcp_env == settings.mcp_env
+            && old.settings.mcp_servers == settings.mcp_servers
+            && retain[1];
+        let clients = if static_mcp_unchanged {
+            old.clients.clone()
+        } else {
+            Default::default()
+        };
+        let plugin_bridge = old
+            .plugin_bridge
+            .clone()
+            .or_else(|| self.plugin_bridge_opt());
         *self.session.write().unwrap_or_else(|e| e.into_inner()) = Session {
             settings,
             key,
             mcp_key,
             credentials,
-            clients: Default::default(),
+            clients,
+            sandboxed: self.sandboxed,
+            plugin_bridge,
         };
         let next = self.slot.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.synced_rev.store(next, Ordering::Release);

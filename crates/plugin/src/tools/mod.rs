@@ -2,6 +2,7 @@
 //! A guest only declares an extension ID. Even its display title, native executable,
 //! parameters and working directory come from an independently trusted profile.
 mod coverage;
+pub mod dap_ai;
 mod report;
 mod runner;
 pub use report::{

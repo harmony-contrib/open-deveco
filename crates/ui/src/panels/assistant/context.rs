@@ -345,6 +345,11 @@ fn results(
                         .rsplit_once('/')
                         .map_or((path.as_str(), ""), |(dir, file)| (file, dir)),
                     Source::Docs(key) => (key.as_str(), ""),
+                    Source::PluginDocs {
+                        provider_id,
+                        package,
+                        ..
+                    } => (package.as_str(), provider_id.as_str()),
                     _ => (item.title.as_str(), ""),
                 };
                 let row = element_ref();

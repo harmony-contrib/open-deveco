@@ -208,6 +208,8 @@ fn truncated_generations_cannot_be_applied() {
 }
 
 mod providers;
+#[cfg(unix)]
+mod zed_plugin;
 
 #[test]
 fn ui_generation_request_carries_explicit_knowledge_and_prompt_templates_round_trip() {

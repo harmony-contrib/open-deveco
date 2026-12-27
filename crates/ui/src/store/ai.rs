@@ -28,6 +28,7 @@ pub(crate) struct Turn {
     pub whole: bool,
     pub calls: Vec<agent::Card>,
     pub attached: Vec<String>,
+    pub slash_sections: Vec<open_deveco_core::PluginSlashCommandSection>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -667,6 +668,73 @@ pub(crate) fn send() {
         error(nsh_core::t!("ai.unavailable"));
         return;
     };
+    if let Some((spec, slash_args)) = mentions::plugin_command_call(&draft.prompt) {
+        let (tx, rx) = mpsc::sync_channel(16);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        let cancelled = nsh_core::t!("agent.cancelled");
+        let turn = Turn {
+            prompt: draft.prompt.clone(),
+            snapshot: Snapshot::capture(),
+            whole: context == Context::File,
+            attached: attachments.iter().map(|a| a.title.clone()).collect(),
+            ..Default::default()
+        };
+        chat().update(|s| {
+            s.staged = None;
+            s.turns.push(turn);
+            s.pending = Some(std::rc::Rc::new(Pending {
+                request_id,
+                rx,
+                local: None,
+                cancel: cancel.clone(),
+            }));
+            if let Some(old) = s.consent.take() {
+                old.invalidate();
+            }
+            s.attachments.clear();
+            s.error.clear();
+            s.failed_attachment_id = None;
+            s.recoverable_draft = None;
+            s.prompt.clear();
+            s.tool_result.clear();
+            s.diagnostic = None;
+            s.context = Context::None;
+        });
+        history::save();
+        let workspace_root = {
+            let root = current_project_root();
+            (!root.as_os_str().is_empty()).then_some(root)
+        };
+        let arg_tokens = shell_words::split(&slash_args)
+            .unwrap_or_else(|_| slash_args.split_whitespace().map(str::to_owned).collect());
+        std::thread::spawn(move || {
+            if cancel.load(Ordering::Acquire) {
+                let _ = tx.send(agent::Event::Done(Err(cancelled)));
+                return;
+            }
+            match service.run_plugin_slash_command(
+                &spec.plugin_id,
+                &spec.name,
+                &arg_tokens,
+                workspace_root.as_deref(),
+            ) {
+                Ok(out) => {
+                    if !out.text.is_empty() {
+                        let _ = tx.send(agent::Event::Text(out.text));
+                    }
+                    if !out.sections.is_empty() {
+                        let _ = tx.send(agent::Event::SlashSections(out.sections));
+                    }
+                    let _ = tx.send(agent::Event::Done(Ok(())));
+                }
+                Err(err) => {
+                    let _ = tx.send(agent::Event::Done(Err(err.to_string())));
+                }
+            }
+        });
+        return;
+    }
     let Ok(provider) = service.provider() else {
         let enabled = service.settings().enabled;
         sync_settings_revision();
@@ -756,7 +824,10 @@ pub(crate) fn send() {
     let external = active
         && (!settings.mcp_servers.is_empty()
             || !settings.mcp_endpoint.is_empty()
-            || !settings.mcp_command.is_empty());
+            || !settings.mcp_command.is_empty()
+            || app_services()
+                .ai
+                .is_some_and(|svc| svc.plugin_context_servers().iter().any(|s| s.trusted)));
     let (tx, rx) = mpsc::sync_channel(512);
     let cancel = Arc::new(AtomicBool::new(false));
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);

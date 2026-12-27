@@ -8,19 +8,20 @@ mod points;
 use std::collections::HashMap;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::inspection::{Inspector, clear};
 use open_deveco_core::DebugThread;
 use open_deveco_core::{
     CoreError, CoreResult, DebugScope, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame,
-    DebugVariable, SourceBreakpoint, ToolchainSettings,
+    DebugVariable, SourceBreakpoint, ToolchainSettings, validate_loopback_host,
+    validate_loopback_socket_str,
 };
 use serde_json::{Value, json};
 
@@ -189,11 +190,24 @@ impl DapClient {
         cwd: Option<&Path>,
         terminate_debuggee: bool,
     ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::spawn_process_with_env(program, args, &[], cwd, terminate_debuggee)
+    }
+
+    pub(super) fn spawn_process_with_env(
+        program: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        cwd: Option<&Path>,
+        terminate_debuggee: bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
@@ -214,18 +228,119 @@ impl DapClient {
         ))
     }
 
+    /// Connect strictly to a verified loopback TCP DAP endpoint.
     pub fn connect_tcp(addr: &str) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
-        let stream = TcpStream::connect(addr)
-            .map_err(|e| CoreError::ProcessFailed(format!("failed to connect DAP {addr}: {e}")))?;
-        let reader_stream = stream.try_clone().map_err(|e| {
-            CoreError::ProcessFailed(format!("failed to clone DAP TCP stream: {e}"))
+        let addrs = validate_loopback_socket_str(addr).map_err(CoreError::InvalidInput)?;
+        Self::connect_tcp_loopback(&addrs, Duration::from_secs(5), false, None, &|| false)
+    }
+
+    /// Connect with bounded retries over pre-validated loopback `SocketAddr`s,
+    /// synchronously reaping `child` if the handshake or connection fails.
+    pub(super) fn connect_tcp_loopback(
+        addrs: &[SocketAddr],
+        timeout: Duration,
+        terminate_debuggee: bool,
+        mut child: Option<Child>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        if addrs.is_empty() || addrs.iter().any(|a| !a.ip().is_loopback() || a.port() == 0) {
+            if let Some(child) = child.take() {
+                reap(child);
+            }
+            return Err(CoreError::InvalidInput(
+                "DAP TCP connection requires non-zero loopback socket addresses".into(),
+            ));
+        }
+        let deadline = Instant::now() + timeout.max(Duration::from_millis(50));
+        let mut last_err = None;
+        loop {
+            if cancelled() {
+                if let Some(child) = child.take() {
+                    reap(child);
+                }
+                return Err(CoreError::ProcessFailed("DAP TCP connect cancelled".into()));
+            }
+            if let Some(proc_child) = child.as_mut()
+                && let Ok(Some(status)) = proc_child.try_wait()
+            {
+                child.take();
+                return Err(CoreError::ProcessFailed(format!(
+                    "DAP TCP adapter exited prematurely ({status})"
+                )));
+            }
+            for addr in addrs {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let slice = remaining.min(Duration::from_millis(250));
+                if !slice.is_zero() {
+                    match TcpStream::connect_timeout(addr, slice) {
+                        Ok(stream) => {
+                            let reader_stream = match stream.try_clone() {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    if let Some(child) = child.take() {
+                                        reap(child);
+                                    }
+                                    return Err(CoreError::ProcessFailed(format!(
+                                        "failed to clone DAP TCP stream: {e}"
+                                    )));
+                                }
+                            };
+                            return Ok(Self::from_streams(
+                                Box::new(stream),
+                                Box::new(BufReader::new(reader_stream)),
+                                child,
+                                terminate_debuggee,
+                            ));
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                if let Some(child) = child.take() {
+                    reap(child);
+                }
+                let detail = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "timed out".into());
+                return Err(CoreError::ProcessFailed(format!(
+                    "failed to connect loopback DAP TCP socket: {detail}"
+                )));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Spawn a local DAP adapter process listening on a strictly loopback TCP
+    /// endpoint and connect with bounded retries.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spawn_tcp_adapter(
+        program: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        cwd: Option<&Path>,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+        terminate_debuggee: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        let addrs = validate_loopback_host(host, port).map_err(CoreError::InvalidInput)?;
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        let child = cmd.spawn().map_err(|e| {
+            CoreError::ProcessFailed(format!("failed to spawn {}: {e}", program.display()))
         })?;
-        Ok(Self::from_streams(
-            Box::new(stream),
-            Box::new(BufReader::new(reader_stream)),
-            None,
-            false,
-        ))
+        Self::connect_tcp_loopback(&addrs, timeout, terminate_debuggee, Some(child), cancelled)
     }
 
     fn from_streams(

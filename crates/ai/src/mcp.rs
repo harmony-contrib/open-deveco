@@ -6,7 +6,8 @@ use ureq::http::HeaderName;
 
 mod pool;
 mod stdio;
-pub(super) use pool::Pool;
+pub(crate) use pool::{Pool, plugin_pool_key, servers};
+pub(crate) use stdio::validate_env_key;
 
 const VERSION: &str = "2025-11-25";
 const MAX_ERROR_CHARS: usize = 240;
@@ -663,6 +664,39 @@ impl Client {
         } else {
             return Err(invalid("Configure an MCP server"));
         };
+        Self::handshake(transport, secrets, cancel)
+    }
+
+    fn connect_plugin_stdio(
+        resolved: &open_deveco_core::PluginContextServerCommand,
+        extra_secrets: &[&str],
+        cancel: &AtomicBool,
+    ) -> CoreResult<Self> {
+        check(cancel)?;
+        let mut all_secrets: Vec<&str> = extra_secrets.to_vec();
+        for (k, v) in &resolved.env {
+            let upper = k.to_ascii_uppercase();
+            let looks_sensitive = upper.contains("SECRET")
+                || upper.contains("TOKEN")
+                || upper.contains("KEY")
+                || upper.contains("PASS")
+                || upper.contains("AUTH");
+            if looks_sensitive || v.len() >= 8 {
+                all_secrets.push(v.as_str());
+            }
+        }
+        let secrets = normalize_secrets(&all_secrets);
+        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let pipe = stdio::Pipe::open_exec(&resolved.command, &resolved.args, &[], &resolved.env)
+            .map_err(|e| sanitize_core_error(e, &secret_refs))?;
+        Self::handshake(Transport::Stdio(pipe), secrets, cancel)
+    }
+
+    fn handshake(
+        transport: Transport,
+        secrets: Vec<String>,
+        cancel: &AtomicBool,
+    ) -> CoreResult<Self> {
         let mut client = Self {
             transport,
             next_id: 1,
@@ -781,12 +815,16 @@ pub(super) fn tools(session: &Session, cancel: &AtomicBool) -> CoreResult<Vec<Mc
     if session.credentials.state.mcp == CredentialStatus::Unavailable {
         return Err(invalid("Unlock the MCP credential or enter the key again"));
     }
-    if pool::servers(&session.settings).next().is_none() {
+    let plugin_servers = pool::active_plugin_servers(session);
+    if pool::servers(&session.settings).next().is_none() && plugin_servers.is_empty() {
         return Err(invalid("Configure an MCP server"));
     }
     let mut tools = Vec::new();
     let mut bytes = 0;
-    for server in pool::servers(&session.settings) {
+    let server_names: Vec<&str> = pool::servers(&session.settings)
+        .chain(plugin_servers.iter().map(|p| p.pool_key.as_str()))
+        .collect();
+    for server in server_names {
         let prefix = if server.is_empty() {
             String::new()
         } else {
@@ -816,7 +854,9 @@ pub(super) fn tools(session: &Session, cancel: &AtomicBool) -> CoreResult<Vec<Mc
                         if name.starts_with("mcp__")
                             || (!prefix.is_empty() && name.is_empty())
                             || (prefix.is_empty()
-                                && !pool::route(&session.settings, name).0.is_empty())
+                                && !pool::route(&session.settings, &plugin_servers, name)
+                                    .0
+                                    .is_empty())
                         {
                             return Err(CallError::protocol("reserved MCP tool name"));
                         }
@@ -872,7 +912,8 @@ pub(super) fn call(
         return Err(invalid("Expected a JSON object for tool arguments"));
     }
     validate(&session.settings, &session.mcp_key)?;
-    let (server, name) = pool::route(&session.settings, name);
+    let plugin_servers = pool::active_plugin_servers(session);
+    let (server, name) = pool::route(&session.settings, &plugin_servers, name);
     session
         .clients
         .run(session, server, cancel, |client| {

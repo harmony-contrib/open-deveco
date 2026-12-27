@@ -672,6 +672,49 @@ fn landing() -> View {
 fn history() -> View {
     history::panel()
 }
+#[derive(Clone, Default)]
+struct PluginAgentUiState {
+    refresh: u64,
+    confirmed: std::collections::BTreeSet<(String, String)>,
+    in_flight: std::collections::BTreeSet<(String, String)>,
+    status_error: Option<String>,
+}
+
+fn plugin_agent_ui() -> Signal<PluginAgentUiState> {
+    crate::projects::local::<PluginAgentUiState>()
+}
+
+fn dispatch_plugin_agent_action(
+    key: (String, String),
+    op: impl FnOnce(&dyn open_deveco_core::ai::AiService) -> open_deveco_core::CoreResult<()>
+    + Send
+    + 'static,
+) {
+    if plugin_agent_ui().with_untracked(|s| s.in_flight.contains(&key)) {
+        return;
+    }
+    let Some(ai_svc) = app_services().ai else {
+        return;
+    };
+    let done_key = key.clone();
+    plugin_agent_ui().update(|s| {
+        s.in_flight.insert(key);
+        s.status_error = None;
+    });
+    crate::plugins::background_task(
+        move |_| op(ai_svc.as_ref()).map_err(|err| err.to_string()),
+        move |res| {
+            plugin_agent_ui().update(|s| {
+                s.in_flight.remove(&done_key);
+                match res {
+                    Ok(()) => s.refresh = s.refresh.wrapping_add(1),
+                    Err(err) => s.status_error = Some(err),
+                }
+            });
+        },
+    );
+}
+
 fn agents() -> View {
     let mut list = col().p_3().gap_2().child(label(tr("ai.agent")));
     for task in TASKS {
@@ -683,7 +726,160 @@ fn agents() -> View {
             })
         }));
     }
-    list
+    list.child(dynamic(move || {
+        let (refresh, status_error) =
+            plugin_agent_ui().with(|s| (s.refresh, s.status_error.clone()));
+        let _ = refresh;
+        let statuses = app_services()
+            .ai
+            .map(|svc| svc.plugin_agent_server_statuses())
+            .unwrap_or_default();
+        if statuses.is_empty() {
+            return vec![];
+        }
+        let mut section = col()
+            .pt_2()
+            .gap_2()
+            .child(label(tr("ai.plugin_agent_servers")));
+        for entry in statuses {
+            let key = (entry.plugin_id.clone(), entry.server_id.clone());
+            let key_check = key.clone();
+            let key_toggle = key.clone();
+            let key_toggle_disabled = key.clone();
+            let key_launch = key.clone();
+            let key_launch_disabled = key.clone();
+            let key_stop = key.clone();
+            let key_stop_disabled = key.clone();
+            let server_id = entry.server_id.clone();
+            let supported = entry.target_supported;
+            let running = entry.running;
+            let status_key = if !supported {
+                "ai.plugin_agent_unsupported"
+            } else if running {
+                "ai.plugin_agent_running"
+            } else if entry.installed {
+                "ai.plugin_agent_installed"
+            } else {
+                "ai.plugin_agent_not_installed"
+            };
+            let is_confirmed = move || plugin_agent_ui().with(|s| s.confirmed.contains(&key_check));
+            let mut card = col()
+                .p_2()
+                .gap_1p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted.opacity(0.35))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(label(entry.display_name.clone()))
+                        .child(
+                            text(tr(status_key))
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(4.))
+                                .text_size(px(11.))
+                                .bg(move || {
+                                    if running {
+                                        theme().secondary
+                                    } else if !supported {
+                                        theme().destructive.opacity(0.14)
+                                    } else {
+                                        theme().muted
+                                    }
+                                })
+                                .text_color(move || {
+                                    if running {
+                                        theme().secondary_foreground
+                                    } else if !supported {
+                                        theme().destructive
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        ),
+                );
+            if !entry.detail.is_empty() {
+                card = card.child(muted(entry.detail.clone()));
+            }
+            card = card
+                .child(
+                    scope_chip(
+                        tr("ai.plugin_agent_trust_confirm"),
+                        is_confirmed,
+                        move || {
+                            plugin_agent_ui().update(|s| {
+                                if !s.confirmed.insert(key_toggle.clone()) {
+                                    s.confirmed.remove(&key_toggle);
+                                }
+                                s.status_error = None;
+                            });
+                        },
+                    )
+                    .test_id(&format!("assistant-agent-trust-{server_id}"))
+                    .disabled(move || {
+                        plugin_agent_ui().with(|s| s.in_flight.contains(&key_toggle_disabled))
+                    }),
+                )
+                .child(
+                    row()
+                        .child(
+                            secondary_button(tr("ai.plugin_agent_launch"), move || {
+                                let trust_ok = plugin_agent_ui()
+                                    .with_untracked(|s| s.confirmed.contains(&key_launch));
+                                let root = crate::store::current_project_root();
+                                let workspace_opt = (!root.as_os_str().is_empty()).then_some(root);
+                                let key_bg = key_launch.clone();
+                                dispatch_plugin_agent_action(key_launch.clone(), move |ai_svc| {
+                                    ai_svc
+                                        .launch_plugin_agent_server(
+                                            &key_bg.0,
+                                            &key_bg.1,
+                                            trust_ok,
+                                            true,
+                                            workspace_opt.as_deref(),
+                                        )
+                                        .map(|_| ())
+                                });
+                            })
+                            .test_id(&format!("assistant-agent-launch-{server_id}"))
+                            .disabled(move || {
+                                !supported
+                                    || running
+                                    || plugin_agent_ui().with(|s| {
+                                        !s.confirmed.contains(&key_launch_disabled)
+                                            || s.in_flight.contains(&key_launch_disabled)
+                                    })
+                            }),
+                        )
+                        .child(
+                            secondary_button(tr("ai.plugin_agent_stop"), move || {
+                                let key_bg = key_stop.clone();
+                                dispatch_plugin_agent_action(key_stop.clone(), move |ai_svc| {
+                                    ai_svc.stop_plugin_agent_server(&key_bg.0, &key_bg.1)
+                                });
+                            })
+                            .test_id(&format!("assistant-agent-stop-{server_id}"))
+                            .disabled(move || {
+                                !running
+                                    || plugin_agent_ui()
+                                        .with(|s| s.in_flight.contains(&key_stop_disabled))
+                            }),
+                        ),
+                );
+            section = section.child(card);
+        }
+        if let Some(err) = status_error {
+            section = section.child(
+                text(err)
+                    .test_id("assistant-agent-error")
+                    .text_size(px(11.5))
+                    .text_color(|| theme().destructive),
+            );
+        }
+        vec![section.into_element()]
+    }))
 }
 fn language(hint: &str) -> Option<SharedString> {
     if hint.is_empty() {
@@ -769,6 +965,49 @@ fn turn(turn: Turn, index: usize, selection: Selection) -> View {
     }
     if !turn.complete {
         return body.child(answer.child(label(move || SharedString::from(reply(index)))));
+    }
+    if !turn.slash_sections.is_empty() {
+        let mut sections = col()
+            .test_id(&format!("assistant-slash-sections-{index}"))
+            .gap_1()
+            .p_1p5()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().muted.opacity(0.35))
+            .child(muted(tr("ai.plugin_slash_sections")));
+        for sec in &turn.slash_sections {
+            let start = sec.start as usize;
+            let end = sec.end as usize;
+            let valid = start <= end
+                && end <= turn.reply.len()
+                && turn.reply.is_char_boundary(start)
+                && turn.reply.is_char_boundary(end);
+            let excerpt = if valid {
+                turn.reply[start..end].trim().lines().next().unwrap_or("")
+            } else {
+                ""
+            };
+            let caption = if excerpt.is_empty() {
+                sec.label.clone()
+            } else {
+                format!("{} · {excerpt}", sec.label)
+            };
+            sections = sections.child(
+                row()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .bg(|| theme().secondary)
+                    .child(
+                        text(caption)
+                            .text_size(px(11.5))
+                            .text_color(|| theme().secondary_foreground)
+                            .truncate(),
+                    ),
+            );
+        }
+        answer = answer.child(sections);
     }
     for (part_index, part) in ai::parts(&turn.reply).into_iter().enumerate() {
         let (hint, block) = match part {
@@ -4796,6 +5035,414 @@ mod tests {
         for appearance in [Appearance::Light, Appearance::Dark] {
             verify_hidden_mcp_tool_mention_gating(appearance)?;
         }
+        Ok(())
+    }
+
+    type LaunchGate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+    struct PluginAssistantState {
+        trusted_mcp: std::sync::Mutex<bool>,
+        agent_running: std::sync::Mutex<bool>,
+        agent_confirm_seen: std::sync::Mutex<bool>,
+        agent_launch_calls: std::sync::atomic::AtomicUsize,
+        agent_launch_gate: std::sync::Mutex<Option<LaunchGate>>,
+        agent_launch_error: std::sync::Mutex<Option<String>>,
+        slash_runs: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+    }
+
+    impl Default for PluginAssistantState {
+        fn default() -> Self {
+            Self {
+                trusted_mcp: std::sync::Mutex::new(false),
+                agent_running: std::sync::Mutex::new(false),
+                agent_confirm_seen: std::sync::Mutex::new(false),
+                agent_launch_calls: std::sync::atomic::AtomicUsize::new(0),
+                agent_launch_gate: std::sync::Mutex::new(None),
+                agent_launch_error: std::sync::Mutex::new(None),
+                slash_runs: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    struct PluginUiAiService {
+        provider: std::sync::Arc<CapturingProvider>,
+        state: std::sync::Arc<PluginAssistantState>,
+    }
+
+    impl open_deveco_core::ai::AiService for PluginUiAiService {
+        fn provider(
+            &self,
+        ) -> open_deveco_core::CoreResult<std::sync::Arc<dyn open_deveco_core::ai::AiProvider>>
+        {
+            Ok(self.provider.clone())
+        }
+        fn configure(
+            &self,
+            _: open_deveco_core::ai::AiSettings,
+            _: String,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+        fn settings(&self) -> open_deveco_core::ai::AiSettings {
+            let trusted = *self.state.trusted_mcp.lock().unwrap();
+            open_deveco_core::ai::AiSettings {
+                enabled: true,
+                model: "mock".into(),
+                trusted_plugin_mcp: if trusted {
+                    vec![open_deveco_core::PluginContextServerTrust {
+                        plugin_id: "zed.demo".into(),
+                        server_name: "ctx-mcp".into(),
+                        trusted: true,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }
+        }
+        fn plugin_context_servers(&self) -> Vec<open_deveco_core::PluginContextServerState> {
+            let trusted = *self.state.trusted_mcp.lock().unwrap();
+            vec![open_deveco_core::PluginContextServerState {
+                plugin_id: "zed.demo".into(),
+                server_name: "ctx-mcp".into(),
+                pool_key: "zed_zed.demo_ctx-mcp_0001".into(),
+                installation_instructions: "Install MCP bin".into(),
+                settings_schema: "{}".into(),
+                default_settings: "{}".into(),
+                trusted,
+                connected: trusted,
+            }]
+        }
+        fn set_plugin_context_server_trusted(
+            &self,
+            _plugin_id: &str,
+            _server_name: &str,
+            trusted: bool,
+        ) -> open_deveco_core::CoreResult<()> {
+            *self.state.trusted_mcp.lock().unwrap() = trusted;
+            Ok(())
+        }
+        fn plugin_slash_commands(&self) -> Vec<open_deveco_core::PluginSlashCommandSpec> {
+            vec![open_deveco_core::PluginSlashCommandSpec {
+                plugin_id: "zed.demo".into(),
+                name: "review".into(),
+                description: "Review changes".into(),
+                tooltip_text: "Review plugin diff".into(),
+                requires_argument: true,
+            }]
+        }
+        fn complete_plugin_slash_command(
+            &self,
+            _plugin_id: &str,
+            _command_name: &str,
+            _args: &[String],
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::PluginSlashCommandCompletion>>
+        {
+            Ok(vec![open_deveco_core::PluginSlashCommandCompletion {
+                label: "src/main.ets".into(),
+                new_text: "src/main.ets".into(),
+                run_command: false,
+            }])
+        }
+        fn run_plugin_slash_command(
+            &self,
+            _plugin_id: &str,
+            command_name: &str,
+            args: &[String],
+            _workspace_root: Option<&std::path::Path>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::PluginSlashCommandOutput> {
+            self.state
+                .slash_runs
+                .lock()
+                .unwrap()
+                .push((command_name.to_owned(), args.to_vec()));
+            let text = "HeaderLine\nDetailsBody".to_owned();
+            Ok(open_deveco_core::PluginSlashCommandOutput {
+                text,
+                sections: vec![open_deveco_core::PluginSlashCommandSection {
+                    start: 0,
+                    end: 10,
+                    label: "Overview".into(),
+                }],
+            })
+        }
+        fn plugin_indexed_docs_providers(
+            &self,
+        ) -> Vec<open_deveco_core::PluginIndexedDocsProviderSpec> {
+            vec![open_deveco_core::PluginIndexedDocsProviderSpec {
+                plugin_id: "zed.demo".into(),
+                provider_name: "ark-docs".into(),
+            }]
+        }
+        fn suggest_plugin_docs_packages(
+            &self,
+            _plugin_id: &str,
+            _provider_name: &str,
+        ) -> open_deveco_core::CoreResult<Vec<String>> {
+            Ok(vec!["arkui-kit".into()])
+        }
+        fn index_plugin_docs(
+            &self,
+            _plugin_id: &str,
+            _provider_name: &str,
+            package_name: &str,
+        ) -> open_deveco_core::CoreResult<std::collections::BTreeMap<String, String>> {
+            Ok(std::collections::BTreeMap::from([(
+                format!("{package_name}::Column"),
+                "Indexed container doc".into(),
+            )]))
+        }
+        fn plugin_agent_server_statuses(&self) -> Vec<open_deveco_core::PluginAgentServerStatus> {
+            let running = *self.state.agent_running.lock().unwrap();
+            vec![open_deveco_core::PluginAgentServerStatus {
+                plugin_id: "zed.demo".into(),
+                server_id: "mock-agent".into(),
+                display_name: "Mock External Agent".into(),
+                running,
+                installed: false,
+                target_supported: true,
+                detail: "darwin-aarch64".into(),
+            }]
+        }
+        fn launch_plugin_agent_server(
+            &self,
+            _plugin_id: &str,
+            _server_id: &str,
+            trusted_confirm: bool,
+            _allow_download: bool,
+            _workspace_root: Option<&std::path::Path>,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::PluginAgentServerStatus> {
+            self.state
+                .agent_launch_calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if !trusted_confirm {
+                return Err(open_deveco_core::CoreError::InvalidInput(
+                    "Confirmation required".into(),
+                ));
+            }
+            if let Some(gate) = self.state.agent_launch_gate.lock().unwrap().clone() {
+                let (mu, cv) = &*gate;
+                let guard = mu.lock().unwrap();
+                let _unused = cv.wait_while(guard, |released| !*released).unwrap();
+            }
+            if let Some(err) = self.state.agent_launch_error.lock().unwrap().clone() {
+                return Err(open_deveco_core::CoreError::ProcessFailed(err));
+            }
+            *self.state.agent_confirm_seen.lock().unwrap() = true;
+            *self.state.agent_running.lock().unwrap() = true;
+            Ok(open_deveco_core::PluginAgentServerStatus {
+                plugin_id: "zed.demo".into(),
+                server_id: "mock-agent".into(),
+                display_name: "Mock External Agent".into(),
+                running: true,
+                installed: true,
+                target_supported: true,
+                detail: "mock-agent-bin".into(),
+            })
+        }
+        fn stop_plugin_agent_server(
+            &self,
+            _plugin_id: &str,
+            _server_id: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            *self.state.agent_running.lock().unwrap() = false;
+            Ok(())
+        }
+    }
+
+    static PLUGIN_ZED_APPEARANCE: std::sync::Mutex<Appearance> =
+        std::sync::Mutex::new(Appearance::Light);
+
+    #[component]
+    fn PluginZedAssistantHarness() -> impl IntoElement {
+        let appearance = *PLUGIN_ZED_APPEARANCE.lock().unwrap();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        nsh_core::element::set_color_scheme(appearance);
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        col().size_full().child(panel())
+    }
+
+    #[test]
+    fn zed_slash_docs_context_servers_and_agent_servers_work_end_to_end_across_themes()
+    -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            *PLUGIN_ZED_APPEARANCE.lock().unwrap() = appearance;
+            let state = std::sync::Arc::new(PluginAssistantState::default());
+            let provider = std::sync::Arc::new(CapturingProvider::default());
+            let old = crate::services::default_services();
+            let _restore = RestoreServices(old.clone());
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                ai: Some(std::sync::Arc::new(PluginUiAiService {
+                    provider: provider.clone(),
+                    state: state.clone(),
+                })),
+                ..old
+            });
+
+            let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                PluginZedAssistantHarness,
+            >());
+            cfg.environment.os = nsh_core::platform::Os::MacOs;
+            cfg.viewport = nsh_engine::Size::new(px(520.), px(840.));
+            let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+            let timeout = Duration::from_secs(3);
+            let field = "id:assistant-prompt";
+            ui.wait_for(field)?;
+
+            // 1. Plugin slash command completion -> argument completion -> structured section rendering.
+            ui.type_text(field, "/rev")?;
+            ui.wait_for("id:assistant-choice-0 >> text:/\\/review/")?;
+            ui.press_key("enter")?;
+            ui.wait_for("id:assistant-choice-0 >> text:src/main.ets")?;
+            ui.press_key("tab")?;
+            ui.wait_until("prompt updated with arg", timeout, |s| {
+                s.input_text(field).ok().flatten() == Some("/review src/main.ets")
+            })?;
+            ui.press("id:assistant-send")?;
+            ui.wait_for("id:assistant-slash-sections-0 >> text:/Overview/")?;
+            ui.wait_for("text:/DetailsBody/")?;
+            assert_eq!(
+                *state.slash_runs.lock().unwrap(),
+                vec![("review".to_owned(), vec!["src/main.ets".to_owned()])]
+            );
+            assert!(provider.requests.lock().unwrap().is_empty());
+
+            // 2. Indexed docs suggestions attach via @docs.
+            ui.type_text(field, "@docs ark")?;
+            ui.wait_for("id:assistant-choice-0 >> text:/arkui-kit/")?;
+            ui.press_key("enter")?;
+            ui.wait_for("id:assistant-attachment-chip-0 >> text:/arkui-kit/")?;
+            ui.clear(field)?;
+
+            // 3. MCP Context Server trust toggle gates List tools cleanly.
+            ui.press("id:assistant-nav-mcp")?;
+            ui.wait_for("Install MCP bin")?;
+            ui.wait_for("Trust required")?;
+            assert!(!ui.screen().enabled("List tools")?);
+            ui.press("id:assistant-plugin-mcp-trust-zed.demo-ctx-mcp")?;
+            ui.wait_for("Revoke Trust")?;
+            assert!(ui.screen().enabled("List tools")?);
+            ui.press("id:assistant-plugin-mcp-trust-zed.demo-ctx-mcp")?;
+            ui.wait_for("Trust required")?;
+            assert!(!ui.screen().enabled("List tools")?);
+
+            // 4. External Agent Servers require explicit trust confirmation and launch/stop off the UI thread.
+            ui.press("id:assistant-nav-agent")?;
+            ui.wait_for("Mock External Agent")?;
+            assert!(
+                !ui.screen()
+                    .enabled("id:assistant-agent-launch-mock-agent")?
+            );
+            assert!(!ui.screen().enabled("id:assistant-agent-stop-mock-agent")?);
+            ui.press("id:assistant-agent-trust-mock-agent")?;
+            assert!(
+                ui.screen()
+                    .enabled("id:assistant-agent-launch-mock-agent")?
+            );
+            ui.press("id:assistant-agent-launch-mock-agent")?;
+            ui.wait_until("agent running", timeout, |s| {
+                s.enabled("id:assistant-agent-stop-mock-agent")
+                    .unwrap_or(false)
+            })?;
+            assert!(*state.agent_confirm_seen.lock().unwrap());
+            assert!(
+                !ui.screen()
+                    .enabled("id:assistant-agent-launch-mock-agent")?
+            );
+            ui.press("id:assistant-agent-stop-mock-agent")?;
+            ui.wait_until("agent stopped", timeout, |s| {
+                !s.enabled("id:assistant-agent-stop-mock-agent")
+                    .unwrap_or(true)
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn agent_server_launch_runs_off_ui_thread_and_guards_duplicate_clicks() -> Result<(), String> {
+        *PLUGIN_ZED_APPEARANCE.lock().unwrap() = Appearance::Light;
+        let state = std::sync::Arc::new(PluginAssistantState::default());
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        *state.agent_launch_gate.lock().unwrap() = Some(gate.clone());
+        let provider = std::sync::Arc::new(CapturingProvider::default());
+        let old = crate::services::default_services();
+        let _restore = RestoreServices(old.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(std::sync::Arc::new(PluginUiAiService {
+                provider,
+                state: state.clone(),
+            })),
+            ..old
+        });
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PluginZedAssistantHarness,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(520.), px(840.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+
+        ui.wait_for("id:assistant-nav-agent")?;
+        ui.press("id:assistant-nav-agent")?;
+        ui.wait_for("Mock External Agent")?;
+        ui.press("id:assistant-agent-trust-mock-agent")?;
+        assert!(
+            ui.screen()
+                .enabled("id:assistant-agent-launch-mock-agent")?
+        );
+
+        // Clicking Launch dispatches onto background task without freezing UI and disables duplicate clicks.
+        ui.press("id:assistant-agent-launch-mock-agent")?;
+        ui.wait_until(
+            "launch call started and in-flight guard active",
+            timeout,
+            |s| {
+                state
+                    .agent_launch_calls
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    == 1
+                    && !s
+                        .enabled("id:assistant-agent-launch-mock-agent")
+                        .unwrap_or(true)
+            },
+        )?;
+        assert!(!ui.screen().enabled("id:assistant-agent-stop-mock-agent")?);
+
+        // While background download/launch is still blocked, UI remains interactive (page switching works).
+        ui.press("id:assistant-nav-mcp")?;
+        ui.wait_for("Install MCP bin")?;
+        ui.press("id:assistant-nav-agent")?;
+        ui.wait_until(
+            "in-flight guard persists across page switch",
+            timeout,
+            |s| {
+                !s.enabled("id:assistant-agent-launch-mock-agent")
+                    .unwrap_or(true)
+            },
+        )?;
+        assert_eq!(
+            state
+                .agent_launch_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+
+        // First test failure path: release barrier with error -> error surfaces & Launch re-enables.
+        *state.agent_launch_error.lock().unwrap() = Some("Network download failed".into());
+        {
+            let (mu, cv) = &*gate;
+            *mu.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        ui.wait_for("id:assistant-agent-error")?;
+        ui.wait_for("text:/Network download failed/")?;
+        ui.wait_until("launch re-enabled after failure", timeout, |s| {
+            s.enabled("id:assistant-agent-launch-mock-agent")
+                .unwrap_or(false)
+        })?;
         Ok(())
     }
 }

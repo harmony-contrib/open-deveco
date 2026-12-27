@@ -6,11 +6,18 @@ mod stream;
 mod transport;
 mod turns;
 
-use open_deveco_core::{CoreError, CoreResult, ai::*};
+use open_deveco_core::{
+    CoreError, CoreResult, PluginAgentServerSpec, PluginAgentServerStatus,
+    PluginContextServerState, PluginContextServerTrust, PluginDapAiProvider,
+    PluginIndexedDocsProviderSpec, PluginSlashCommandCompletion, PluginSlashCommandOutput,
+    PluginSlashCommandSpec, ai::*, plugin::PluginService,
+};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -23,6 +30,27 @@ use std::{fs, io::Write};
 
 const MAX_REPLY: u64 = 4 * 1024 * 1024;
 
+struct AgentChild {
+    child: Child,
+    command: String,
+}
+
+impl Drop for AgentChild {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginBridge {
+    pub plugins: Arc<dyn PluginService>,
+    pub provider: Arc<dyn PluginDapAiProvider>,
+    pub agent_procs: Arc<Mutex<BTreeMap<(String, String), AgentChild>>>,
+}
+
 #[derive(Clone, Default)]
 struct Session {
     settings: AiSettings,
@@ -30,6 +58,8 @@ struct Session {
     mcp_key: String,
     credentials: credentials::Bindings,
     clients: std::sync::Arc<mcp::Pool>,
+    sandboxed: bool,
+    plugin_bridge: Option<PluginBridge>,
 }
 
 #[derive(Default)]
@@ -48,6 +78,7 @@ pub struct Assistant {
     synced_rev: AtomicU64,
     synced_digest: RwLock<Option<[u8; 32]>>,
     vault: Option<std::sync::Arc<dyn credentials::Vault>>,
+    plugin_bridge: RwLock<Option<PluginBridge>>,
 }
 
 fn invalid(message: impl ToString) -> CoreError {
@@ -87,11 +118,16 @@ fn local(url: &str) -> CoreResult<bool> {
 impl AiService for Assistant {
     fn provider(&self) -> CoreResult<std::sync::Arc<dyn AiProvider>> {
         self.sync_if_stale(true)?;
-        let s = self
+        let _ = self.sync_plugin_context_servers();
+        let mut s = self
             .session
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        s.sandboxed = self.sandboxed;
+        if s.plugin_bridge.is_none() {
+            s.plugin_bridge = self.plugin_bridge_opt();
+        }
         if !s.settings.enabled {
             return Err(invalid("Assistant is disabled"));
         }
@@ -151,6 +187,410 @@ impl AiService for Assistant {
         mcp_key: String,
     ) -> CoreResult<bool> {
         self.update_settings_checked(expected_revision, settings, key, mcp_key)
+    }
+    fn attach_plugin_context(
+        &self,
+        plugins: Arc<dyn PluginService>,
+        provider: Arc<dyn PluginDapAiProvider>,
+    ) {
+        if self.sandboxed {
+            return;
+        }
+        let bridge = PluginBridge {
+            plugins,
+            provider,
+            agent_procs: Arc::default(),
+        };
+        *self
+            .plugin_bridge
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(bridge.clone());
+        self.session
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .plugin_bridge = Some(bridge);
+    }
+    fn plugin_context_servers(&self) -> Vec<PluginContextServerState> {
+        let _ = self.sync_if_stale(false);
+        let _ = self.sync_plugin_context_servers();
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        let session = self
+            .session
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let catalog = bridge.plugins.catalog();
+        let specs = bridge.provider.context_servers(&catalog);
+        let mut out = Vec::with_capacity(specs.len());
+        for spec in specs {
+            if !catalog
+                .plugins
+                .iter()
+                .any(|p| p.id == spec.plugin_id && p.enabled)
+            {
+                continue;
+            }
+            let pool_key = mcp::plugin_pool_key(&spec.plugin_id, &spec.server_name);
+            let trusted = !self.sandboxed
+                && session.settings.trusted_plugin_mcp.iter().any(|t| {
+                    t.plugin_id == spec.plugin_id && t.server_name == spec.server_name && t.trusted
+                });
+            let connected = trusted && session.clients.has_live(&pool_key);
+            let cfg = bridge
+                .provider
+                .context_server_configuration(&spec.plugin_id, &spec.server_name, None)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            out.push(PluginContextServerState {
+                plugin_id: spec.plugin_id,
+                server_name: spec.server_name,
+                pool_key,
+                installation_instructions: cfg.installation_instructions,
+                settings_schema: cfg.settings_schema,
+                default_settings: cfg.default_settings,
+                trusted,
+                connected,
+            });
+        }
+        out
+    }
+    fn set_plugin_context_server_trusted(
+        &self,
+        plugin_id: &str,
+        server_name: &str,
+        trusted: bool,
+    ) -> CoreResult<()> {
+        if self.sandboxed && trusted {
+            return Err(invalid(
+                "Only HTTP MCP servers are available in the app sandbox",
+            ));
+        }
+        let plugin_id = plugin_id.to_owned();
+        let server_name = server_name.to_owned();
+        self.patch_settings(|settings| {
+            settings.trusted_plugin_mcp.retain(|entry| {
+                !(entry.plugin_id == plugin_id && entry.server_name == server_name)
+            });
+            if trusted {
+                settings.trusted_plugin_mcp.push(PluginContextServerTrust {
+                    plugin_id: plugin_id.clone(),
+                    server_name: server_name.clone(),
+                    trusted: true,
+                });
+            }
+        })?;
+        self.sync_plugin_context_servers()
+    }
+    fn sync_plugin_context_servers(&self) -> CoreResult<()> {
+        let session = self
+            .session
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut allowed: HashSet<String> = if session.settings.enabled {
+            mcp::servers(&session.settings).map(str::to_owned).collect()
+        } else {
+            HashSet::new()
+        };
+        if let Some(bridge) = self.plugin_bridge_opt() {
+            let catalog = bridge.plugins.catalog();
+            if session.settings.enabled && !self.sandboxed {
+                for spec in bridge.provider.context_servers(&catalog) {
+                    let enabled = catalog
+                        .plugins
+                        .iter()
+                        .any(|p| p.id == spec.plugin_id && p.enabled);
+                    let trusted = session.settings.trusted_plugin_mcp.iter().any(|t| {
+                        t.plugin_id == spec.plugin_id
+                            && t.server_name == spec.server_name
+                            && t.trusted
+                    });
+                    if enabled && trusted {
+                        allowed.insert(mcp::plugin_pool_key(&spec.plugin_id, &spec.server_name));
+                    }
+                }
+            }
+            let mut procs = bridge.agent_procs.lock().unwrap_or_else(|e| e.into_inner());
+            let disabled_keys: Vec<(String, String)> = procs
+                .keys()
+                .filter(|(plugin_id, _)| {
+                    !catalog
+                        .plugins
+                        .iter()
+                        .any(|p| p.id == *plugin_id && p.enabled)
+                })
+                .cloned()
+                .collect();
+            for key in disabled_keys {
+                procs.remove(&key);
+            }
+        }
+        session.clients.retain_only(&allowed);
+        Ok(())
+    }
+    fn plugin_slash_commands(&self) -> Vec<PluginSlashCommandSpec> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        let catalog = bridge.plugins.catalog();
+        bridge.provider.slash_commands(&catalog)
+    }
+    fn complete_plugin_slash_command(
+        &self,
+        plugin_id: &str,
+        command_name: &str,
+        args: &[String],
+    ) -> CoreResult<Vec<PluginSlashCommandCompletion>> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        let catalog = bridge.plugins.catalog();
+        let spec = bridge
+            .provider
+            .slash_commands(&catalog)
+            .into_iter()
+            .find(|c| c.plugin_id == plugin_id && c.name == command_name)
+            .ok_or_else(|| invalid(format!("Unknown plugin slash command '/{command_name}'")))?;
+        bridge
+            .provider
+            .complete_slash_command_argument(plugin_id, &spec, args)
+            .map_err(failed)
+    }
+    fn run_plugin_slash_command(
+        &self,
+        plugin_id: &str,
+        command_name: &str,
+        args: &[String],
+        workspace_root: Option<&Path>,
+    ) -> CoreResult<PluginSlashCommandOutput> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        let catalog = bridge.plugins.catalog();
+        let spec = bridge
+            .provider
+            .slash_commands(&catalog)
+            .into_iter()
+            .find(|c| c.plugin_id == plugin_id && c.name == command_name)
+            .ok_or_else(|| invalid(format!("Unknown plugin slash command '/{command_name}'")))?;
+        bridge
+            .provider
+            .run_slash_command(plugin_id, &spec, args, workspace_root)
+            .map_err(failed)
+    }
+    fn plugin_indexed_docs_providers(&self) -> Vec<PluginIndexedDocsProviderSpec> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        let catalog = bridge.plugins.catalog();
+        bridge.provider.indexed_docs_providers(&catalog)
+    }
+    fn suggest_plugin_docs_packages(
+        &self,
+        plugin_id: &str,
+        provider_name: &str,
+    ) -> CoreResult<Vec<String>> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        bridge
+            .provider
+            .suggest_docs_packages(plugin_id, provider_name)
+            .map_err(failed)
+    }
+    fn index_plugin_docs(
+        &self,
+        plugin_id: &str,
+        provider_name: &str,
+        package_name: &str,
+    ) -> CoreResult<BTreeMap<String, String>> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        bridge
+            .provider
+            .index_docs(plugin_id, provider_name, package_name)
+            .map_err(failed)
+    }
+    fn plugin_agent_servers(&self) -> Vec<PluginAgentServerSpec> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        let catalog = bridge.plugins.catalog();
+        bridge.provider.agent_servers(&catalog)
+    }
+    fn plugin_agent_server_statuses(&self) -> Vec<PluginAgentServerStatus> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        let catalog = bridge.plugins.catalog();
+        let specs = bridge.provider.agent_servers(&catalog);
+        let mut procs = bridge.agent_procs.lock().unwrap_or_else(|e| e.into_inner());
+        procs.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
+        specs
+            .into_iter()
+            .map(|spec| {
+                let key = (spec.plugin_id.clone(), spec.server_id.clone());
+                let active = procs.get(&key);
+                let running = active.is_some();
+                let installed = active.is_some()
+                    || (spec.target_supported
+                        && bridge
+                            .provider
+                            .resolve_agent_server(&spec.plugin_id, &spec.server_id, false)
+                            .is_ok());
+                let detail = active
+                    .map(|p| p.command.clone())
+                    .or_else(|| spec.target_key.clone())
+                    .unwrap_or_default();
+                PluginAgentServerStatus {
+                    plugin_id: spec.plugin_id,
+                    server_id: spec.server_id,
+                    display_name: spec.display_name,
+                    running,
+                    installed,
+                    target_supported: spec.target_supported,
+                    detail,
+                }
+            })
+            .collect()
+    }
+    fn launch_plugin_agent_server(
+        &self,
+        plugin_id: &str,
+        server_id: &str,
+        trusted_confirm: bool,
+        allow_download: bool,
+        workspace_root: Option<&Path>,
+    ) -> CoreResult<PluginAgentServerStatus> {
+        if self.sandboxed {
+            return Err(invalid(
+                "External agent servers cannot run inside the app sandbox",
+            ));
+        }
+        if !trusted_confirm {
+            return Err(invalid(
+                "Explicit user trust confirmation is required before launching external agent servers",
+            ));
+        }
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        let catalog = bridge.plugins.catalog();
+        let spec = bridge
+            .provider
+            .agent_servers(&catalog)
+            .into_iter()
+            .find(|s| s.plugin_id == plugin_id && s.server_id == server_id)
+            .ok_or_else(|| invalid(format!("Unknown agent server '{plugin_id}/{server_id}'")))?;
+        if !spec.target_supported {
+            return Err(invalid(format!(
+                "Agent server '{}' is not supported on this OS/architecture",
+                spec.display_name
+            )));
+        }
+        let launch = bridge
+            .provider
+            .resolve_agent_server(plugin_id, server_id, allow_download)
+            .map_err(failed)?;
+        let exec_path = Path::new(&launch.command);
+        if !exec_path.is_absolute()
+            || !exec_path.is_file()
+            || exec_path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("cmd") || v.eq_ignore_ascii_case("bat"))
+        {
+            return Err(invalid(
+                "External agent command must be an absolute executable",
+            ));
+        }
+        if launch.args.iter().any(|arg| arg.contains('\0')) {
+            return Err(invalid("Invalid agent server argument vector"));
+        }
+        let cwd = workspace_root
+            .filter(|p| p.is_dir())
+            .unwrap_or(launch.workdir.as_path());
+        if !cwd.is_dir() {
+            return Err(invalid(
+                "Invalid working directory for external agent server",
+            ));
+        }
+        let mut cmd = Command::new(exec_path);
+        cmd.args(&launch.args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .env_clear();
+        for name in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "SystemRoot",
+            "LANG",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        for (k, v) in &launch.env {
+            mcp::validate_env_key(k)?;
+            if v.contains('\0') {
+                return Err(invalid("Invalid agent server environment value"));
+            }
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().map_err(failed)?;
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(failed(format!(
+                "Agent server '{}' exited immediately ({status})",
+                spec.display_name
+            )));
+        }
+        let mut procs = bridge.agent_procs.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (plugin_id.to_owned(), server_id.to_owned());
+        procs.insert(
+            key,
+            AgentChild {
+                child,
+                command: launch.command.clone(),
+            },
+        );
+        Ok(PluginAgentServerStatus {
+            plugin_id: plugin_id.to_owned(),
+            server_id: server_id.to_owned(),
+            display_name: spec.display_name,
+            running: true,
+            installed: true,
+            target_supported: true,
+            detail: launch.command,
+        })
+    }
+    fn stop_plugin_agent_server(&self, plugin_id: &str, server_id: &str) -> CoreResult<()> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        let mut procs = bridge.agent_procs.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = procs.remove(&(plugin_id.to_owned(), server_id.to_owned()));
+        if removed.is_none() {
+            return Err(invalid("Agent server is not running"));
+        }
+        Ok(())
+    }
+}
+
+impl Assistant {
+    fn plugin_bridge_opt(&self) -> Option<PluginBridge> {
+        self.plugin_bridge
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 

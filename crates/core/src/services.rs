@@ -3229,6 +3229,73 @@ pub trait DapService: Send + Sync {
     fn select_debug_engine(&self, _session_id: &str, _native: bool) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("dual debugger"))
     }
+    /// Declared debug adapters contributed by enabled extensions.
+    fn plugin_debug_adapters(&self) -> Vec<crate::PluginDebugAdapterSpec> {
+        Vec::new()
+    }
+    /// Declared debug locators contributed by enabled extensions.
+    fn plugin_debug_locators(&self) -> Vec<crate::PluginDebugLocatorSpec> {
+        Vec::new()
+    }
+    /// Validate a JSON debug configuration against the plugin adapter's `schema_path`.
+    fn validate_debug_adapter_config(
+        &self,
+        _plugin_id: &str,
+        _adapter_name: &str,
+        _config: &str,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Resolve whether a JSON debug configuration uses `launch` or `attach`.
+    fn plugin_dap_request_kind(
+        &self,
+        _plugin_id: &str,
+        _adapter_name: &str,
+        _config: &str,
+    ) -> CoreResult<crate::PluginDebugStartRequest> {
+        Err(crate::CoreError::NotImplemented("plugin debug adapter"))
+    }
+    /// Convert a generic debug config into an adapter-specific debug scenario.
+    fn plugin_dap_config_to_scenario(
+        &self,
+        _plugin_id: &str,
+        _config: &crate::PluginDebugConfig,
+    ) -> CoreResult<crate::PluginDebugScenario> {
+        Err(crate::CoreError::NotImplemented("plugin debug scenario"))
+    }
+    /// Create a debug scenario from a build task template via a plugin locator.
+    fn plugin_dap_locator_scenario(
+        &self,
+        _plugin_id: &str,
+        _locator_name: &str,
+        _template: &crate::PluginTaskTemplate,
+        _resolved_label: &str,
+        _debug_adapter_name: &str,
+    ) -> CoreResult<Option<crate::PluginDebugScenario>> {
+        Ok(None)
+    }
+    /// Resolve concrete launch/attach request fields from a task template locator.
+    fn plugin_run_dap_locator(
+        &self,
+        _plugin_id: &str,
+        _locator_name: &str,
+        _template: &crate::PluginTaskTemplate,
+    ) -> CoreResult<crate::PluginDebugRequest> {
+        Err(crate::CoreError::NotImplemented("plugin debug locator"))
+    }
+    /// Start a plugin-resolved DAP session (stdio or strictly loopback TCP).
+    fn start_plugin_debug_session(
+        &self,
+        _request: &crate::PluginDebugLaunchRequest,
+        _config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        Err(crate::CoreError::NotImplemented("plugin debug adapter"))
+    }
+    /// Host-internal bridge exposing the plugin DAP/AI provider to workspace assembly.
+    #[doc(hidden)]
+    fn plugin_dap_ai_provider(&self) -> Option<Arc<dyn crate::PluginDapAiProvider>> {
+        None
+    }
     fn name(&self) -> &'static str;
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle>;
     fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()>;

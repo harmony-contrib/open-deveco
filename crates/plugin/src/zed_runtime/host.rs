@@ -314,7 +314,7 @@ fn read_pipe_bounded(pipe: impl Read) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn detect_host_platform() -> (ZedOs, ZedArchitecture) {
+pub(crate) fn detect_host_platform() -> (ZedOs, ZedArchitecture) {
     let os = match std::env::consts::OS {
         "macos" => ZedOs::Mac,
         "windows" => ZedOs::Windows,
@@ -1084,7 +1084,15 @@ impl v0_8_0::zed::extension::http_client::HostHttpResponseStream for ZedStoreSta
 }
 
 fn resolve_ephemeral_tcp_port(ip: IpAddr, requested: Option<u16>) -> Result<u16, String> {
+    if !ip.is_loopback() {
+        return Err(format!(
+            "Refusing non-loopback DAP TCP address '{ip}'; only loopback (127.0.0.1 / ::1) is permitted"
+        ));
+    }
     if let Some(port) = requested {
+        if port == 0 {
+            return Err("DAP TCP port must be between 1 and 65535".into());
+        }
         return Ok(port);
     }
     let listener = TcpListener::bind((ip, 0))
