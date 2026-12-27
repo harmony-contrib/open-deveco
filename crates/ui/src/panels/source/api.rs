@@ -88,18 +88,43 @@ pub(super) fn body(windowed: bool) -> View {
             }
         }
     });
-    if windowed {
-        let window = current_window();
-        let focus = computed(|| browser().with(|s| s.focus));
+    let panel = element_ref();
+    let panel_focused = reference::panel_focused();
+    panel.on_focus_in(move || panel_focused.set(reference::PanelFocused(true)));
+    panel.on_focus_out(move || panel_focused.set(reference::PanelFocused(false)));
+    cleanup(move || panel_focused.set(reference::PanelFocused(false)));
+    if !windowed {
         effect(move || {
-            if focus.get() > 0 {
-                window.focus();
-                nsh_core::element::after_render(move || input.focus());
+            if panel_focused.get().0
+                && !crate::modals::is_open()
+                && store::current_screen() == store::AppScreen::Workspace
+            {
+                nsh_core::element::on_key_with(
+                    "escape",
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| reference::return_focus_to_editor(),
+                );
             }
         });
     }
+    let focus_window = windowed.then(current_window);
+    let focus = reference::focus_request();
+    effect(move || {
+        if focus.get().0 {
+            focus.set(reference::FocusRequest(false));
+            if let Some(window) = &focus_window {
+                window.focus();
+            }
+            nsh_core::element::after_render(move || input.focus());
+        }
+    });
 
     view()
+        .element_ref(&panel)
         .test_id("source.api")
         .flex_1()
         .min_h(px(0.))

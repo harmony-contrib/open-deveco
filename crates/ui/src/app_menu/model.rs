@@ -3542,4 +3542,447 @@ mod tests {
         }
         Ok(())
     }
+
+    struct ApiRefMenuLsp;
+
+    impl open_deveco_core::LspService for ApiRefMenuLsp {
+        fn configure_workspace(
+            &self,
+            _: &std::path::Path,
+            _: &open_deveco_core::ToolchainSettings,
+        ) {
+        }
+
+        fn name(&self) -> &'static str {
+            "API Reference menu stub"
+        }
+
+        fn open_document(
+            &self,
+            _: &std::path::Path,
+            _: open_deveco_core::LanguageId,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<()> {
+            Ok(())
+        }
+
+        fn format_document(
+            &self,
+            _: &std::path::Path,
+            text: &str,
+        ) -> open_deveco_core::CoreResult<String> {
+            Ok(text.into())
+        }
+
+        fn lint_document(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::Diagnostic>> {
+            Ok(vec![])
+        }
+
+        fn api_versions(&self) -> Vec<(u32, String)> {
+            vec![(12, "API 12".into()), (99, "API 99".into())]
+        }
+
+        fn api_reference_for(
+            &self,
+            query: &str,
+            sdk: Option<&std::path::Path>,
+            api: Option<u32>,
+        ) -> open_deveco_core::CoreResult<Option<Vec<open_deveco_core::source::ApiEntry>>> {
+            use open_deveco_core::{
+                LocationLink,
+                source::{ApiEntry, SymbolSite},
+            };
+            if sdk.is_none() || api == Some(99) {
+                return Ok(None);
+            }
+            let sample = |label: &str, signature: &str, summary: &str| ApiEntry {
+                site: SymbolSite {
+                    label: label.into(),
+                    location: LocationLink {
+                        file: "source.ets".into(),
+                        range: Default::default(),
+                    },
+                },
+                module: "@kit.CameraKit / @ohos.multimedia.camera".into(),
+                signature: signature.into(),
+                summary: summary.into(),
+                since: "12".into(),
+                permission: String::new(),
+                syscap: String::new(),
+                atomicservice: false,
+                form: false,
+                crossplatform: false,
+                deprecated: String::new(),
+                parameters: vec![("config".into(), "`UIAbility` configuration".into())],
+                example: String::new(),
+            };
+            let query = query.trim();
+            if query.eq_ignore_ascii_case("UIAbility") {
+                return Ok(Some(vec![sample(
+                    "UIAbility",
+                    "interface UIAbility {}",
+                    "Ability entry.",
+                )]));
+            }
+            if query.is_empty() || query.eq_ignore_ascii_case("capture") {
+                return Ok(Some(vec![sample(
+                    "capture",
+                    "capture(config: UIAbility): void",
+                    "See {@link app.UIAbility}.",
+                )]));
+            }
+            Ok(Some(vec![]))
+        }
+
+        fn api_migration(
+            &self,
+            _: &open_deveco_core::ApiMigrationRequest,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> open_deveco_core::CoreResult<open_deveco_core::ApiMigrationReport> {
+            Ok(Default::default())
+        }
+    }
+
+    static API_MENU_APPEARANCE: std::sync::Mutex<Option<crate::Appearance>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn ViewToolWindowsApiReferenceHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        let appearance = API_MENU_APPEARANCE.lock().unwrap().unwrap();
+        let mut services = crate::services::test_services();
+        services.lsp = std::sync::Arc::new(ApiRefMenuLsp);
+        let window_id = if matches!(appearance, crate::Appearance::Light) {
+            4031
+        } else {
+            4032
+        };
+        crate::projects::mount_test_panel(
+            window_id,
+            "view-tool-windows-api-reference",
+            std::path::PathBuf::from("api-ref-proj"),
+            services,
+            appearance,
+            move || {
+                crate::plugins::initialize();
+                store::seed_plugin_editor();
+                store::update_active_content("Widget".into());
+                let mut keys = open_deveco_core::KeymapSettings::default();
+                keys.overrides
+                    .entry(keys.preset)
+                    .or_default()
+                    .insert("source.api".into(), "ctrl+alt+8".into());
+                crate::workbench::apply_keymap(keys);
+
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(expanded_menu())
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap_1()
+                            .child(crate::controls::secondary_button("Lang En", || {
+                                store::set_ui_language(LanguageOption::En);
+                            }))
+                            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                                store::set_ui_language(LanguageOption::ZhCn);
+                            }))
+                            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                                store::set_ui_language(LanguageOption::ZhTw);
+                            }))
+                            .child(crate::controls::secondary_button("Lang Ru", || {
+                                store::set_ui_language(LanguageOption::Ru);
+                            }))
+                            .child(crate::controls::secondary_button(
+                                "Configure Mock SDK",
+                                || {
+                                    store::set_draft_sdk_path("/mock-sdk".into());
+                                    store::apply_toolchain_draft();
+                                    store::close_settings_modal();
+                                },
+                            ))
+                            .child(crate::controls::secondary_button(
+                                "Invoke Tools API",
+                                || {
+                                    let items = menus(false)();
+                                    let tools = items
+                                        .iter()
+                                        .find(|g| g.key == Some("menu.tools"))
+                                        .expect("Tools menu");
+                                    let item = tools
+                                        .children
+                                        .iter()
+                                        .find(|i| i.label == tr_string("source.api")())
+                                        .expect("Tools -> API Reference");
+                                    (item.run.as_ref().expect("tools api run"))();
+                                },
+                            ))
+                            .child(crate::controls::secondary_button("Invoke Help API", || {
+                                let items = menus(false)();
+                                let help = items
+                                    .iter()
+                                    .find(|g| g.key == Some("menu.help"))
+                                    .expect("Help menu");
+                                let item = help
+                                    .children
+                                    .iter()
+                                    .find(|i| i.label == tr_string("source.api")())
+                                    .expect("Help -> API Reference");
+                                (item.run.as_ref().expect("help api run"))();
+                            }))
+                            .child(crate::controls::secondary_button("Detach Window", || {
+                                store::dock::Tool::Right(store::RightPanelTab::ApiReference)
+                                    .set_mode(store::dock::Mode::Window);
+                            })),
+                    )
+                    .child(text(|| {
+                        let items = menus(false)();
+                        let view_group = items.iter().find(|g| g.key == Some("menu.view")).unwrap();
+                        let tool_windows = view_group
+                            .children
+                            .iter()
+                            .find(|g| g.key == Some("menu.tool_windows"))
+                            .unwrap();
+                        let expected_api = tr_string("source.api")();
+                        let expected_change = tr_string("migration.title")();
+                        let count = tool_windows
+                            .children
+                            .iter()
+                            .filter(|item| item.label == expected_api)
+                            .count();
+                        let api_pos = tool_windows
+                            .children
+                            .iter()
+                            .position(|item| item.label == expected_api);
+                        let change_pos = tool_windows
+                            .children
+                            .iter()
+                            .position(|item| item.label == expected_change);
+                        let has_separator_between =
+                            api_pos.zip(change_pos).is_some_and(|(api, change)| {
+                                api > change
+                                    && tool_windows.children[change..api]
+                                        .iter()
+                                        .any(|item| item.separator)
+                            });
+                        let shortcut = api_pos
+                            .and_then(|idx| tool_windows.children[idx].shortcut.clone())
+                            .unwrap_or_default();
+                        format!("ApiMenu:{expected_api}:{count}:{has_separator_between}:{shortcut}")
+                    }))
+                    .child(text(|| {
+                        let tool = store::dock::Tool::Right(store::RightPanelTab::ApiReference);
+                        format!(
+                            "ApiState:vis={}:mode={:?}:dirty={}:content={}",
+                            store::RightPanelTab::ApiReference.visible(),
+                            tool.mode(),
+                            store::is_tab_dirty(0),
+                            store::active_content(),
+                        )
+                    }))
+                    .child(when(store::show_settings_modal, || {
+                        text(|| format!("{:?} settings", store::settings_page()))
+                    }))
+                    .child(crate::workspace::workspace_shell())
+            },
+        )
+    }
+
+    #[test]
+    fn view_tool_windows_exposes_api_reference_shares_sidebar_preserves_query_and_guides_missing_sdk_across_locales_and_themes()
+    -> Result<(), String> {
+        let timeout = std::time::Duration::from_secs(2);
+        struct ResetCtx;
+        impl Drop for ResetCtx {
+            fn drop(&mut self) {
+                *API_MENU_APPEARANCE.lock().unwrap() = None;
+            }
+        }
+        let _reset = ResetCtx;
+
+        for appearance in [crate::Appearance::Light, crate::Appearance::Dark] {
+            *API_MENU_APPEARANCE.lock().unwrap() = Some(appearance);
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<
+                ViewToolWindowsApiReferenceHarness,
+            >());
+            config.environment.os = Os::MacOs;
+            config.viewport = nsh_engine::Size::new(px(1280.), px(1600.));
+            let mut ui = Headless::start(config).expect("view tool windows api reference harness");
+            ui.wait_for("Lang En")?;
+
+            // 1. All 4 locales expose a single API Reference item in the Right group, separated
+            // from API Change Assistant and honoring source.api keymap overrides.
+            for (button, expected_label) in [
+                ("Lang En", "API Reference"),
+                ("Lang ZhCn", "API 参考"),
+                ("Lang ZhTw", "API 參考"),
+                ("Lang Ru", "Справочник API"),
+            ] {
+                ui.press(button)?;
+                ui.wait_for(&format!("ApiMenu:{expected_label}:1:true:ctrl+alt+8"))?;
+            }
+            ui.press("Lang En")?;
+            ui.wait_for("ApiMenu:API Reference:1:true:ctrl+alt+8")?;
+            ui.wait_for("ApiState:vis=false:mode=Dock:dirty=true:content=Widget")?;
+
+            // 2. Escape dismisses View -> Tool Windows before activation without opening the panel.
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press_key("escape")?;
+            ui.press_key("escape")?;
+            ui.wait_for_gone("role:menuitem[/^API Reference/]", timeout)?;
+            ui.wait_for("ApiState:vis=false:mode=Dock:dirty=true:content=Widget")?;
+
+            // 3. Missing SDK: opening View -> Tool Windows -> API Reference docks into the right
+            // sidebar (same instance as stripe) and displays actionable SDK Manager guidance.
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press("role:menuitem[/^API Reference/]")?;
+            ui.wait_for("id:dock.RightTop >> id:source.api")?;
+            ui.wait_for("ApiState:vis=true:mode=Dock:dirty=true:content=Widget")?;
+            ui.wait_for("id:source.api.sdk")?;
+            ui.wait_for(
+                "Configure a local SDK to look up API declarations, parameters and examples offline.",
+            )?;
+            ui.press("id:source.api.sdk")?;
+            ui.wait_for("Sdk settings")?;
+
+            // 4. Configure SDK -> closes settings and loads declarations in the docked panel;
+            // verify specific missing API level message (API 99) also shows SDK Manager guidance.
+            ui.press("Configure Mock SDK")?;
+            ui.wait_for("capture(config: UIAbility): void")?;
+            ui.press("id:source.api.level >> Project default")?;
+            ui.wait_for("id:source.api.level.99")?;
+            ui.press("id:source.api.level.99")?;
+            ui.wait_for("id:source.api.sdk")?;
+            ui.wait_for(
+                "No API declarations for API 99 were found. Install the corresponding SDK in SDK Manager.",
+            )?;
+            ui.press("id:source.api.level >> API 99")?;
+            ui.wait_for("id:source.api.level.12")?;
+            ui.press("id:source.api.level.12")?;
+            ui.wait_for("capture(config: UIAbility): void")?;
+
+            // 5. Reinvoking View -> Tool Windows -> API Reference focuses id:source.query directly
+            // without overwriting existing state, and Escape returns focus to the editor cleanly
+            // without closing the docked sidebar or losing the active query.
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press("role:menuitem[/^API Reference/]")?;
+            ui.wait_for("id:dock.RightTop >> id:source.api")?;
+            for ch in ["c", "a", "p", "t", "u", "r", "e"] {
+                ui.press_key(ch)?;
+            }
+            assert_eq!(ui.screen().input_text("id:source.query")?, Some("capture"));
+            ui.wait_for("id:source.api.type.0")?;
+            ui.press("id:source.api.type.0")?;
+            ui.wait_for("interface UIAbility {}")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+
+            ui.press_key("escape")?;
+            ui.wait_for("id:dock.RightTop >> id:source.api")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+            ui.press_key("x")?;
+            ui.wait_for("ApiState:vis=true:mode=Dock:dirty=true:content=xWidget")?;
+
+            // 6. Hiding via right sidebar stripe icon and reopening via View -> Tool Windows ->
+            // API Reference reopens the exact same docked panel and preserves query + back history.
+            ui.press("id:stripe.tool.source.api >> API Reference")?;
+            ui.wait_for_gone("id:source.api", timeout)?;
+            ui.wait_for("ApiState:vis=false:mode=Dock:dirty=true:content=xWidget")?;
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press("role:menuitem[/^API Reference/]")?;
+            ui.wait_for("id:dock.RightTop >> id:source.api")?;
+            ui.wait_for("interface UIAbility {}")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+            ui.press("id:source.api.navigation.back")?;
+            ui.wait_for("capture(config: UIAbility): void")?;
+            assert_eq!(ui.screen().input_text("id:source.query")?, Some("capture"));
+
+            // 7. Switching away to another right tab and reopening from View -> Tool Windows
+            // restores API Reference with preserved query and forward history.
+            ui.press("id:stripe.tool.tabs.previewer >> Previewer")?;
+            ui.wait_for_gone("id:source.api", timeout)?;
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press("role:menuitem[/^API Reference/]")?;
+            ui.wait_for("id:dock.RightTop >> id:source.api")?;
+            ui.wait_for("capture(config: UIAbility): void")?;
+            ui.press("id:source.api.navigation.forward")?;
+            ui.wait_for("interface UIAbility {}")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+
+            // 8. Invoking Tools / Help API Reference while docked keeps the docked sidebar
+            // instance and existing query instead of opening a second window or overwriting.
+            ui.press("Invoke Tools API")?;
+            assert_eq!(ui.screen().count("id:source.api")?, 1);
+            ui.wait_for("ApiState:vis=true:mode=Dock:dirty=true:content=xWidget")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+            ui.press("Invoke Help API")?;
+            assert_eq!(ui.screen().count("id:source.api")?, 1);
+            ui.wait_for("ApiState:vis=true:mode=Dock:dirty=true:content=xWidget")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+
+            // 9. Detached Mode::Window preserves query; Escape dismisses window cleanly and returns
+            // focus to editor while still preserving query when reopened.
+            ui.press("Detach Window")?;
+            ui.wait_for("ApiState:vis=true:mode=Window:dirty=true:content=xWidget")?;
+            ui.wait_for("interface UIAbility {}")?;
+            assert_eq!(ui.screen().count("id:source.api")?, 1);
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+            ui.press_key("escape")?;
+            ui.wait_for_gone("id:source.api", timeout)?;
+            ui.press_key("y")?;
+            ui.wait_for("ApiState:vis=false:mode=Window:dirty=true:content=xyWidget")?;
+            ui.press("View")?;
+            ui.wait_for("Tool Windows")?;
+            ui.press("Tool Windows")?;
+            ui.wait_for("role:menuitem[/^API Reference/]")?;
+            ui.press("role:menuitem[/^API Reference/]")?;
+            ui.wait_for("ApiState:vis=true:mode=Window:dirty=true:content=xyWidget")?;
+            ui.wait_for("interface UIAbility {}")?;
+            assert_eq!(
+                ui.screen().input_text("id:source.query")?,
+                Some("UIAbility")
+            );
+        }
+        Ok(())
+    }
 }
