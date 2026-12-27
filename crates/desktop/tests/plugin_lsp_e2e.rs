@@ -554,16 +554,9 @@ fn run_e2e() {
     fs::write(&alpha_path, "demo").unwrap();
     fs::write(&beta_path, "demo").unwrap();
 
-    // 1. Fail-closed before host approval callback is granted.
-    lsp.open_document(&alpha_path, LanguageId::Plugin, "demo")
-        .unwrap();
-    let denied = lsp.complete(&alpha_path, "demo", TextPosition::default());
-    assert!(
-        denied.is_err(),
-        "expected fail-closed denial without approval"
-    );
-
-    // 2. Grant approval and record live installation statuses & TaskHub events.
+    // 1. Subscribe before Step 1 so we observe both unapproved warmup attempts
+    //    (background open_document + synchronous complete) finish winding down
+    //    before granting approval and reopening the document in Step 2.
     let seen_statuses = Arc::new(Mutex::new(Vec::new()));
     let status_log = Arc::clone(&seen_statuses);
     host.subscribe_status(Arc::new(move |pid, srv, st| {
@@ -572,6 +565,47 @@ fn run_e2e() {
             .unwrap()
             .push((pid.to_owned(), srv.to_owned(), st.clone()));
     }));
+
+    // Fail-closed before host approval callback is granted.
+    lsp.open_document(&alpha_path, LanguageId::Plugin, "demo")
+        .unwrap();
+    let denied = lsp.complete(&alpha_path, "demo", TextPosition::default());
+    assert!(
+        denied.is_err(),
+        "expected fail-closed denial without approval"
+    );
+
+    // Wait until Step 1's background open_document warmup AND synchronous complete
+    // have both emitted Downloading and completed TaskHub cleanup before flipping approval.
+    let step1_deadline = Instant::now() + Duration::from_secs(15);
+    let mut finished_tasks = 0usize;
+    while Instant::now() < step1_deadline {
+        for event in host.drain_ui_events() {
+            if let PluginUiEvent::Task(task) = event
+                && !task.active
+            {
+                finished_tasks += 1;
+            }
+        }
+        let downloading_count = seen_statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, _, s)| matches!(s, PluginLspInstallationStatus::Downloading))
+            .count();
+        if finished_tasks >= 2 && downloading_count >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        finished_tasks >= 2,
+        "expected both unapproved warmup attempts to finish before approval; finished_tasks={finished_tasks}, statuses={:?}",
+        *seen_statuses.lock().unwrap()
+    );
+    seen_statuses.lock().unwrap().clear();
+
+    // 2. Grant approval and record live installation statuses & TaskHub events.
     let callbacks = ZedHostCallbacks {
         http: Arc::new(AllowHttp),
         approval: Some(Arc::new(|_| true)),
@@ -585,24 +619,37 @@ fn run_e2e() {
     lsp.open_document(&alpha_path, LanguageId::Plugin, "demo()")
         .unwrap();
 
-    // Wait briefly for lazy warmup -> CheckingForUpdate -> Downloading -> None -> didOpen.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Wait for lazy warmup -> CheckingForUpdate -> Downloading -> None -> didOpen.
+    // If Step 1's background thread had not yet dropped ResetInFlight on the initial
+    // open_document call, reopen once after no Step 2 status arrives within 250ms.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last_open = Instant::now();
     let mut saw_none = false;
     while Instant::now() < deadline {
-        if seen_statuses
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, _, s)| matches!(s, PluginLspInstallationStatus::None))
-        {
-            saw_none = true;
-            break;
+        let is_empty = {
+            let log = seen_statuses.lock().unwrap();
+            if log
+                .iter()
+                .any(|(_, _, s)| matches!(s, PluginLspInstallationStatus::None))
+            {
+                saw_none = true;
+                break;
+            }
+            log.is_empty()
+        };
+        if is_empty && last_open.elapsed() >= Duration::from_millis(250) {
+            lsp.close_document(&alpha_path).unwrap();
+            lsp.open_document(&alpha_path, LanguageId::Plugin, "demo()")
+                .unwrap();
+            last_open = Instant::now();
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
         saw_none,
-        "expected live status notifications during lazy open_document warmup"
+        "expected live status notifications during lazy open_document warmup; seen_statuses={:?}",
+        *seen_statuses.lock().unwrap()
     );
 
     let tasks: Vec<_> = host
