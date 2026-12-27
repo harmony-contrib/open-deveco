@@ -535,7 +535,7 @@ fn tab(split: bool, is_review: bool, title: String, path: String) -> impl IntoEl
     };
     let item = view()
         .element_ref(&anchor)
-        .h(px(40.))
+        .h(move || px(crate::theme::display::editor_tab_height()))
         .flex_shrink_0()
         .flex_row()
         .items_center()

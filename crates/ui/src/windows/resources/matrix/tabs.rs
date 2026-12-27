@@ -248,7 +248,7 @@ fn tab(split: bool, module: PathBuf, page: Session) -> impl IntoElement {
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .h(px(40.))
+        .h(move || px(crate::theme::display::editor_tab_height()))
         .pr_1()
         .border_b(px(2.))
         .border_color(move || {

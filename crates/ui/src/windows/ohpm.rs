@@ -662,7 +662,7 @@ fn docked_header() -> impl IntoElement {
             .test_id("ohpm.tool-header")
             .w_full()
             .min_w(px(0.))
-            .h(px(40.))
+            .h(move || px(crate::theme::display::dock_header_height()))
             .flex_shrink_0()
             .px_2()
             .flex_row()

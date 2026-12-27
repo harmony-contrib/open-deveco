@@ -6996,8 +6996,15 @@ mod tests {
                 crate::workbench::apply_keymap(Default::default());
                 crate::workbench::bind(false);
                 store::seed_sample_workspace_tree();
+                crate::editor::compare::reset_workspace();
+                crate::editor::compare::compare_value_with_clipboard(
+                    "A".into(),
+                    "const a = 2;\n".into(),
+                );
+                crate::editor::compare::source(false);
                 store::set_ui_language(LanguageOption::En);
                 store::toggle_bottom_panel();
+                store::select_right_stripe_tab(RightPanelTab::Notifications);
                 let probe = |key: &'static str, value: fn() -> String| {
                     text(move || format!("{key}={}", value()))
                 };
@@ -7077,7 +7084,7 @@ mod tests {
                 EngineConfig::new(nsh_testing::windowed_root::<CompactModeWorkspaceHarness>());
             config.environment.os = Os::Linux;
             config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-            config.viewport = Size::new(px(1400.), px(900.));
+            config.viewport = Size::new(px(1500.), px(900.));
             let mut app = Headless::start(config).expect("compact workspace");
 
             app.wait_for("id:workspace-toolbar")?;
@@ -7098,6 +7105,11 @@ mod tests {
                 .map(|i| format!("id:editor-tab-{i}"))
                 .find(|sel| matches!(app.screen().layout(sel), Ok(Some(_))))
                 .ok_or_else(|| "missing active editor tab".to_string())?;
+            let compare_tab_id = (1..=32)
+                .map(|i| format!("id:compare-tab-{i}"))
+                .find(|sel| matches!(app.screen().layout(sel), Ok(Some(_))))
+                .ok_or_else(|| "missing compare tab".to_string())?;
+            app.wait_for("id:notices.tool-header")?;
 
             let measure = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
                 let layout = app
@@ -7116,8 +7128,10 @@ mod tests {
             let std_prob = measure(&app, "id:stripe.tool.tabs.problems")?;
             let std_tabs = measure(&app, "id:editor-tabs")?;
             let std_tab = measure(&app, &active_tab_id)?;
+            let std_cmp_tab = measure(&app, &compare_tab_id)?;
             let std_explorer = measure(&app, "id:explorer.view")?;
             let std_dock_hdr = measure(&app, "id:tool-header")?;
+            let std_notices_hdr = measure(&app, "id:notices.tool-header")?;
             let std_crumbs = measure(&app, "id:workspace-path")?;
             let std_footer = measure(&app, "id:workspace-footer")?;
             let std_pos = measure(&app, "id:status-position")?;
@@ -7129,8 +7143,10 @@ mod tests {
             assert_eq!(std_prob.origin.y - std_term.origin.y, px(40.));
             assert_eq!(std_tabs.size.height, px(40.));
             assert_eq!(std_tab.size.height, px(39.));
+            assert_eq!(std_cmp_tab.size.height, px(37.));
             assert_eq!(std_explorer.size.height, px(28.));
             assert_eq!(std_dock_hdr.size.height, px(40.));
+            assert_eq!(std_notices_hdr.size.height, px(40.));
             assert_eq!(std_crumbs.size.height, px(27.));
             assert_eq!(std_footer.size.height, px(32.));
             assert_eq!(std_pos.size.height, px(24.));
@@ -7167,8 +7183,10 @@ mod tests {
             let cmp_prob = measure(&app, "id:stripe.tool.tabs.problems")?;
             let cmp_tabs = measure(&app, "id:editor-tabs")?;
             let cmp_tab = measure(&app, &active_tab_id)?;
+            let cmp_cmp_tab = measure(&app, &compare_tab_id)?;
             let cmp_explorer = measure(&app, "id:explorer.view")?;
             let cmp_dock_hdr = measure(&app, "id:tool-header")?;
+            let cmp_notices_hdr = measure(&app, "id:notices.tool-header")?;
             let cmp_crumbs = measure(&app, "id:workspace-path")?;
             let cmp_footer = measure(&app, "id:workspace-footer")?;
             let cmp_pos = measure(&app, "id:status-position")?;
@@ -7180,6 +7198,7 @@ mod tests {
             assert_eq!(cmp_prob.origin.y - cmp_term.origin.y, px(32.));
             assert_eq!(cmp_tabs.size.height, px(32.));
             assert_eq!(cmp_tab.size.height, px(31.));
+            assert_eq!(cmp_cmp_tab.size.height, px(29.));
             assert!(
                 cmp_tab.size.width < std_tab.size.width,
                 "expected tighter compact tab width {} < {}",
@@ -7188,6 +7207,7 @@ mod tests {
             );
             assert_eq!(cmp_explorer.size.height, px(24.));
             assert_eq!(cmp_dock_hdr.size.height, px(32.));
+            assert_eq!(cmp_notices_hdr.size.height, px(32.));
             assert_eq!(cmp_crumbs.size.height, px(22.));
             assert_eq!(cmp_footer.size.height, px(26.));
             assert_eq!(cmp_pos.size.height, px(20.));
@@ -7206,6 +7226,8 @@ mod tests {
             app.wait_for("ui-font=18")?;
             assert!(measure(&app, "id:project-node:entry")?.size.height > px(18.));
             assert!(measure(&app, &active_tab_id)?.size.height > px(32.));
+            assert!(measure(&app, &compare_tab_id)?.size.height > px(30.));
+            assert!(measure(&app, "id:notices.tool-header")?.size.height > px(32.));
             assert!(measure(&app, "id:workspace-path")?.size.height > px(22.));
             assert!(measure(&app, "id:workspace-footer")?.size.height > px(26.));
             app.press("id:cm.reset_font")?;
@@ -7235,6 +7257,11 @@ mod tests {
             assert_eq!(measure(&app, "id:workspace-left")?.origin.y, px(40.));
             assert_eq!(measure(&app, "id:stripe.left")?.size.width, px(40.));
             assert_eq!(measure(&app, "id:editor-tabs")?.size.height, px(40.));
+            assert_eq!(measure(&app, &compare_tab_id)?.size.height, px(37.));
+            assert_eq!(
+                measure(&app, "id:notices.tool-header")?.size.height,
+                px(40.)
+            );
             assert_eq!(measure(&app, "id:workspace-footer")?.size.height, px(32.));
             assert_eq!(measure(&app, "id:project-node:entry")?.size.height, px(20.));
             assert_eq!(

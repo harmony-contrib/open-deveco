@@ -29,7 +29,7 @@ fn header() -> impl IntoElement {
     crate::panels::on_header_double_click(
         view()
             .w_full()
-            .h(px(40.))
+            .h(move || px(crate::theme::display::dock_header_height()))
             .flex_shrink_0()
             .bg(|| theme().sidebar)
             .px_2()

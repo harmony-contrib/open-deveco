@@ -745,13 +745,7 @@ pub(crate) fn panel() -> impl IntoElement {
         .child(
             super::on_header_double_click(
                 view()
-                    .h(move || {
-                        px(if crate::theme::display::compact_mode() {
-                            30.0
-                        } else {
-                            36.0
-                        })
-                    })
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .w_full()
                     .px_2()
                     .flex_row()

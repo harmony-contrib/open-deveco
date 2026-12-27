@@ -1564,7 +1564,7 @@ fn compare_tab(split: bool, id: u64, data: Signal<CompareTab>) -> impl IntoEleme
     let title = move || data.with(|tab| tab.title.clone());
     view()
         .element_ref(&anchor)
-        .h(px(40.))
+        .h(move || px(crate::theme::display::editor_tab_height()))
         .flex_shrink_0()
         .flex_row()
         .items_center()
