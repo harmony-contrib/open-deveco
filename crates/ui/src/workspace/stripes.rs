@@ -54,6 +54,20 @@ impl Entry {
         }
     }
 
+    fn plugin_id(self) -> Option<&'static str> {
+        match self {
+            Self::Panel(tool) => tool.plugin_id(),
+            _ => None,
+        }
+    }
+
+    fn display_title(self) -> SharedString {
+        match self {
+            Self::Panel(tool) if tool.plugin_id().is_some() => tool.display_title(),
+            _ => tr(self.title())(),
+        }
+    }
+
     fn icon(self) -> Lucide {
         match self {
             Self::Panel(tool) => tool.icon(),
@@ -134,6 +148,15 @@ impl Entry {
     fn matches(self, needle: &str) -> bool {
         if needle.is_empty() {
             return true;
+        }
+        if let Some(pid) = self.plugin_id() {
+            let mut names =
+                format!("{} {}", self.key(), crate::plugins::dock_tools::title(pid)).to_lowercase();
+            let compact = names.replace([' ', '-', '_'], "");
+            names.push(' ');
+            return needle
+                .split_whitespace()
+                .all(|word| names.contains(word) || compact.contains(word));
         }
         // Keep common menu names searchable even when the stripe uses a
         // shorter caption, and accept English names in localized workspaces.
@@ -343,15 +366,26 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
                 .gap_1p5()
                 .cursor_pointer()
                 .on_press(move || popup.open(entry))
-                .child(lucide_icon(entry.icon(), 13.5, move || {
-                    color(if entry.visible() {
-                        theme().ring
-                    } else {
-                        theme().muted_foreground
+                .child(if let Some(pid) = entry.plugin_id() {
+                    crate::plugins::dock_tools::icon_element(pid, 13.5, move || {
+                        color(if entry.visible() {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground
+                        })
                     })
-                }))
+                } else {
+                    lucide_icon(entry.icon(), 13.5, move || {
+                        color(if entry.visible() {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground
+                        })
+                    })
+                    .into_element()
+                })
                 .child(
-                    text(move || tr(entry.title())())
+                    text(move || entry.display_title())
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
@@ -606,21 +640,90 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         }
         was_visible.set(visible);
     });
-    let button = stripe_button(
-        move || match entry {
-            Entry::Panel(tool) if tool.mode() == Mode::Dock => dock_focus.is_some_and(|s| s.get()),
-            _ => crate::windows::tool_focused(entry.key()),
-        },
-        entry.icon(),
-        move || entry.title(),
-        move || entry.visible(),
-        move || entry.toggle(),
-    );
+    let button = if let Some(pid) = entry.plugin_id() {
+        let highlighted = move || {
+            entry.visible()
+                && match entry {
+                    Entry::Panel(tool) if tool.mode() == Mode::Dock => {
+                        dock_focus.is_some_and(|s| s.get())
+                    }
+                    _ => crate::windows::tool_focused(entry.key()),
+                }
+        };
+        let active = move || entry.visible();
+        nsh_base::button()
+            .accessibility_label(move || entry.display_title())
+            .tooltip(hint_tooltip(move || entry.display_title()))
+            .selected(active)
+            .on_press(move || entry.toggle())
+            .cursor_pointer()
+            .w(px(30.))
+            .h(px(38.))
+            .min_h(px(27.))
+            .items_center()
+            .justify_center()
+            .child(
+                view()
+                    .w(px(30.))
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .items_center()
+                    .justify_center()
+                    .bg(move || {
+                        if highlighted() {
+                            theme().primary
+                        } else if active() {
+                            theme().sidebar_primary
+                        } else {
+                            AdaptiveColor::TRANSPARENT
+                        }
+                    })
+                    .hover(|s| {
+                        s.bg(move || {
+                            if highlighted() {
+                                theme().primary.opacity(0.92)
+                            } else if active() {
+                                theme().sidebar_primary
+                            } else {
+                                theme().accent
+                            }
+                        })
+                    })
+                    .child(crate::plugins::dock_tools::icon_element(
+                        pid,
+                        19.,
+                        move || {
+                            color(if highlighted() {
+                                theme().primary_foreground
+                            } else if active() {
+                                theme().sidebar_primary_foreground
+                            } else {
+                                theme().muted_foreground
+                            })
+                        },
+                    )),
+            )
+            .into_element()
+    } else {
+        stripe_button(
+            move || match entry {
+                Entry::Panel(tool) if tool.mode() == Mode::Dock => {
+                    dock_focus.is_some_and(|s| s.get())
+                }
+                _ => crate::windows::tool_focused(entry.key()),
+            },
+            entry.icon(),
+            move || entry.title(),
+            move || entry.visible(),
+            move || entry.toggle(),
+        )
+        .into_element()
+    };
     let drop_before = signal(None::<bool>);
     let trigger = if entry.pinnable() {
         with_context_menu(button, context_actions(entry)).into_element()
     } else {
-        button.into_element()
+        button
     };
     let row = view()
         .element_ref(&row_ref)
@@ -643,7 +746,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                     .border_1()
                     .border_color(|| theme().border)
                     .child(
-                        text(move || tr(entry.title())())
+                        text(move || entry.display_title())
                             .text_size(px(12.))
                             .text_color(|| theme().popover_foreground),
                     ),
@@ -698,6 +801,58 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .h(px(7.))
                 .rounded_full()
                 .bg(|| theme().ring)
+        },
+    ))
+    .child(when(
+        move || {
+            entry
+                .plugin_id()
+                .and_then(crate::plugins::dock_tools::badge)
+                .is_some()
+        },
+        move || {
+            if let Some((label, tone)) = entry
+                .plugin_id()
+                .and_then(crate::plugins::dock_tools::badge)
+            {
+                let badge_bg = crate::plugins::dock_tools::badge_tone_color(tone);
+                if label.is_empty() {
+                    view()
+                        .test_id(&format!("stripe.badge.{}", entry.key()))
+                        .pointer_events(PointerEvents::None)
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(4.))
+                        .w(px(7.))
+                        .h(px(7.))
+                        .rounded_full()
+                        .bg(badge_bg)
+                        .into_element()
+                } else {
+                    view()
+                        .test_id(&format!("stripe.badge.{}", entry.key()))
+                        .pointer_events(PointerEvents::None)
+                        .absolute()
+                        .top(px(2.))
+                        .right(px(2.))
+                        .px_1()
+                        .min_w(px(14.))
+                        .h(px(13.))
+                        .rounded_full()
+                        .items_center()
+                        .justify_center()
+                        .bg(badge_bg)
+                        .child(
+                            text(SharedString::from(label))
+                                .text_size(px(9.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(|| theme().primary_foreground),
+                        )
+                        .into_element()
+                }
+            } else {
+                view().into_element()
+            }
         },
     ))
 }

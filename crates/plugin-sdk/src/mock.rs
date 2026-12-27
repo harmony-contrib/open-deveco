@@ -8,9 +8,11 @@
 use crate::api::ContextValue;
 use crate::api::host::{
     Context, DirEntry, HostCall, HostEvent, HttpMethod, HttpResponse, LspHoverResult,
-    LspSymbolEntry, LspTargetLocation, PluginNotification, PluginTaskUpdate, Project, PsiNodeInfo,
+    LspSymbolEntry, LspTargetLocation, PluginEditorBannerUpdate, PluginNotification,
+    PluginStatusBarUpdate, PluginTaskUpdate, PluginToolWindowUpdate, Project, PsiNodeInfo,
     PsiQueryResult, PsiSubtree, SyntaxNode,
 };
+use crate::api::ui::{EditorBannerItem, StatusBarWidgetOutput, ToolWindowUpdate};
 use crate::{Extension, Request, Response, Storage};
 use serde_json::Value;
 use std::{
@@ -76,6 +78,9 @@ struct MockState {
     logs: Vec<String>,
     notifications: Vec<PluginNotification>,
     progress: Vec<PluginTaskUpdate>,
+    status_bar_widgets: Vec<PluginStatusBarUpdate>,
+    tool_window_updates: Vec<PluginToolWindowUpdate>,
+    editor_banners: Vec<PluginEditorBannerUpdate>,
     events: Vec<HostEvent>,
     secrets: BTreeMap<String, String>,
     http_requests: Vec<MockHttpRequest>,
@@ -115,6 +120,9 @@ impl Default for MockState {
             logs: Vec::new(),
             notifications: Vec::new(),
             progress: Vec::new(),
+            status_bar_widgets: Vec::new(),
+            tool_window_updates: Vec::new(),
+            editor_banners: Vec::new(),
             events: Vec::new(),
             secrets: BTreeMap::new(),
             http_requests: Vec::new(),
@@ -429,6 +437,18 @@ impl MockHost {
 
     pub fn progress(&self) -> Vec<PluginTaskUpdate> {
         self.state().progress.clone()
+    }
+
+    pub fn status_bar_widgets(&self) -> Vec<PluginStatusBarUpdate> {
+        self.state().status_bar_widgets.clone()
+    }
+
+    pub fn tool_window_updates(&self) -> Vec<PluginToolWindowUpdate> {
+        self.state().tool_window_updates.clone()
+    }
+
+    pub fn editor_banners(&self) -> Vec<PluginEditorBannerUpdate> {
+        self.state().editor_banners.clone()
     }
 
     pub fn events(&self) -> Vec<HostEvent> {
@@ -853,6 +873,55 @@ impl MockHost {
                 valid_path(&path)?;
                 let symbols = state.lsp_symbols.get(&path).cloned().unwrap_or_default();
                 serde_json::to_value(symbols).map_err(|e| e.to_string())
+            }
+            HostCall::SetStatusBarWidget {
+                widget_id,
+                state: payload,
+            } => {
+                let parsed: StatusBarWidgetOutput =
+                    serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+                parsed.validate()?;
+                state.status_bar_widgets.push(PluginStatusBarUpdate {
+                    plugin_id,
+                    generation,
+                    widget_id,
+                    state: payload,
+                });
+                Ok(Value::Null)
+            }
+            HostCall::UpdateToolWindow { window_id, update } => {
+                let parsed: ToolWindowUpdate =
+                    serde_json::from_value(update).map_err(|e| e.to_string())?;
+                parsed.validate()?;
+                state.tool_window_updates.push(PluginToolWindowUpdate {
+                    plugin_id,
+                    generation,
+                    window_id,
+                    title: parsed.title,
+                    badge: parsed.badge,
+                    clear_badge: parsed.clear_badge,
+                    panel: parsed.panel,
+                });
+                Ok(Value::Null)
+            }
+            HostCall::SetEditorBanner {
+                extension_id,
+                path,
+                banners,
+            } => {
+                let items: Vec<EditorBannerItem> =
+                    serde_json::from_value(banners).map_err(|e| e.to_string())?;
+                if items.len() > 8 || items.iter().any(|item| item.validate().is_err()) {
+                    return Err("Invalid editor banner items".into());
+                }
+                state.editor_banners.push(PluginEditorBannerUpdate {
+                    plugin_id,
+                    generation,
+                    extension_id,
+                    path,
+                    banners: items,
+                });
+                Ok(Value::Null)
             }
         }
     }

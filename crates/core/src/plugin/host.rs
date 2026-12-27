@@ -2,6 +2,7 @@
 //! Authorization, plugin identity and the workspace root always come from the host.
 
 use super::condition::ContextValue;
+use super::ui::{EditorBannerItem, ToolWindowBadge};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -193,6 +194,42 @@ pub struct PluginNotification {
     pub actions: Vec<NotificationAction>,
 }
 
+/// Live update to a contributed `ui.statusBarWidget` pushed via host API.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginStatusBarUpdate {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub widget_id: String,
+    pub state: Value,
+}
+
+/// Live badge or content update for a contributed `ui.toolWindow`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginToolWindowUpdate {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub window_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub badge: Option<ToolWindowBadge>,
+    #[serde(default)]
+    pub clear_badge: bool,
+    #[serde(default)]
+    pub panel: Option<Value>,
+}
+
+/// Live top-of-editor banners pushed for an extension contribution and optional workspace path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginEditorBannerUpdate {
+    pub plugin_id: String,
+    pub generation: u64,
+    pub extension_id: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub banners: Vec<EditorBannerItem>,
+}
+
 /// Host UI requests drained by the embedding application. The host fills in
 /// plugin identity and generation; callers never supply either field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -200,6 +237,9 @@ pub struct PluginNotification {
 pub enum PluginUiEvent {
     Task(PluginTaskUpdate),
     Notification(PluginNotification),
+    StatusBarWidget(PluginStatusBarUpdate),
+    ToolWindow(PluginToolWindowUpdate),
+    EditorBanner(PluginEditorBannerUpdate),
 }
 
 /// Wire payload of the optional `host-call-v1` import. Successful replies
@@ -338,6 +378,20 @@ pub enum HostCall {
     },
     SecretsDelete {
         key: String,
+    },
+    SetStatusBarWidget {
+        widget_id: String,
+        state: Value,
+    },
+    UpdateToolWindow {
+        window_id: String,
+        update: Value,
+    },
+    SetEditorBanner {
+        extension_id: String,
+        #[serde(default)]
+        path: Option<String>,
+        banners: Value,
     },
 }
 

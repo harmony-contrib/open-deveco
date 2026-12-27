@@ -405,6 +405,41 @@ pub fn emit(topic: &str, data: &impl Serialize) -> Result<(), String> {
     })
 }
 
+/// Push a live state update to a `ui.statusBarWidget` contribution declared by this plugin.
+pub fn update_status_bar_widget(
+    widget_id: &str,
+    state: &crate::ui::StatusBarWidgetOutput,
+) -> Result<(), String> {
+    call(HostCall::SetStatusBarWidget {
+        widget_id: widget_id.into(),
+        state: serde_json::to_value(state).map_err(|e| e.to_string())?,
+    })
+}
+
+/// Push a live badge, title, or panel content update to a `ui.toolWindow` declared by this plugin.
+pub fn update_tool_window(
+    window_id: &str,
+    update: &crate::ui::ToolWindowUpdate,
+) -> Result<(), String> {
+    call(HostCall::UpdateToolWindow {
+        window_id: window_id.into(),
+        update: serde_json::to_value(update).map_err(|e| e.to_string())?,
+    })
+}
+
+/// Push dynamic top-of-editor banners for an active `ui.editorBanner` contribution.
+pub fn set_editor_banner(
+    extension_id: &str,
+    path: Option<&str>,
+    output: &crate::ui::EditorBannerOutput,
+) -> Result<(), String> {
+    call(HostCall::SetEditorBanner {
+        extension_id: extension_id.into(),
+        path: path.map(str::to_owned),
+        banners: serde_json::to_value(&output.banners).map_err(|e| e.to_string())?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -60,6 +60,82 @@ pub(super) fn run_from_panel(id: &str, values: Values, tab: Option<usize>) {
     invoke(PALETTE, &Target::focused(), id, Some((values, tab)), None);
 }
 
+pub(super) fn run_from_docked_panel(
+    provider: &str,
+    window_id: &str,
+    tab_id: Option<&str>,
+    id: &str,
+    values: Values,
+) {
+    let current = catalog();
+    let target = Target::focused();
+    let ctx = target.context();
+    let Some(action) = current
+        .actions(PALETTE, &ctx)
+        .into_iter()
+        .find(|a| a.command.plugin_id == provider && a.command.id == id && a.enabled)
+    else {
+        report_error(nsh_core::t!("plugins.unavailable"));
+        return;
+    };
+    let generation = current.generation;
+    let can_read_document = current
+        .plugins
+        .iter()
+        .any(|p| p.id == provider && p.permissions.iter().any(|s| s == "editor.read-document"));
+    let mut request = Request {
+        generation,
+        kind: "command".into(),
+        command: id.to_owned(),
+        language: ctx.language,
+        target: ctx.filename,
+        data: serde_json::json!({
+            "location": PALETTE,
+            "locale": store::ui_language().tag(),
+            "is_dir": ctx.is_dir,
+            "read_only": ctx.read_only,
+            "panel": {
+                "id": window_id,
+                "values": values
+            }
+        }),
+        ..Request::default()
+    };
+    if let Some(tab) = tab_id {
+        request.data["panel"]["tab"] = tab.into();
+    }
+    let _ = action;
+    let guard = target.capture(&mut request, can_read_document);
+    let provider_owned = provider.to_owned();
+    let window_owned = window_id.to_owned();
+    background_task(
+        move |service| service.invoke_background(request),
+        move |result| {
+            let response = match result {
+                Ok(response) => response,
+                Err(error) => return report_error(error),
+            };
+            if !super::controller::generation_is_current(generation) {
+                return report_error(nsh_core::t!("plugins.stale"));
+            }
+            if let Some(ref replacement) = response.replace_selection
+                && guard.and_then(|g| g.apply(replacement.clone())).is_none()
+            {
+                return report_error(nsh_core::t!("plugins.stale"));
+            }
+            if let Some(message) = &response.message {
+                store::set_status_custom(format!("{provider_owned} · {message}"));
+            }
+            super::dock_tools::apply_command_response(&provider_owned, &window_owned, &response);
+            super::status_widgets::apply_command_response(&provider_owned, &response);
+            super::banners::apply_command_response(&provider_owned, &response);
+            super::status_widgets::refresh_all();
+            super::banners::refresh_watched();
+            super::annotations::refresh_all();
+        },
+    );
+}
+
 /// Run a plugin command from a notification action. Revalidate that the
 /// declaring plugin is still enabled and the command is still registered.
 pub(crate) fn run_from_notification(plugin_id: &str, id: &str) {
@@ -203,14 +279,17 @@ fn invoke(
             if !super::controller::generation_is_current(generation) {
                 return fail(nsh_core::t!("plugins.stale"));
             }
-            if let Some(replacement) = response.replace_selection
-                && guard.and_then(|g| g.apply(replacement)).is_none()
+            if let Some(ref replacement) = response.replace_selection
+                && guard.and_then(|g| g.apply(replacement.clone())).is_none()
             {
                 return fail(nsh_core::t!("plugins.stale"));
             }
-            if let Some(message) = response.message {
+            if let Some(message) = &response.message {
                 store::set_status_custom(format!("{provider} · {message}"));
             }
+            super::dock_tools::apply_command_response(&provider, &origin, &response);
+            super::status_widgets::apply_command_response(&provider, &response);
+            super::banners::apply_command_response(&provider, &response);
             if same_page && let Some(panel) = response.data.get("panel").filter(|p| p.is_object()) {
                 let id = panel["id"]
                     .as_str()
@@ -223,6 +302,9 @@ fn invoke(
                     content: panel.clone(),
                 }));
             }
+            super::status_widgets::refresh_all();
+            super::banners::refresh_watched();
+            super::annotations::refresh_all();
         },
     );
 }
@@ -402,7 +484,7 @@ pub(crate) fn command_menu(location: &'static str) -> impl IntoElement {
             })
             .collect::<Vec<_>>()
     });
-    dynamic(move || {
+    let menu = dynamic(move || {
         let mut actions = actions.get();
         if actions.is_empty() {
             return Vec::new();
@@ -444,7 +526,19 @@ pub(crate) fn command_menu(location: &'static str) -> impl IntoElement {
                 )
                 .into_element(),
         ]
-    })
+    });
+    if location == "statusBar" {
+        return view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(super::status_widgets::status_bar_widgets(Some(
+                open_deveco_core::plugin::ui::StatusBarAlignment::Left,
+            )))
+            .child(menu)
+            .into_element();
+    }
+    menu.into_element()
 }
 
 fn blocked_stroke(stroke: Keystroke, os: nsh_core::platform::Os, apple: bool) -> bool {

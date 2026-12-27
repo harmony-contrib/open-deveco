@@ -249,11 +249,15 @@ fn picker(provider: &str, title: &str) -> impl IntoElement {
         )
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum PanelHost {
     Window,
     Tab(usize),
     Editor,
+    Docked {
+        window_id: String,
+        tab_id: Option<String>,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -264,7 +268,7 @@ fn cached_panel_form(
     provider: &str,
     id: &str,
     key: Option<&str>,
-    dirty: Option<fn()>,
+    dirty: Option<std::rc::Rc<dyn Fn()>>,
 ) -> Option<Form> {
     let Some(key) = key else {
         return Form::panel(content, dirty);
@@ -290,7 +294,7 @@ pub(super) fn panel(
     host: PanelHost,
     form_key: Option<&str>,
 ) -> impl IntoElement {
-    if let Some(v2) = super::v2::try_render(provider, content, host) {
+    if let Some(v2) = super::v2::try_render(provider, content, host.clone()) {
         return view().w_full().min_w(px(0.0)).flex_col().child(v2);
     }
     let field = |value: &Value| {
@@ -310,7 +314,7 @@ pub(super) fn panel(
         .flex_col()
         .gap_3()
         .child(note(SharedString::from(provider.to_owned())));
-    if !matches!(host, PanelHost::Tab(_)) {
+    if !matches!(host, PanelHost::Tab(_) | PanelHost::Docked { .. }) {
         body = body.child(heading(field(&content["title"])));
     }
     if content["text"].is_string() {
@@ -333,13 +337,24 @@ pub(super) fn panel(
             );
         }
     }
-    let dirty = (!matches!(host, PanelHost::Editor)).then_some(mark_panel_dirty as fn());
-    let Some(form) = cached_panel_form(content, provider, id, form_key, dirty) else {
+    let dirty: Option<std::rc::Rc<dyn Fn()>> = match &host {
+        PanelHost::Window | PanelHost::Tab(_) => Some(std::rc::Rc::new(mark_panel_dirty)),
+        PanelHost::Docked { window_id, .. } => {
+            let wid = window_id.clone();
+            Some(std::rc::Rc::new(move || {
+                super::dock_tools::mark_dirty(&wid)
+            }))
+        }
+        PanelHost::Editor => None,
+    };
+    let form_key_owned = form_key;
+    let Some(form) = cached_panel_form(content, provider, id, form_key_owned, dirty) else {
         return body.child(note(tr("plugins.invalid_form")));
     };
     let running: fn() -> bool = match host {
         PanelHost::Window | PanelHost::Tab(_) => || ui_state().with(|s| s.running),
         PanelHost::Editor => super::custom_editor::running,
+        PanelHost::Docked { .. } => || false,
     };
     if content["fields"]
         .as_array()
@@ -359,9 +374,12 @@ pub(super) fn panel(
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
+        let dynamic_host = host.clone();
         body = body.child(dynamic(move || {
-            let allowed = match host {
-                PanelHost::Window | PanelHost::Tab(_) => palette_actions(),
+            let allowed = match &dynamic_host {
+                PanelHost::Window | PanelHost::Tab(_) | PanelHost::Docked { .. } => {
+                    palette_actions()
+                }
                 PanelHost::Editor => super::custom_editor::actions(),
             };
             let mut actions = view().flex_row().flex_wrap().gap_2();
@@ -377,15 +395,26 @@ pub(super) fn panel(
                     let enabled = action.enabled;
                     let submit = form.clone();
                     let validate = form.clone();
+                    let host_action = dynamic_host.clone();
+                    let provider_action = provider.clone();
                     actions = actions.child(
                         secondary_button(title, move || {
                             if let Some(values) = submit.values() {
-                                match host {
+                                match &host_action {
                                     PanelHost::Window => run_from_panel(&id, values, None),
                                     PanelHost::Tab(index) => {
-                                        run_from_panel(&id, values, Some(index))
+                                        run_from_panel(&id, values, Some(*index))
                                     }
                                     PanelHost::Editor => super::custom_editor::submit(&id, values),
+                                    PanelHost::Docked { window_id, tab_id } => {
+                                        super::dock_tools::submit_docked_form(
+                                            &provider_action,
+                                            window_id,
+                                            tab_id.as_deref(),
+                                            &id,
+                                            values,
+                                        );
+                                    }
                                 }
                             }
                         })
@@ -396,7 +425,7 @@ pub(super) fn panel(
             actions.into_element()
         }));
     }
-    if host == PanelHost::Editor {
+    if matches!(host, PanelHost::Editor | PanelHost::Docked { .. }) {
         return body;
     }
     body.child(when(running, || note(tr("plugins.running"))))

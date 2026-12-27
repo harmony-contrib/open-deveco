@@ -343,7 +343,9 @@ impl FieldValue {
     }
 }
 
-fn invoke_dirty(dirty: Option<fn()>) {
+type DirtyHook = Option<Rc<dyn Fn()>>;
+
+fn invoke_dirty(dirty: &DirtyHook) {
     if let Some(mark) = dirty {
         mark();
     }
@@ -355,7 +357,7 @@ struct Field {
     description: String,
     kind: InputKind,
     value: FieldValue,
-    dirty: Option<fn()>,
+    dirty: DirtyHook,
 }
 
 impl Field {
@@ -370,10 +372,12 @@ impl Field {
             field = field.child(note(SharedString::from(self.description.clone())));
         }
         let input_id = format!("plugin-field-{namespace}-{}", self.key);
-        let mark = self.dirty;
+        let mark = self.dirty.clone();
         match (&self.kind, &self.value) {
             (InputKind::Boolean, FieldValue::Scalar(value)) => {
                 let value = *value;
+                let mark_on = mark.clone();
+                let mark_off = mark.clone();
                 field = field.child(
                     view()
                         .flex_row()
@@ -384,7 +388,7 @@ impl Field {
                                 move || value.get() == "true",
                                 move || {
                                     value.set("true".to_owned());
-                                    invoke_dirty(mark);
+                                    invoke_dirty(&mark_on);
                                 },
                             )
                             .disabled(busy),
@@ -395,7 +399,7 @@ impl Field {
                                 move || value.get() == "false",
                                 move || {
                                     value.set("false".to_owned());
-                                    invoke_dirty(mark);
+                                    invoke_dirty(&mark_off);
                                 },
                             )
                             .disabled(busy),
@@ -408,13 +412,14 @@ impl Field {
                 for option in options {
                     let choice = option.clone();
                     let selected = choice.clone();
+                    let mark = mark.clone();
                     choices = choices.child(
                         scope_chip(
                             SharedString::from(choice.clone()),
                             move || value.with(|s| s == &selected),
                             move || {
                                 value.set(choice.clone());
-                                invoke_dirty(mark);
+                                invoke_dirty(&mark);
                             },
                         )
                         .disabled(busy),
@@ -428,6 +433,7 @@ impl Field {
                 for option in options {
                     let choice = option.clone();
                     let active_choice = choice.clone();
+                    let mark = mark.clone();
                     choices = choices.child(
                         scope_chip(
                             SharedString::from(choice.clone()),
@@ -442,7 +448,7 @@ impl Field {
                                         list.push(choice.clone());
                                     }
                                 });
-                                invoke_dirty(mark);
+                                invoke_dirty(&mark);
                             },
                         )
                         .disabled(busy),
@@ -468,6 +474,8 @@ impl Field {
                 let row_prefix = input_id.clone();
                 let add_id = format!("{input_id}-add");
                 let mut rows = view().w_full().flex_col().gap_1p5();
+                let mark_rows = mark.clone();
+                let mark_add = mark;
                 rows = rows.child(dynamic(move || {
                     let _ = revision.get();
                     let current = row_items.borrow();
@@ -476,6 +484,8 @@ impl Field {
                         let value = *value;
                         let items_remove = row_items.clone();
                         let revision_remove = revision;
+                        let mark_change = mark_rows.clone();
+                        let mark_remove = mark_rows.clone();
                         result.push(
                             view()
                                 .w_full()
@@ -494,7 +504,7 @@ impl Field {
                                         .on_change(move |input: &str| {
                                             if !busy() {
                                                 value.set(input.to_owned());
-                                                invoke_dirty(mark);
+                                                invoke_dirty(&mark_change);
                                             }
                                         }),
                                 )
@@ -505,7 +515,7 @@ impl Field {
                                         move || {
                                             items_remove.borrow_mut().remove(index);
                                             revision_remove.set(revision_remove.get() + 1);
-                                            invoke_dirty(mark);
+                                            invoke_dirty(&mark_remove);
                                         },
                                     )
                                     .test_id(&format!("{row_prefix}-remove-{index}"))
@@ -527,7 +537,7 @@ impl Field {
                             let next = owner.run(|| signal(initial));
                             items.borrow_mut().push(next);
                             revision.set(revision.get() + 1);
-                            invoke_dirty(mark);
+                            invoke_dirty(&mark_add);
                         }
                     })
                     .test_id(&add_id)
@@ -539,6 +549,8 @@ impl Field {
                 let value = *value;
                 let folder = *folder;
                 let title = self.title.clone();
+                let mark_change = mark.clone();
+                let mark_pick = mark;
                 field = field.child(
                     view()
                         .w_full()
@@ -557,7 +569,7 @@ impl Field {
                                 .on_change(move |input: &str| {
                                     if !busy() {
                                         value.set(input.to_owned());
-                                        invoke_dirty(mark);
+                                        invoke_dirty(&mark_change);
                                     }
                                 }),
                         )
@@ -567,6 +579,7 @@ impl Field {
                                 tr("plugins.browse"),
                                 move || {
                                     let title = title.clone();
+                                    let mark_pick = mark_pick.clone();
                                     spawn(async move {
                                         let dialog = if folder {
                                             OpenDialog::folders()
@@ -579,7 +592,7 @@ impl Field {
                                             && !busy()
                                         {
                                             value.set(path.display().to_string());
-                                            invoke_dirty(mark);
+                                            invoke_dirty(&mark_pick);
                                         }
                                     });
                                 },
@@ -602,7 +615,7 @@ impl Field {
                         .on_change(move |input: &str| {
                             if !busy() {
                                 value.set(input.to_owned());
-                                invoke_dirty(mark);
+                                invoke_dirty(&mark);
                             }
                         }),
                 );
@@ -620,7 +633,7 @@ impl Field {
                         .on_change(move |input: &str| {
                             if !busy() {
                                 value.set(input.to_owned());
-                                invoke_dirty(mark);
+                                invoke_dirty(&mark);
                             }
                         }),
                 );
@@ -751,7 +764,7 @@ impl Drafts {
 
 impl Form {
     /// Reject malformed or duplicate fields instead of submitting ambiguous data.
-    pub(super) fn panel(content: &Value, dirty: Option<fn()>) -> Option<Self> {
+    pub(super) fn panel(content: &Value, dirty: DirtyHook) -> Option<Self> {
         let Some(fields) = content.get("fields") else {
             return Some(Self(Rc::default()));
         };
@@ -812,7 +825,7 @@ impl Form {
                 description: String::new(),
                 kind,
                 value: FieldValue::Scalar(value),
-                dirty,
+                dirty: dirty.clone(),
             });
         }
         Some(Self(Rc::new(inputs)))

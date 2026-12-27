@@ -2,7 +2,13 @@
 //! owns a dedicated column so hit areas never overlap line numbers, fold
 //! controls, breakpoints or the Git change strip.
 use super::*;
-use crate::controls::hint_tooltip;
+use crate::{
+    controls::hint_tooltip,
+    plugins::annotations::{
+        PluginGutterMarker, invoke_gutter_command, navigate_gutter_location, render_gutter_popover,
+    },
+};
+use nsh_core::element::ImageSrc;
 use open_deveco_core::{
     BreakpointRuntimeStatus, Diagnostic, DiagnosticSeverity, GutterNavigationKind,
     GutterNavigationMarker, GutterPreviewKind, GutterPreviewMarker, GutterTarget, GutterTestMarker,
@@ -49,6 +55,12 @@ struct BreakpointRow {
     top: Points,
     point: SourceBreakpoint,
     status: BreakpointRuntimeStatus,
+}
+
+#[derive(Clone, PartialEq)]
+struct PluginRow {
+    marker: PluginGutterMarker,
+    top: Points,
 }
 
 fn breakpoint_priority(status: &BreakpointRuntimeStatus) -> u8 {
@@ -743,6 +755,7 @@ impl Layout {
             }
             used[SLOT_LINT] = lints.with(|rows| !rows.is_empty());
             used[SLOT_BREAKPOINT] = has_breakpoints();
+            used[SLOT_PLUGIN] = !crate::plugins::annotations::gutter_markers(split).is_empty();
             Columns(used)
         });
         Self {
@@ -774,6 +787,24 @@ pub(super) fn layer(layout: Layout, handle: Handle, viewport: Signal<Option<View
     let cpp_left = left(SLOT_CPP);
     let lint_left = left(SLOT_LINT);
     let bp_left = left(SLOT_BREAKPOINT);
+    let plugin_left = left(SLOT_PLUGIN);
+
+    let plugin_markers = computed(move || {
+        let items = crate::plugins::annotations::gutter_markers(split);
+        let Some(view) = viewport.get() else {
+            return Vec::new();
+        };
+        let Some(api) = handle.api::<EditorApi>() else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .filter_map(|marker| {
+                let top = visible_row(&api, &view, marker.line)?;
+                Some(PluginRow { marker, top })
+            })
+            .collect::<Vec<_>>()
+    });
 
     let tests = computed(move || {
         let set = store::gutter::markers(split);
@@ -995,6 +1026,162 @@ pub(super) fn layer(layout: Layout, handle: Handle, viewport: Signal<Option<View
                     }))
             },
         ))
+        .child(each(
+            move || plugin_markers.get(),
+            |row| {
+                (
+                    row.marker.line,
+                    row.marker.owner.clone(),
+                    row.marker.title.clone(),
+                    row.marker.command.clone(),
+                    row.marker.popover.is_some(),
+                )
+            },
+            move |row, _| {
+                let top = move || row.with(|r| r.top);
+                let left = plugin_left;
+                let marker = row.with_untracked(|r| r.marker.clone());
+                view()
+                    .absolute()
+                    .left(move || left.get())
+                    .top(top)
+                    .child(plugin_icon(marker, split, handle))
+            },
+        ))
+}
+
+fn plugin_markdown_tooltip(markdown: String) -> nsh_base::TooltipElement {
+    nsh_base::tooltip().child(
+        view()
+            .max_w(px(340.))
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .bg(|| theme().color("tooltip").unwrap_or_else(|| theme().popover))
+            .border_1()
+            .border_color(|| {
+                theme()
+                    .color("tooltip-border")
+                    .unwrap_or_else(|| theme().border)
+            })
+            .shadow_md()
+            .child(
+                nsh_base::text_view::text_view()
+                    .markdown(move || Some(SharedString::from(markdown.clone()))),
+            ),
+    )
+}
+
+fn plugin_icon_visual(marker: &PluginGutterMarker) -> AnyElement {
+    let custom = marker.color;
+    let tint = move || custom.unwrap_or_else(|| color(crate::theme::link()));
+    if let Some(raw_svg) = marker.svg.clone() {
+        let initial_hex = if marker.color_hex.is_empty() {
+            tint().to_hex()
+        } else {
+            marker.color_hex.clone()
+        };
+        if crate::icons::svg::sanitize_svg(raw_svg.as_bytes(), Some(&initial_hex)).is_ok() {
+            let color_override = (!marker.color_hex.is_empty()).then(|| marker.color_hex.clone());
+            return svg(move || {
+                let hex = color_override.clone().unwrap_or_else(|| tint().to_hex());
+                crate::icons::svg::sanitize_svg(raw_svg.as_bytes(), Some(&hex))
+                    .map(|s| ImageSrc::svg_markup(&s.markup))
+                    .unwrap_or_else(|_| Lucide::Bookmark.source())
+            })
+            .w(px(12.))
+            .h(px(12.))
+            .into_element();
+        }
+    }
+    let glyph = marker
+        .icon
+        .as_deref()
+        .and_then(crate::plugins::plugin_icon)
+        .unwrap_or(Lucide::Bookmark);
+    lucide_icon(glyph, 12., tint).into_element()
+}
+
+fn plugin_icon(
+    marker: PluginGutterMarker,
+    split: crate::store::GroupId,
+    handle: Handle,
+) -> AnyElement {
+    let label = if marker.title.trim().is_empty() {
+        marker.owner.clone()
+    } else {
+        marker.title.clone()
+    };
+    let visual = plugin_icon_visual(&marker);
+    let line1 = marker.line + 1;
+    let mut base = view()
+        .test_id(&format!("gutter-plugin-{line1}"))
+        .role(AccessibilityRole::Button)
+        .accessible(true)
+        .focusable(
+            marker.popover.is_some() || !marker.command.is_empty() || marker.navigate.is_some(),
+        )
+        .cursor_pointer()
+        .size(px(ICON))
+        .rounded(px(3.))
+        .items_center()
+        .justify_center()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .label(SharedString::from(label.clone()))
+        .child(visual);
+
+    if let Some(md) = marker.tooltip_markdown.clone() {
+        base = base.tooltip(plugin_markdown_tooltip(md));
+    } else {
+        base = base.tooltip(hint_tooltip(SharedString::from(label)));
+    }
+
+    if let Some(popover_content) = marker.popover.clone() {
+        let owner = Owner::current();
+        let opened = signal(false);
+        let plugin_owner = marker.owner.clone();
+        let line = marker.line;
+        return popup(Placement::Right)
+            .open(move || Some(opened.get()))
+            .on_open_change(move |e: &PopoverEvent| match e {
+                PopoverEvent::OpenChange(true, _) => owner.run(|| opened.set(true)),
+                PopoverEvent::OpenChange(false, OpenChangeReason::Cancel) => owner.run(|| {
+                    opened.set(false);
+                    if let Some(api) = handle.api::<EditorApi>() {
+                        api.focus();
+                    }
+                }),
+                PopoverEvent::OpenChange(false, _) => owner.run(|| opened.set(false)),
+                _ => {}
+            })
+            .trigger(base)
+            .child(when(
+                move || opened.get(),
+                move || render_gutter_popover(&plugin_owner, line, &popover_content),
+            ))
+            .into_element();
+    }
+
+    if !marker.command.is_empty() || marker.navigate.is_some() {
+        let title = marker.title;
+        let cmd = marker.command;
+        let plugin_owner = marker.owner;
+        let nav = marker.navigate;
+        let line = marker.line;
+        let col = marker.column;
+        return base
+            .on_press(move || {
+                if !cmd.is_empty() {
+                    invoke_gutter_command(split, &plugin_owner, &cmd, line, col, &title);
+                } else if let Some(loc) = &nav {
+                    navigate_gutter_location(split, loc);
+                }
+            })
+            .into_element();
+    }
+
+    base.into_element()
 }
 
 #[test]

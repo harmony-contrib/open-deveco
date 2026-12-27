@@ -69,6 +69,11 @@ pub(crate) fn initialize() {
     crate::projects::local::<Host>().update(|host| host.owner = owner);
     super::project_view::reset();
     theme::apply_plugin_theme(&catalog());
+    let initial = catalog();
+    super::dock_tools::sync_catalog(&initial);
+    super::status_widgets::sync_catalog(&initial);
+    super::banners::sync_catalog(&initial);
+    super::status_widgets::watch();
     super::events::watch();
     super::annotations::watch();
     super::marketplace::start();
@@ -183,6 +188,9 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
         host.workbench = Arc::new(Workbench::collect(&next));
         host.catalog = next.clone();
     });
+    super::dock_tools::sync_catalog(&next);
+    super::status_widgets::sync_catalog(&next);
+    super::banners::sync_catalog(&next);
     theme::apply_plugin_theme(&next);
     // Theme changes advance the same catalog generation as grammar reloads.
     crate::highlighter::register_plugin_languages(&next);
@@ -194,6 +202,9 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
 pub(crate) fn workspace_changed() {
     show(None);
     super::project_view::clear();
+    super::dock_tools::retire_all();
+    super::status_widgets::retire_all();
+    super::banners::retire_all();
     refresh_catalog();
     store::tasks::clear_plugin_tasks();
 }
@@ -207,6 +218,11 @@ pub(crate) fn poll_host_events() {
         match event {
             PluginUiEvent::Task(update) => store::tasks::plugin_update(update),
             PluginUiEvent::Notification(notification) => store::notices::post_plugin(notification),
+            PluginUiEvent::StatusBarWidget(update) => {
+                super::status_widgets::apply_live_update(update)
+            }
+            PluginUiEvent::ToolWindow(update) => super::dock_tools::apply_live_update(update),
+            PluginUiEvent::EditorBanner(update) => super::banners::apply_live_update(update),
         }
     }
     if changed.is_some() {
@@ -324,14 +340,17 @@ pub(super) fn mutate_then(
 }
 
 #[cfg(test)]
-pub(super) fn set_test_service(service: Arc<dyn PluginService>) {
+pub(crate) fn set_test_service(service: Arc<dyn PluginService>) {
     let owner = Owner::current();
     let catalog = service.catalog();
     crate::projects::local::<Host>().update(|host| {
         host.owner = owner;
         host.service = service;
-        host.catalog = catalog;
+        host.catalog = catalog.clone();
     });
+    super::dock_tools::sync_catalog(&catalog);
+    super::status_widgets::sync_catalog(&catalog);
+    super::banners::sync_catalog(&catalog);
 }
 
 #[cfg(test)]

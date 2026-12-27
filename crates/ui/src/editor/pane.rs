@@ -1139,6 +1139,8 @@ fn code_editor_pane(
 ) -> impl IntoElement {
     cursor.set(TextPosition::default());
     let target = EditorTarget::from_group(group);
+    plugins::annotations::watch_group(group);
+    plugins::banners::watch_pane(group);
     let active = move || store::focused_group() == group;
     let editor_ref = target.mount();
     let restore_cursor = store::pane_cursor(group);
@@ -1481,9 +1483,7 @@ fn code_editor_pane(
                             }
                             decorations.extend(store::semantic_decorations(group));
                             decorations.extend(todo.get());
-                            if active() {
-                                decorations.extend(plugins::annotations::decorations());
-                            }
+                            decorations.extend(plugins::annotations::decorations_for(group));
                             decorations.extend(super::navigation::marks(group));
                             if active() {
                                 decorations.extend(store::rename_ranges().into_iter().map(|r| {
@@ -1507,11 +1507,7 @@ fn code_editor_pane(
                             decorations
                         })
                         .blocks(move || {
-                            let mut blocks = if active() {
-                                plugins::annotations::blocks()
-                            } else {
-                                Vec::new()
-                            };
+                            let mut blocks = plugins::annotations::blocks_for(group);
                             blocks.extend(suggestions.get());
                             blocks.extend(questions.get());
                             blocks.extend(store::vision::blocks(group));
@@ -1528,7 +1524,7 @@ fn code_editor_pane(
                             } else if block.id.starts_with("hypium:") {
                                 crate::panels::testing::render_lens(block)
                             } else {
-                                plugins::annotations::render(block)
+                                plugins::annotations::render_for(group, block)
                             }
                         })
                         .fold_ranges(move || {

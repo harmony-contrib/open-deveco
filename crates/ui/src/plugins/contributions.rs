@@ -21,24 +21,57 @@ use super::{
 
 /// A deliberately small Lucide vocabulary keeps the rest of the catalog
 /// out of the application and prevents a plugin from injecting SVG markup.
-pub(super) fn icon(name: &str) -> Option<Lucide> {
+pub(crate) fn icon(name: &str) -> Option<Lucide> {
     Some(match name {
-        "Folder" => Lucide::Folder,
-        "FolderOpen" => Lucide::FolderOpen,
-        "FileCode" => Lucide::FileCode,
-        "FileCodeCorner" => Lucide::FileCodeCorner,
-        "FileBraces" => Lucide::FileBraces,
-        "FileText" => Lucide::FileText,
-        "FileImage" => Lucide::FileImage,
-        "FileCog" => Lucide::FileCog,
-        "FileType" => Lucide::FileType,
-        "FileTerminal" => Lucide::FileTerminal,
-        "Braces" => Lucide::Braces,
-        "Database" => Lucide::Database,
-        "Package" => Lucide::Package,
-        "Puzzle" => Lucide::Puzzle,
-        "Palette" => Lucide::Palette,
-        "CodeXml" => Lucide::CodeXml,
+        "Folder" | "folder" => Lucide::Folder,
+        "FolderOpen" | "folder-open" => Lucide::FolderOpen,
+        "FileCode" | "file-code" => Lucide::FileCode,
+        "FileCodeCorner" | "file-code-corner" => Lucide::FileCodeCorner,
+        "FileBraces" | "file-braces" => Lucide::FileBraces,
+        "FileText" | "file-text" => Lucide::FileText,
+        "FileImage" | "file-image" => Lucide::FileImage,
+        "FileCog" | "file-cog" => Lucide::FileCog,
+        "FileType" | "file-type" => Lucide::FileType,
+        "FileTerminal" | "file-terminal" => Lucide::FileTerminal,
+        "Braces" | "braces" => Lucide::Braces,
+        "Database" | "database" => Lucide::Database,
+        "Package" | "package" => Lucide::Package,
+        "Puzzle" | "puzzle" => Lucide::Puzzle,
+        "Palette" | "palette" => Lucide::Palette,
+        "CodeXml" | "code-xml" => Lucide::CodeXml,
+        "Activity" | "activity" => Lucide::Activity,
+        "Bug" | "bug" => Lucide::Bug,
+        "Sparkles" | "sparkles" => Lucide::Sparkles,
+        "Bookmark" | "bookmark" => Lucide::Bookmark,
+        "Info" | "info" => Lucide::Info,
+        "Play" | "play" => Lucide::Play,
+        "RefreshCw" | "refresh-cw" => Lucide::RefreshCw,
+        "Check" | "check" => Lucide::Check,
+        "CircleCheck" | "circle-check" => Lucide::CircleCheck,
+        "CircleExclamationPoint" | "circle-alert" | "alert-circle" => {
+            Lucide::CircleExclamationPoint
+        }
+        "TriangleExclamationPoint" | "triangle-alert" | "alert-triangle" => {
+            Lucide::TriangleExclamationPoint
+        }
+        "Search" | "search" => Lucide::Search,
+        "Terminal" | "terminal" => Lucide::Terminal,
+        "Layers" | "layers" => Lucide::Layers,
+        "Cpu" | "cpu" => Lucide::Cpu,
+        "Gauge" | "gauge" => Lucide::Gauge,
+        "Eye" | "eye" => Lucide::Eye,
+        "Shield" | "shield" => Lucide::Shield,
+        "ShieldCheck" | "shield-check" => Lucide::ShieldCheck,
+        "Rocket" | "rocket" => Lucide::Rocket,
+        "Wrench" | "wrench" => Lucide::Wrench,
+        "Tag" | "tag" => Lucide::Tag,
+        "Lightbulb" | "lightbulb" => Lucide::Lightbulb,
+        "Blocks" | "blocks" => Lucide::Blocks,
+        "Clock" | "clock" => Lucide::Clock,
+        "Compass" | "compass" => Lucide::Compass,
+        "Zap" | "zap" => Lucide::Zap,
+        "Bot" | "bot" => Lucide::Bot,
+        "Plug" | "plug" => Lucide::Plug,
         _ => return None,
     })
 }

@@ -34,8 +34,8 @@ impl RenderCtx {
         if command.is_empty() {
             return;
         }
-        let allowed = match self.host {
-            PanelHost::Window | PanelHost::Tab(_) => palette_actions(),
+        let allowed = match &self.host {
+            PanelHost::Window | PanelHost::Tab(_) | PanelHost::Docked { .. } => palette_actions(),
             PanelHost::Editor => super::custom_editor::actions(),
         };
         if !allowed
@@ -45,16 +45,28 @@ impl RenderCtx {
             return;
         }
         let values = self.values.get_untracked();
-        match self.host {
+        match &self.host {
             PanelHost::Window => run_from_panel(command, values, None),
-            PanelHost::Tab(index) => run_from_panel(command, values, Some(index)),
+            PanelHost::Tab(index) => run_from_panel(command, values, Some(*index)),
             PanelHost::Editor => super::custom_editor::submit(command, values),
+            PanelHost::Docked { window_id, tab_id } => {
+                super::dock_tools::submit_docked_form(
+                    &self.provider,
+                    window_id,
+                    tab_id.as_deref(),
+                    command,
+                    values,
+                );
+            }
         }
     }
 
     fn set_value(&self, id: String, value: Value) {
         if id.is_empty() {
             return;
+        }
+        if let PanelHost::Docked { window_id, .. } = &self.host {
+            super::dock_tools::mark_dirty(window_id);
         }
         self.values.update(|map| {
             map.insert(id, value);
@@ -75,10 +87,11 @@ pub(super) fn try_render(provider: &str, content: &Value, host: PanelHost) -> Op
 }
 
 pub(super) fn render_panel(provider: &str, initial: PanelV2, host: PanelHost) -> AnyElement {
-    let tree = signal(initial.clone());
+    let panel_title = initial.title.clone();
+    let tree = signal(initial);
     let ctx = RenderCtx {
         provider: provider.to_owned(),
-        host,
+        host: host.clone(),
         values: signal(BTreeMap::new()),
     };
     let mut root = view()
@@ -89,8 +102,8 @@ pub(super) fn render_panel(provider: &str, initial: PanelV2, host: PanelHost) ->
         .flex_col()
         .gap_3()
         .child(note(SharedString::from(provider.to_owned())));
-    if !matches!(host, PanelHost::Tab(_)) && !initial.title.is_empty() {
-        root = root.child(heading(SharedString::from(initial.title)));
+    if !matches!(host, PanelHost::Tab(_) | PanelHost::Docked { .. }) && !panel_title.is_empty() {
+        root = root.child(heading(SharedString::from(panel_title)));
     }
     root = root.child(dynamic(move || {
         let current = tree.get();

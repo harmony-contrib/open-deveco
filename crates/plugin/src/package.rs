@@ -994,6 +994,15 @@ impl ValidateManifest for PluginManifest {
                 require("extension.ui.searchEverywhere")?;
                 crate::ui::validate_search(ext)?;
             }
+            if ext.point == "ui.toolWindow" {
+                crate::ui::validate_tool_window(ext, &self.commands)?;
+            }
+            if ext.point == "ui.statusBarWidget" {
+                crate::ui::validate_status_bar_widget(ext, &self.commands)?;
+            }
+            if ext.point == "ui.editorBanner" {
+                crate::ui::validate_editor_banner(ext)?;
+            }
             if ext.point == "plugin.events" {
                 require("extension.plugin.events")?;
                 crate::events::validate_plugin(ext, &self.dependencies)?;

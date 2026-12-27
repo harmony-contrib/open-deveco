@@ -2,7 +2,7 @@
 //! against the producing package and checked again at the point of execution.
 use crate::{
     PluginManifest,
-    api::{Annotation, Extension, Request, Response},
+    api::{Extension, Request, Response, ui::RichAnnotation},
     package::valid_id,
 };
 use serde::Deserialize;
@@ -84,25 +84,22 @@ pub(super) fn check_reply(
         n == col
     };
     for v in values {
-        let a: Annotation = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+        let a: RichAnnotation = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+        a.validate_fields()?;
+        let point_ok = a.kind != "decoration" || a.virtual_text.is_some();
         let range = match (a.end_line, a.end_column) {
+            (Some(l), Some(c)) if a.kind == "gutter" || a.virtual_text.is_some() => {
+                (l, c) >= (a.line, a.column) && valid(l, c)
+            }
             (Some(l), Some(c)) => (l, c) > (a.line, a.column) && valid(l, c),
-            (None, None) => a.kind != "decoration",
+            (None, None) => point_ok,
             _ => false,
         };
-        if !matches!(a.kind.as_str(), "lens" | "gutter" | "decoration")
-            || !valid(a.line, a.column)
+        if !valid(a.line, a.column)
             || !range
-            || a.kind == "lens" && a.title.trim().is_empty()
-            || a.title.chars().count() > 128
-            || a.title.chars().any(char::is_control)
-            || !a.color.is_empty()
-                && !(a.color.len() == 7
-                    && a.color.starts_with('#')
-                    && a.color[1..].bytes().all(|v| v.is_ascii_hexdigit()))
             || !a.command.is_empty() && !manifest.commands.iter().any(|cmd| cmd.id == a.command)
         {
-            return Err("Invalid annotation kind, location, title, color or command".into());
+            return Err("Invalid annotation location, range, or command".into());
         }
     }
     Ok(())
