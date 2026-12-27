@@ -43,10 +43,13 @@ pub(crate) struct ResolvedBannerAction {
     pub primary: bool,
 }
 
+type BannerPushKey = (String, String, Option<String>);
+type BannerPushEntry = (u64, Vec<EditorBannerItem>);
+
 #[derive(Clone, Default)]
 struct Store {
     panes: BTreeMap<GroupId, PaneEntry>,
-    pushed: BTreeMap<(String, String, Option<String>), (u64, Vec<EditorBannerItem>)>,
+    pushed: BTreeMap<BannerPushKey, BannerPushEntry>,
     watched_groups: BTreeSet<GroupId>,
 }
 

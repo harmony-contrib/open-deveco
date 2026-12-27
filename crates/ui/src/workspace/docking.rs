@@ -126,12 +126,10 @@ fn plugin_panel(tool: Tool, id: &str) -> AnyElement {
                         || color(theme().muted_foreground),
                     ))
                     .child(
-                        text(move || {
-                            SharedString::from(crate::plugins::dock_tools::title(&header_id))
-                        })
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        text(move || crate::plugins::dock_tools::title(&header_id))
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(crate::plugins::dock_tools::docked_header_badge(&owned_id)),
             )
@@ -482,12 +480,10 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
                         color(theme().muted_foreground)
                     }))
                     .child(
-                        text(move || {
-                            SharedString::from(crate::plugins::dock_tools::title(&title_id))
-                        })
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        text(move || crate::plugins::dock_tools::title(&title_id))
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(crate::plugins::dock_tools::docked_header_badge(pid))
                     .into_element()

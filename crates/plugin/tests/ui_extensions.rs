@@ -209,21 +209,20 @@ extensions = ["ets"]
 "#;
 
     let f = Fixture::new();
-    let _ = f
-        .install_manifest(
-            manifest,
-            json!({
-                "op": "setStatusBarWidget",
-                "widget_id": "sample.widget",
-                "state": {
-                    "text": "Indexing 42%",
-                    "spinning": true,
-                    "tone": "warning",
-                    "tooltip_markdown": "**Busy**\nIndexing files"
-                }
-            }),
-        )
-        .unwrap();
+    f.install_manifest(
+        manifest,
+        json!({
+            "op": "setStatusBarWidget",
+            "widget_id": "sample.widget",
+            "state": {
+                "text": "Indexing 42%",
+                "spinning": true,
+                "tone": "warning",
+                "tooltip_markdown": "**Busy**\nIndexing files"
+            }
+        }),
+    )
+    .unwrap();
     f.invoke_command("sample.pushWidget").unwrap();
     let events = f.host.drain_ui_events();
     assert!(events.iter().any(|ev| matches!(

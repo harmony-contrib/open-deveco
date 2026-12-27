@@ -360,9 +360,7 @@ pub(crate) fn clear_active_tool(tool: Tool) {
 }
 
 fn active_tool_untracked() -> Option<Tool> {
-    if nsh_core::element::try_os().is_none() {
-        return None;
-    }
+    nsh_core::element::try_os()?;
     crate::projects::local::<ActiveTool>().with_untracked(|active| active.0)
 }
 

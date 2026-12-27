@@ -1113,7 +1113,7 @@ mod tests {
                             .child(icon_element("demo.profiler", 14., || {
                                 color(theme().foreground)
                             }))
-                            .child(text(|| SharedString::from(title("demo.profiler"))))
+                            .child(text(|| title("demo.profiler")))
                             .child(docked_header_badge("demo.profiler")),
                     )
                     .child(header_action_buttons("demo.profiler")),
