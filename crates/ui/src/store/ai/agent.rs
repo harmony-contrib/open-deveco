@@ -236,6 +236,7 @@ pub(super) struct Runner {
     pub denied: String,
     pub cancelled: String,
     pub external: bool,
+    pub workspace_root: Option<PathBuf>,
     pub tx: mpsc::SyncSender<Event>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -368,6 +369,69 @@ impl Runner {
         self.confirm_external_with_timeout(name, source, args, external_approval_timeout())
     }
 
+    fn register_plugin_tools(
+        &self,
+        tools: &mut Vec<McpTool>,
+    ) -> CoreResult<HashMap<String, String>> {
+        let mut plugin_tools = HashMap::new();
+        let Some(ai_service) = crate::services::app_services().ai else {
+            return Ok(plugin_tools);
+        };
+        let mut used: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
+        let mut used_bytes: usize = tools
+            .iter()
+            .map(|t| t.name.len() + t.description.len() + t.input_schema.len())
+            .sum();
+        let mut seen_plugin = HashSet::new();
+        let mut skipped = 0;
+        for spec in ai_service.plugin_ai_tools() {
+            if self.cancel.load(Ordering::Acquire) {
+                return Err(self.stopped());
+            }
+            if !spec.executable {
+                continue;
+            }
+            let display_name = clean_display(&spec.name);
+            let schema = if spec.parameters_schema.is_null() {
+                r#"{"type":"object"}"#.to_owned()
+            } else {
+                serde_json::to_string(&spec.parameters_schema).unwrap_or_default()
+            };
+            if !seen_plugin.insert(spec.name.clone()) || !valid_schema(&schema) {
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            }
+            let clean_direct = !spec.name.trim().is_empty()
+                && spec.name.len() <= MAX_TOOL_NAME
+                && !spec.name.bytes().any(|b| b.is_ascii_control())
+                && used.insert(spec.name.clone());
+            let tool_key = if clean_direct {
+                spec.name.clone()
+            } else if let Some(alias) = make_alias(&spec.name, &mut used) {
+                alias
+            } else {
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            };
+            let entry_bytes = tool_key.len() + spec.description.len() + schema.len();
+            if tools.len() >= MAX_AGENT_TOOLS
+                || used_bytes.saturating_add(entry_bytes) > MAX_AGENT_SCHEMA_BYTES
+            {
+                used.remove(&tool_key);
+                self.emit_skipped(display_name, &mut skipped)?;
+                continue;
+            }
+            used_bytes += entry_bytes;
+            plugin_tools.insert(tool_key.clone(), spec.name);
+            tools.push(McpTool {
+                name: tool_key,
+                description: spec.description,
+                input_schema: schema,
+            });
+        }
+        Ok(plugin_tools)
+    }
+
     pub fn run(&self, req: &AiRequest, agent: bool) -> CoreResult<()> {
         let mut emit = |s: &str| {
             if !s.is_empty() && self.tx.send(Event::Text(s.to_owned())).is_err() {
@@ -389,9 +453,13 @@ impl Runner {
                 &mut usage,
             );
         }
-        let local = self.local.as_ref().ok_or_else(|| self.stopped())?;
-        let mut tools = local.tools();
+        let local = self.local.as_ref();
+        let mut tools = local.map(|session| session.tools()).unwrap_or_default();
         let external = self.register_external_tools(&mut tools)?;
+        let plugin_tools = self.register_plugin_tools(&mut tools)?;
+        if local.is_none() && external.is_empty() && plugin_tools.is_empty() {
+            return Err(self.stopped());
+        }
         let mut call = |name: &str, args: &str| -> CoreResult<String> {
             if self.cancel.load(Ordering::Acquire) {
                 return Err(self.stopped());
@@ -400,9 +468,11 @@ impl Runner {
                 return Err(CoreError::InvalidInput(name.to_owned()));
             }
             let remote = external.get(name);
-            let (display_name, source) = match remote {
-                Some(entry) => (entry.display_name.clone(), Some(SOURCE_EXTERNAL)),
-                None => (name.to_owned(), Some(SOURCE_WORKSPACE)),
+            let plugin_name = plugin_tools.get(name);
+            let (display_name, source) = match (remote, plugin_name) {
+                (Some(entry), _) => (entry.display_name.clone(), Some(SOURCE_EXTERNAL)),
+                (None, Some(spec_name)) => (clean_display(spec_name), Some(SOURCE_EXTERNAL)),
+                (None, None) => (name.to_owned(), Some(SOURCE_WORKSPACE)),
             };
             self.tx
                 .send(Event::Start {
@@ -413,8 +483,33 @@ impl Runner {
             let response = if let Some(entry) = remote {
                 self.confirm_external(&display_name, source, args)
                     .and_then(|()| self.provider.call_tool(&entry.raw_name, args, &self.cancel))
-            } else {
+            } else if let Some(spec_name) = plugin_name {
+                let parsed: serde_json::Value = if args.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(args)
+                        .map_err(|err| CoreError::InvalidInput(err.to_string()))?
+                };
+                self.confirm_external(&display_name, source, args)
+                    .and_then(|()| {
+                        let svc = crate::services::app_services()
+                            .ai
+                            .ok_or(CoreError::NotImplemented("plugin ai tools"))?;
+                        let out = svc.run_plugin_ai_tool(
+                            spec_name,
+                            parsed,
+                            self.workspace_root.as_deref(),
+                        )?;
+                        if out.is_error {
+                            Err(CoreError::ProcessFailed(out.content))
+                        } else {
+                            Ok(out.content)
+                        }
+                    })
+            } else if let Some(local) = local {
                 local.call(name, args, &self.cancel)
+            } else {
+                Err(self.stopped())
             };
             self.tx
                 .send(Event::Finish(response.is_ok()))
@@ -736,6 +831,7 @@ mod tests {
             denied: "denied".into(),
             cancelled: "cancelled".into(),
             external: true,
+            workspace_root: None,
             tx,
             cancel: Arc::default(),
         };
@@ -962,6 +1058,7 @@ mod tests {
             denied: "denied".into(),
             cancelled: "cancelled".into(),
             external: true,
+            workspace_root: None,
             tx,
             cancel: Arc::default(),
         };
@@ -1121,6 +1218,7 @@ mod tests {
             denied: "denied".into(),
             cancelled: "cancelled".into(),
             external: true,
+            workspace_root: None,
             tx,
             cancel: Arc::default(),
         };
@@ -1201,6 +1299,7 @@ mod tests {
             denied: "denied".into(),
             cancelled: "cancelled".into(),
             external: true,
+            workspace_root: None,
             tx,
             cancel: Arc::default(),
         };
@@ -1224,5 +1323,123 @@ mod tests {
         if let Permit::External(reply) = &item.permit {
             assert!(reply.send(true).is_err());
         }
+    }
+
+    #[test]
+    fn plugin_ai_tool_registers_requires_consent_and_executes() {
+        use open_deveco_core::ai::AiService;
+        use open_deveco_core::plugin::{AiToolOutput, AiToolSpec};
+
+        struct Restore(open_deveco_core::AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+        struct PluginAiSvc(Mutex<Vec<(String, serde_json::Value)>>);
+        impl AiService for PluginAiSvc {
+            fn provider(&self) -> CoreResult<Arc<dyn AiProvider>> {
+                unreachable!()
+            }
+            fn settings(&self) -> open_deveco_core::ai::AiSettings {
+                Default::default()
+            }
+            fn configure(&self, _: open_deveco_core::ai::AiSettings, _: String) -> CoreResult<()> {
+                Ok(())
+            }
+            fn plugin_ai_tools(&self) -> Vec<AiToolSpec> {
+                vec![AiToolSpec {
+                    id: "kits.lookup_api".into(),
+                    plugin_id: "kits".into(),
+                    name: "lookup_api".into(),
+                    description: "Look up HarmonyOS API".into(),
+                    parameters_schema: serde_json::json!({"type": "object"}),
+                    executable: true,
+                    timeout_ms: 1000,
+                }]
+            }
+            fn run_plugin_ai_tool(
+                &self,
+                tool_name: &str,
+                arguments: serde_json::Value,
+                _: Option<&std::path::Path>,
+            ) -> CoreResult<AiToolOutput> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((tool_name.to_owned(), arguments));
+                Ok(AiToolOutput {
+                    content: "UIContext API OK".into(),
+                    is_error: false,
+                })
+            }
+        }
+        struct AgentMock;
+        impl AiProvider for AgentMock {
+            fn stream(
+                &self,
+                _: &AiRequest,
+                _: &AtomicBool,
+                _: &mut dyn FnMut(&str),
+            ) -> CoreResult<()> {
+                unreachable!()
+            }
+            fn tools(&self, _: &AtomicBool) -> CoreResult<Vec<McpTool>> {
+                Ok(Vec::new())
+            }
+            fn agent(
+                &self,
+                _: &AiRequest,
+                _: &AtomicBool,
+                tools: &[McpTool],
+                emit: &mut dyn FnMut(&str),
+                call: &mut dyn FnMut(&str, &str) -> CoreResult<String>,
+            ) -> CoreResult<()> {
+                assert!(tools.iter().any(|t| t.name == "lookup_api"));
+                let reply = call("lookup_api", r#"{"symbol":"Router"}"#)?;
+                emit(&reply);
+                Ok(())
+            }
+            fn call_tool(&self, _: &str, _: &str, _: &AtomicBool) -> CoreResult<String> {
+                unreachable!()
+            }
+        }
+
+        let ai_svc = Arc::new(PluginAiSvc(Mutex::new(Vec::new())));
+        let prev = crate::services::app_services();
+        let _restore = Restore(prev.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            ai: Some(ai_svc.clone()),
+            ..prev
+        });
+
+        let (tx, rx) = mpsc::sync_channel(16);
+        let runner = Runner {
+            provider: Arc::new(AgentMock),
+            local: None,
+            denied: "denied".into(),
+            cancelled: "cancelled".into(),
+            external: false,
+            workspace_root: Some(PathBuf::from("/tmp/ws")),
+            tx,
+            cancel: Arc::default(),
+        };
+        let worker = std::thread::spawn(move || runner.run(&AiRequest::default(), true));
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(
+            next(),
+            Event::Start { name, source } if name == "lookup_api" && source == Some(SOURCE_EXTERNAL)
+        ));
+        let Event::Ask(consent) = next() else {
+            panic!("expected consent for plugin ai.tool");
+        };
+        let Permit::External(reply) = consent.permit else {
+            panic!("expected external consent");
+        };
+        reply.send(true).unwrap();
+        assert!(matches!(next(), Event::Finish(true)));
+        assert!(matches!(next(), Event::Text(txt) if txt == "UIContext API OK"));
+        worker.join().unwrap().unwrap();
+        assert_eq!(ai_svc.0.lock().unwrap().len(), 1);
     }
 }

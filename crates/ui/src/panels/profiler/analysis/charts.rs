@@ -607,6 +607,42 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                     &s.query,
                 ));
             }
+            if !r.plugin_analyses.is_empty() {
+                let mut panel = view()
+                    .test_id("profiler.plugin-analyses")
+                    .w_full()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(
+                        text(tr("panels.profiler_plugin_analyzers"))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(|| theme().ring),
+                    );
+                for analysis in &r.plugin_analyses {
+                    panel = panel.child(
+                        text(format!("{} · {}", analysis.lane_name, analysis.summary))
+                            .text_size(px(11.))
+                            .text_color(|| theme().foreground),
+                    );
+                    for finding in &analysis.findings {
+                        panel = panel.child(
+                            text(format!(
+                                "[{}] {}: {}",
+                                finding.severity, finding.title, finding.detail
+                            ))
+                            .text_size(px(10.5))
+                            .text_color(|| theme().muted_foreground),
+                        );
+                    }
+                }
+                out = out.child(panel);
+            }
             out.child(rows.finish()).into_element()
         }))
         .into_element()

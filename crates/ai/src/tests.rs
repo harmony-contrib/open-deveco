@@ -290,3 +290,111 @@ fn task_messages_omit_file_and_sdk_when_context_is_empty() {
         assert!(scoped_body.contains("Code:\\nselectedOnly()"));
     }
 }
+
+#[test]
+fn assistant_dispatches_plugin_inline_completion_context_and_tools() {
+    use open_deveco_core::{
+        PluginDapAiProvider,
+        plugin::{
+            AiContextProviderInput, AiInlineCompletionInput, Catalog, Extension,
+            POINT_AI_CONTEXT_PROVIDER, POINT_AI_INLINE_COMPLETION, POINT_AI_TOOL, PluginInfo,
+            PluginService, Request, Response,
+        },
+    };
+    struct NoopDapAi;
+    impl PluginDapAiProvider for NoopDapAi {}
+    struct MockAiPlugins(Catalog);
+    impl PluginService for MockAiPlugins {
+        fn catalog(&self) -> std::sync::Arc<Catalog> {
+            std::sync::Arc::new(self.0.clone())
+        }
+        fn invoke(&self, request: Request) -> Result<Response, String> {
+            let data = match request.command.as_str() {
+                "ai.ext.ghost" => serde_json::json!({"completion": "Text('Hello')"}),
+                "ai.ext.ctx" => serde_json::json!({
+                    "snippets": [{"title": "Kit", "content": "Router docs", "source": "ai.ext", "relevance": 0.8}]
+                }),
+                "ai.ext.tool" => serde_json::json!({"content": "Tool OK", "is_error": false}),
+                _ => serde_json::json!({}),
+            };
+            Ok(Response {
+                data,
+                ..Default::default()
+            })
+        }
+    }
+    let assistant = Assistant::default();
+    let catalog = Catalog {
+        generation: 1,
+        plugins: vec![PluginInfo {
+            id: "ai.ext".into(),
+            enabled: true,
+            permissions: vec![
+                "extension.ai.inlineCompletion".into(),
+                "extension.ai.contextProvider".into(),
+                "extension.ai.tool".into(),
+                "editor.read-document".into(),
+            ],
+            ..Default::default()
+        }],
+        extensions: vec![
+            Extension {
+                id: "ai.ext.ghost".into(),
+                plugin_id: "ai.ext".into(),
+                point: POINT_AI_INLINE_COMPLETION.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"title": "Ghost", "languages": ["arkts"]}),
+            },
+            Extension {
+                id: "ai.ext.ctx".into(),
+                plugin_id: "ai.ext".into(),
+                point: POINT_AI_CONTEXT_PROVIDER.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"title": "Docs"}),
+            },
+            Extension {
+                id: "ai.ext.tool".into(),
+                plugin_id: "ai.ext".into(),
+                point: POINT_AI_TOOL.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"name": "lookup_kit", "description": "Lookup Kit"}),
+            },
+        ],
+        ..Default::default()
+    };
+    assistant.attach_plugin_context(
+        std::sync::Arc::new(MockAiPlugins(catalog)),
+        std::sync::Arc::new(NoopDapAi),
+    );
+    let ghost = assistant
+        .plugin_inline_completion(&AiInlineCompletionInput {
+            file_path: "Index.ets".into(),
+            language: "arkts".into(),
+            prefix: "build() {".into(),
+            suffix: String::new(),
+            line: 0,
+            column: 9,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(ghost.completion, "Text('Hello')");
+
+    let snippets = assistant
+        .plugin_context_snippets(&AiContextProviderInput {
+            prompt: "Router".into(),
+            task: "Ask".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(snippets.len(), 1);
+    assert_eq!(snippets[0].content, "Router docs");
+
+    assert_eq!(assistant.plugin_ai_tools().len(), 1);
+    let tool_res = assistant
+        .run_plugin_ai_tool("lookup_kit", serde_json::json!({}), None)
+        .unwrap();
+    assert_eq!(tool_res.content, "Tool OK");
+}

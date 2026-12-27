@@ -12,6 +12,10 @@ struct Subscription {
     events: Vec<String>,
     #[serde(default)]
     extensions: Option<Vec<String>>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    fail_open: bool,
 }
 
 impl Subscription {
@@ -32,6 +36,7 @@ pub(super) fn validate(ext: &Extension) -> Result<(), String> {
                     | "workspace.closed"
                     | "build.started"
                     | "build.finished"
+                    | "build.before"
                     | "debug.changed"
                     | "document.changed"
                     | "document.deactivated"
@@ -39,9 +44,14 @@ pub(super) fn validate(ext: &Extension) -> Result<(), String> {
                     | "document.activated"
                     | "document.closed"
                     | "document.dirty"
+                    | "document.willSave"
                     | "document.saved"
+                    | "vcs.preCommit"
             )
         })
+        || subscription
+            .timeout_ms
+            .is_some_and(|ms| !(500..=5_000).contains(&ms))
         || subscription.extensions.is_some_and(|extensions| {
             extensions.is_empty()
                 || extensions
@@ -53,6 +63,7 @@ pub(super) fn validate(ext: &Extension) -> Result<(), String> {
             "ide.events requires an executable, supported events and valid file extensions".into(),
         );
     }
+    let _ = subscription.fail_open;
     Ok(())
 }
 
@@ -74,6 +85,104 @@ pub(super) fn authorize(
     }
     if event == "workspace.closed" {
         return Err("Only the host may close a workspace".into());
+    }
+    if event == crate::api::EVENT_BUILD_BEFORE {
+        let operation = req.data["operation"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 32 && !s.chars().any(char::is_control))
+            .ok_or("Invalid build.before operation")?;
+        let text_field = |key: &str| {
+            req.data[key]
+                .as_str()
+                .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control))
+                .unwrap_or_default()
+        };
+        req.data = serde_json::json!({
+            "point": "ide.events",
+            "event": event,
+            "operation": operation,
+            "module_name": text_field("module_name"),
+            "product_name": text_field("product_name"),
+            "target_name": text_field("target_name"),
+            "build_mode": text_field("build_mode"),
+            "target": text_field("target"),
+            "workspace_root": req.data["workspace_root"].as_str().unwrap_or_default(),
+        });
+        return Ok(());
+    }
+    if event == crate::api::EVENT_VCS_PRE_COMMIT {
+        let message = req.data["message"]
+            .as_str()
+            .filter(|s| s.len() <= 64 * 1024)
+            .ok_or("Missing vcs.preCommit message")?;
+        let amend = req.data["amend"].as_bool().unwrap_or(false);
+        let files = req.data["files"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        item.as_str()
+                            .filter(|p| crate::api::vcs::valid_path(p))
+                            .map(str::to_owned)
+                    })
+                    .take(4096)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        req.data = serde_json::json!({
+            "point": "ide.events",
+            "event": event,
+            "workspace_root": req.data["workspace_root"].as_str().unwrap_or_default(),
+            "message": message,
+            "amend": amend,
+            "files": files,
+        });
+        return Ok(());
+    }
+    if event == crate::api::EVENT_DOCUMENT_WILL_SAVE {
+        if !catalog.has_permission(&ext.plugin_id, "editor.read-document") {
+            return Err("document.willSave requires editor.read-document permission".into());
+        }
+        let path = req.data["path"]
+            .as_str()
+            .or_else(|| req.data["file"].as_str())
+            .ok_or("Missing document.willSave path")?;
+        if !crate::api::vcs::valid_path(path)
+            && (path.is_empty() || path.contains(['/', '\\']) || matches!(path, "." | ".."))
+        {
+            return Err("Invalid document.willSave path".into());
+        }
+        if let Some(extensions) = &subscription.extensions {
+            let suffix = Path::new(path).extension().and_then(|ext| ext.to_str());
+            if !extensions
+                .iter()
+                .any(|ext| suffix.is_some_and(|s| s.eq_ignore_ascii_case(ext)))
+            {
+                return Err("File does not match document.willSave subscription".into());
+            }
+        }
+        let text = req.data["text"]
+            .as_str()
+            .filter(|s| s.len() <= crate::api::MAX_HOOK_TEXT_BYTES)
+            .ok_or("document.willSave text missing or exceeds 512 KiB")?;
+        let language = req.data["language"]
+            .as_str()
+            .filter(|s| s.len() <= 64 && !s.chars().any(char::is_control))
+            .unwrap_or_default();
+        let reason = req.data["reason"]
+            .as_str()
+            .filter(|s| s.len() <= 64 && !s.chars().any(char::is_control))
+            .unwrap_or("manual");
+        req.data = serde_json::json!({
+            "point": "ide.events",
+            "event": event,
+            "path": path,
+            "language": language,
+            "text": text,
+            "reason": reason,
+        });
+        return Ok(());
     }
     if matches!(event, "build.started" | "build.finished") {
         let operation = req.data["operation"]
@@ -285,4 +394,39 @@ fn subscribed_close(ext: &Extension) -> bool {
     ext.config["events"]
         .as_array()
         .is_some_and(|a| a.iter().any(|e| e == "workspace.closed"))
+}
+
+impl PluginHost {
+    /// Run bounded `document.willSave` interceptors across active plugins.
+    pub fn run_will_save(
+        self: &std::sync::Arc<Self>,
+        input: crate::api::WillSaveInput,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> crate::api::WillSaveOutcome {
+        let service: std::sync::Arc<dyn crate::api::PluginService> =
+            std::sync::Arc::<Self>::clone(self);
+        crate::api::invoke_document_will_save(service, input, cancel)
+    }
+
+    /// Run bounded `build.before` interceptors across active plugins.
+    pub fn run_build_before(
+        self: &std::sync::Arc<Self>,
+        input: &crate::api::BuildBeforeInput,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> crate::api::PreHookOutcome {
+        let service: std::sync::Arc<dyn crate::api::PluginService> =
+            std::sync::Arc::<Self>::clone(self);
+        crate::api::invoke_build_before(service, input, cancel)
+    }
+
+    /// Run bounded `vcs.preCommit` interceptors across active plugins.
+    pub fn run_vcs_pre_commit(
+        self: &std::sync::Arc<Self>,
+        input: &crate::api::VcsPreCommitInput,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> crate::api::PreHookOutcome {
+        let service: std::sync::Arc<dyn crate::api::PluginService> =
+            std::sync::Arc::<Self>::clone(self);
+        crate::api::invoke_vcs_pre_commit(service, input, cancel)
+    }
 }

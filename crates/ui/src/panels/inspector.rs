@@ -1824,7 +1824,88 @@ fn inspector_props_pane() -> impl IntoElement {
                                 }));
                             }
                         }
-                        col = col.child(filter.groups(node.attributes));
+                        col = col.child(filter.groups(node.attributes.clone()));
+                        let actions = app_services().device.plugin_inspector_actions();
+                        let decorations = inspector_state().with(|s| {
+                            s.snapshot
+                                .as_ref()
+                                .map(|snap| snap.plugin_decorations.clone())
+                                .unwrap_or_default()
+                        });
+                        if !actions.is_empty() || !decorations.is_empty() {
+                            let mut ext_box = view()
+                                .test_id("inspector.plugin-actions")
+                                .w_full()
+                                .flex_col()
+                                .gap_1()
+                                .pt_2()
+                                .child(
+                                    text(tr("inspector.plugin_actions"))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(|| theme().ring),
+                                );
+                            if !actions.is_empty() {
+                                let mut buttons = view().w_full().flex_row().flex_wrap().gap_1();
+                                for spec in actions {
+                                    let action_id = spec.id.clone();
+                                    let title = spec.title.clone();
+                                    let allowed = spec.matches_widget(&node.widget_type);
+                                    let node_for_click = node.clone();
+                                    buttons = buttons.child(
+                                        crate::controls::secondary_button(title, move || {
+                                            let Some(snap) = inspector_state()
+                                                .with_untracked(|s| s.snapshot.clone())
+                                            else {
+                                                return;
+                                            };
+                                            let device_id = session::device();
+                                            match app_services().device.run_plugin_inspector_action(
+                                                &action_id,
+                                                &device_id,
+                                                &snap,
+                                                Some(&node_for_click),
+                                            ) {
+                                                Ok(dec) => inspector_state().update(|s| {
+                                                    s.highlighted
+                                                        .extend(dec.highlights.iter().cloned());
+                                                    if let Some(ref mut current) = s.snapshot {
+                                                        let mut_snap = Arc::make_mut(current);
+                                                        mut_snap.plugin_decorations.retain(|d| {
+                                                            d.action_id != dec.action_id
+                                                        });
+                                                        mut_snap.plugin_decorations.push(dec);
+                                                    }
+                                                }),
+                                                Err(e) => inspector_state().update(|s| {
+                                                    s.source_error = Some(e.to_string().into());
+                                                }),
+                                            }
+                                        })
+                                        .test_id(&format!("inspector.plugin-action.{}", spec.id))
+                                        .disabled(move || !allowed),
+                                    );
+                                }
+                                ext_box = ext_box.child(buttons);
+                            }
+                            for dec in decorations {
+                                let badge = dec
+                                    .status_badge
+                                    .as_deref()
+                                    .filter(|b| !b.is_empty())
+                                    .map(|b| format!(" [{b}]"))
+                                    .unwrap_or_default();
+                                ext_box = ext_box.child(inspector_kv_row(
+                                    format!("{}{badge}", dec.title),
+                                    dec.summary,
+                                    true,
+                                ));
+                                for (k, v) in dec.attributes {
+                                    ext_box = ext_box.child(inspector_kv_row(k, v, true));
+                                }
+                            }
+                            col = col.child(ext_box);
+                        }
                         col.into_element()
                     }
                 })),
@@ -1848,7 +1929,11 @@ fn display_or_dash(val: &str) -> String {
     }
 }
 
-fn inspector_kv_row(key: String, val: String, highlight_key: bool) -> impl IntoElement {
+pub(in crate::panels) fn inspector_kv_row(
+    key: String,
+    val: String,
+    highlight_key: bool,
+) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
@@ -2742,6 +2827,84 @@ mod tests {
         app.wait_for_gone("id:inspector-depth", timeout)?;
         assert!(!app.screen().enabled("id:inspector-3d")?);
         assert!(!app.screen().matches("id:inspector.zoom-in")?);
+        Ok(())
+    }
+
+    #[test]
+    fn inspector_plugin_actions_render_and_decorate_selected_node() -> Result<(), String> {
+        use open_deveco_core::plugin::{DeviceInspectorActionSpec, PluginDeviceDecoration};
+        struct PluginInspectorDevice;
+        impl open_deveco_core::DeviceService for PluginInspectorDevice {
+            fn name(&self) -> &'static str {
+                "plugin-inspector-mock"
+            }
+            fn list_devices(&self) -> CoreResult<Vec<open_deveco_core::DeviceInfo>> {
+                Ok(Vec::new())
+            }
+            fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+                Ok(())
+            }
+            fn plugin_inspector_actions(&self) -> Vec<DeviceInspectorActionSpec> {
+                vec![DeviceInspectorActionSpec {
+                    id: "audit.image".into(),
+                    plugin_id: "audit".into(),
+                    title: "Audit Node".into(),
+                    executable: true,
+                    timeout_ms: 2000,
+                    ..Default::default()
+                }]
+            }
+            fn run_plugin_inspector_action(
+                &self,
+                action_id: &str,
+                _device_id: &str,
+                _snapshot: &UiInspectorSnapshot,
+                _selected_node: Option<&UiInspectorNode>,
+            ) -> CoreResult<PluginDeviceDecoration> {
+                assert_eq!(action_id, "audit.image");
+                Ok(PluginDeviceDecoration {
+                    action_id: "audit.image".into(),
+                    plugin_id: "audit".into(),
+                    title: "Audit Node".into(),
+                    status_badge: Some("Pass".into()),
+                    summary: "No memory issues".into(),
+                    highlights: vec!["title".into()],
+                    attributes: vec![("audit.grade".into(), "A".into())],
+                    warnings: Vec::new(),
+                })
+            }
+        }
+        let prev = app_services();
+        let _restore = RestoreServices(prev.clone());
+        set_app_services(AppServices {
+            device: Arc::new(PluginInspectorDevice),
+            ..prev
+        });
+
+        #[component]
+        fn PluginActionHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                inspector_state().update(|s| {
+                    let snap = mock_snapshot();
+                    s.nodes = snap.nodes.clone();
+                    s.snapshot = Some(Arc::new(snap));
+                    s.selected_idx = Some(1);
+                });
+            });
+            view().size_full().child(inspector_body())
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(960.), px(640.)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<PluginActionHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:inspector.plugin-action.audit.image")?;
+        app.press("id:inspector.plugin-action.audit.image")?;
+        app.wait_for("No memory issues")?;
+        app.wait_for("audit.grade")?;
         Ok(())
     }
 }

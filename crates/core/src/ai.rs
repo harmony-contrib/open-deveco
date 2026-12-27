@@ -321,6 +321,33 @@ pub trait AiService: Send + Sync {
     ) -> CoreResult<crate::PluginSlashCommandOutput> {
         Err(crate::CoreError::NotImplemented("plugin slash commands"))
     }
+    /// Request Ghost Text inline completion from authorized `ai.inlineCompletion` plugins.
+    fn plugin_inline_completion(
+        &self,
+        _request: &crate::plugin::AiInlineCompletionInput,
+    ) -> CoreResult<Option<crate::plugin::AiInlineCompletionOutput>> {
+        Ok(None)
+    }
+    /// Collect supplemental context snippets from authorized `ai.contextProvider` plugins.
+    fn plugin_context_snippets(
+        &self,
+        _request: &crate::plugin::AiContextProviderInput,
+    ) -> CoreResult<Vec<crate::plugin::AiContextSnippet>> {
+        Ok(Vec::new())
+    }
+    /// Discover authorized `ai.tool` contributions.
+    fn plugin_ai_tools(&self) -> Vec<crate::plugin::AiToolSpec> {
+        Vec::new()
+    }
+    /// Invoke a registered `ai.tool` plugin with JSON arguments.
+    fn run_plugin_ai_tool(
+        &self,
+        _tool_name: &str,
+        _arguments: serde_json::Value,
+        _workspace_root: Option<&Path>,
+    ) -> CoreResult<crate::plugin::AiToolOutput> {
+        Err(crate::CoreError::NotImplemented("plugin ai tools"))
+    }
     /// Discover indexed documentation providers contributed by enabled plugins.
     fn plugin_indexed_docs_providers(&self) -> Vec<crate::PluginIndexedDocsProviderSpec> {
         Vec::new()

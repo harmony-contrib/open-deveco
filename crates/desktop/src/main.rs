@@ -111,6 +111,8 @@ fn assemble_workspace(
         project.clone(),
         [cj.clone(), rs.clone(), cpp.clone()],
     );
+    project.attach_plugins(plugins.clone());
+    device.attach_plugins(plugins.clone());
     if let Some(ai_svc) = &ai
         && let Some(provider) = dap.plugin_dap_ai_provider()
     {
@@ -123,7 +125,7 @@ fn assemble_workspace(
         }));
     }
     let sdk: Arc<dyn SdkService> = project.clone();
-    let build = BuildRunner::new();
+    let build = BuildRunner::new().with_plugins(plugins.clone());
     let build = match project.load_preferences() {
         Ok(prefs) => build.with_agc_settings(
             &prefs.agc_cli,
@@ -144,7 +146,7 @@ fn assemble_workspace(
             device.clone(),
             dap.clone(),
         )),
-        plugins,
+        plugins: plugins.clone(),
         syntax,
         plugin_tools,
         lsp,
@@ -153,8 +155,10 @@ fn assemble_workspace(
         build,
         device: device.clone(),
         dap: dap.clone(),
-        preview: Arc::new(ArkPreviewService::with_debugger(dap.clone())),
-        profiler: Arc::new(ArkProfilerService::with_sources(device, dap)),
+        preview: Arc::new(
+            ArkPreviewService::with_debugger(dap.clone()).with_plugins(plugins.clone()),
+        ),
+        profiler: Arc::new(ArkProfilerService::with_sources(device, dap).with_plugins(plugins)),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
         cj,

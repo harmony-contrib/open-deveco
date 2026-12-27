@@ -96,6 +96,10 @@ impl Filter {
     pub(in crate::panels) fn searching(self) -> bool {
         self.query.with(|s| !s.trim().is_empty())
     }
+    pub(in crate::panels) fn matches(self, key: &str, value: &str) -> bool {
+        let q = self.query.get().trim().to_lowercase();
+        q.is_empty() || key.to_lowercase().contains(&q) || value.to_lowercase().contains(&q)
+    }
     pub(in crate::panels) fn input(self) -> impl IntoElement {
         text_field()
             .test_id("inspector.attribute-search")

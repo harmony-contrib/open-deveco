@@ -3084,6 +3084,20 @@ pub trait DeviceService: Send + Sync {
     fn pull_fault_logs(&self, _device_id: &str, _limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         Ok(Vec::new())
     }
+    /// Discover authorized `device.inspectorAction` plugin contributions.
+    fn plugin_inspector_actions(&self) -> Vec<crate::plugin::DeviceInspectorActionSpec> {
+        Vec::new()
+    }
+    /// Execute a `device.inspectorAction` against the current inspector snapshot/node.
+    fn run_plugin_inspector_action(
+        &self,
+        _action_id: &str,
+        _device_id: &str,
+        _snapshot: &UiInspectorSnapshot,
+        _selected_node: Option<&UiInspectorNode>,
+    ) -> CoreResult<crate::plugin::PluginDeviceDecoration> {
+        Err(crate::CoreError::NotImplemented("device.inspectorAction"))
+    }
 }
 
 /// A session-owned subscription. An error invalidates every previous endpoint.
@@ -3526,6 +3540,18 @@ pub trait PreviewService: Send + Sync {
             },
         ))
     }
+    /// Discover authorized `preview.inspectorExtension` plugin contributions.
+    fn plugin_preview_extensions(&self) -> Vec<crate::plugin::PreviewExtensionSpec> {
+        Vec::new()
+    }
+    /// Evaluate authorized `preview.inspectorExtension` contributions on a preview snapshot.
+    fn inspect_with_plugins(
+        &self,
+        _snapshot: &PreviewSnapshot,
+        _selected: Option<&crate::PreviewNode>,
+    ) -> Vec<crate::plugin::PluginPreviewInspection> {
+        Vec::new()
+    }
 }
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
@@ -3689,6 +3715,17 @@ pub trait ProfilerService: Send + Sync {
         _options: &crate::FaultLogOptions,
     ) -> CoreResult<crate::SymbolicatedFaultLog> {
         Err(crate::CoreError::NotImplemented("FaultLog symbolication"))
+    }
+    /// Discover authorized `profiler.analyzer` plugin contributions.
+    fn plugin_profiler_analyzers(&self) -> Vec<crate::plugin::ProfilerAnalyzerSpec> {
+        Vec::new()
+    }
+    /// Execute authorized `profiler.analyzer` plugins on `report` and append lanes/findings.
+    fn analyze_with_plugins(
+        &self,
+        _report: &mut ProfileReport,
+    ) -> CoreResult<Vec<crate::plugin::PluginProfilerAnalysis>> {
+        Ok(Vec::new())
     }
 }
 

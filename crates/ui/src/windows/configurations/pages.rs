@@ -153,6 +153,10 @@ pub(super) fn general() -> impl IntoElement {
             || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::Compound,
             compound_targets,
         ))
+        .child(when(
+            || profiles::draft().config.kind == open_deveco_core::RunConfigurationKind::Plugin,
+            plugin_configuration_form,
+        ))
         .child(picker("run_config.module", Field::Module))
         .child(picker("run_config.product", Field::Product))
         .child(picker("run_config.target", Field::Target))
@@ -463,6 +467,275 @@ fn before_launch_pipeline() -> View {
 
 fn row_view() -> View {
     view().flex_row().items_center()
+}
+
+fn plugin_row(label_text: String, input: impl IntoElement) -> View {
+    let narrow = signal(false);
+    view()
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 420.))
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .style_when(move || narrow.get(), |s| s.flex_col().items_start().gap_1())
+        .child(
+            text(label_text)
+                .w(px(146.))
+                .style_when(move || narrow.get(), |s| s.w_full())
+                .flex_shrink_0()
+                .text_size(px(13.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                .child(input),
+        )
+}
+
+fn plugin_configuration_form() -> View {
+    let validation_status = signal(Option::<Result<String, String>>::None);
+    let validation_seq = signal(0u64);
+    let spec_signal = computed(profiles::draft_plugin_run_type);
+    effect(move || {
+        let _ = profiles::rows().0;
+        let cfg = profiles::draft().config;
+        let _ = (cfg.plugin_type, cfg.plugin_fields);
+        validation_seq.set(validation_seq.get_untracked().wrapping_add(1));
+        validation_status.set(None);
+    });
+    let runnable_info = computed(|| {
+        let fields = profiles::draft().config.plugin_fields;
+        fields
+            .get("_runnable_name")
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                format!(
+                    "{name} ({})",
+                    fields
+                        .get("_runnable_kind")
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                )
+            })
+    });
+    form()
+        .child(section("run_config.plugin_fields"))
+        .child(row(
+            "run_config.plugin_type",
+            popup_menu()
+                .trigger(trigger("run_config.plugin_type", move || {
+                    profiles::draft_plugin_run_type()
+                        .map(|s| s.title)
+                        .unwrap_or_else(|| profiles::draft().config.plugin_type)
+                }))
+                .child(dynamic(move || {
+                    let types = profiles::plugin_run_types();
+                    if types.is_empty() {
+                        return vec![
+                            menu_action(tr("run_config.plugin_empty"), || {})
+                                .disabled(|| true)
+                                .into_element(),
+                        ];
+                    }
+                    let current = profiles::draft().config.plugin_type;
+                    types
+                        .into_iter()
+                        .map(|spec| {
+                            let spec_id = spec.id.clone();
+                            let active = spec.id == current;
+                            icon_menu_radio_action(
+                                move || active,
+                                spec.title,
+                                move || profiles::set_plugin_type(&spec_id),
+                            )
+                            .into_element()
+                        })
+                        .collect::<Vec<_>>()
+                })),
+        ))
+        .child(dynamic(move || {
+            let Some(spec) = spec_signal.get() else {
+                return hint("run_config.plugin_empty").into_element();
+            };
+            let mut inner = form();
+            inner = inner.child(when(
+                move || runnable_info.get().is_some(),
+                move || {
+                    row(
+                        "run_config.plugin_runnable",
+                        text(move || runnable_info.get().unwrap_or_default())
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                },
+            ));
+            for field in spec.fields {
+                let key = field.key.clone();
+                let label_text = if field.label.trim().is_empty() {
+                    field.key.clone()
+                } else if field.required {
+                    format!("{} *", field.label)
+                } else {
+                    field.label.clone()
+                };
+                let default_value = field.default_value.clone();
+                let placeholder = if field.placeholder.is_empty() {
+                    field.help.clone()
+                } else {
+                    field.placeholder.clone()
+                };
+                let control: AnyElement = match field.kind {
+                    open_deveco_core::plugin::PluginRunFieldKind::Boolean => {
+                        let def_bool = default_value == "true" || default_value == "1";
+                        let k_read = key.clone();
+                        let k_set = key.clone();
+                        crate::controls::labeled_checkbox(
+                            move || label_text.clone().into(),
+                            move || {
+                                profiles::draft()
+                                    .config
+                                    .plugin_fields
+                                    .get(&k_read)
+                                    .map(|v| v == "true" || v == "1")
+                                    .unwrap_or(def_bool)
+                            },
+                            move |next| {
+                                profiles::set_plugin_field(
+                                    &k_set,
+                                    if next { "true" } else { "false" }.to_owned(),
+                                )
+                            },
+                        )
+                        .into_element()
+                    }
+                    open_deveco_core::plugin::PluginRunFieldKind::Choice => {
+                        let k_label = key.clone();
+                        let def_label = default_value.clone();
+                        let mut menu = popup_menu().trigger(
+                            select_trigger()
+                                .w(px(248.))
+                                .h(px(28.))
+                                .child(
+                                    text(move || {
+                                        profiles::draft()
+                                            .config
+                                            .plugin_fields
+                                            .get(&k_label)
+                                            .cloned()
+                                            .unwrap_or_else(|| def_label.clone())
+                                    })
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(13.)),
+                                )
+                                .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                                    color(theme().muted_foreground)
+                                })),
+                        );
+                        for opt in field.options {
+                            let opt_set = opt.clone();
+                            let opt_cmp = opt.clone();
+                            let k_cmp = key.clone();
+                            let k_set = key.clone();
+                            let def_cmp = default_value.clone();
+                            menu = menu.child(icon_menu_radio_action(
+                                move || {
+                                    profiles::draft()
+                                        .config
+                                        .plugin_fields
+                                        .get(&k_cmp)
+                                        .cloned()
+                                        .unwrap_or_else(|| def_cmp.clone())
+                                        == opt_cmp
+                                },
+                                opt,
+                                move || profiles::set_plugin_field(&k_set, opt_set.clone()),
+                            ));
+                        }
+                        plugin_row(label_text, menu).into_element()
+                    }
+                    open_deveco_core::plugin::PluginRunFieldKind::Text
+                    | open_deveco_core::plugin::PluginRunFieldKind::Path
+                    | open_deveco_core::plugin::PluginRunFieldKind::Env => {
+                        let k_val = key.clone();
+                        let k_set = key.clone();
+                        let k_err = key.clone();
+                        let def_val = default_value.clone();
+                        let def_err = default_value.clone();
+                        let required = field.required;
+                        let invalid = move || {
+                            required
+                                && profiles::is_field_invalid(ValidationField::PluginField)
+                                && profiles::draft()
+                                    .config
+                                    .plugin_fields
+                                    .get(&k_err)
+                                    .map(|s| s.trim().is_empty())
+                                    .unwrap_or_else(|| def_err.trim().is_empty())
+                        };
+                        let field_input = form_text_field()
+                            .test_id(&format!("run-config-plugin-field.{key}"))
+                            .w_full()
+                            .placeholder(placeholder.clone())
+                            .style_when(invalid, |s| s.border_color(|| theme().destructive))
+                            .value(move || {
+                                profiles::draft()
+                                    .config
+                                    .plugin_fields
+                                    .get(&k_val)
+                                    .cloned()
+                                    .unwrap_or_else(|| def_val.clone())
+                            })
+                            .on_change(move |v: &str| {
+                                profiles::set_plugin_field(&k_set, v.to_owned());
+                            });
+                        plugin_row(label_text, field_input).into_element()
+                    }
+                };
+                inner = inner.child(control);
+            }
+            inner = inner.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        secondary_button(tr("run_config.plugin_validate"), move || {
+                            let seq = validation_seq.get_untracked().wrapping_add(1);
+                            validation_seq.set(seq);
+                            let cfg = profiles::draft().config;
+                            let root = store::current_project_root();
+                            spawn(async move {
+                                if let Ok(result) =
+                                    blocking(move || profiles::validate_plugin_config(&cfg, &root))
+                                        .await
+                                    && validation_seq.get_untracked() == seq
+                                {
+                                    validation_status.set(Some(result));
+                                }
+                            });
+                        })
+                        .test_id("run-config-plugin-validate"),
+                    )
+                    .child(dynamic(move || match validation_status.get() {
+                        Some(Ok(msg)) => text(msg)
+                            .text_size(px(12.))
+                            .text_color(crate::theme::success)
+                            .into_element(),
+                        Some(Err(err)) => text(err)
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                            .into_element(),
+                        None => view().into_element(),
+                    })),
+            );
+            inner.into_element()
+        }))
 }
 
 fn deploy_options() -> impl IntoElement {
