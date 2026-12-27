@@ -223,6 +223,13 @@ toolbar:
   lint: "检查"
   account: "项目账号"
   ide_settings: "IDE 和项目设置"
+  quick_add_submenu: "添加操作到主工具栏"
+  quick_add_back_forward: "后退 / 前进"
+  quick_add_update_push: "更新项目 / 推送"
+  quick_add_commit: "提交…"
+  quick_add_history: "显示历史…"
+  quick_add_rollback: "回滚…"
+  quick_add_save_all: "全部保存"
   run_anything: "运行任何内容…"
 
   vcs_update: "更新项目"

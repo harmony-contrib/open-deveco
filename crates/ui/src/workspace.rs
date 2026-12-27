@@ -764,6 +764,7 @@ fn project_menu(max_width: Memo<f32>) -> impl IntoElement {
 }
 
 mod toolbar;
+mod toolbar_quick_add;
 use toolbar::menu_bar_row;
 
 fn build_packaging_and_analysis_items() -> Vec<AnyElement> {

@@ -223,6 +223,13 @@ toolbar:
   lint: "Lint"
   account: "Project Account"
   ide_settings: "IDE and Project Settings"
+  quick_add_submenu: "Add Action to Main Toolbar"
+  quick_add_back_forward: "Back / Forward"
+  quick_add_update_push: "Update Project / Push"
+  quick_add_commit: "Commit…"
+  quick_add_history: "Show History…"
+  quick_add_rollback: "Rollback…"
+  quick_add_save_all: "Save All"
   run_anything: "Run Anything…"
 
   vcs_update: "Update Project"

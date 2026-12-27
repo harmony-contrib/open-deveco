@@ -205,6 +205,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                                 toolbar_action(icon, key, run)
                                             }),
                                         )
+                                        .child(super::toolbar_quick_add::toolbar_buttons())
                                         .child(settings_menu())
                                 },
                             )
@@ -904,7 +905,7 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
-    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 6);
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 8);
     for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
         if idx > 0 {
             entries.push(menu_divider().into_element());
@@ -970,10 +971,25 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
         )
         .into_element(),
     );
+    let (add_id, add_prefix) = if overflow_menu {
+        ("toolbar.overflow.add_action", "toolbar.overflow.add_action")
+    } else {
+        ("toolbar.settings.add_action", "toolbar.settings.add_action")
+    };
+    entries.push(menu_divider().into_element());
+    entries.push(
+        crate::controls::context_submenu_with_id(
+            add_id,
+            Some(Lucide::Plus),
+            tr("toolbar.quick_add_submenu"),
+            super::toolbar_quick_add::submenu_entries(add_prefix),
+        )
+        .into_element(),
+    );
     entries
 }
 
-fn settings_menu() -> impl IntoElement {
+pub(super) fn settings_menu() -> impl IntoElement {
     popup_menu()
         .align(Align::End)
         .trigger(

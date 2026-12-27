@@ -223,6 +223,13 @@ toolbar:
   lint: "Проверить код"
   account: "Аккаунт проекта"
   ide_settings: "Настройки IDE и проекта"
+  quick_add_submenu: "Добавить действие на главную панель"
+  quick_add_back_forward: "Назад / Вперёд"
+  quick_add_update_push: "Обновить проект / Отправить"
+  quick_add_commit: "Зафиксировать…"
+  quick_add_history: "Показать историю…"
+  quick_add_rollback: "Откатить…"
+  quick_add_save_all: "Сохранить всё"
   run_anything: "Выполнить что угодно…"
 
   vcs_update: "Обновить проект"
