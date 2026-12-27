@@ -904,7 +904,7 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
-    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 2);
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 4);
     for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
         if idx > 0 {
             entries.push(menu_divider().into_element());
@@ -937,6 +937,21 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
             Some(Lucide::Palette),
             tr("appearance.theme"),
             crate::theme::quick_menu_entries(theme_prefix),
+        )
+        .into_element(),
+    );
+    let (keymap_id, keymap_prefix) = if overflow_menu {
+        ("toolbar.overflow.keymap", "toolbar.overflow.keymap")
+    } else {
+        ("toolbar.settings.keymap", "toolbar.settings.keymap")
+    };
+    entries.push(menu_divider().into_element());
+    entries.push(
+        crate::controls::context_submenu_with_id(
+            keymap_id,
+            Some(Lucide::Keyboard),
+            tr("workbench.keymap"),
+            crate::workbench::keymap_quick_menu_entries(keymap_prefix),
         )
         .into_element(),
     );
@@ -3616,6 +3631,257 @@ mod tests {
         app.wait_for("id:toolbar.settings.theme.light")?;
         app.press("id:toolbar.settings.theme.light")?;
         app.wait_for("text:mode=Light")?;
+        Ok(())
+    }
+
+    #[test]
+    fn settings_gear_menu_switches_keymap_and_opens_editor() -> Result<(), String> {
+        struct ServicesGuard(open_deveco_core::AppServices);
+        impl Drop for ServicesGuard {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+        struct MockKeymapProject(
+            std::sync::Arc<std::sync::Mutex<open_deveco_core::KeymapSettings>>,
+        );
+        impl open_deveco_core::ProjectService for MockKeymapProject {
+            fn name(&self) -> &'static str {
+                "mock-keymap-project"
+            }
+            fn detect_project(
+                &self,
+                root: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<open_deveco_core::ProjectInfo> {
+                Ok(config_more_test_project(root))
+            }
+            fn list_recent_projects(
+                &self,
+            ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::RecentProjectRecord>>
+            {
+                Ok(Vec::new())
+            }
+            fn save_recent_project(
+                &self,
+                _: &open_deveco_core::ProjectInfo,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn list_project_files(
+                &self,
+                _: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ProjectTreeItem>> {
+                Ok(Vec::new())
+            }
+            fn read_project_file(
+                &self,
+                _: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<String> {
+                Ok(String::new())
+            }
+            fn write_project_file(
+                &self,
+                _: &std::path::Path,
+                _: &str,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn rename_project_file(
+                &self,
+                _: &std::path::Path,
+                _: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn create_project_entry(
+                &self,
+                _: &std::path::Path,
+                _: &std::path::Path,
+                _: bool,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn delete_project_entry(
+                &self,
+                _: &std::path::Path,
+                _: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn index_resources(
+                &self,
+                _: &std::path::Path,
+            ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::ResourceEntry>> {
+                Ok(Vec::new())
+            }
+            fn extract_outline(
+                &self,
+                _: &std::path::Path,
+                _: &str,
+            ) -> open_deveco_core::CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+                Ok(Vec::new())
+            }
+            fn load_toolchain_settings(
+                &self,
+            ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(open_deveco_core::ToolchainSettings::default())
+            }
+            fn save_toolchain_settings(
+                &self,
+                _: &open_deveco_core::ToolchainSettings,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn load_ui_locale(&self) -> open_deveco_core::CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_ui_locale(&self, _: Option<&str>) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn load_log_level(&self) -> open_deveco_core::CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn save_log_level(
+                &self,
+                _: open_deveco_core::LogRecordLevel,
+            ) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn detect_toolchain_settings(
+                &self,
+            ) -> open_deveco_core::CoreResult<open_deveco_core::ToolchainSettings> {
+                Ok(open_deveco_core::ToolchainSettings::default())
+            }
+            fn watch_workspace(&self, _: &std::path::Path) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+            fn take_workspace_changed(&self) -> bool {
+                false
+            }
+            fn resolve_resource(
+                &self,
+                _: &std::path::Path,
+                _: &str,
+            ) -> open_deveco_core::CoreResult<Option<String>> {
+                Ok(None)
+            }
+            fn load_keymap(
+                &self,
+            ) -> open_deveco_core::CoreResult<open_deveco_core::KeymapSettings> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn save_keymap(
+                &self,
+                settings: &open_deveco_core::KeymapSettings,
+            ) -> open_deveco_core::CoreResult<()> {
+                *self.0.lock().unwrap() = settings.clone();
+                Ok(())
+            }
+        }
+
+        let prev = crate::services::app_services();
+        let _guard = ServicesGuard(prev.clone());
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(
+            open_deveco_core::KeymapSettings::default(),
+        ));
+        let mut services = prev;
+        services.project = std::sync::Arc::new(MockKeymapProject(saved.clone()));
+        crate::services::set_app_services(services);
+
+        #[component]
+        fn GearKeymapHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(settings_menu())
+                .child(text(|| {
+                    format!("preset={:?}", crate::workbench::settings().preset)
+                }))
+                .child(text(|| {
+                    let prefs = crate::workbench::settings();
+                    let custom = prefs
+                        .overrides
+                        .get(&open_deveco_core::KeymapPreset::DevEco)
+                        .and_then(|map| map.get("workbench.left"))
+                        .cloned()
+                        .unwrap_or_default();
+                    format!("custom={custom}")
+                }))
+                .child(text(|| format!("page={:?}", store::settings_page())))
+                .child(
+                    nsh_base::button()
+                        .test_id("seed-keymap")
+                        .on_press(|| {
+                            let mut prefs = open_deveco_core::KeymapSettings::default();
+                            prefs
+                                .overrides
+                                .entry(open_deveco_core::KeymapPreset::DevEco)
+                                .or_default()
+                                .insert("workbench.left".into(), "Alt+9".into());
+                            let _ = crate::services::app_services().project.save_keymap(&prefs);
+                            crate::workbench::apply_keymap(prefs);
+                        })
+                        .child(text("Seed Keymap")),
+                )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<GearKeymapHarness>(),
+        ))
+        .unwrap();
+        let gone = std::time::Duration::from_secs(2);
+        app.wait_for("id:menu.settings")?;
+        app.press("id:seed-keymap")?;
+        app.wait_for("text:preset=DevEco")?;
+        app.wait_for("text:custom=Alt+9")?;
+
+        // Open gear menu and cancel with Escape -> preset and custom binding preserved.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.keymap")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:toolbar.settings.keymap", gone)?;
+        app.wait_for("text:preset=DevEco")?;
+        app.wait_for("text:custom=Alt+9")?;
+
+        // Switch to VsCode.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.keymap")?;
+        app.press("id:toolbar.settings.keymap")?;
+        app.wait_for("id:toolbar.settings.keymap.vscode")?;
+        app.press("id:toolbar.settings.keymap.vscode")?;
+        app.wait_for("text:preset=VsCode")?;
+        app.wait_for("text:custom=Alt+9")?;
+        assert_eq!(
+            saved.lock().unwrap().preset,
+            open_deveco_core::KeymapPreset::VsCode
+        );
+
+        // Switch back to DevEco -> custom override preserved.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.keymap")?;
+        app.press("id:toolbar.settings.keymap")?;
+        app.wait_for("id:toolbar.settings.keymap.deveco")?;
+        app.press("id:toolbar.settings.keymap.deveco")?;
+        app.wait_for("text:preset=DevEco")?;
+        app.wait_for("text:custom=Alt+9")?;
+        assert_eq!(
+            saved.lock().unwrap().preset,
+            open_deveco_core::KeymapPreset::DevEco
+        );
+
+        // Open full Keymap editor.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.keymap")?;
+        app.press("id:toolbar.settings.keymap")?;
+        app.wait_for("id:toolbar.settings.keymap.open")?;
+        app.press("id:toolbar.settings.keymap.open")?;
+        app.wait_for("text:page=Keymap")?;
         Ok(())
     }
 }

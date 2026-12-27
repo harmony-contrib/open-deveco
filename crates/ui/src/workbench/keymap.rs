@@ -764,6 +764,55 @@ pub(crate) fn assign_plugin_shortcut(id: String) {
     store::select_settings_page(SettingsPage::Keymap);
 }
 
+pub(crate) fn quick_menu_entries(prefix: &'static str) -> Vec<AnyElement> {
+    let mut items = Vec::with_capacity(6);
+    for (preset, suffix, label_key) in [
+        (KeymapPreset::DevEco, "deveco", "workbench.deveco"),
+        (KeymapPreset::VsCode, "vscode", "workbench.vscode"),
+        (KeymapPreset::Eclipse, "eclipse", "workbench.eclipse"),
+        (
+            KeymapPreset::VisualStudio,
+            "visual_studio",
+            "workbench.visual_studio",
+        ),
+    ] {
+        let id = format!("{prefix}.{suffix}");
+        items.push(
+            crate::controls::icon_menu_radio_action(
+                move || super::settings().preset == preset,
+                tr(label_key),
+                move || {
+                    let mut prefs = super::settings();
+                    if prefs.preset == preset {
+                        return;
+                    }
+                    prefs.preset = preset;
+                    if let Err(err) = app_services().project.save_keymap(&prefs) {
+                        log::error!("Failed to save keymap preset: {err}");
+                        return;
+                    }
+                    super::apply_keymap(prefs);
+                },
+            )
+            .test_id(&id)
+            .into_element(),
+        );
+    }
+    let open_id = format!("{prefix}.open");
+    items.push(crate::controls::menu_divider().into_element());
+    items.push(
+        crate::controls::icon_menu_action(
+            Some(crate::icons::Lucide::Keyboard),
+            tr("workbench.keymap"),
+            None,
+            || store::select_settings_page(SettingsPage::Keymap),
+        )
+        .test_id(&open_id)
+        .into_element(),
+    );
+    items
+}
+
 pub(crate) fn settings_page() -> impl IntoElement {
     let mut requested = None;
     let mut requested_plugin = None;
