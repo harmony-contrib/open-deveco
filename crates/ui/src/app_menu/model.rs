@@ -4099,4 +4099,54 @@ mod tests {
         ui.press("id:verify")?;
         ui.wait_for("text:ok")
     }
+
+    #[test]
+    fn view_tool_windows_includes_commit_gated_by_repository() -> Result<(), String> {
+        #[component]
+        fn CommitMenuHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::LanguageOption::En);
+                crate::plugins::initialize();
+                store::seed_plugin_editor();
+            });
+            let status = signal(String::from("ready"));
+            view().child(text(move || status.get())).child(
+                nsh_base::button()
+                    .test_id("verify")
+                    .on_press(move || {
+                        let groups = menus(false)();
+                        let view_group = groups
+                            .iter()
+                            .find(|g| g.key == Some("menu.view"))
+                            .expect("View menu");
+                        let tool_windows = view_group
+                            .children
+                            .iter()
+                            .find(|g| g.key == Some("menu.tool_windows"))
+                            .expect("Tool Windows menu");
+                        let commit_label = crate::i18n::tr_string("vcs.commit_tab")();
+                        let commit = tool_windows
+                            .children
+                            .iter()
+                            .find(|item| item.label == commit_label)
+                            .expect("Commit entry in Tool Windows");
+                        assert!(
+                            commit.disabled,
+                            "Commit must be disabled without a repository"
+                        );
+                        status.set("ok".into());
+                    })
+                    .child(text("Verify")),
+            )
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CommitMenuHarness>());
+        config.environment.os = Os::MacOs;
+        let mut ui = Headless::start(config).expect("commit tool window menu harness");
+        ui.wait_for("text:ready")?;
+        ui.press("id:verify")?;
+        ui.wait_for("text:ok")
+    }
 }
