@@ -148,12 +148,61 @@ pub(crate) struct SizeBounds {
     pub max: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct PluginToolId(u32);
+
+struct PluginToolTable {
+    by_id: std::collections::HashMap<String, PluginToolId>,
+    entries: Vec<(&'static str, &'static str)>,
+}
+
+impl PluginToolTable {
+    fn new() -> Self {
+        Self {
+            by_id: std::collections::HashMap::new(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+fn plugin_tool_table() -> &'static std::sync::Mutex<PluginToolTable> {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<PluginToolTable>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| std::sync::Mutex::new(PluginToolTable::new()))
+}
+
+impl PluginToolId {
+    pub(crate) fn intern(id: &str) -> Self {
+        let mut guard = plugin_tool_table().lock().unwrap();
+        if let Some(&existing) = guard.by_id.get(id) {
+            return existing;
+        }
+        let key: &'static str = Box::leak(format!("plugin:{id}").into_boxed_str());
+        let raw_id: &'static str = Box::leak(id.to_owned().into_boxed_str());
+        let handle = Self(guard.entries.len() as u32);
+        guard.entries.push((key, raw_id));
+        guard.by_id.insert(id.to_owned(), handle);
+        handle
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        let guard = plugin_tool_table().lock().unwrap();
+        guard.entries[self.0 as usize].0
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        let guard = plugin_tool_table().lock().unwrap();
+        guard.entries[self.0 as usize].1
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tool {
     Left(LeftToolTab),
     Bottom(BottomTab),
     Right(RightPanelTab),
     Ohpm,
+    Plugin(PluginToolId),
 }
 
 macro_rules! dock_tool {
@@ -190,7 +239,7 @@ fn ensure_order(order: &mut Vec<String>) {
     }
 }
 
-pub(crate) fn tools() -> impl Iterator<Item = Tool> {
+pub(crate) fn builtin_tools() -> impl Iterator<Item = Tool> {
     use BottomTab as B;
     use RightPanelTab as R;
     LeftToolTab::ALL
@@ -254,6 +303,29 @@ pub(crate) fn tools() -> impl Iterator<Item = Tool> {
         .chain(std::iter::once(Tool::Ohpm))
 }
 
+pub(crate) fn tools() -> impl Iterator<Item = Tool> {
+    let plugins = crate::plugins::dock_tools::dockable_ids()
+        .into_iter()
+        .map(|id| Tool::Plugin(PluginToolId::intern(&id)))
+        .collect::<Vec<_>>();
+    builtin_tools().chain(plugins)
+}
+
+pub(crate) fn detached_plugin_tools() -> Vec<(Tool, Mode)> {
+    state().with(|s| {
+        s.dock
+            .open
+            .iter()
+            .copied()
+            .filter_map(|t| {
+                t.plugin_id()?;
+                let mode = s.dock.placement(t).mode;
+                (mode != Mode::Dock && s.tool_visible(t)).then_some((t, mode))
+            })
+            .collect()
+    })
+}
+
 fn side(slot: Slot) -> Option<CompactPane> {
     match slot {
         Slot::LeftTop | Slot::LeftBottom => Some(CompactPane::Left),
@@ -272,14 +344,94 @@ pub(crate) fn active_tool() -> Option<Tool> {
 }
 
 pub(crate) fn set_active_tool(tool: Option<Tool>) {
-    crate::projects::local::<ActiveTool>().set(ActiveTool(tool));
+    if nsh_core::element::try_os().is_some() {
+        crate::projects::local::<ActiveTool>().set(ActiveTool(tool));
+    }
 }
 
 pub(crate) fn clear_active_tool(tool: Tool) {
+    if nsh_core::element::try_os().is_none() {
+        return;
+    }
     let active = crate::projects::local::<ActiveTool>();
     if active.with_untracked(|active| active.0 == Some(tool)) {
         active.set(ActiveTool(None));
     }
+}
+
+fn active_tool_untracked() -> Option<Tool> {
+    nsh_core::element::try_os()?;
+    crate::projects::local::<ActiveTool>().with_untracked(|active| active.0)
+}
+
+pub(crate) fn sync_plugin_tools(active_ids: &[String]) {
+    let active_keys: std::collections::HashSet<&'static str> = active_ids
+        .iter()
+        .map(|id| PluginToolId::intern(id).key())
+        .collect();
+    let mut cleared_active = false;
+    state().update(|s| {
+        let stale: Vec<Tool> = s
+            .dock
+            .open
+            .iter()
+            .copied()
+            .filter(|t| t.plugin_id().is_some() && !active_keys.contains(t.key()))
+            .collect();
+        let active = active_tool_untracked();
+        for tool in stale {
+            s.hide_tool(tool);
+            if active == Some(tool) {
+                cleared_active = true;
+            }
+        }
+        s.dock
+            .recent
+            .retain(|t| t.plugin_id().is_none() || active_keys.contains(t.key()));
+        s.dock
+            .removed
+            .retain(|t| t.plugin_id().is_none() || active_keys.contains(t.key()));
+        let mut still_pending = Vec::new();
+        let pending_ids = std::mem::take(&mut s.dock.pending_plugin_open);
+        for key in pending_ids {
+            if active_keys.contains(key.as_str())
+                && let Some(raw_id) = key.strip_prefix("plugin:")
+            {
+                let tool = Tool::Plugin(PluginToolId::intern(raw_id));
+                s.open_tool(tool);
+            } else if key.starts_with("plugin:") {
+                still_pending.push(key);
+            }
+        }
+        s.dock.pending_plugin_open = still_pending;
+    });
+    if cleared_active {
+        set_active_tool(None);
+    }
+}
+
+pub(crate) fn retire_plugin_tools() {
+    if active_tool_untracked().is_some_and(|t| t.plugin_id().is_some()) {
+        set_active_tool(None);
+    }
+    state().update(|s| {
+        let open_plugins: Vec<Tool> = s
+            .dock
+            .open
+            .iter()
+            .copied()
+            .filter(|t| t.plugin_id().is_some())
+            .collect();
+        for tool in open_plugins {
+            s.hide_tool(tool);
+        }
+        s.dock.recent.retain(|t| t.plugin_id().is_none());
+        s.dock.removed.retain(|t| t.plugin_id().is_none());
+        s.dock.pending_plugin_open.clear();
+        if s.maximized_tool.is_some_and(|t| t.plugin_id().is_some()) {
+            s.maximized_tool = None;
+        }
+    });
 }
 
 pub(crate) fn tool_by_key(key: &str) -> Option<Tool> {
@@ -580,6 +732,19 @@ fn tabs_for(tool: Tool) -> Vec<ToolTab> {
                 })
                 .collect()
         }
+        Tool::Plugin(p) => {
+            let dirty = crate::plugins::dock_tools::has_dirty_draft(p.id());
+            crate::plugins::dock_tools::tabs(p.id())
+                .into_iter()
+                .map(|(key, label, selected)| ToolTab {
+                    key,
+                    label,
+                    selected,
+                    closable: false,
+                    risk: dirty.then_some(TabRisk::Draft),
+                })
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -678,6 +843,9 @@ fn select_tab_now(tool: Tool, key: &str) {
             if let Ok(id) = key.parse::<u64>() {
                 hilog::select(id);
             }
+        }
+        Tool::Plugin(p) => {
+            crate::plugins::dock_tools::select_tab(p.id(), key);
         }
         _ => {}
     }
@@ -804,6 +972,25 @@ impl Tool {
             Self::Right(t) => t.i18n_key(),
             Self::Bottom(t) => t.i18n_key(),
             Self::Ohpm => "tabs.ohpm",
+            Self::Plugin(p) => p.key(),
+        }
+    }
+    pub(crate) fn plugin_id(self) -> Option<&'static str> {
+        match self {
+            Self::Plugin(p) => Some(p.id()),
+            _ => None,
+        }
+    }
+    pub(crate) fn display_title(self) -> nsh_core::prelude::SharedString {
+        match self {
+            Self::Plugin(p) => crate::plugins::dock_tools::title(p.id()),
+            _ => crate::i18n::tr(self.key())(),
+        }
+    }
+    pub(crate) fn title_string(self) -> String {
+        match self {
+            Self::Plugin(p) => crate::plugins::dock_tools::title(p.id()).to_string(),
+            _ => nsh_core::t!(self.key()).to_string(),
         }
     }
     pub(crate) fn icon(self) -> Lucide {
@@ -812,6 +999,7 @@ impl Tool {
             Self::Right(t) => t.icon(),
             Self::Bottom(t) => t.icon(),
             Self::Ohpm => Lucide::Package,
+            Self::Plugin(p) => crate::plugins::dock_tools::lucide_icon_for(p.id()),
         }
     }
     fn home(self) -> Slot {
@@ -825,6 +1013,11 @@ impl Tool {
             Self::Right(_) => Slot::RightTop,
             Self::Bottom(_) => Slot::BottomLeft,
             Self::Ohpm => Slot::RightTop,
+            Self::Plugin(p) => match crate::plugins::dock_tools::anchor(p.id()) {
+                open_deveco_core::plugin::ui::ToolWindowAnchor::Left => Slot::LeftTop,
+                open_deveco_core::plugin::ui::ToolWindowAnchor::Right => Slot::RightTop,
+                open_deveco_core::plugin::ui::ToolWindowAnchor::Bottom => Slot::BottomLeft,
+            },
         }
     }
     pub(crate) fn slot(self) -> Slot {
@@ -853,6 +1046,7 @@ impl Tool {
                 Self::Bottom(BottomTab::ApiChange) => migration::visible(),
                 Self::Bottom(BottomTab::MigrateAssistant) => migration::migrate_visible(),
                 Self::Bottom(BottomTab::Reports) => has_report(),
+                Self::Plugin(p) => crate::plugins::dock_tools::exists(p.id()),
                 _ => false,
             }
     }
@@ -922,6 +1116,7 @@ pub(super) struct Layout {
     recent: Vec<Tool>,
     removed: Vec<Tool>,
     grouped_tabs: std::collections::HashSet<String>,
+    pending_plugin_open: Vec<String>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -931,6 +1126,7 @@ impl Default for Layout {
             recent: vec![],
             removed: vec![],
             grouped_tabs: Default::default(),
+            pending_plugin_open: vec![],
         }
     }
 }
@@ -975,14 +1171,20 @@ impl Layout {
     pub(super) fn snapshot(&self) -> WorkspaceDock {
         let mut saved = self.saved.clone();
         saved.open = self.open.iter().map(|t| t.key().to_owned()).collect();
+        for pending in &self.pending_plugin_open {
+            if !saved.open.contains(pending) {
+                saved.open.push(pending.clone());
+            }
+        }
         saved
     }
     pub(super) fn restore(mut saved: WorkspaceDock) -> Self {
         let ids = std::mem::take(&mut saved.open);
         let mut seen = std::collections::HashSet::new();
-        saved
-            .order
-            .retain(|key| tools().any(|tool| tool.key() == key) && seen.insert(key.clone()));
+        saved.order.retain(|key| {
+            (tools().any(|tool| tool.key() == key) || key.starts_with("plugin:"))
+                && seen.insert(key.clone())
+        });
         for p in saved.tools.values_mut() {
             let valid = |v: &f32| v.is_finite() && *v > 0.;
             p.width = p.width.filter(valid);
@@ -996,6 +1198,8 @@ impl Layout {
         for id in ids {
             if let Some(t) = tools().find(|t| t.key() == id) {
                 layout.show(t);
+            } else if id.starts_with("plugin:") {
+                layout.pending_plugin_open.push(id);
             }
         }
         layout
@@ -1017,7 +1221,7 @@ impl IdeState {
                 Tool::Left(t) => self.active_left_tab = t,
                 Tool::Right(t) => self.active_right_tab = t,
                 Tool::Bottom(t) => self.active_bottom_tab = t,
-                Tool::Ohpm => {}
+                Tool::Ohpm | Tool::Plugin(_) => {}
             }
         }
         if let Some(pane) = self.compact_pane
@@ -1050,7 +1254,7 @@ impl IdeState {
             Tool::Left(t) => self.active_left_tab = t,
             Tool::Right(t) => self.active_right_tab = t,
             Tool::Bottom(t) => self.active_bottom_tab = t,
-            Tool::Ohpm => {}
+            Tool::Ohpm | Tool::Plugin(_) => {}
         }
         self.maximized_tool = None;
         self.dock.removed.retain(|&x| x != t);
@@ -1694,6 +1898,78 @@ mod tests {
             vec!["tabs.structure".to_owned(), "vcs.commit_tab".to_owned()]
         );
         assert!(layout.is_open(LeftToolTab::Project));
+    }
+
+    #[test]
+    fn plugin_tool_window_layout_persists_slot_mode_pin_and_retires_cleanly() -> Result<(), String>
+    {
+        #[component]
+        fn PluginDockPersistenceHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+
+            let plugin_tool = Tool::Plugin(PluginToolId::intern("demo.profiler"));
+            let key = plugin_tool.key();
+            assert_eq!(key, "plugin:demo.profiler");
+            assert_eq!(plugin_tool.plugin_id(), Some("demo.profiler"));
+
+            // Restoring a workspace layout BEFORE plugins finish catalog sync keeps plugin order
+            // and remembers open plugin tool windows until `sync_plugin_tools` activates them.
+            let mut saved = WorkspaceDock {
+                open: vec!["tabs.project".into(), key.into()],
+                order: vec![key.into(), "tabs.project".into(), "unknown.tool".into()],
+                ..Default::default()
+            };
+            saved.tools.insert(
+                key.into(),
+                ToolPlacement {
+                    slot: Some(Slot::RightBottom),
+                    mode: Mode::Float,
+                    width: Some(420.),
+                    height: None,
+                },
+            );
+            let restored = Layout::restore(saved);
+            assert_eq!(
+                restored.snapshot().order,
+                vec![key.to_owned(), "tabs.project".to_owned()]
+            );
+            assert!(restored.snapshot().open.contains(&key.to_owned()));
+
+            state().update(|s| {
+                s.dock = restored;
+            });
+            sync_plugin_tools(&["demo.profiler".into()]);
+            assert!(plugin_tool.visible());
+            assert_eq!(plugin_tool.slot(), Slot::RightBottom);
+            assert_eq!(plugin_tool.mode(), Mode::Float);
+            assert_eq!(detached_plugin_tools(), vec![(plugin_tool, Mode::Float)]);
+
+            // Disabling or removing the plugin closes runtime state cleanly while keeping
+            // saved placement preferences for re-enable / restore.
+            sync_plugin_tools(&[]);
+            assert!(!plugin_tool.visible());
+            assert!(detached_plugin_tools().is_empty());
+            assert_eq!(plugin_tool.slot(), Slot::RightBottom);
+            assert_eq!(plugin_tool.mode(), Mode::Float);
+
+            // Re-opening & workspace retirement cleans up active plugin tools
+            sync_plugin_tools(&["demo.profiler".into()]);
+            state().update(|s| s.open_tool(plugin_tool));
+            assert!(plugin_tool.visible());
+            retire_plugin_tools();
+            assert!(!plugin_tool.visible());
+            assert!(detached_plugin_tools().is_empty());
+            state().update(|s| s.dock = Layout::default());
+
+            text("plugin-dock-persistence-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PluginDockPersistenceHarness,
+        >());
+        nsh_testing::Headless::start(config)
+            .expect("plugin dock persistence tests")
+            .wait_for("plugin-dock-persistence-ok")
     }
 
     #[test]

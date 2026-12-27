@@ -118,7 +118,9 @@ impl From<Panel> for Response {
     }
 }
 
-use open_deveco_core::plugin::ui::{PanelV2, UiPatch};
+use open_deveco_core::plugin::ui::{
+    EditorBannerOutput, PanelV2, RichAnnotation, StatusBarWidgetOutput, ToolWindowUpdate, UiPatch,
+};
 
 impl Panel {
     /// Wrap a declarative v2 [`PanelV2`] tree into a plugin [`Response`].
@@ -133,6 +135,38 @@ impl Panel {
     pub fn patch(patch: UiPatch) -> Response {
         Response {
             data: json!({ "panel_patch": patch }),
+            ..Response::default()
+        }
+    }
+
+    /// Return a live badge, title, or panel update targeting an open dockable tool window.
+    pub fn tool_window(update: ToolWindowUpdate) -> Response {
+        Response {
+            data: json!({ "tool_window": update }),
+            ..Response::default()
+        }
+    }
+
+    /// Return a status bar widget payload from a command or provider response.
+    pub fn status_bar_widget(output: StatusBarWidgetOutput) -> Response {
+        Response {
+            data: json!({ "status_bar_widget": output }),
+            ..Response::default()
+        }
+    }
+
+    /// Return editor top banners from a `ui.editorBanner` response.
+    pub fn editor_banners(output: EditorBannerOutput) -> Response {
+        Response {
+            data: json!(output),
+            ..Response::default()
+        }
+    }
+
+    /// Return rich editor annotations from a `ui.editorAnnotations` response.
+    pub fn rich_annotations(annotations: Vec<RichAnnotation>) -> Response {
+        Response {
+            data: json!({ "annotations": annotations }),
             ..Response::default()
         }
     }

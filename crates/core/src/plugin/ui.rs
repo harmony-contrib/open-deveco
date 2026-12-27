@@ -1,7 +1,10 @@
-//! Declarative plugin UI v2 virtual widget tree, incremental patches, and event payloads.
+//! Declarative plugin UI v2 virtual widget tree, incremental patches, event payloads,
+//! and standardized workbench UI extension point contracts.
 //! Host-rendered using native widgets with no HTML, scripts, or direct host access.
+use super::point::ExtensionPoint;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Top-level v2 declarative panel payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -950,6 +953,812 @@ impl SearchEverywhereResponse {
     }
 }
 
+const MAX_SVG_SNIPPET_BYTES: usize = 16 * 1024;
+const MAX_HOVER_MARKDOWN_BYTES: usize = 4096;
+
+/// Validate a Lucide icon identifier (`a-zA-Z` followed by ASCII alphanumeric or `-`).
+pub fn valid_icon_name(icon: &str) -> bool {
+    valid_icon(icon)
+}
+
+/// Validate a 6-digit `#RRGGBB` or 8-digit `#RRGGBBAA` hex color string (empty allowed).
+pub fn valid_color_hex(color: &str) -> bool {
+    color.is_empty()
+        || ((color.len() == 7 || color.len() == 9)
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Fast structural guard for plugin-supplied inline `<svg>` snippets.
+/// Host UI layers must still run the full XML/SVG whitelist sanitizer before rasterizing.
+pub fn valid_svg_snippet(svg: &str) -> bool {
+    if svg.is_empty() {
+        return true;
+    }
+    let trimmed = svg.trim();
+    if trimmed.len() > MAX_SVG_SNIPPET_BYTES
+        || !trimmed.starts_with("<svg")
+        || !(trimmed.ends_with("</svg>") || trimmed.ends_with("/>"))
+        || trimmed.contains('\0')
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !lower.contains("<!doctype")
+        && !lower.contains("<!entity")
+        && !lower.contains("<script")
+        && !lower.contains("<foreignobject")
+        && !lower.contains("<image")
+        && !lower.contains("javascript:")
+        && !lower.contains("vbscript:")
+        && !lower.contains("http://")
+        && !lower.contains("https://")
+        && !lower.contains("file://")
+        && !lower.contains("@import")
+}
+
+fn valid_short_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
+}
+
+fn valid_selector_extension(ext: &str) -> bool {
+    ext == "*"
+        || (!ext.is_empty()
+            && ext.len() <= 32
+            && !ext.contains('.')
+            && ext
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+}
+
+fn valid_selector_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.contains(['/', '\\', '\0', ':'])
+        && !matches!(name, "." | "..")
+}
+
+// --- Dockable Tool Windows (`ui.toolWindow`) ---
+
+/// Default workbench dock edge for a `ui.toolWindow` contribution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolWindowAnchor {
+    Left,
+    #[default]
+    Right,
+    Bottom,
+}
+
+/// Live counter or compact label badge displayed on a docked tool window's stripe/tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolWindowBadge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub tone: BadgeTone,
+}
+
+impl ToolWindowBadge {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(text) = &self.text
+            && (text.chars().count() > 24 || control(text, false))
+        {
+            return Err("Invalid tool window badge text".into());
+        }
+        Ok(())
+    }
+
+    pub fn display_text(&self) -> Option<String> {
+        if let Some(text) = self
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(text.chars().take(24).collect());
+        }
+        self.count.filter(|&c| c > 0).map(|c| {
+            if c > 99 {
+                "99+".to_owned()
+            } else {
+                c.to_string()
+            }
+        })
+    }
+}
+
+/// Action button rendered in a docked plugin tool window's header bar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolWindowHeaderAction {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub tooltip: String,
+}
+
+impl ToolWindowHeaderAction {
+    pub fn validate(&self) -> Result<(), String> {
+        if (!self.id.is_empty() && !valid_short_id(&self.id))
+            || self.title.trim().is_empty()
+            || self.title.chars().count() > 64
+            || control(&self.title, false)
+            || !valid_icon(&self.icon)
+            || !self.svg.as_deref().is_none_or(valid_svg_snippet)
+            || self.command.trim().is_empty()
+            || !valid_short_id(&self.command)
+            || self.tooltip.chars().count() > MAX_TOOLTIP
+            || control(&self.tooltip, false)
+        {
+            return Err("Invalid ui.toolWindow header action".into());
+        }
+        Ok(())
+    }
+}
+
+/// Manifest configuration for a `ui.toolWindow` contribution.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolWindowConfig {
+    pub title: String,
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    #[serde(default)]
+    pub anchor: ToolWindowAnchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<ToolWindowBadge>,
+    #[serde(default)]
+    pub header_actions: Vec<ToolWindowHeaderAction>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub tabs: Vec<Value>,
+    #[serde(default)]
+    pub fields: Vec<Value>,
+    #[serde(default)]
+    pub sections: Vec<Value>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<WidgetNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_v2: Option<PanelV2>,
+    #[serde(default = "default_dockable")]
+    pub dockable: bool,
+}
+
+fn default_dockable() -> bool {
+    true
+}
+
+impl ToolWindowConfig {
+    pub fn localized_title<'a>(&'a self, locale: &str) -> &'a str {
+        self.titles
+            .get(locale)
+            .map(String::as_str)
+            .or_else(|| {
+                locale
+                    .split(['-', '_'])
+                    .next()
+                    .and_then(|lang| self.titles.get(lang).map(String::as_str))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.title)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.trim().is_empty()
+            || self.title.len() > 128
+            || control(&self.title, false)
+            || self.titles.len() > 64
+            || self
+                .titles
+                .values()
+                .any(|t| t.trim().is_empty() || t.len() > 128 || control(t, false))
+            || !valid_icon(&self.icon)
+            || !self.svg.as_deref().is_none_or(valid_svg_snippet)
+            || self.header_actions.len() > 8
+            || self.actions.len() > 16
+            || self.tabs.len() > 16
+            || self.actions.iter().any(|cmd| !valid_short_id(cmd))
+        {
+            return Err("Invalid ui.toolWindow configuration".into());
+        }
+        if let Some(badge) = &self.badge {
+            badge.validate()?;
+        }
+        for action in &self.header_actions {
+            action.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Request payload passed to an executable `ui.toolWindow` provider on open or refresh.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolWindowInput {
+    pub point: String,
+    pub window_id: String,
+    #[serde(default)]
+    pub tab_id: Option<String>,
+    #[serde(default)]
+    pub locale: String,
+}
+
+/// Dynamic update returned by an executable `ui.toolWindow` provider or pushed via host API.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolWindowUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<ToolWindowBadge>,
+    #[serde(default)]
+    pub clear_badge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<Value>,
+}
+
+impl ToolWindowUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(title) = &self.title
+            && (title.trim().is_empty() || title.len() > 128 || control(title, false))
+        {
+            return Err("Invalid tool window title update".into());
+        }
+        if let Some(badge) = &self.badge {
+            badge.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Extension point binding for dynamic `ui.toolWindow` updates.
+pub struct ToolWindowPoint;
+
+impl ExtensionPoint for ToolWindowPoint {
+    const ID: &'static str = "ui.toolWindow";
+    const VERSION: u32 = 1;
+    type Config = ToolWindowConfig;
+    type Input = ToolWindowInput;
+    type Output = ToolWindowUpdate;
+}
+
+// --- Live Status Bar Widgets (`ui.statusBarWidget`) ---
+
+/// Side of the status bar where a `ui.statusBarWidget` renders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusBarAlignment {
+    Left,
+    #[default]
+    Right,
+}
+
+/// Semantic severity tone controlling background pill accent on a status bar widget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusBarTone {
+    #[default]
+    Default,
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Static manifest declaration for `ui.statusBarWidget`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusBarWidgetConfig {
+    pub title: String,
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    #[serde(default)]
+    pub tooltip: String,
+    #[serde(default)]
+    pub tooltips: BTreeMap<String, String>,
+    #[serde(default)]
+    pub alignment: StatusBarAlignment,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub spinning: bool,
+    #[serde(default)]
+    pub tone: StatusBarTone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popover: Option<Value>,
+}
+
+impl StatusBarWidgetConfig {
+    pub fn localized_title<'a>(&'a self, locale: &str) -> &'a str {
+        self.titles
+            .get(locale)
+            .map(String::as_str)
+            .or_else(|| {
+                locale
+                    .split(['-', '_'])
+                    .next()
+                    .and_then(|lang| self.titles.get(lang).map(String::as_str))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.title)
+    }
+
+    pub fn localized_tooltip<'a>(&'a self, locale: &str) -> &'a str {
+        self.tooltips
+            .get(locale)
+            .map(String::as_str)
+            .or_else(|| {
+                locale
+                    .split(['-', '_'])
+                    .next()
+                    .and_then(|lang| self.tooltips.get(lang).map(String::as_str))
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.tooltip)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.title.len() > 128
+            || control(&self.title, false)
+            || self.titles.len() > 64
+            || self
+                .titles
+                .values()
+                .any(|t| t.trim().is_empty() || t.len() > 128 || control(t, false))
+            || !valid_icon(&self.icon)
+            || !self.svg.as_deref().is_none_or(valid_svg_snippet)
+            || self.tooltip.chars().count() > MAX_TOOLTIP
+            || control(&self.tooltip, true)
+            || self.tooltips.len() > 64
+            || self
+                .tooltips
+                .values()
+                .any(|t| t.chars().count() > MAX_TOOLTIP || control(t, true))
+            || (!self.command.is_empty() && !valid_short_id(&self.command))
+            || (self.title.trim().is_empty() && self.icon.is_empty() && self.svg.is_none())
+        {
+            return Err("Invalid ui.statusBarWidget configuration".into());
+        }
+        Ok(())
+    }
+}
+
+/// Host context passed when refreshing an executable `ui.statusBarWidget`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusBarWidgetInput {
+    pub point: String,
+    pub widget_id: String,
+    pub locale: String,
+    pub workspace_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_file: Option<String>,
+    #[serde(default)]
+    pub active_language: String,
+}
+
+/// Dynamic widget state returned by a `ui.statusBarWidget` provider or pushed live.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusBarWidgetOutput {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    #[serde(default)]
+    pub spinning: bool,
+    #[serde(default)]
+    pub tone: StatusBarTone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popover: Option<Value>,
+}
+
+impl StatusBarWidgetOutput {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.chars().count() > 128
+            || control(&self.text, false)
+            || !self.icon.as_deref().is_none_or(valid_icon)
+            || !self.svg.as_deref().is_none_or(valid_svg_snippet)
+            || self
+                .tooltip
+                .as_deref()
+                .is_some_and(|t| t.chars().count() > MAX_TOOLTIP || control(t, true))
+            || self
+                .tooltip_markdown
+                .as_deref()
+                .is_some_and(|m| m.len() > MAX_HOVER_MARKDOWN_BYTES || control(m, true))
+            || self
+                .command
+                .as_deref()
+                .is_some_and(|c| !c.is_empty() && !valid_short_id(c))
+        {
+            return Err("Invalid ui.statusBarWidget state".into());
+        }
+        Ok(())
+    }
+}
+
+/// Extension point binding for live `ui.statusBarWidget` providers.
+pub struct StatusBarWidgetPoint;
+
+impl ExtensionPoint for StatusBarWidgetPoint {
+    const ID: &'static str = "ui.statusBarWidget";
+    const VERSION: u32 = 1;
+    type Config = StatusBarWidgetConfig;
+    type Input = StatusBarWidgetInput;
+    type Output = StatusBarWidgetOutput;
+}
+
+// --- Editor Top Banners (`ui.editorBanner`) ---
+
+/// Declarative file-matching selector for `ui.editorBanner`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorBannerConfig {
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+    pub languages: Vec<String>,
+    pub priority: i32,
+}
+
+impl EditorBannerConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let total = self.extensions.len() + self.filenames.len() + self.languages.len();
+        if !(1..=128).contains(&total)
+            || self.extensions.iter().any(|s| !valid_selector_extension(s))
+            || self.filenames.iter().any(|s| !valid_selector_filename(s))
+            || self
+                .languages
+                .iter()
+                .any(|s| s != "*" && (s.is_empty() || s.len() > 64 || control(s, false)))
+        {
+            return Err("Invalid ui.editorBanner selector configuration".into());
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, path: &str, language: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let ext = name.rsplit_once('.').map(|(_, s)| s).unwrap_or_default();
+        self.filenames.iter().any(|f| f == name)
+            || self
+                .extensions
+                .iter()
+                .any(|e| e == "*" || (!ext.is_empty() && e.eq_ignore_ascii_case(ext)))
+            || self
+                .languages
+                .iter()
+                .any(|l| l == "*" || (!language.is_empty() && l.eq_ignore_ascii_case(language)))
+    }
+}
+
+/// Host context passed to `ui.editorBanner` providers for an open editor pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorBannerInput {
+    pub point: String,
+    pub path: String,
+    pub language: String,
+    pub line_count: u32,
+    pub read_only: bool,
+    pub dirty: bool,
+    pub locale: String,
+}
+
+/// Severity level for an editor top notification banner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BannerSeverity {
+    #[default]
+    Info,
+    Warning,
+    Error,
+}
+
+/// Action button inside an editor banner. Commands are verified against the owning plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorBannerAction {
+    #[serde(default)]
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+impl EditorBannerAction {
+    pub fn validate(&self) -> Result<(), String> {
+        if (!self.id.is_empty() && !valid_short_id(&self.id))
+            || self.label.trim().is_empty()
+            || self.label.chars().count() > 64
+            || control(&self.label, false)
+            || !valid_short_id(&self.command)
+        {
+            return Err("Invalid ui.editorBanner action".into());
+        }
+        Ok(())
+    }
+}
+
+/// Single top-of-editor notification banner contributed by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorBannerItem {
+    pub id: String,
+    pub message: String,
+    pub severity: BannerSeverity,
+    #[serde(default = "default_dismissible")]
+    pub dismissible: bool,
+    #[serde(default)]
+    pub persistent_dismiss: bool,
+    #[serde(default)]
+    pub actions: Vec<EditorBannerAction>,
+}
+
+fn default_dismissible() -> bool {
+    true
+}
+
+impl Default for EditorBannerItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            message: String::new(),
+            severity: BannerSeverity::Info,
+            dismissible: true,
+            persistent_dismiss: false,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl EditorBannerItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_short_id(&self.id)
+            || self.message.trim().is_empty()
+            || self.message.chars().count() > 512
+            || control(&self.message, false)
+            || self.actions.len() > 4
+        {
+            return Err("Invalid ui.editorBanner item".into());
+        }
+        for action in &self.actions {
+            action.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Response payload returned by `ui.editorBanner` providers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorBannerOutput {
+    pub banners: Vec<EditorBannerItem>,
+}
+
+impl EditorBannerOutput {
+    pub fn accepted(self) -> Vec<EditorBannerItem> {
+        self.banners
+            .into_iter()
+            .take(8)
+            .filter(|item| item.validate().is_ok())
+            .collect()
+    }
+}
+
+/// Extension point binding for `ui.editorBanner`.
+pub struct EditorBannerPoint;
+
+impl ExtensionPoint for EditorBannerPoint {
+    const ID: &'static str = "ui.editorBanner";
+    const VERSION: u32 = 1;
+    type Config = EditorBannerConfig;
+    type Input = EditorBannerInput;
+    type Output = EditorBannerOutput;
+}
+
+// --- Upgraded Multi-Pane Editor Annotations (`ui.editorAnnotations`) ---
+
+/// Line decoration style for inline `ui.editorAnnotations` spans.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnderlineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Wavy,
+    Dotted,
+    Double,
+}
+
+/// Placement of inline / end-of-line virtual ghost text annotations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VirtualTextPlacement {
+    #[default]
+    Eol,
+    After,
+}
+
+/// Optional target navigation destination when pressing an interactive gutter marker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnnotationLocation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Extended payload for `ui.editorAnnotations`.
+/// Preserves wire compatibility with legacy `Annotation` items (`kind`, `line`, `column`,
+/// `end_line`, `end_column`, `title`, `color`, `command`) while supporting interactive gutter
+/// icons (Lucide or sanitized SVG + Markdown tooltips + click popovers/navigation), rich inline
+/// text styles (background, border, underline variants, strikethrough, italic, bold), and virtual
+/// ghost text (`virtual_text` / `kind = "virtualText"`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RichAnnotation {
+    pub kind: String,
+    pub line: u32,
+    pub column: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<u32>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popover: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigate: Option<AnnotationLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<UnderlineStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<String>,
+    #[serde(default)]
+    pub strikethrough: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_text_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_text_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_text_placement: Option<VirtualTextPlacement>,
+}
+
+impl RichAnnotation {
+    pub fn validate_fields(&self) -> Result<(), String> {
+        if !matches!(
+            self.kind.as_str(),
+            "lens" | "gutter" | "decoration" | "virtualText"
+        ) || self.title.chars().count() > 128
+            || control(&self.title, false)
+            || !valid_color_hex(&self.color)
+            || (!self.command.is_empty() && !valid_short_id(&self.command))
+            || !self.icon.as_deref().is_none_or(valid_icon)
+            || !self.svg.as_deref().is_none_or(valid_svg_snippet)
+            || self
+                .tooltip_markdown
+                .as_deref()
+                .is_some_and(|m| m.len() > MAX_HOVER_MARKDOWN_BYTES || control(m, true))
+            || !self.background_color.as_deref().is_none_or(valid_color_hex)
+            || !self.border_color.as_deref().is_none_or(valid_color_hex)
+            || !self.underline_color.as_deref().is_none_or(valid_color_hex)
+            || self
+                .virtual_text
+                .as_deref()
+                .is_some_and(|v| v.chars().count() > 256 || control(v, false))
+            || !self
+                .virtual_text_color
+                .as_deref()
+                .is_none_or(valid_color_hex)
+            || !self
+                .virtual_text_background
+                .as_deref()
+                .is_none_or(valid_color_hex)
+            || self
+                .navigate
+                .as_ref()
+                .and_then(|loc| loc.path.as_deref())
+                .is_some_and(|p| !safe_relative_path(p, false))
+        {
+            return Err("Invalid editor annotation attributes".into());
+        }
+        if self.kind == "lens" && self.title.trim().is_empty() && self.virtual_text.is_none() {
+            return Err("Lens annotation requires a title or virtual_text".into());
+        }
+        if self.kind == "virtualText"
+            && self
+                .virtual_text
+                .as_deref()
+                .unwrap_or(self.title.as_str())
+                .trim()
+                .is_empty()
+        {
+            return Err("Virtual text annotation requires virtual_text or title".into());
+        }
+        Ok(())
+    }
+}
+
+impl From<super::Annotation> for RichAnnotation {
+    fn from(a: super::Annotation) -> Self {
+        Self {
+            kind: a.kind,
+            line: a.line,
+            column: a.column,
+            end_line: a.end_line,
+            end_column: a.end_column,
+            title: a.title,
+            color: a.color,
+            command: a.command,
+            ..Self::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1156,5 +1965,81 @@ mod tests {
         let accepted = response.accepted(16);
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[1].command, "example.tools.run");
+    }
+
+    #[test]
+    fn workbench_ui_contracts_validate_tool_windows_widgets_banners_and_rich_annotations() {
+        let tw: ToolWindowConfig = serde_json::from_value(serde_json::json!({
+            "title": "Coverage Inspector",
+            "anchor": "bottom",
+            "icon": "activity",
+            "badge": {"count": 120, "tone": "warning"},
+            "header_actions": [
+                {"id": "refresh", "title": "Refresh", "icon": "refresh-cw", "command": "cov.refresh"}
+            ],
+            "tabs": [{"id": "summary", "title": "Summary", "text": "98% covered"}]
+        }))
+        .unwrap();
+        assert!(tw.validate().is_ok());
+        assert_eq!(tw.anchor, ToolWindowAnchor::Bottom);
+        assert_eq!(
+            tw.badge.as_ref().unwrap().display_text().as_deref(),
+            Some("99+")
+        );
+
+        let widget = StatusBarWidgetConfig {
+            title: "Sync".into(),
+            icon: "refresh-cw".into(),
+            tooltip: "Live status".into(),
+            alignment: StatusBarAlignment::Right,
+            command: "cov.refresh".into(),
+            spinning: true,
+            tone: StatusBarTone::Info,
+            ..Default::default()
+        };
+        assert!(widget.validate().is_ok());
+
+        let banner_cfg = EditorBannerConfig {
+            extensions: vec!["ets".into()],
+            ..Default::default()
+        };
+        assert!(banner_cfg.validate().is_ok());
+        assert!(banner_cfg.matches("entry/src/main/ets/Index.ets", "arkts"));
+        let banner_item = EditorBannerItem {
+            id: "cov.stale".into(),
+            message: "Coverage data is out of date".into(),
+            severity: BannerSeverity::Warning,
+            actions: vec![EditorBannerAction {
+                id: "rerun".into(),
+                label: "Re-run".into(),
+                command: "cov.refresh".into(),
+                primary: true,
+            }],
+            ..Default::default()
+        };
+        assert!(banner_item.validate().is_ok());
+
+        let rich: RichAnnotation = serde_json::from_value(serde_json::json!({
+            "kind": "gutter",
+            "line": 3,
+            "column": 0,
+            "title": "Hotspot",
+            "color": "#ff8800",
+            "icon": "flame",
+            "tooltip_markdown": "**Hotspot** at line `4`",
+            "virtual_text": "124ms",
+            "virtual_text_placement": "eol",
+            "background_color": "#ff880022",
+            "underline": "wavy",
+            "strikethrough": true,
+            "italic": true,
+            "bold": true
+        }))
+        .unwrap();
+        assert!(rich.validate_fields().is_ok());
+        assert!(!valid_svg_snippet("<svg><script>alert(1)</script></svg>"));
+        assert!(valid_svg_snippet(
+            "<svg viewBox=\"0 0 16 16\"><path d=\"M0 0\"/></svg>"
+        ));
     }
 }

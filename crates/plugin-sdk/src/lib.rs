@@ -49,9 +49,17 @@ pub use language::{
 pub use open_deveco_core::plugin as api;
 pub use open_deveco_core::plugin::host::{HttpMethod, HttpResponse, NotificationAction};
 pub use open_deveco_core::plugin::point::code_insight;
+pub use open_deveco_core::plugin::ui::{
+    AnnotationLocation, BadgeTone, BannerSeverity, EditorBannerAction, EditorBannerConfig,
+    EditorBannerInput, EditorBannerItem, EditorBannerOutput, PanelV2, RichAnnotation,
+    StatusBarAlignment, StatusBarTone, StatusBarWidgetConfig, StatusBarWidgetInput,
+    StatusBarWidgetOutput, ToolWindowAnchor, ToolWindowBadge, ToolWindowConfig,
+    ToolWindowHeaderAction, ToolWindowInput, ToolWindowUpdate, UnderlineStyle,
+    VirtualTextPlacement,
+};
 pub use open_deveco_core::plugin::{
-    Annotation, ChangeKind, Request, Response, TestCase, TestRequest, TestStatus, ToolReport,
-    VcsChange,
+    API_VERSION, Annotation, ChangeKind, Request, Response, TestCase, TestRequest, TestStatus,
+    ToolReport, VcsChange,
 };
 pub use panel::Panel;
 pub use serde_json::{Value, json};
@@ -118,7 +126,22 @@ pub trait Extension {
                 Self::event(request)
             }
             "extension" if request.data["point"] == "ui.editorAnnotations" => {
-                data(json!({ "annotations": Self::annotations(request)? }))
+                data(json!({ "annotations": Self::rich_annotations(request)? }))
+            }
+            "extension" if request.data["point"] == "ui.statusBarWidget" => {
+                let input = serde_json::from_value(request.data.take())
+                    .map_err(|e| format!("Invalid status bar widget input: {e}"))?;
+                data(Self::status_bar_widget(request, input)?)
+            }
+            "extension" if request.data["point"] == "ui.editorBanner" => {
+                let input = serde_json::from_value(request.data.take())
+                    .map_err(|e| format!("Invalid editor banner input: {e}"))?;
+                data(Self::editor_banner(request, input)?)
+            }
+            "extension" if request.data["point"] == "ui.toolWindow" => {
+                let input = serde_json::from_value(request.data.take())
+                    .map_err(|e| format!("Invalid tool window input: {e}"))?;
+                data(Self::tool_window(request, input)?)
             }
             "completion" => data(Self::completion(request)?),
             "completionResolve" => {
@@ -175,6 +198,38 @@ pub trait Extension {
     /// are zero-based UTF-16. A command must belong to this plugin.
     fn annotations(_request: Request) -> Result<Vec<Annotation>, String> {
         Ok(Vec::new())
+    }
+
+    /// Extended `ui.editorAnnotations` hook supporting custom SVG/Lucide gutter icons,
+    /// Markdown hover tooltips, inline rich styles, and virtual ghost text.
+    fn rich_annotations(request: Request) -> Result<Vec<RichAnnotation>, String> {
+        Ok(Self::annotations(request)?
+            .into_iter()
+            .map(RichAnnotation::from)
+            .collect())
+    }
+
+    /// Render or refresh a live `ui.statusBarWidget` contribution.
+    fn status_bar_widget(
+        request: Request,
+        _input: StatusBarWidgetInput,
+    ) -> Result<StatusBarWidgetOutput, String> {
+        let _ = request;
+        Ok(StatusBarWidgetOutput::default())
+    }
+
+    /// Contribute top-of-editor banners for matching files (`ui.editorBanner`).
+    fn editor_banner(
+        request: Request,
+        _input: EditorBannerInput,
+    ) -> Result<EditorBannerOutput, String> {
+        let _ = request;
+        Ok(EditorBannerOutput::default())
+    }
+
+    /// Refresh an executable `ui.toolWindow` contribution's title, badge or body.
+    fn tool_window(_request: Request, _input: ToolWindowInput) -> Result<ToolWindowUpdate, String> {
+        Ok(ToolWindowUpdate::default())
     }
 
     /// React to subscribed IDE or plugin events. Event replies cannot edit.

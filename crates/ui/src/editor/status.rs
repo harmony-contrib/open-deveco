@@ -311,227 +311,235 @@ pub(crate) fn column_selection_indicator() -> impl IntoElement {
 }
 
 pub(crate) fn controls() -> impl IntoElement {
-    when(
-        super::navigation::can_open,
-        // These controls host the Go to Line popover and share its lifetime.
-        || {
-            view()
-                .flex_row()
-                .items_center()
-                .child(when(
-                    || widget_visible(StatusWidget::Language),
-                    || {
-                        popup_menu()
-                            .placement(Placement::Top)
-                            .trigger(dropdown_trigger(
-                                store::active_language_label,
-                                "status-language",
-                                "inline.language",
-                            ))
-                            .child(heading("inline.language"))
-                            .children(store::SYNTAX_LANGUAGES.map(|(syntax_id, label)| {
-                                icon_menu_radio_action(
-                                    move || store::active_language_label() == label,
-                                    label,
-                                    move || store::set_language_mode(Some(syntax_id)),
-                                )
-                            }))
-                            .child(menu_divider())
-                            .child(icon_menu_action(
-                                Some(Lucide::Sparkles),
-                                tr("inline.auto"),
-                                None,
-                                || store::set_language_mode(None),
-                            ))
-                    },
-                ))
-                .child(when(
-                    || widget_visible(StatusWidget::Position),
-                    || {
-                        super::navigation::position(
-                            trigger(
-                                || {
-                                    let (l, c) = store::editor_cursor_pos();
-                                    format!("{l}:{c}").into()
-                                },
-                                "status-position",
-                            )
-                            .role(AccessibilityRole::Button)
-                            .tooltip(hint_tooltip(tr("navigation.goto"))),
-                        )
-                    },
-                ))
-                .child(when(
-                    || widget_visible(StatusWidget::Ending),
-                    || {
-                        popup_menu()
-                            .placement(Placement::Top)
-                            .trigger(dropdown_trigger(
-                                || format::ending().label().into(),
-                                "status-ending",
-                                "navigation.ending",
-                            ))
-                            .child(heading("navigation.ending"))
-                            .children([Ending::Lf, Ending::Crlf, Ending::Cr].into_iter().map(
-                                |value| {
-                                    let name = match value {
-                                        Ending::Lf => "navigation.lf",
-                                        Ending::Crlf => "navigation.crlf",
-                                        Ending::Cr => "navigation.cr",
-                                    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(crate::plugins::status_bar_widgets(Some(
+            open_deveco_core::plugin::ui::StatusBarAlignment::Right,
+        )))
+        .child(when(
+            super::navigation::can_open,
+            // These controls host the Go to Line popover and share its lifetime.
+            || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .child(when(
+                        || widget_visible(StatusWidget::Language),
+                        || {
+                            popup_menu()
+                                .placement(Placement::Top)
+                                .trigger(dropdown_trigger(
+                                    store::active_language_label,
+                                    "status-language",
+                                    "inline.language",
+                                ))
+                                .child(heading("inline.language"))
+                                .children(store::SYNTAX_LANGUAGES.map(|(syntax_id, label)| {
                                     icon_menu_radio_action(
-                                        move || format::ending() == value,
-                                        tr(name),
-                                        move || format::set_ending(value),
+                                        move || store::active_language_label() == label,
+                                        label,
+                                        move || store::set_language_mode(Some(syntax_id)),
                                     )
-                                    .disabled(|| format::locked(store::focused_group()))
-                                },
-                            ))
-                    },
-                ))
-                .child(when(
-                    || widget_visible(StatusWidget::Encoding),
-                    || {
-                        popup_menu()
-                            .placement(Placement::Top)
-                            .trigger(dropdown_trigger(
-                                || format::encoding().label().into(),
-                                "status-encoding",
-                                "navigation.encoding",
-                            ))
-                            .child(heading("navigation.encoding"))
-                            .child(icon_menu_action(
-                                Some(Lucide::Sparkles),
-                                tr("inline.auto"),
-                                None,
-                                format::reload_auto_encoding,
-                            ))
-                            .child(menu_divider())
-                            .child(context_submenu(
-                                Some(Lucide::RefreshCw),
-                                tr("navigation.reload"),
-                                FileEncoding::ALL.into_iter().map(|enc| {
-                                    context_menu_radio_action(
-                                        move || format::encoding() == enc,
-                                        enc.label(),
-                                        None,
-                                        || false,
-                                        move || format::reload_with_encoding(enc),
-                                    )
-                                    .into_element()
-                                }),
-                            ))
-                            .child(context_submenu(
-                                Some(Lucide::FileCode),
-                                tr("navigation.convert"),
-                                FileEncoding::ALL.into_iter().map(|enc| {
-                                    context_menu_radio_action(
-                                        move || format::encoding() == enc,
-                                        enc.label(),
-                                        None,
-                                        || format::locked(store::focused_group()),
-                                        move || format::convert_to_encoding(enc),
-                                    )
-                                    .into_element()
-                                }),
-                            ))
-                            .child(menu_divider())
-                            .child(
-                                icon_menu_action(
-                                    Some(Lucide::FileCode),
-                                    || {
-                                        nsh_core::t!(if format::bom() {
-                                            "navigation.remove_bom"
-                                        } else {
-                                            "navigation.add_bom"
-                                        })
-                                    },
+                                }))
+                                .child(menu_divider())
+                                .child(icon_menu_action(
+                                    Some(Lucide::Sparkles),
+                                    tr("inline.auto"),
                                     None,
-                                    format::toggle_bom,
-                                )
-                                .disabled(|| format::locked(store::focused_group())),
-                            )
-                    },
-                ))
-                .child(when(
-                    || widget_visible(StatusWidget::Indent),
-                    || {
-                        popup_menu()
-                            .placement(Placement::Top)
-                            .trigger(
-                                dropdown_trigger(
+                                    || store::set_language_mode(None),
+                                ))
+                        },
+                    ))
+                    .child(when(
+                        || widget_visible(StatusWidget::Position),
+                        || {
+                            super::navigation::position(
+                                trigger(
                                     || {
-                                        let (n, spaces) = format::indent(store::focused_group());
-                                        indentation(n, spaces)
+                                        let (l, c) = store::editor_cursor_pos();
+                                        format!("{l}:{c}").into()
                                     },
-                                    "status-indent",
-                                    "navigation.indent",
+                                    "status-position",
                                 )
-                                .disabled(|| format::locked(store::focused_group()))
-                                .disabled_style(|s| s.opacity(0.45)),
+                                .role(AccessibilityRole::Button)
+                                .tooltip(hint_tooltip(tr("navigation.goto"))),
                             )
-                            .child(heading("navigation.indent"))
-                            .children(
-                                [(2, true), (4, true), (2, false), (4, false)]
-                                    .into_iter()
-                                    .map(|(n, spaces)| {
+                        },
+                    ))
+                    .child(when(
+                        || widget_visible(StatusWidget::Ending),
+                        || {
+                            popup_menu()
+                                .placement(Placement::Top)
+                                .trigger(dropdown_trigger(
+                                    || format::ending().label().into(),
+                                    "status-ending",
+                                    "navigation.ending",
+                                ))
+                                .child(heading("navigation.ending"))
+                                .children([Ending::Lf, Ending::Crlf, Ending::Cr].into_iter().map(
+                                    |value| {
+                                        let name = match value {
+                                            Ending::Lf => "navigation.lf",
+                                            Ending::Crlf => "navigation.crlf",
+                                            Ending::Cr => "navigation.cr",
+                                        };
                                         icon_menu_radio_action(
-                                            move || {
-                                                format::indent(store::focused_group())
-                                                    == (n, spaces)
-                                            },
-                                            move || indentation(n, spaces),
-                                            move || format::set_indent(Some((n, spaces))),
+                                            move || format::ending() == value,
+                                            tr(name),
+                                            move || format::set_ending(value),
                                         )
                                         .disabled(|| format::locked(store::focused_group()))
-                                    }),
-                            )
-                            .child(menu_divider())
-                            .child(
-                                icon_menu_action(
-                                    Some(Lucide::SlidersHorizontal),
-                                    tr("navigation.default"),
+                                    },
+                                ))
+                        },
+                    ))
+                    .child(when(
+                        || widget_visible(StatusWidget::Encoding),
+                        || {
+                            popup_menu()
+                                .placement(Placement::Top)
+                                .trigger(dropdown_trigger(
+                                    || format::encoding().label().into(),
+                                    "status-encoding",
+                                    "navigation.encoding",
+                                ))
+                                .child(heading("navigation.encoding"))
+                                .child(icon_menu_action(
+                                    Some(Lucide::Sparkles),
+                                    tr("inline.auto"),
                                     None,
-                                    || format::set_indent(None),
+                                    format::reload_auto_encoding,
+                                ))
+                                .child(menu_divider())
+                                .child(context_submenu(
+                                    Some(Lucide::RefreshCw),
+                                    tr("navigation.reload"),
+                                    FileEncoding::ALL.into_iter().map(|enc| {
+                                        context_menu_radio_action(
+                                            move || format::encoding() == enc,
+                                            enc.label(),
+                                            None,
+                                            || false,
+                                            move || format::reload_with_encoding(enc),
+                                        )
+                                        .into_element()
+                                    }),
+                                ))
+                                .child(context_submenu(
+                                    Some(Lucide::FileCode),
+                                    tr("navigation.convert"),
+                                    FileEncoding::ALL.into_iter().map(|enc| {
+                                        context_menu_radio_action(
+                                            move || format::encoding() == enc,
+                                            enc.label(),
+                                            None,
+                                            || format::locked(store::focused_group()),
+                                            move || format::convert_to_encoding(enc),
+                                        )
+                                        .into_element()
+                                    }),
+                                ))
+                                .child(menu_divider())
+                                .child(
+                                    icon_menu_action(
+                                        Some(Lucide::FileCode),
+                                        || {
+                                            nsh_core::t!(if format::bom() {
+                                                "navigation.remove_bom"
+                                            } else {
+                                                "navigation.add_bom"
+                                            })
+                                        },
+                                        None,
+                                        format::toggle_bom,
+                                    )
+                                    .disabled(|| format::locked(store::focused_group())),
                                 )
-                                .disabled(|| format::locked(store::focused_group())),
+                        },
+                    ))
+                    .child(when(
+                        || widget_visible(StatusWidget::Indent),
+                        || {
+                            popup_menu()
+                                .placement(Placement::Top)
+                                .trigger(
+                                    dropdown_trigger(
+                                        || {
+                                            let (n, spaces) =
+                                                format::indent(store::focused_group());
+                                            indentation(n, spaces)
+                                        },
+                                        "status-indent",
+                                        "navigation.indent",
+                                    )
+                                    .disabled(|| format::locked(store::focused_group()))
+                                    .disabled_style(|s| s.opacity(0.45)),
+                                )
+                                .child(heading("navigation.indent"))
+                                .children(
+                                    [(2, true), (4, true), (2, false), (4, false)]
+                                        .into_iter()
+                                        .map(|(n, spaces)| {
+                                            icon_menu_radio_action(
+                                                move || {
+                                                    format::indent(store::focused_group())
+                                                        == (n, spaces)
+                                                },
+                                                move || indentation(n, spaces),
+                                                move || format::set_indent(Some((n, spaces))),
+                                            )
+                                            .disabled(|| format::locked(store::focused_group()))
+                                        }),
+                                )
+                                .child(menu_divider())
+                                .child(
+                                    icon_menu_action(
+                                        Some(Lucide::SlidersHorizontal),
+                                        tr("navigation.default"),
+                                        None,
+                                        || format::set_indent(None),
+                                    )
+                                    .disabled(|| format::locked(store::focused_group())),
+                                )
+                        },
+                    ))
+                    .child(column_selection_indicator())
+                    .child(when(
+                        || format::locked(store::focused_group()),
+                        || {
+                            icon_button(
+                                Lucide::Lock,
+                                || {
+                                    if format::immutable() {
+                                        tr("plugins.editor_readonly")()
+                                    } else {
+                                        tr("navigation.unlock")()
+                                    }
+                                },
+                                || true,
+                                format::toggle_lock,
                             )
-                    },
-                ))
-                .child(column_selection_indicator())
-                .child(when(
-                    || format::locked(store::focused_group()),
-                    || {
-                        icon_button(
-                            Lucide::Lock,
-                            || {
-                                if format::immutable() {
-                                    tr("plugins.editor_readonly")()
-                                } else {
-                                    tr("navigation.unlock")()
-                                }
-                            },
-                            || true,
-                            format::toggle_lock,
-                        )
-                        .disabled(format::immutable)
-                        .test_id("status-unlock")
-                    },
-                ))
-                .child(when(
-                    || !format::locked(store::focused_group()),
-                    || {
-                        icon_button(
-                            Lucide::LockOpen,
-                            tr("navigation.lock"),
-                            || false,
-                            format::toggle_lock,
-                        )
-                        .test_id("status-lock")
-                    },
-                ))
-        },
-    )
+                            .disabled(format::immutable)
+                            .test_id("status-unlock")
+                        },
+                    ))
+                    .child(when(
+                        || !format::locked(store::focused_group()),
+                        || {
+                            icon_button(
+                                Lucide::LockOpen,
+                                tr("navigation.lock"),
+                                || false,
+                                format::toggle_lock,
+                            )
+                            .test_id("status-lock")
+                        },
+                    ))
+            },
+        ))
 }
 
 #[cfg(test)]

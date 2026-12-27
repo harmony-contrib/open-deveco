@@ -125,7 +125,7 @@ impl TaskHub {
                 &mut state,
                 match event {
                     PluginUiEvent::Task(update) => update,
-                    PluginUiEvent::Notification(_) => unreachable!(),
+                    _ => unreachable!(),
                 },
             )?;
             return Ok(());
@@ -146,7 +146,7 @@ impl TaskHub {
             &mut state,
             match event {
                 PluginUiEvent::Task(update) => update,
-                PluginUiEvent::Notification(_) => unreachable!(),
+                _ => unreachable!(),
             },
         )?;
         Ok(())
@@ -214,6 +214,39 @@ impl TaskHub {
         state
             .events
             .push_back(PluginUiEvent::Notification(notification));
+        Ok(())
+    }
+
+    pub(crate) fn push_ui_event(&self, event: PluginUiEvent) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.events.len() >= MAX_EVENTS {
+            let replaced =
+                state
+                    .events
+                    .iter_mut()
+                    .rev()
+                    .find(|existing| match (existing, &event) {
+                        (
+                            PluginUiEvent::StatusBarWidget(old),
+                            PluginUiEvent::StatusBarWidget(new),
+                        ) => old.plugin_id == new.plugin_id && old.widget_id == new.widget_id,
+                        (PluginUiEvent::ToolWindow(old), PluginUiEvent::ToolWindow(new)) => {
+                            old.plugin_id == new.plugin_id && old.window_id == new.window_id
+                        }
+                        (PluginUiEvent::EditorBanner(old), PluginUiEvent::EditorBanner(new)) => {
+                            old.plugin_id == new.plugin_id
+                                && old.extension_id == new.extension_id
+                                && old.path == new.path
+                        }
+                        _ => false,
+                    });
+            if let Some(slot) = replaced {
+                *slot = event;
+                return Ok(());
+            }
+            return Err("Plugin UI event queue full".into());
+        }
+        state.events.push_back(event);
         Ok(())
     }
 

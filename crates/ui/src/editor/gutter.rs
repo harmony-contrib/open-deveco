@@ -48,7 +48,8 @@ pub(super) const SLOT_NAV: usize = 3;
 pub(super) const SLOT_CPP: usize = 4;
 pub(super) const SLOT_LINT: usize = 5;
 pub(super) const SLOT_BREAKPOINT: usize = 6;
-const SLOTS: usize = 7;
+pub(super) const SLOT_PLUGIN: usize = 7;
+const SLOTS: usize = 8;
 type Handle = ComponentRef<Editor>;
 
 pub(super) use markers::Layout;
@@ -822,6 +823,11 @@ pub(super) fn overlay(
         })
     });
     view()
+        .test_id(if split.is_primary() {
+            "editor-gutter"
+        } else {
+            "editor-gutter.split"
+        })
         .absolute()
         .inset_0()
         .overflow_hidden()

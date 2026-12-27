@@ -8,8 +8,8 @@ use open_deveco_core::{DebugBackendKind, DebugSessionStatus};
 
 use super::*;
 use crate::editor::banner::{
-    BannerActionKind, BannerStack, ProviderContext, evaluate, is_cmake_file, is_config_file,
-    is_cpp_path,
+    Banner, BannerAction, BannerActionKind, BannerLevel, BannerStack, ProviderContext, evaluate,
+    is_cmake_file, is_config_file, is_cpp_path,
 };
 
 fn cpp_attach_source(s: &IdeState, path: Option<&Path>) -> Option<String> {
@@ -149,7 +149,45 @@ fn context(s: &IdeState, group: GroupId) -> ProviderContext {
 
 pub(crate) fn for_pane(split: impl Into<GroupId>) -> BannerStack {
     let group = split.into();
-    state().with(|s| evaluate(&context(s, group)))
+    let ctx = state().with(|s| context(s, group));
+    let mut stack = evaluate(&ctx);
+    let plugin_items = crate::plugins::banners::for_pane(group, ctx.path.as_deref());
+    if plugin_items.is_empty() {
+        return stack;
+    }
+    let mut combined = stack.banners;
+    for item in plugin_items {
+        if ctx.dismissed_session.contains(&item.id) || ctx.dismissed_persistent.contains(&item.id) {
+            continue;
+        }
+        let level = match item.severity {
+            open_deveco_core::plugin::ui::BannerSeverity::Info => BannerLevel::Info,
+            open_deveco_core::plugin::ui::BannerSeverity::Warning => BannerLevel::Warning,
+            open_deveco_core::plugin::ui::BannerSeverity::Error => BannerLevel::Error,
+        };
+        let actions = item
+            .actions
+            .into_iter()
+            .map(|act| {
+                BannerAction::plugin(
+                    act.command.clone(),
+                    act.label,
+                    item.plugin_id.clone(),
+                    act.command,
+                )
+            })
+            .collect();
+        combined.push(Banner::from_plugin(
+            item.id,
+            level,
+            item.message,
+            actions,
+            item.dismissible,
+            item.persistent_dismiss,
+        ));
+    }
+    stack = BannerStack::from_banners(combined);
+    stack
 }
 
 pub(crate) fn simplified(split: impl Into<GroupId>) -> bool {
@@ -214,6 +252,9 @@ pub(crate) fn perform(split: impl Into<GroupId>, action: BannerActionKind) {
         BannerActionKind::AttachSources(name) => choose_source(name),
         BannerActionKind::UnlockFile(path) => {
             state().update(|s| super::format::set_locked(s, &path, false));
+        }
+        BannerActionKind::Plugin { plugin_id, command } => {
+            crate::plugins::banners::invoke_banner_action(group, &plugin_id, &command);
         }
     }
 }

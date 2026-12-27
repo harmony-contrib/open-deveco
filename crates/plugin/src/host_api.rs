@@ -10,9 +10,11 @@ use crate::{
         Request,
         host::{
             Context, HostCall, HostEvent, HostOptions, LspReadBridge, NOTIFICATION_GROUPS,
-            NOTIFICATION_SEVERITIES, PluginNotification, SyntaxNodeAtOptions, SyntaxQueryOptions,
-            SyntaxSubtreeOptions,
+            NOTIFICATION_SEVERITIES, PluginEditorBannerUpdate, PluginNotification,
+            PluginStatusBarUpdate, PluginToolWindowUpdate, PluginUiEvent, SyntaxNodeAtOptions,
+            SyntaxQueryOptions, SyntaxSubtreeOptions,
         },
+        ui::{EditorBannerItem, StatusBarWidgetOutput, ToolWindowUpdate},
     },
     package::valid_id,
     secrets::{self, SecretVault},
@@ -665,6 +667,137 @@ impl HostContext {
                 let file =
                     self.authorized(Some("workspace.write"), deadline, |_| target.create())?;
                 files::write(file, &text)?;
+                encode(())?
+            }
+            HostCall::SetStatusBarWidget { widget_id, state } => {
+                let parsed: StatusBarWidgetOutput =
+                    serde_json::from_value(state.clone()).map_err(|e| e.to_string())?;
+                parsed.validate()?;
+                let plugin_id = self.meta.plugin_id.clone();
+                let generation = self.meta.generation;
+                self.authorized(None, deadline, |registry| {
+                    let declared = registry.catalog.extensions.iter().any(|ext| {
+                        ext.plugin_id == plugin_id
+                            && ext.point == "ui.statusBarWidget"
+                            && ext.id == widget_id
+                    });
+                    if !declared {
+                        return Err(format!("Unknown status bar widget: {widget_id}"));
+                    }
+                    if let Some(command) = parsed.command.as_deref().filter(|c| !c.is_empty())
+                        && !registry
+                            .catalog
+                            .commands
+                            .iter()
+                            .any(|cmd| cmd.id == command && cmd.plugin_id == plugin_id)
+                    {
+                        return Err(format!(
+                            "Status bar widget command is not registered by this plugin: {command}"
+                        ));
+                    }
+                    Ok(())
+                })?;
+                self.tasks.push_ui_event(PluginUiEvent::StatusBarWidget(
+                    PluginStatusBarUpdate {
+                        plugin_id,
+                        generation,
+                        widget_id,
+                        state,
+                    },
+                ))?;
+                encode(())?
+            }
+            HostCall::UpdateToolWindow { window_id, update } => {
+                let parsed: ToolWindowUpdate =
+                    serde_json::from_value(update).map_err(|e| e.to_string())?;
+                parsed.validate()?;
+                let plugin_id = self.meta.plugin_id.clone();
+                let generation = self.meta.generation;
+                self.authorized(None, deadline, |registry| {
+                    let declared = registry.catalog.extensions.iter().any(|ext| {
+                        ext.plugin_id == plugin_id
+                            && ext.point == "ui.toolWindow"
+                            && ext.id == window_id
+                    });
+                    if !declared {
+                        return Err(format!("Unknown tool window: {window_id}"));
+                    }
+                    Ok(())
+                })?;
+                self.tasks
+                    .push_ui_event(PluginUiEvent::ToolWindow(PluginToolWindowUpdate {
+                        plugin_id,
+                        generation,
+                        window_id,
+                        title: parsed.title,
+                        badge: parsed.badge,
+                        clear_badge: parsed.clear_badge,
+                        panel: parsed.panel,
+                    }))?;
+                encode(())?
+            }
+            HostCall::SetEditorBanner {
+                extension_id,
+                path,
+                banners,
+            } => {
+                let items: Vec<EditorBannerItem> =
+                    serde_json::from_value(banners).map_err(|e| e.to_string())?;
+                if items.len() > 8 {
+                    return Err("Too many editor banners (max 8)".into());
+                }
+                for item in &items {
+                    item.validate()?;
+                }
+                if let Some(rel) = path.as_deref()
+                    && (rel.is_empty()
+                        || rel.len() > 512
+                        || rel.starts_with('/')
+                        || rel.contains(['\\', ':', '\0'])
+                        || rel.chars().any(char::is_control)
+                        || rel
+                            .split('/')
+                            .any(|seg| seg.is_empty() || seg == "." || seg == ".."))
+                {
+                    return Err("Invalid editor banner path".into());
+                }
+                let plugin_id = self.meta.plugin_id.clone();
+                let generation = self.meta.generation;
+                self.authorized(None, deadline, |registry| {
+                    let declared = registry.catalog.extensions.iter().any(|ext| {
+                        ext.plugin_id == plugin_id
+                            && ext.point == "ui.editorBanner"
+                            && ext.id == extension_id
+                    });
+                    if !declared {
+                        return Err(format!("Unknown editor banner extension: {extension_id}"));
+                    }
+                    for item in &items {
+                        for action in &item.actions {
+                            if !registry
+                                .catalog
+                                .commands
+                                .iter()
+                                .any(|cmd| cmd.id == action.command && cmd.plugin_id == plugin_id)
+                            {
+                                return Err(format!(
+                                    "Banner action command is not registered by this plugin: {}",
+                                    action.command
+                                ));
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.tasks.push_ui_event(PluginUiEvent::EditorBanner(
+                    PluginEditorBannerUpdate {
+                        plugin_id,
+                        generation,
+                        extension_id,
+                        path,
+                        banners: items,
+                    },
+                ))?;
                 encode(())?
             }
         };

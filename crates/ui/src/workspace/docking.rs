@@ -84,6 +84,75 @@ fn auxiliary_tools() -> View {
         )
 }
 
+fn plugin_panel(tool: Tool, id: &str) -> AnyElement {
+    let owned_id = id.to_owned();
+    let docked_body = crate::plugins::dock_tools::render_docked_panel(id);
+    if tool.mode() != Mode::Dock {
+        return docked_body;
+    }
+    let header_id = owned_id.clone();
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .bg(|| theme().card)
+        .child(
+            crate::panels::on_header_double_click(
+                view()
+                    .w_full()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .bg(|| theme().sidebar)
+                    .px_3()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(|| theme().border),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(crate::plugins::dock_tools::icon_element(
+                        &owned_id,
+                        14.,
+                        || color(theme().muted_foreground),
+                    ))
+                    .child(
+                        text(move || crate::plugins::dock_tools::title(&header_id))
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(crate::plugins::dock_tools::docked_header_badge(&owned_id)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(crate::plugins::dock_tools::header_action_buttons(&owned_id))
+                    .child(stripes::tool_options(tool, "ohpm_index.options"))
+                    .child(crate::panels::maximize_button())
+                    .child(icon_button(
+                        Lucide::Minus,
+                        tr("explorer.hide_tool"),
+                        || false,
+                        move || tool.toggle(),
+                    )),
+            ),
+        )
+        .child(view().flex_1().w_full().min_h(px(0.)).child(docked_body))
+        .into_element()
+}
+
 fn panel(tool: Tool) -> AnyElement {
     use BottomTab as B;
     use RightPanelTab as R;
@@ -118,6 +187,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::Reports => store::report_panel().into_element(),
         },
         Tool::Ohpm => crate::windows::ohpm::panel().into_element(),
+        Tool::Plugin(p) => plugin_panel(tool, p.id()),
         Tool::Right(t) => match t {
             R::Previewer => previewer_body().into_element(),
             R::GraphicsProfiler => crate::panels::graphics_profiler_panel().into_element(),
@@ -388,7 +458,7 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
         t.key(),
         kind,
         (820., 560.),
-        crate::i18n::tr_string(t.key()),
+        move || t.title_string(),
         move || t.visible() && t.mode() == mode,
         move |open| {
             if !open && t.mode() == mode && t.visible() {
@@ -398,6 +468,28 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
         move || {
             crate::windows::track_tool_focus(t.key());
             crate::controls::isolate_floating_menus();
+            let header_title = if let Some(pid) = t.plugin_id() {
+                let title_id = pid.to_owned();
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(crate::plugins::dock_tools::icon_element(pid, 14., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(move || crate::plugins::dock_tools::title(&title_id))
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(crate::plugins::dock_tools::docked_header_badge(pid))
+                    .into_element()
+            } else {
+                tool_title(t.icon(), tr(t.key())).flex_1().into_element()
+            };
             view()
                 .relative()
                 .size_full()
@@ -417,19 +509,28 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
                                 .px_2()
                                 .flex_row()
                                 .items_center()
+                                .gap_1()
                                 .on_press(move |event: &PressEvent| {
                                     if event.clicks == 2 {
                                         dock::toggle_maximize_tool(t);
                                     }
                                 })
                                 .focusable(false)
-                                .child(tool_title(t.icon(), tr(t.key())).flex_1())
-                                .child(icon_button(
-                                    Lucide::PanelBottom,
-                                    tr("dock.dock"),
-                                    || false,
-                                    move || t.set_mode(Mode::Dock),
-                                )),
+                                .child(header_title)
+                                .when_some(t.plugin_id(), |row, pid| {
+                                    row.child(crate::plugins::dock_tools::header_action_buttons(
+                                        pid,
+                                    ))
+                                })
+                                .child(
+                                    icon_button(
+                                        Lucide::PanelBottom,
+                                        tr("dock.dock"),
+                                        || false,
+                                        move || t.set_mode(Mode::Dock),
+                                    )
+                                    .test_id(&format!("detached-dock-{}", t.key())),
+                                ),
                         ),
                 )
                 .child(view().flex_1().w_full().min_h(px(0.)).child(panel(t)))
@@ -508,13 +609,21 @@ pub(super) fn work_area() -> impl IntoElement {
             ),
         )
         .child(when(store::tool_window_bars_visible, move || stripe(false)))
-        .children(dock::tools().map(|t| {
+        .children(dock::builtin_tools().map(|t| {
             let mode = computed(move || t.mode());
             dynamic(move || match mode.get() {
                 Mode::Dock => view().hidden().into_element(),
                 m => untracked(|| detached(t, m).into_element()),
             })
         }))
+        .child(each(
+            dock::detached_plugin_tools,
+            |(t, m)| (t.key(), *m as u8),
+            |item, _| {
+                let (t, m) = item.get_untracked();
+                detached(t, m)
+            },
+        ))
 }
 
 #[cfg(test)]
@@ -1915,5 +2024,422 @@ mod tests {
     -> Result<(), String> {
         run_bookmarks_dock_flow::<BookmarksDockLight>()?;
         run_bookmarks_dock_flow::<BookmarksDockDark>()
+    }
+
+    mod plugin_workspace_e2e {
+        use super::*;
+        use open_deveco_core::plugin::{
+            Catalog, Command, Extension, PluginInfo, PluginService, Request, Response,
+            ui::{
+                AnnotationLocation, BadgeTone, EditorBannerAction, EditorBannerItem, PanelV2,
+                RichAnnotation, StatusBarAlignment, StatusBarTone, StatusBarWidgetOutput,
+                ToolWindowBadge, ToolWindowUpdate, UnderlineStyle, VirtualTextPlacement,
+                WidgetNode,
+            },
+        };
+        use std::sync::{Arc, Mutex};
+
+        struct E2ePluginService {
+            catalog: Mutex<Catalog>,
+            events: Mutex<Vec<String>>,
+        }
+
+        impl E2ePluginService {
+            fn new(catalog: Catalog) -> Self {
+                Self {
+                    catalog: Mutex::new(catalog),
+                    events: Mutex::new(Vec::new()),
+                }
+            }
+        }
+
+        impl PluginService for E2ePluginService {
+            fn catalog(&self) -> Arc<Catalog> {
+                Arc::new(self.catalog.lock().unwrap().clone())
+            }
+
+            fn invoke(&self, req: Request) -> Result<Response, String> {
+                if req.kind == "extension" && req.command == "demo.overlay" {
+                    let gutter = RichAnnotation {
+                        kind: "gutter".into(),
+                        line: 0,
+                        column: 0,
+                        title: "CPU Flame".into(),
+                        color: "#ff5500".into(),
+                        svg: Some(
+                            r#"<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>"#
+                                .into(),
+                        ),
+                        tooltip_markdown: Some("**Self time**: `42ms`".into()),
+                        popover: Some(
+                            serde_json::to_value(PanelV2::new(
+                                "Flame Details",
+                                WidgetNode::Column {
+                                    id: "col".into(),
+                                    children: vec![WidgetNode::Text {
+                                        id: "body".into(),
+                                        text: "Hot Path Breakdown".into(),
+                                    }],
+                                },
+                            ))
+                            .unwrap(),
+                        ),
+                        navigate: Some(AnnotationLocation {
+                            path: Some("Index.ets".into()),
+                            line: 0,
+                            column: 6,
+                        }),
+                        ..Default::default()
+                    };
+                    let span = RichAnnotation {
+                        kind: "decoration".into(),
+                        line: 0,
+                        column: 6,
+                        end_line: Some(0),
+                        end_column: Some(11),
+                        color: "#2288ff".into(),
+                        background_color: Some("#2288ff20".into()),
+                        underline: Some(UnderlineStyle::Wavy),
+                        italic: true,
+                        bold: true,
+                        virtual_text: Some("// 42ms".into()),
+                        virtual_text_placement: Some(VirtualTextPlacement::Eol),
+                        ..Default::default()
+                    };
+                    return Ok(Response {
+                        data: serde_json::json!({ "annotations": [gutter, span] }),
+                        ..Default::default()
+                    });
+                }
+                Ok(Response::default())
+            }
+
+            fn invoke_background(&self, req: Request) -> Result<Response, String> {
+                if req.kind == "extension" && req.command == "demo.banner" {
+                    return Ok(Response {
+                        data: serde_json::json!({
+                            "banners": [EditorBannerItem {
+                                id: "perf-warn".into(),
+                                message: "Hotspots detected in active buffer".into(),
+                                severity: open_deveco_core::plugin::ui::BannerSeverity::Warning,
+                                dismissible: true,
+                                persistent_dismiss: false,
+                                actions: vec![EditorBannerAction {
+                                    label: "Fix Hotspots".into(),
+                                    command: "demo.sync".into(),
+                                    primary: true,
+                                    ..Default::default()
+                                }],
+                            }]
+                        }),
+                        ..Default::default()
+                    });
+                }
+                if req.kind == "command" && req.command == "demo.sync" {
+                    self.events.lock().unwrap().push("demo.sync".into());
+                    let state = StatusBarWidgetOutput {
+                        text: "Synced".into(),
+                        icon: Some("check".into()),
+                        spinning: false,
+                        tone: StatusBarTone::Success,
+                        tooltip_markdown: Some("**Sync complete**".into()),
+                        visible: Some(true),
+                        ..Default::default()
+                    };
+                    return Ok(Response {
+                        data: serde_json::json!({
+                            "tool_window": ToolWindowUpdate {
+                                title: Some("Demo Explorer".into()),
+                                badge: Some(ToolWindowBadge {
+                                    count: Some(150),
+                                    tone: BadgeTone::Error,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                            "status_bar_widget": {
+                                "id": "demo.left_pill",
+                                "state": state
+                            }
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Ok(Response::default())
+            }
+        }
+
+        fn e2e_catalog() -> Catalog {
+            Catalog {
+                generation: 1,
+                workspace_active: true,
+                plugins: vec![PluginInfo {
+                    id: "demo".into(),
+                    name: "Demo".into(),
+                    enabled: true,
+                    authorized: true,
+                    global_authorized: true,
+                    permissions: vec!["editor.read-document".into()],
+                    ..Default::default()
+                }],
+                commands: vec![Command {
+                    id: "demo.sync".into(),
+                    plugin_id: "demo".into(),
+                    title: "Sync".into(),
+                    ..Default::default()
+                }],
+                extensions: vec![
+                    Extension {
+                        id: "demo.explorer".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.toolWindow".into(),
+                        version: 1,
+                        executable: false,
+                        config: serde_json::json!({
+                            "title": "Demo Explorer",
+                            "icon": "activity",
+                            "svg": "<svg viewBox=\"0 0 16 16\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\"/></svg>",
+                            "anchor": "left",
+                            "dockable": true,
+                            "badge": { "count": 4, "tone": "info" },
+                            "header_actions": [{
+                                "id": "sync",
+                                "title": "Sync Explorer",
+                                "icon": "refresh-cw",
+                                "command": "demo.sync"
+                            }],
+                            "tabs": [
+                                {
+                                    "id": "overview",
+                                    "title": "Overview",
+                                    "text": "Explorer Overview Body"
+                                },
+                                {
+                                    "id": "settings",
+                                    "title": "Settings",
+                                    "text": "Explorer Settings Tab"
+                                }
+                            ]
+                        }),
+                    },
+                    Extension {
+                        id: "demo.metrics".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.toolWindow".into(),
+                        version: 1,
+                        executable: false,
+                        config: serde_json::json!({
+                            "title": "Demo Metrics",
+                            "icon": "gauge",
+                            "anchor": "bottom",
+                            "dockable": true,
+                            "text": "Metrics Panel Body"
+                        }),
+                    },
+                    Extension {
+                        id: "demo.left_pill".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.statusBarWidget".into(),
+                        version: 1,
+                        executable: false,
+                        config: serde_json::json!({
+                            "title": "Unsynced",
+                            "icon": "refresh-cw",
+                            "alignment": StatusBarAlignment::Left,
+                            "command": "demo.sync",
+                            "spinning": true,
+                            "tone": StatusBarTone::Warning
+                        }),
+                    },
+                    Extension {
+                        id: "demo.live_sync".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.statusBarWidget".into(),
+                        version: 1,
+                        executable: false,
+                        config: serde_json::json!({
+                            "title": "Health",
+                            "icon": "activity",
+                            "alignment": StatusBarAlignment::Right,
+                            "tone": StatusBarTone::Info,
+                            "tooltip": "Cluster telemetry",
+                            "popover": {
+                                "panel_v2": PanelV2::new(
+                                    "Telemetry",
+                                    WidgetNode::Column {
+                                        id: "c".into(),
+                                        children: vec![WidgetNode::Text {
+                                            id: "t".into(),
+                                            text: "Workspace Sync Details".into(),
+                                        }],
+                                    },
+                                )
+                            }
+                        }),
+                    },
+                    Extension {
+                        id: "demo.banner".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.editorBanner".into(),
+                        version: 1,
+                        executable: true,
+                        config: serde_json::json!({ "extensions": ["ets"] }),
+                    },
+                    Extension {
+                        id: "demo.overlay".into(),
+                        plugin_id: "demo".into(),
+                        point: "ui.editorAnnotations".into(),
+                        version: 1,
+                        executable: true,
+                        config: serde_json::json!({ "extensions": ["ets"] }),
+                    },
+                ],
+                ..Default::default()
+            }
+        }
+
+        static E2E_SVC: Mutex<Option<Arc<E2ePluginService>>> = Mutex::new(None);
+
+        fn e2e_workspace(mode: open_deveco_core::ThemeMode) -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::theme::preview(
+                open_deveco_core::ThemeSettings {
+                    mode,
+                    ..Default::default()
+                },
+                None,
+            );
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            let svc = E2E_SVC.lock().unwrap().as_ref().unwrap().clone();
+            crate::plugins::set_test_service(svc.clone());
+            store::seed_project_root(std::path::PathBuf::from("/samples/e2e-458"));
+            store::banners::seed_editor_document(
+                "/samples/e2e-458/Index.ets",
+                "const value = 42;\nexport default value;\n",
+            );
+            store::split_tab(0, store::SplitDirection::Right);
+            store::focus_group(store::GroupId::PRIMARY);
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(crate::controls::secondary_button("Float Explorer", || {
+                            Tool::Plugin(dock::PluginToolId::intern("demo.explorer"))
+                                .set_mode(Mode::Float);
+                        }))
+                        .child(crate::controls::secondary_button(
+                            "Revoke Plugins",
+                            move || {
+                                {
+                                    let mut cat = svc.catalog.lock().unwrap();
+                                    cat.generation += 1;
+                                    cat.extensions.clear();
+                                    cat.plugins[0].enabled = false;
+                                }
+                                crate::plugins::refresh_catalog();
+                            },
+                        )),
+                )
+                .child(view().flex_1().min_h(px(0.)).child(workspace_shell()))
+        }
+
+        #[component]
+        fn E2eLight() -> impl IntoElement {
+            e2e_workspace(open_deveco_core::ThemeMode::Light)
+        }
+
+        #[component]
+        fn E2eDark() -> impl IntoElement {
+            e2e_workspace(open_deveco_core::ThemeMode::Dark)
+        }
+
+        fn run_e2e_flow<C>(scheme: nsh_core::platform::ColorScheme) -> Result<(), String>
+        where
+            C: nsh_core::element::Component,
+            C::Props: Default,
+        {
+            let svc = Arc::new(E2ePluginService::new(e2e_catalog()));
+            *E2E_SVC.lock().unwrap() = Some(svc.clone());
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<C>());
+            config.environment.os = Os::MacOs;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.environment.color_scheme = scheme;
+            config.viewport = Size::new(px(1360.), px(820.));
+            let mut app = Headless::start(config).unwrap();
+            let timeout = Duration::from_secs(2);
+
+            // 1. Left & bottom plugin tool window stripes appear automatically with badge "4"
+            app.wait_for("id:stripe.tool.plugin:demo.explorer")?;
+            app.wait_for("id:stripe.tool.plugin:demo.metrics")?;
+            app.wait_for("id:stripe.badge.plugin:demo.explorer >> 4")?;
+
+            // 2. Click left stripe icon -> mounts Demo Explorer docked inside id:dock.LeftTop
+            app.press("id:stripe.tool.plugin:demo.explorer >> label:Demo Explorer")?;
+            app.wait_for("id:dock.LeftTop >> id:plugin-docked-tool-demo.explorer")?;
+            app.wait_for("Explorer Overview Body")?;
+
+            // Switch docked tabs and trigger header action -> updates badge to "99+" & left status widget
+            app.press("id:plugin-docked-tab-demo.explorer-settings")?;
+            app.wait_for("Explorer Settings Tab")?;
+            app.press("id:plugin-tw-action-demo.explorer-sync")?;
+            app.wait_for("id:stripe.badge.plugin:demo.explorer >> 99+")?;
+            app.wait_for("id:plugin-status-widgets-left >> Synced")?;
+
+            // 3. Switch Demo Explorer to Mode::Float -> detached window opens; clicking Dock docks it back
+            let windows_before = app.window_ids()?;
+            app.press("Float Explorer")?;
+            app.wait_for("id:detached-dock-plugin:demo.explorer")?;
+            let windows_after = app.window_ids()?;
+            assert!(windows_after.len() > windows_before.len());
+            app.wait_for("Explorer Settings Tab")?;
+            // Click real detached window Dock button -> restores back to Slot::LeftTop
+            app.press("id:detached-dock-plugin:demo.explorer")?;
+            app.wait_for("id:dock.LeftTop >> id:plugin-docked-tool-demo.explorer")?;
+
+            // 4. Right status bar widget renders in workspace status bar and opens PanelV2 popover
+            app.wait_for(
+                "id:plugin-status-widgets-right >> id:plugin-status-widget-demo.live_sync",
+            )?;
+            app.press("id:plugin-status-widget-demo.live_sync")?;
+            app.wait_for("Workspace Sync Details")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("Workspace Sync Details", timeout)?;
+
+            // 5. Split panes simultaneously display plugin editor banners & interactive SVG gutter markers
+            app.wait_for("id:editor-banners >> id:editor-banner.plugin")?;
+            app.wait_for("id:editor-banners.split >> id:editor-banner.plugin")?;
+            app.wait_for("id:editor-gutter >> id:gutter-plugin-1")?;
+            app.wait_for("id:editor-gutter.split >> id:gutter-plugin-1")?;
+            app.hover("id:editor-gutter >> id:gutter-plugin-1")?;
+            app.wait_for("Self time: 42ms")?;
+            app.press("id:editor-gutter >> id:gutter-plugin-1")?;
+            app.wait_for("Hot Path Breakdown")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("Hot Path Breakdown", timeout)?;
+
+            // 6. Disabling plugin retires stripe icons, docked panel, status widgets, banners, and gutter icons
+            app.press("Revoke Plugins")?;
+            app.wait_for_gone("id:stripe.tool.plugin:demo.explorer", timeout)?;
+            app.wait_for_gone("id:plugin-docked-tool-demo.explorer", timeout)?;
+            app.wait_for_gone("id:plugin-status-widget-demo.live_sync", timeout)?;
+            app.wait_for_gone("id:editor-banner.plugin", timeout)?;
+            app.wait_for_gone("id:editor-gutter >> id:gutter-plugin-1", timeout)?;
+            app.wait_for_gone("id:editor-gutter.split >> id:gutter-plugin-1", timeout)?;
+            Ok(())
+        }
+
+        #[test]
+        fn plugin_ui_extensions_work_end_to_end_across_workspace_shell_and_themes()
+        -> Result<(), String> {
+            run_e2e_flow::<E2eLight>(nsh_core::platform::ColorScheme::Light)?;
+            run_e2e_flow::<E2eDark>(nsh_core::platform::ColorScheme::Dark)
+        }
     }
 }
