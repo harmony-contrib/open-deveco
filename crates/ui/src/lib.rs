@@ -79,11 +79,7 @@ fn project_window(
 
 /// Application commands remain available while typing in an editor, but
 /// must never reach the workspace behind a modal input.
-fn bind_main_shortcut_with(
-    key: &str,
-    over_focused: nsh_core::keymap::OverFocused,
-    run: impl Fn() + 'static,
-) {
+fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
     // An app binding consumes the key before the focused view sees it,
     // even if the callback is blocked by the settings dialog.
     if workbench::recording() {
@@ -91,7 +87,6 @@ fn bind_main_shortcut_with(
     }
     let options = nsh_core::element::KeyOptions {
         when: nsh_core::keymap::When::Always,
-        over_focused,
         ..Default::default()
     };
     nsh_core::element::on_key_with(key, options, move |_| {
@@ -99,14 +94,6 @@ fn bind_main_shortcut_with(
             run();
         }
     });
-}
-
-fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
-    bind_main_shortcut_with(key, nsh_core::keymap::OverFocused::Never, run);
-}
-
-fn bind_main_shortcut_over_focused(key: &str, run: impl Fn() + 'static) {
-    bind_main_shortcut_with(key, nsh_core::keymap::OverFocused::Always, run);
 }
 
 fn initialize_ui() {

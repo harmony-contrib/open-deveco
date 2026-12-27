@@ -367,12 +367,14 @@ pub(crate) fn clear_focus_request(seq: u64) {
 }
 
 fn request_ui_focus(tool: Tool) {
-    if tool == Tool::Right(RightPanelTab::Notifications) {
-        super::notices::request_focus();
-    } else if tool == Tool::Left(LeftToolTab::Bookmarks) {
-        crate::panels::bookmarks::request_focus();
-    } else if tool == Tool::Bottom(BottomTab::References) {
-        super::source::reference::request_focus();
+    match tool {
+        Tool::Right(RightPanelTab::Notifications) => super::notices::request_focus(),
+        Tool::Left(LeftToolTab::Bookmarks) => crate::panels::bookmarks::request_focus(),
+        Tool::Left(LeftToolTab::Search) => crate::panels::search::focus_panel(),
+        Tool::Right(RightPanelTab::ApiReference) => super::source::reference::request_focus(),
+        #[cfg(feature = "terminal")]
+        Tool::Bottom(BottomTab::Terminal) => super::terminal::request_focus(),
+        _ => {}
     }
     if nsh_core::element::try_os().is_some() {
         focus_request_signal().update(|req| {
@@ -2139,6 +2141,10 @@ fn finish_hide_tool(t: Tool) {
     clear_active_tool(t);
     if t == Tool::Ohpm {
         super::ohpm::closed();
+    }
+    #[cfg(feature = "terminal")]
+    if t == Tool::Bottom(BottomTab::Terminal) {
+        super::terminal::clear_focus_request();
     }
 }
 

@@ -958,10 +958,7 @@ pub(crate) fn bind(welcome: bool) {
             } else if action.id == "window.hide_all_tools" {
                 crate::bind_main_shortcut(key, || run_dock_shortcut("window.hide_all_tools"));
             } else if action.id == "window.jump_to_last_tool" {
-                // DevEco binds F12 here; override NSH editor's built-in F12 GoToDefinition.
-                crate::bind_main_shortcut_over_focused(key, || {
-                    run_dock_shortcut("window.jump_to_last_tool")
-                });
+                crate::bind_main_shortcut(key, || run_dock_shortcut("window.jump_to_last_tool"));
             } else {
                 crate::bind_main_shortcut(key, move || {
                     if (action.enabled)() {

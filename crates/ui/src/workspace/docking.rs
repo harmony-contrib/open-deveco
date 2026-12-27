@@ -228,12 +228,20 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
         }
         dock::clear_focus_request(seq);
         host.focus();
-        if !matches!(
+        let has_inner_focus = matches!(
             target,
-            Tool::Right(RightPanelTab::Notifications)
-                | Tool::Left(LeftToolTab::Bookmarks)
-                | Tool::Bottom(BottomTab::References)
-        ) {
+            Tool::Right(RightPanelTab::Notifications | RightPanelTab::ApiReference)
+                | Tool::Left(LeftToolTab::Bookmarks | LeftToolTab::Search)
+        ) || {
+            #[cfg(feature = "terminal")]
+            {
+                target == Tool::Bottom(BottomTab::Terminal)
+                    && !crate::companion::terminal_unavailable()
+            }
+            #[cfg(not(feature = "terminal"))]
+            false
+        };
+        if !has_inner_focus {
             crate::projects::after_render(move || focus.focus());
         }
     });
@@ -4073,6 +4081,330 @@ mod tests {
 
         app.press("id:jump-win-a >> id:win-a-jump-last")?;
         app.wait_for("id:jump-win-a >> text:winA last=tabs.run active=tabs.run run=true")?;
+        Ok(())
+    }
+
+    #[test]
+    fn jump_to_last_tool_restores_inner_focus_across_terminal_search_and_references()
+    -> Result<(), String> {
+        #[cfg(feature = "terminal")]
+        static PTY_INPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        #[cfg(feature = "terminal")]
+        struct PtyTerminalService;
+
+        #[cfg(feature = "terminal")]
+        impl open_deveco_core::TerminalService for PtyTerminalService {
+            fn name(&self) -> &'static str {
+                "recording-pty"
+            }
+
+            fn open_session(
+                &self,
+                _: &std::path::Path,
+                _: Option<&std::path::Path>,
+                _: u16,
+                _: u16,
+            ) -> open_deveco_core::CoreResult<u64> {
+                Ok(1)
+            }
+
+            fn write_input(&self, _: u64, data: &[u8]) -> open_deveco_core::CoreResult<()> {
+                PTY_INPUT.lock().expect("pty lock").extend_from_slice(data);
+                Ok(())
+            }
+
+            fn resize_session(&self, _: u64, _: u16, _: u16) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+
+            fn drain_output(&self, _: u64) -> open_deveco_core::CoreResult<Option<Vec<u8>>> {
+                Ok(Some(Vec::new()))
+            }
+
+            fn close_session(&self, _: u64) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        #[cfg(feature = "terminal")]
+        let original = crate::services::app_services();
+        #[cfg(feature = "terminal")]
+        let _restore = RestoreAppServices(original.clone());
+        #[cfg(feature = "terminal")]
+        {
+            PTY_INPUT.lock().expect("pty lock").clear();
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                terminal: std::sync::Arc::new(PtyTerminalService),
+                ..original
+            });
+        }
+
+        #[component]
+        fn JumpInnerFocusHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            store::seed_sample_workspace_tree();
+            crate::store::seed_plugin_editor();
+            #[cfg(feature = "terminal")]
+            crate::store::terminal::reset();
+            store::set_ui_language(LanguageOption::En);
+
+            let api_ref = dock::Tool::Right(RightPanelTab::ApiReference);
+            let bottom_refs = dock::Tool::Bottom(BottomTab::References);
+            let search = dock::Tool::Left(LeftToolTab::Search);
+            #[cfg(feature = "terminal")]
+            let term = dock::Tool::Bottom(BottomTab::Terminal);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    text(move || {
+                        #[cfg(feature = "terminal")]
+                        let term_vis = term.visible();
+                        #[cfg(not(feature = "terminal"))]
+                        let term_vis = false;
+                        format!(
+                            "active={} last={} api={} refs={} search={} term={} api_q={} content={}",
+                            dock::active_tool().map_or("none", |t| t.key()),
+                            dock::last_focused_tool().map_or("none", |t| t.key()),
+                            api_ref.visible(),
+                            bottom_refs.visible(),
+                            search.visible(),
+                            term_vis,
+                            crate::store::source::reference::browser().with(|s| s.query.clone()),
+                            store::active_content().replace('\n', "|"),
+                        )
+                    })
+                    .test_id("inner-jump-state"),
+                )
+                .child(workspace_shell())
+                .child(
+                    view()
+                        .absolute()
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button("Focus Editor", || {
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("inner-focus-editor"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open ApiRef", move || {
+                                if !api_ref.visible() {
+                                    api_ref.toggle();
+                                }
+                                dock::set_active_tool(Some(api_ref));
+                                crate::store::source::reference::request_focus();
+                            })
+                            .test_id("inner-open-api-ref"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open BottomRefs", move || {
+                                if !bottom_refs.visible() {
+                                    bottom_refs.toggle();
+                                }
+                                dock::set_active_tool(Some(bottom_refs));
+                            })
+                            .test_id("inner-open-refs"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open Search", move || {
+                                if !search.visible() {
+                                    search.toggle();
+                                }
+                                dock::set_active_tool(Some(search));
+                                crate::panels::search::focus_panel();
+                            })
+                            .test_id("inner-open-search"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Open Terminal", move || {
+                                #[cfg(feature = "terminal")]
+                                {
+                                    if !term.visible() {
+                                        term.toggle();
+                                    }
+                                    dock::set_active_tool(Some(term));
+                                    crate::store::terminal::request_focus();
+                                }
+                            })
+                            .test_id("inner-open-term"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Preset VsCode", || {
+                                crate::workbench::apply_keymap(
+                                    open_deveco_core::KeymapSettings {
+                                        preset: open_deveco_core::KeymapPreset::VsCode,
+                                        ..Default::default()
+                                    },
+                                );
+                            })
+                            .test_id("inner-preset-vscode"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Preset DevEco", || {
+                                crate::workbench::apply_keymap(Default::default());
+                            })
+                            .test_id("inner-preset-deveco"),
+                        ),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<JumpInnerFocusHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("jump inner focus harness");
+
+        app.wait_for("id:stripe.more")?;
+
+        // 1. RightPanelTab::ApiReference receives input focus on F12 both when already visible
+        // and when reopened after Shift+Escape.
+        app.press("id:inner-open-api-ref")?;
+        app.wait_for("id:source.query")?;
+        app.wait_for("text:/active=source\\.api last=source\\.api/")?;
+        app.press("id:inner-focus-editor")?;
+        app.press_key("j")?;
+        app.wait_for("text:/active=none last=source\\.api.*content=jabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("text:/active=source\\.api/")?;
+        app.press_key("r")?;
+        app.press_key("u")?;
+        app.wait_for("text:/api_q=ru.*content=jabc/")?;
+
+        app.press_key("escape")?;
+        app.wait_for("text:/active=none last=source\\.api.*api=true/")?;
+        app.press_key("k")?;
+        app.wait_for("text:/content=jkabc/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=source\\.api/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*api=false/")?;
+        app.press_key("m")?;
+        app.wait_for("text:/content=jkmabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("id:source.query")?;
+        app.wait_for("text:/active=source\\.api.*api=true/")?;
+        app.press_key("z")?;
+        app.wait_for("text:/api_q=.*z.*content=jkmabc/")?;
+
+        // 2. BottomTab::References receives outer slot focus on F12 and keeps typing out of Editor.
+        app.press("id:inner-open-refs")?;
+        app.wait_for("text:/active=tabs\\.references last=tabs\\.references.*refs=true/")?;
+        app.press("id:inner-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.references/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.references.*refs=true/")?;
+        app.press_key("q")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*refs=false/")?;
+        app.press_key("p")?;
+        app.wait_for("text:/content=jkmpabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.references.*refs=true/")?;
+        app.press_key("v")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*refs=false/")?;
+        app.press_key("w")?;
+        app.wait_for("text:/content=jkmpwabc/")?;
+
+        // 3. LeftToolTab::Search focuses id:search.query on F12 when visible and when reopened.
+        app.press("id:inner-open-search")?;
+        app.wait_for("id:search.query")?;
+        app.wait_for("text:/active=tabs\\.search last=tabs\\.search.*search=true/")?;
+        app.press("id:inner-focus-editor")?;
+        app.wait_for("text:/active=none last=tabs\\.search/")?;
+        app.press_key("f12")?;
+        app.wait_for("text:/active=tabs\\.search.*search=true/")?;
+        app.press_key("h")?;
+        app.press_key("i")?;
+        app.wait_until("search query typed", Duration::from_secs(5), |screen| {
+            screen.input_text("id:search.query").ok().flatten() == Some("hi")
+        })?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*search=false/")?;
+        app.press_key("d")?;
+        app.wait_for("text:/content=jkmpwdabc/")?;
+
+        app.press_key("f12")?;
+        app.wait_for("id:search.query")?;
+        app.wait_for("text:/active=tabs\\.search.*search=true/")?;
+        app.press_key("g")?;
+        app.wait_until(
+            "reopened search query typed",
+            Duration::from_secs(5),
+            |screen| {
+                screen
+                    .input_text("id:search.query")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| v.contains('g'))
+            },
+        )?;
+        app.press_key("shift+escape")?;
+        app.wait_for("text:/active=none.*search=false/")?;
+
+        // 4. Terminal PTY receives typing on F12 when already visible and when reopened,
+        // while VS Code preset leaves F12 free for editor GoToDefinition instead of jumping.
+        #[cfg(feature = "terminal")]
+        {
+            app.press("id:inner-open-term")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal last=tabs\\.terminal.*term=true/")?;
+            app.press("id:inner-focus-editor")?;
+            app.wait_for("text:/active=none last=tabs\\.terminal.*term=true/")?;
+
+            PTY_INPUT.lock().expect("pty lock").clear();
+            app.press_key("f12")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+            app.press_key("x")?;
+            app.wait_until("already-visible PTY input", Duration::from_secs(5), |_| {
+                String::from_utf8_lossy(&PTY_INPUT.lock().expect("pty lock")).contains('x')
+            })?;
+            app.press_key("shift+escape")?;
+            app.wait_for("text:/active=none.*term=false/")?;
+            app.press_key("e")?;
+            app.wait_for("text:/content=jkmpwdeabc/")?;
+
+            PTY_INPUT.lock().expect("pty lock").clear();
+            app.press_key("f12")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+            app.press_key("y")?;
+            app.wait_until("reopened PTY input", Duration::from_secs(5), |_| {
+                String::from_utf8_lossy(&PTY_INPUT.lock().expect("pty lock")).contains('y')
+            })?;
+            app.press_key("shift+escape")?;
+            app.wait_for("text:/active=none.*term=false/")?;
+            app.press_key("f")?;
+            app.wait_for("text:/content=jkmpwdefabc/")?;
+
+            app.press("id:inner-preset-vscode")?;
+            app.press("id:inner-focus-editor")?;
+            app.press_key("f12")?;
+            app.press_key("g")?;
+            app.wait_for(
+                "text:/active=none last=tabs\\.terminal.*term=false.*content=jkmpwdefgabc/",
+            )?;
+
+            app.press("id:inner-preset-deveco")?;
+            app.press("id:inner-focus-editor")?;
+            app.press_key("f12")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal.*term=true/")?;
+        }
         Ok(())
     }
 }

@@ -166,7 +166,7 @@ pub(crate) fn track_tool_focus(key: &'static str) {
             });
         }
         if let Some(shortcut) = crate::workbench::shortcut("window.jump_to_last_tool") {
-            crate::bind_main_shortcut_over_focused(&shortcut, move || {
+            crate::bind_main_shortcut(&shortcut, move || {
                 if crate::store::current_screen() == crate::store::AppScreen::Workspace
                     && !crate::controls::any_overlay_open()
                     && crate::store::dock::can_jump_to_last_tool()

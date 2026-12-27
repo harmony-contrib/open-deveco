@@ -236,6 +236,17 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
         let period = if visible.get() { 20 } else { 160 };
         set_interval(Duration::from_millis(period), move || poll.pump(surface));
     });
+    let terminal_focus = terminal::focus_request();
+    effect(move || {
+        if terminal_focus.get().0 && active.get() {
+            terminal::clear_focus_request();
+            crate::projects::after_render(move || {
+                if let Some(api) = surface.api::<nsh_ghostty::GhosttyTerminalApi>() {
+                    api.focus();
+                }
+            });
+        }
+    });
 
     view()
         .test_id("terminal-surface")

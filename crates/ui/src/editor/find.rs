@@ -115,8 +115,14 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
             }
             if !(crate::workbench::editor_only(action.id)
                 || action.id.starts_with("navigation.")
-                || action.id == "menu.toggle_bottom_panel"
-                || matches!(action.id, "lookup.find" | "lookup.replace" | "source.super"))
+                || matches!(
+                    action.id,
+                    "menu.toggle_bottom_panel"
+                        | "window.jump_to_last_tool"
+                        | "lookup.find"
+                        | "lookup.replace"
+                        | "source.super"
+                ))
             {
                 continue;
             }
@@ -149,7 +155,11 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
                     ..options
                 },
                 move |_| {
-                    if !crate::modals::is_open() && (action.enabled)() {
+                    if !crate::modals::is_open()
+                        && (action.id != "window.jump_to_last_tool"
+                            || !crate::controls::any_overlay_open())
+                        && (action.enabled)()
+                    {
                         (action.run)()
                     }
                 },
