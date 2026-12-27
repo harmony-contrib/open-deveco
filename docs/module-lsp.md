@@ -376,3 +376,10 @@ Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附�
 ## Gutter 语义标记
 
 `LspService::gutter_tests`、`gutter_previews` 与 `gutter_navigation` 返回当前内存缓冲区的行号栏标记，不依赖已保存文件或外部语言服务。`crates/lsp/src/source/gutter.rs` 使用 OXC 索引解析 ArkTS/TypeScript 的 Override、Implemented、Subclass 与 Supermethod 关系；`crates/lsp/src/cpp/gutter.rs` 使用 Tree-sitter C++ 解析头文件/源文件的声明与定义配对、类继承与方法重写。每个目标携带文件与 UTF-16 范围，UI 在单目标时直跳，多目标时弹出选择器。
+
+## 深度插件 CodeInsight 扩展点
+
+- **`index.provider`（SQLite 持久化 Stub 索引）**：[stub_index.rs](../crates/lsp/src/plugin/stub_index.rs) 使用 `rusqlite`（WAL 模式）持久化按文件内容指纹、插件版本与 `stub_version` 追踪的索引键，支持打开/保存/文件监听增量失效与无唤醒工作区符号查询。
+- **`lsp.read` 跨语言语义桥**：[lsp_bridge.rs](../crates/lsp/src/lsp_bridge.rs) 为插件提供只读、非重入的内置语义桥（定义、引用、悬浮、文档符号），仅返回规范化后的活动工作区内部路径。
+- **`inspection.provider` 与 Inspect Code**：插件检查规则纳入 `load_lint_rules`、`save_lint_rules`（持久化 `code-linter.json5` 自定义规则级别/开关）、`lint_selection` 分组筛选、`fix_lint_findings` 局部修复与 `// noinspection` / `// codelinter-disable-next-line` 行内抑制。
+- **跨文件 `codeAction` 与深度编辑器扩展**：具备 `workspace = true` 与 `editor.read-workspace` / `editor.edit-workspace` 权限的插件可产出多文件 `WorkspaceEdit`（带快照校验与预览）及命令型 `IntentionAction`（`execute_code_action` / `resolve_code_action`）；同时支持插件 `completionItem/resolve`、`completion.weigher` 排序权重、`codeInsight.liveTemplate` / `codeInsight.postfixTemplate` 与 `editor.typedHandler` / `editor.enterHandler`。

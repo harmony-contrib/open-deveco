@@ -8344,6 +8344,7 @@ dependencies = [
  "oxc_semantic 0.159.0",
  "oxc_span 0.159.0",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "shell-words",

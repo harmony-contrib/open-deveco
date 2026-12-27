@@ -58,9 +58,10 @@ impl PluginHost {
         snapshot: &Registry,
         id: &str,
         call: &Call,
+        host_text: Option<&str>,
         background: bool,
     ) -> Result<Reply, String> {
-        self.execute_inner(snapshot, id, call, background)
+        self.execute_inner(snapshot, id, call, host_text, background)
             .inspect_err(|e| {
                 if let Some(entry) = snapshot.entries.get(id) {
                     entry.failure(e);
@@ -72,6 +73,7 @@ impl PluginHost {
         snapshot: &Registry,
         id: &str,
         call: &Call,
+        host_text: Option<&str>,
         background: bool,
     ) -> Result<Reply, String> {
         let compiled = self.compiled(snapshot, id)?;
@@ -84,7 +86,7 @@ impl PluginHost {
         };
         check()?;
         let serialized = serde_json::to_string(call).map_err(|e| e.to_string())?;
-        let host = self.host_context(snapshot, id, &call.request, background)?;
+        let host = self.host_context(snapshot, id, &call.request, host_text, background)?;
         let result = compiled.invoke_with_host_mode(
             &serialized,
             host,
@@ -100,9 +102,10 @@ impl PluginHost {
         snapshot: &Registry,
         id: &str,
         mut call: Call,
+        host_text: Option<&str>,
         background: bool,
     ) -> Result<Reply, String> {
-        let first = self.execute(snapshot, id, &call, background)?;
+        let first = self.execute(snapshot, id, &call, host_text, background)?;
         if !is_service(&first) {
             return Ok(first);
         }
@@ -130,7 +133,7 @@ impl PluginHost {
         let result = self.request_service(snapshot, id, &service)?;
         call.request.kind = "serviceResult".to_owned();
         call.request.data = json!({"plugin":service.plugin, "id":service.id, "result":result});
-        let mut final_reply = self.execute(snapshot, id, &call, background)?;
+        let mut final_reply = self.execute(snapshot, id, &call, host_text, background)?;
         if is_service(&final_reply) {
             return Err("Only one service call per invocation is permitted".into());
         }
@@ -192,7 +195,7 @@ impl PluginHost {
             },
             storage,
         };
-        let reply = self.execute(snapshot, id, &call, false)?;
+        let reply = self.execute(snapshot, id, &call, None, false)?;
         only_data(&reply)?;
         if is_service(&reply) || reply.storage.is_some() {
             return Err("Services cannot nest calls or mutate storage".into());

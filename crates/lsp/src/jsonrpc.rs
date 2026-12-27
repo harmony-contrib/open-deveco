@@ -948,8 +948,20 @@ fn parse_diagnostics(path: &Path, arr: &[Value]) -> Vec<Diagnostic> {
     out
 }
 
+#[cfg(test)]
 pub(super) fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
     completion::parse(res)
+}
+
+pub(super) fn parse_completion_response_with_raw(res: &Value) -> Vec<(CompletionItem, Value)> {
+    completion::parse_with_raw(res)
+}
+
+pub(super) fn resolve_completion_value(
+    initial: Value,
+    response: Value,
+) -> CoreResult<CompletionItem> {
+    completion::resolved(initial, response)
 }
 
 pub(super) fn parse_hover_response(res: &Value) -> Option<HoverInfo> {

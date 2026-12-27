@@ -3,8 +3,14 @@
 //! length for its JSON header, followed by the raw parser module. Subsequent
 //! requests are UTF-8 source text or the reserved non-UTF-8 node query. All responses are JSON-encoded Results.
 use crate::{Engine, Snapshot};
-use open_deveco_core::plugin::GrammarQueries;
-use serde::{Serialize, de::DeserializeOwned};
+use open_deveco_core::plugin::{
+    GrammarQueries,
+    host::{
+        PsiNodeInfo, PsiQueryResult, PsiSubtree, SyntaxNodeAtOptions, SyntaxQueryOptions,
+        SyntaxSubtreeOptions,
+    },
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -26,6 +32,14 @@ const PARSE_TIMEOUT: Duration = Duration::from_secs(3);
 struct Job {
     input: Vec<u8>,
     reply: Sender<Result<Vec<u8>, String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum WorkerOp {
+    EnsureTree(String),
+    Query(SyntaxQueryOptions),
+    NodeAt(SyntaxNodeAtOptions),
+    Subtree(SyntaxSubtreeOptions),
 }
 
 /// The caller serializes requests through &mut self. A separate thread handles
@@ -102,6 +116,31 @@ impl Worker {
             return Err("Wasm syntax input exceeds 512 KiB".into());
         }
         self.request(text.as_bytes().to_vec(), PARSE_TIMEOUT)
+    }
+
+    pub fn ensure_tree(&mut self, text: &str) -> Result<(), String> {
+        if text.len() > TEXT_LIMIT {
+            return Err("Wasm syntax input exceeds 512 KiB".into());
+        }
+        self.control(WorkerOp::EnsureTree(text.to_owned()))?
+    }
+
+    pub fn syntax_query(&mut self, opts: &SyntaxQueryOptions) -> Result<PsiQueryResult, String> {
+        self.control(WorkerOp::Query(opts.clone()))?
+    }
+
+    pub fn syntax_node_at(&mut self, opts: &SyntaxNodeAtOptions) -> Result<PsiNodeInfo, String> {
+        self.control(WorkerOp::NodeAt(opts.clone()))?
+    }
+
+    pub fn syntax_subtree(&mut self, opts: &SyntaxSubtreeOptions) -> Result<PsiSubtree, String> {
+        self.control(WorkerOp::Subtree(opts.clone()))?
+    }
+
+    fn control<T: DeserializeOwned>(&mut self, op: WorkerOp) -> Result<T, String> {
+        let mut frame = vec![0xfe];
+        serde_json::to_writer(&mut frame, &op).map_err(|e| e.to_string())?;
+        self.request(frame, PARSE_TIMEOUT)
     }
 
     pub fn nodes(&mut self) -> Result<Vec<open_deveco_core::plugin::host::SyntaxNode>, String> {
@@ -283,6 +322,23 @@ pub fn serve() -> Result<(), String> {
     while let Some(frame) = read_frame(&mut input, TEXT_LIMIT)? {
         if frame == [0xff] {
             respond(&mut output, &Ok(engine.nodes()))?;
+            continue;
+        }
+        if frame.first() == Some(&0xfe) {
+            let reply = match serde_json::from_slice::<WorkerOp>(&frame[1..]) {
+                Ok(WorkerOp::EnsureTree(text)) => {
+                    respond(&mut output, &Ok(engine.ensure_tree(&text)))
+                }
+                Ok(WorkerOp::Query(opts)) => respond(&mut output, &Ok(engine.syntax_query(&opts))),
+                Ok(WorkerOp::NodeAt(opts)) => {
+                    respond(&mut output, &Ok(engine.syntax_node_at(&opts)))
+                }
+                Ok(WorkerOp::Subtree(opts)) => {
+                    respond(&mut output, &Ok(engine.syntax_subtree(&opts)))
+                }
+                Err(err) => respond(&mut output, &Err::<(), _>(err.to_string())),
+            };
+            reply?;
             continue;
         }
         let result = std::str::from_utf8(&frame)

@@ -202,6 +202,8 @@ pub(super) fn assemble(
             .map_err(|e| e.to_string())
     }))
     .expect("fresh host has no syntax reader");
+    host.set_syntax_service(syntax.clone())
+        .expect("fresh host has no syntax service");
     host.set_zed_approval_callback(Arc::new({
         let host = Arc::clone(&host);
         move |req| desktop_zed_approval(&host, req)
@@ -213,6 +215,8 @@ pub(super) fn assemble(
             .with_system_oxk()
             .with_syntax(syntax.clone()),
     );
+    host.set_lsp_read_bridge(lsp.as_lsp_read_bridge())
+        .expect("fresh host has no lsp bridge");
     if let Err(err) = configure_servers(&lsp) {
         log::error!("Plugin language server settings: {err}");
     }

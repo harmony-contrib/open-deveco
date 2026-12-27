@@ -792,6 +792,7 @@ impl ValidateManifest for PluginManifest {
                     | "editor.read-workspace"
                     | "editor.edit-workspace"
                     | "editor.index-workspace"
+                    | "lsp.read"
             ) && !permission
                 .strip_prefix("service.call.")
                 .is_some_and(|id| self.dependencies.iter().any(|dep| dep.id == id))
@@ -1384,5 +1385,35 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(unpack_tar_gz(&huge_gz, root.path(), 0).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn lsp_read_permission_is_accepted_by_manifest_validation() {
+        let mut valid: PluginManifest = toml::from_str(&format!(
+            r#"
+schema_version = {SCHEMA_VERSION}
+api_version = "^{HOST_API_VERSION}"
+id = "demo.lsp_reader"
+name = "LSP Reader"
+version = "0.1.0"
+permissions = ["lsp.read"]
+"#
+        ))
+        .expect("parse valid manifest");
+        assert!(valid.validate(false).is_ok());
+
+        let mut unknown: PluginManifest = toml::from_str(&format!(
+            r#"
+schema_version = {SCHEMA_VERSION}
+api_version = "^{HOST_API_VERSION}"
+id = "demo.lsp_reader"
+name = "LSP Reader"
+version = "0.1.0"
+permissions = ["lsp.write"]
+"#
+        ))
+        .expect("parse unknown permission manifest");
+        let err = unknown.validate(false).unwrap_err();
+        assert_eq!(err, "Unsupported permission: lsp.write");
     }
 }

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use open_deveco_core::{
-    CodeAction, CoreError, CoreResult, FileEdit, LanguageId, LocationLink, TextEdit, TextPosition,
-    TextRange, WorkspaceEdit, WorkspaceEditSnapshot,
+    CodeAction, CoreError, CoreResult, FileEdit, LanguageId, LocationLink, LspService, TextEdit,
+    TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot,
 };
 use serde_json::{Value, json};
 
@@ -101,6 +101,200 @@ impl LspManager {
         }
         Ok(())
     }
+
+    pub fn resolve_code_action(
+        &self,
+        path: &Path,
+        content: &str,
+        action: &CodeAction,
+    ) -> CoreResult<Option<CodeAction>> {
+        if action.edit.is_some() {
+            return Ok(Some(action.clone()));
+        }
+        let Some(service) = self.plugins.service.as_ref() else {
+            return Ok(None);
+        };
+        let doc_version = self.document_revision(path, content).ok_or_else(invalid)?;
+        let (generation, lang_index, raw, uris, snapshot) = {
+            let cache = self
+                .plugins
+                .pending_actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(found) = cache.get(path, &action.title, action.kind.as_deref()) else {
+                return Ok(None);
+            };
+            if found.version != doc_version {
+                return Err(invalid());
+            }
+            (
+                found.generation,
+                found.lang_index,
+                found.raw.clone(),
+                found.uris.clone(),
+                found.snapshot.clone(),
+            )
+        };
+        let catalog = service.catalog();
+        if catalog.generation != generation {
+            return Err(invalid());
+        }
+        self.validate_plugin_snapshot(&snapshot)?;
+        let Some(lang) = catalog.languages.get(lang_index) else {
+            return Err(invalid());
+        };
+        let response = service
+            .invoke(open_deveco_core::plugin::Request {
+                generation,
+                kind: "codeActionResolve".into(),
+                language: lang.id.clone(),
+                target: path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                text: content.to_owned(),
+                data: raw,
+                ..Default::default()
+            })
+            .map_err(CoreError::ProcessFailed)?;
+        self.validate_plugin_snapshot(&snapshot)?;
+        if service.catalog().generation != generation {
+            return Err(invalid());
+        }
+        if response.data.is_null() {
+            return Ok(Some(action.clone()));
+        }
+        let scope = Scope {
+            snapshot,
+            uris,
+            workspace: true,
+        };
+        let mut edit = if response.data.get("edit").is_some_and(|e| !e.is_null()) {
+            scope.guest_edit(&response.data["edit"])?
+        } else {
+            None
+        };
+        if let Some(edit) = &mut edit {
+            scope.bind_edit(edit)?;
+        }
+        Ok(Some(CodeAction {
+            title: response.data["title"]
+                .as_str()
+                .unwrap_or(&action.title)
+                .to_owned(),
+            kind: response.data["kind"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| action.kind.clone()),
+            is_preferred: response.data["isPreferred"]
+                .as_bool()
+                .unwrap_or(action.is_preferred),
+            edit,
+        }))
+    }
+
+    pub fn execute_code_action(
+        &self,
+        path: &Path,
+        content: &str,
+        action: &CodeAction,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        if let Some(edit) = &action.edit {
+            self.validate_workspace_edit(edit)?;
+            return Ok(Some(edit.clone()));
+        }
+        let Some(service) = self.plugins.service.as_ref() else {
+            return Ok(None);
+        };
+        let doc_version = self.document_revision(path, content).ok_or_else(invalid)?;
+        let (generation, lang_index, raw, uris, snapshot) = {
+            let cache = self
+                .plugins
+                .pending_actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(found) = cache.get(path, &action.title, action.kind.as_deref()) else {
+                return Ok(None);
+            };
+            if found.version != doc_version {
+                return Err(invalid());
+            }
+            (
+                found.generation,
+                found.lang_index,
+                found.raw.clone(),
+                found.uris.clone(),
+                found.snapshot.clone(),
+            )
+        };
+        let catalog = service.catalog();
+        if catalog.generation != generation {
+            return Err(invalid());
+        }
+        self.validate_plugin_snapshot(&snapshot)?;
+        let Some(lang) = catalog.languages.get(lang_index) else {
+            return Err(invalid());
+        };
+        let Some(cmd) = raw.get("command").filter(|v| v.is_object()) else {
+            return Ok(self
+                .resolve_code_action(path, content, action)?
+                .and_then(|a| a.edit));
+        };
+        let command_id = cmd["command"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| CoreError::InvalidInput("Missing intention command id".into()))?;
+        let owns_command = catalog
+            .commands
+            .iter()
+            .any(|c| c.id == command_id && c.plugin_id == lang.plugin_id)
+            || command_id.starts_with(&format!("{}.", lang.plugin_id));
+        if !owns_command {
+            return Err(CoreError::InvalidInput(
+                "Intention command must belong to the declaring plugin".into(),
+            ));
+        }
+        let response = service
+            .invoke(open_deveco_core::plugin::Request {
+                generation,
+                kind: "command".into(),
+                command: command_id.to_owned(),
+                language: lang.id.clone(),
+                target: path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                text: content.to_owned(),
+                data: cmd.get("arguments").cloned().unwrap_or(Value::Null),
+                ..Default::default()
+            })
+            .map_err(CoreError::ProcessFailed)?;
+        self.validate_plugin_snapshot(&snapshot)?;
+        if service.catalog().generation != generation {
+            return Err(invalid());
+        }
+        let scope = Scope {
+            snapshot,
+            uris,
+            workspace: true,
+        };
+        if let Some(edit_val) = response.data.get("edit").filter(|v| !v.is_null())
+            && let Some(mut edit) = scope.guest_edit(edit_val)?
+        {
+            scope.bind_edit(&mut edit)?;
+            return Ok(Some(edit));
+        }
+        if (response.data.get("changes").is_some()
+            || response.data.get("documentChanges").is_some())
+            && let Some(mut edit) = scope.guest_edit(&response.data)?
+        {
+            scope.bind_edit(&mut edit)?;
+            return Ok(Some(edit));
+        }
+        Ok(None)
+    }
 }
 
 struct Scope {
@@ -135,8 +329,14 @@ impl Document<'_> {
     fn scope(&self, kind: &str) -> CoreResult<Scope> {
         let language = self.language()?;
         let workspace = language.workspace
-            && kind != "codeAction"
-            && language.providers.iter().any(|p| p == kind);
+            && language.providers.iter().any(|p| p == kind)
+            && (kind != "codeAction"
+                || (self
+                    .catalog
+                    .has_permission(&language.plugin_id, "editor.read-workspace")
+                    && self
+                        .catalog
+                        .has_permission(&language.plugin_id, "editor.edit-workspace")));
         let root = self
             .manager
             .workspace_root
@@ -338,6 +538,15 @@ impl Document<'_> {
             return Ok(actions);
         }
         let scope = self.scope("codeAction")?;
+        let doc_version = self
+            .manager
+            .document_revision(self.path, self.text)
+            .unwrap_or(0);
+        let lang_index = match self.backend {
+            DocumentBackend::LanguageExtension { index, .. } => index,
+            DocumentBackend::PluginServer { .. } => 0,
+        };
+        let mut pending = Vec::new();
         let mut actions = self.query(
             "codeAction",
             range.start,
@@ -348,11 +557,22 @@ impl Document<'_> {
                     let Some(title) = item["title"].as_str() else {
                         continue;
                     };
+                    let kind = item["kind"].as_str().map(str::to_owned);
+                    let edit = if item.get("edit").is_some_and(|e| !e.is_null()) {
+                        scope.guest_edit(&item["edit"])?
+                    } else {
+                        None
+                    };
+                    let has_command = item.get("command").is_some_and(|c| !c.is_null());
+                    let has_data = item.get("data").is_some_and(|d| !d.is_null());
+                    if (edit.is_none() && (has_command || has_data)) || has_command {
+                        pending.push((title.to_owned(), kind.clone(), item.clone()));
+                    }
                     actions.push(CodeAction {
                         title: title.into(),
-                        kind: item["kind"].as_str().map(str::to_owned),
+                        kind,
                         is_preferred: item["isPreferred"].as_bool().unwrap_or(false),
-                        edit: scope.guest_edit(&item["edit"])?,
+                        edit,
                     });
                 }
                 Ok(actions)
@@ -363,6 +583,29 @@ impl Document<'_> {
         for action in &mut actions {
             if let Some(edit) = &mut action.edit {
                 scope.bind_edit(edit)?;
+            }
+        }
+        if !pending.is_empty() {
+            let mut cache = self
+                .manager
+                .plugins
+                .pending_actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (title, kind, raw) in pending {
+                cache.insert(
+                    self.path,
+                    &title,
+                    kind.as_deref(),
+                    super::PendingPluginAction {
+                        generation: self.catalog.generation,
+                        version: doc_version,
+                        lang_index,
+                        raw,
+                        uris: scope.uris.clone(),
+                        snapshot: scope.snapshot.clone(),
+                    },
+                );
             }
         }
         Ok(actions)

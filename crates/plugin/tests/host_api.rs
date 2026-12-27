@@ -457,3 +457,211 @@ fn set_context_publishes_authorized_values_and_rejects_reserved_keys() {
     assert!(f.invoke().unwrap_err().contains("reserved"));
     assert!(!f.host.context_values().contains_key("workspace.open"));
 }
+
+#[test]
+fn code_insight_extensions_preserve_host_syntax_text_and_route_resolve() {
+    use open_deveco_core::plugin::host::{PsiNodeInfo, PsiQueryResult, SyntaxQueryOptions};
+    use open_deveco_core::{CoreResult, SyntaxService};
+    use std::sync::Mutex;
+
+    struct RecordingSyntax {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl SyntaxService for RecordingSyntax {
+        fn syntax_query(
+            &self,
+            _language: &str,
+            text: &str,
+            _options: &SyntaxQueryOptions,
+        ) -> CoreResult<PsiQueryResult> {
+            self.seen.lock().unwrap().push(text.to_owned());
+            Ok(PsiQueryResult {
+                matches: Vec::new(),
+                truncated: false,
+                match_limit_hit: false,
+            })
+        }
+        fn syntax_node_at(
+            &self,
+            _language: &str,
+            _text: &str,
+            _options: &open_deveco_core::plugin::host::SyntaxNodeAtOptions,
+        ) -> CoreResult<PsiNodeInfo> {
+            unreachable!()
+        }
+    }
+
+    let f = Fixture::new();
+    let syntax = Arc::new(RecordingSyntax {
+        seen: Mutex::new(Vec::new()),
+    });
+    f.host.set_syntax_service(syntax.clone()).unwrap();
+
+    let manifest_extra = r#"
+permissions = [
+  "syntax.read",
+  "editor.read-document",
+  "editor.edit-document",
+  "extension.inspection.provider",
+  "extension.ide.events"
+]
+
+[[languages]]
+id = "demots"
+name = "DemoTS"
+extensions = ["demots"]
+providers = ["completion", "codeAction"]
+
+[[extensions]]
+id = "sample.inspect"
+point = "inspection.provider"
+version = 1
+executable = true
+config = { languages = ["demots"], rules = [] }
+
+[[extensions]]
+id = "sample.events"
+point = "ide.events"
+version = 1
+executable = true
+config = { events = ["document.opened"] }
+"#;
+
+    // 1. Authorized CodeInsight extension keeps host-owned document text for HostContext::text.
+    f.install(
+        manifest_extra,
+        json!({"op":"syntaxQuery","language":"demots","query":"(id)"}),
+    )
+    .unwrap();
+    f.authorize();
+    f.host
+        .invoke(Request {
+            kind: "extension".into(),
+            command: "sample.inspect".into(),
+            text: "const hostDoc = 1;".into(),
+            data: json!({"uri":"a.demots","language":"demots","text":"const hostDoc = 1;"}),
+            ..Default::default()
+        })
+        .expect("CodeInsight extension should access HostContext::text for syntax_query");
+    assert_eq!(
+        syntax.seen.lock().unwrap().as_slice(),
+        &["const hostDoc = 1;"]
+    );
+
+    // 2. Non-CodeInsight extension (ide.events) must NOT retain req.text or expose HostContext::text.
+    let event_err = f
+        .host
+        .invoke(Request {
+            kind: "extension".into(),
+            command: "sample.events".into(),
+            text: "AMBIENT_SECRET".into(),
+            data: json!({"event":"document.opened","file":"a.demots"}),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(
+        event_err.contains("Syntax requires current document text"),
+        "unexpected ide.events syntax result: {event_err}"
+    );
+    assert_eq!(syntax.seen.lock().unwrap().len(), 1);
+
+    // 3. Even on CodeInsight extensions, guest JSON Request::text must remain cleared.
+    let marker = b"HOST_ONLY_SECRET";
+    let encode = |bytes: &[u8]| -> String {
+        bytes.iter().fold(String::new(), |mut s, b| {
+            use std::fmt::Write;
+            let _ = write!(s, "\\{b:02x}");
+            s
+        })
+    };
+    let leaked_reply = r#"{"data":"leaked"}"#;
+    let clean_reply = r#"{"data":"clean"}"#;
+    let checker_wasm = wat::parse_str(format!(
+        r#"(component
+        (core module $m
+            (memory (export "memory") 1)
+            (data (i32.const 1024) "{}")
+            (data (i32.const 1280) "{}")
+            (data (i32.const 1536) "{}{}")
+            (global $bump (mut i32) (i32.const 4096))
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                (local $p i32) global.get $bump local.set $p
+                global.get $bump local.get 3 i32.add global.set $bump local.get $p)
+            (func (export "call") (param $ptr i32) (param $len i32) (result i32)
+                (local $i i32)
+                (block $hit
+                    (loop $scan
+                        local.get $len i32.const 16 i32.lt_u br_if $hit
+                        local.get $ptr i32.load i64.extend_i32_u
+                        local.get $ptr i32.const 4 i32.add i32.load i64.extend_i32_u i64.const 32 i64.shl i64.or
+                        i64.const {} i64.eq
+                        if
+                            i32.const 0 i32.const 0 i32.store8
+                            i32.const 4 i32.const 1024 i32.store
+                            i32.const 8 i32.const {} i32.store
+                            i32.const 0 return
+                        end
+                        local.get $ptr i32.const 1 i32.add local.set $ptr
+                        local.get $len i32.const 1 i32.sub local.tee $len i32.const 16 i32.ge_u br_if $scan)
+                )
+                i32.const 0 i32.const 0 i32.store8
+                i32.const 4 i32.const 1280 i32.store
+                i32.const 8 i32.const {} i32.store
+                i32.const 0))
+        (core instance $i (instantiate $m))
+        (func (export "invoke-v1") (param "request" string)
+            (result (result string (error string)))
+            (canon lift (core func $i "call") (memory (core memory $i "memory")) (realloc (core func $i "realloc")))))"#,
+        encode(leaked_reply.as_bytes()),
+        encode(clean_reply.as_bytes()),
+        encode(&(leaked_reply.len() as u32).to_le_bytes()),
+        encode(&(clean_reply.len() as u32).to_le_bytes()),
+        u64::from_le_bytes(marker[..8].try_into().unwrap()),
+        leaked_reply.len(),
+        clean_reply.len(),
+    ))
+    .unwrap();
+    f.install_wasm(manifest_extra, checker_wasm).unwrap();
+    f.authorize();
+    let reply = f
+        .host
+        .invoke(Request {
+            kind: "extension".into(),
+            command: "sample.inspect".into(),
+            text: "HOST_ONLY_SECRET".into(),
+            data: json!({"uri":"a.demots","language":"demots","text":""}),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(reply.data, json!("clean"));
+
+    // 4. Real PluginHost routes completionResolve and codeActionResolve via declared providers.
+    f.install(manifest_extra, json!({"op":"context"})).unwrap();
+    f.authorize();
+    let comp_resolved = f
+        .host
+        .invoke(Request {
+            kind: "completionResolve".into(),
+            language: "demots".into(),
+            target: "a.demots".into(),
+            text: "c".into(),
+            data: json!({"label":"cand"}),
+            ..Default::default()
+        })
+        .expect("completionResolve should route via completion provider");
+    assert_eq!(comp_resolved.data["kind"], "completionResolve");
+
+    let action_resolved = f
+        .host
+        .invoke(Request {
+            kind: "codeActionResolve".into(),
+            language: "demots".into(),
+            target: "a.demots".into(),
+            text: "c".into(),
+            data: json!({"title":"Resolve me"}),
+            ..Default::default()
+        })
+        .expect("codeActionResolve should route via codeAction provider");
+    assert_eq!(action_resolved.data["kind"], "codeActionResolve");
+}

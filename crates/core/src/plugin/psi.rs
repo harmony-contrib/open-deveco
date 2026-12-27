@@ -104,6 +104,47 @@ fn validate_tree(text: &str, nodes: &[SyntaxNode]) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate host-produced PSI query results against `text` without enforcing the legacy 4096-node whole-tree cap.
+pub fn validate_query_result(
+    text: &str,
+    result: &super::host::PsiQueryResult,
+) -> Result<(), String> {
+    for m in &result.matches {
+        for cap in &m.captures {
+            let n = &cap.node;
+            if n.kind.is_empty() || n.slice(text).is_none() {
+                return Err(format!("Invalid PSI capture `{}` range", cap.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate a bounded CST/PSI subtree slice against `text`, checking parent ordering without whole-document truncation.
+pub fn validate_subtree(text: &str, subtree: &super::host::PsiSubtree) -> Result<(), String> {
+    let mut last_end = vec![0usize; subtree.nodes.len()];
+    for (index, node) in subtree.nodes.iter().enumerate() {
+        if node.kind.is_empty() || node.slice(text).is_none() {
+            return Err(format!("Invalid PSI subtree node {index}"));
+        }
+        match node.parent {
+            None if index == 0 => (),
+            Some(parent) if (parent as usize) < index => {
+                let p = parent as usize;
+                if node.start < subtree.nodes[p].start
+                    || node.end > subtree.nodes[p].end
+                    || node.start < last_end[p]
+                {
+                    return Err(format!("Invalid PSI subtree child range at node {index}"));
+                }
+                last_end[p] = node.end;
+            }
+            _ => return Err(format!("Invalid PSI subtree parent at node {index}")),
+        }
+    }
+    Ok(())
+}
+
 /// Resolve against a newly acquired, trusted syntax tree. The returned ranges
 /// are sorted by ascending start and operate on the *original* UTF-8 text.
 /// Apply in reverse order after preview and another revision check. There is

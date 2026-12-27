@@ -42,12 +42,13 @@ mod storage;
 pub use storage::{Secrets, Storage};
 
 pub use language::{
-    CURRENT_DOCUMENT, CodeAction, Completion, Diagnostic, DocumentSymbol, FoldingRange, InlayHint,
-    Location, Parameter, Position, Range, SemanticToken, Severity, Signature, SignatureHelp,
-    TextEdit, WorkspaceDocument, WorkspaceEdit,
+    CURRENT_DOCUMENT, CodeAction, CodeActionCommand, Completion, Diagnostic, DocumentSymbol,
+    FoldingRange, InlayHint, Location, Parameter, Position, Range, SemanticToken, Severity,
+    Signature, SignatureHelp, TextEdit, WorkspaceDocument, WorkspaceEdit,
 };
 pub use open_deveco_core::plugin as api;
 pub use open_deveco_core::plugin::host::{HttpMethod, HttpResponse, NotificationAction};
+pub use open_deveco_core::plugin::point::code_insight;
 pub use open_deveco_core::plugin::{
     Annotation, ChangeKind, Request, Response, TestCase, TestRequest, TestStatus, ToolReport,
     VcsChange,
@@ -120,6 +121,11 @@ pub trait Extension {
                 data(json!({ "annotations": Self::annotations(request)? }))
             }
             "completion" => data(Self::completion(request)?),
+            "completionResolve" => {
+                let item = serde_json::from_value(request.data.take())
+                    .map_err(|e| format!("Invalid completion item: {e}"))?;
+                data(Self::resolve_completion(request, item)?)
+            }
             "diagnostics" => data(Self::diagnostics(request)?),
             "hover" => data(json!({ "contents": Self::hover(request)? })),
             "format" => data(Self::format(request)?),
@@ -144,8 +150,10 @@ pub trait Extension {
             }
             "codeAction" => {
                 let range = language::request_range(&request)?;
-                data(Self::code_actions(request, range)?)
+                let docs = language::workspace_documents(&mut request)?;
+                data(Self::workspace_code_actions(request, range, docs)?)
             }
+            "codeActionResolve" => data(Self::resolve_code_action(request)?),
             "signatureHelp" => data(Self::signature_help(request)?),
             "inlayHint" => {
                 let range = language::request_range(&request)?;
@@ -188,6 +196,11 @@ pub trait Extension {
     /// Propose completion items at the request position.
     fn completion(_request: Request) -> Result<Vec<Completion>, String> {
         Ok(Vec::new())
+    }
+
+    /// Resolve additional details/edits for a plugin-contributed completion item.
+    fn resolve_completion(_request: Request, item: Completion) -> Result<Completion, String> {
+        Ok(item)
     }
 
     /// Report diagnostics in the supplied document snapshot.
@@ -254,6 +267,28 @@ pub trait Extension {
     /// Offer code actions for the requested selection.
     fn code_actions(_request: Request, _range: Range) -> Result<Vec<CodeAction>, String> {
         Ok(Vec::new())
+    }
+
+    /// Offer cross-file code actions / intentions using authorized workspace documents.
+    fn workspace_code_actions(
+        request: Request,
+        range: Range,
+        _docs: Vec<WorkspaceDocument>,
+    ) -> Result<Vec<CodeAction>, String> {
+        Self::code_actions(request, range)
+    }
+
+    /// Resolve additional details or workspace edits for an unresolved code action.
+    fn resolve_code_action(request: Request) -> Result<CodeAction, String> {
+        Ok(CodeAction {
+            title: request.data["title"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            kind: request.data["kind"].as_str().map(str::to_owned),
+            is_preferred: request.data["isPreferred"].as_bool().unwrap_or(false),
+            ..CodeAction::default()
+        })
     }
 
     /// Report call signatures and the active parameter.

@@ -216,6 +216,71 @@ pub enum HostCall {
         language: String,
         uri: String,
     },
+    SyntaxQuery {
+        language: String,
+        #[serde(default)]
+        uri: Option<String>,
+        query: String,
+        #[serde(default)]
+        start: Option<usize>,
+        #[serde(default)]
+        end: Option<usize>,
+        #[serde(default)]
+        include_unnamed: bool,
+        #[serde(default)]
+        include_trivia: bool,
+        #[serde(default)]
+        max_matches: Option<u32>,
+    },
+    SyntaxNodeAt {
+        language: String,
+        #[serde(default)]
+        uri: Option<String>,
+        offset: usize,
+        #[serde(default)]
+        include_unnamed: bool,
+        #[serde(default)]
+        include_trivia: bool,
+    },
+    SyntaxSubtree {
+        language: String,
+        #[serde(default)]
+        uri: Option<String>,
+        #[serde(default)]
+        node_id: Option<u64>,
+        #[serde(default)]
+        start: Option<usize>,
+        #[serde(default)]
+        end: Option<usize>,
+        #[serde(default)]
+        depth: Option<u32>,
+        #[serde(default)]
+        include_unnamed: bool,
+        #[serde(default)]
+        include_trivia: bool,
+        #[serde(default)]
+        max_nodes: Option<u32>,
+    },
+    LspDefinition {
+        path: String,
+        line: u32,
+        character: u32,
+    },
+    LspReferences {
+        path: String,
+        line: u32,
+        character: u32,
+        #[serde(default)]
+        include_declaration: bool,
+    },
+    LspHover {
+        path: String,
+        line: u32,
+        character: u32,
+    },
+    LspDocumentSymbols {
+        path: String,
+    },
     Log {
         message: String,
     },
@@ -293,6 +358,173 @@ impl SyntaxNode {
     pub fn text<'a>(&self, source: &'a str) -> Option<&'a str> {
         source.get(self.start..self.end)
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxQueryOptions {
+    pub query: String,
+    #[serde(default)]
+    pub start: Option<usize>,
+    #[serde(default)]
+    pub end: Option<usize>,
+    #[serde(default)]
+    pub include_unnamed: bool,
+    #[serde(default)]
+    pub include_trivia: bool,
+    #[serde(default)]
+    pub max_matches: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxNodeAtOptions {
+    pub offset: usize,
+    #[serde(default)]
+    pub include_unnamed: bool,
+    #[serde(default)]
+    pub include_trivia: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxSubtreeOptions {
+    #[serde(default)]
+    pub node_id: Option<u64>,
+    #[serde(default)]
+    pub start: Option<usize>,
+    #[serde(default)]
+    pub end: Option<usize>,
+    #[serde(default)]
+    pub depth: Option<u32>,
+    #[serde(default)]
+    pub include_unnamed: bool,
+    #[serde(default)]
+    pub include_trivia: bool,
+    #[serde(default)]
+    pub max_nodes: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsiNodeInfo {
+    pub id: u64,
+    pub parent: Option<u32>,
+    pub kind: String,
+    pub field: Option<String>,
+    pub named: bool,
+    pub is_error: bool,
+    pub is_missing: bool,
+    pub start: usize,
+    pub end: usize,
+    pub child_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl PsiNodeInfo {
+    pub fn slice<'a>(&self, source: &'a str) -> Option<&'a str> {
+        source.get(self.start..self.end)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsiQueryCapture {
+    pub name: String,
+    pub node: PsiNodeInfo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsiQueryMatch {
+    pub pattern_index: u32,
+    pub captures: Vec<PsiQueryCapture>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsiQueryResult {
+    pub matches: Vec<PsiQueryMatch>,
+    pub truncated: bool,
+    pub match_limit_hit: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PsiSubtree {
+    pub nodes: Vec<PsiNodeInfo>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspPoint {
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspSpan {
+    pub start: LspPoint,
+    pub end: LspPoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTargetLocation {
+    pub path: String,
+    pub range: LspSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspHoverResult {
+    pub contents: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<LspSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSymbolEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub kind: String,
+    pub range: LspSpan,
+    pub selection_range: LspSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<LspSymbolEntry>,
+}
+
+/// Host semantic bridge for `lsp.read`. Implementations must query only
+/// built-in language servers / local indexes and reject reentrant plugin calls.
+pub trait LspReadBridge: Send + Sync {
+    fn definition(
+        &self,
+        plugin_id: &str,
+        workspace: &std::path::Path,
+        rel_path: &str,
+        position: LspPoint,
+    ) -> Result<Vec<LspTargetLocation>, String>;
+
+    fn references(
+        &self,
+        plugin_id: &str,
+        workspace: &std::path::Path,
+        rel_path: &str,
+        position: LspPoint,
+        include_declaration: bool,
+    ) -> Result<Vec<LspTargetLocation>, String>;
+
+    fn hover(
+        &self,
+        plugin_id: &str,
+        workspace: &std::path::Path,
+        rel_path: &str,
+        position: LspPoint,
+    ) -> Result<Option<LspHoverResult>, String>;
+
+    fn document_symbols(
+        &self,
+        plugin_id: &str,
+        workspace: &std::path::Path,
+        rel_path: &str,
+    ) -> Result<Vec<LspSymbolEntry>, String>;
 }
 
 /// An in-memory project summary. Roots, paths, toolchain settings and signing

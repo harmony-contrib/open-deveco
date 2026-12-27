@@ -93,6 +93,8 @@ fn command_reads_writes_and_notifies() -> Result<(), String> {
 | `host::context()`、`host::log(message)` | 当前调用 | 无绝对路径的调用元数据、最多 1024 字节的单行日志 |
 | `host::project()` | `project.read` | 从宿主已载入的模型获取工程名、包名、模块类型、目标、Ability、设备类型与 SDK 版本。无磁盘扫描，未载入时返回错误 |
 | `host::syntax_tree(language)` | `syntax.read` 和 `editor.read-document` | 当前请求提供的源码最多 512 KiB，树最多 4096 个节点，超限时返回错误 |
+| `host::syntax_query`、`host::syntax_node_at`、`host::syntax_subtree` | `syntax.read` 和 `editor.read-document` | 宿主侧按 `.scm`、偏移与有界子树增量查询（原生文件最高支持 2 MiB），支持未命名节点、注释与空白 trivia，不受 4096 节点上限限制 |
+| `host::lsp_definition`、`host::lsp_references`、`host::lsp_hover`、`host::lsp_document_symbols` | `lsp.read` | 只读查询当前活动工作区内置语义服务（`arkts-lsp`、`clangd`、`rust-analyzer` 及离线索引），严格限工作区相对路径并禁止重入 |
 | `host::list_dir(path)`、`host::read_file(path)` | `workspace.read` 与 `host.read` | 目录最多 512 项，UTF-8 文件最多 256 KiB |
 | `host::write_file(path, text)` | `workspace.write` 与 `host.write` | 仅允许命令新建最多 256 KiB 的源码或资源文件。父目录必须存在 |
 | `host::download(url)`、`host::get(url)` | `network.https` 与 `host.hosts` | 受限 HTTPS GET，流式响应最多 1 MiB。分别返回字节或 UTF-8 字符串 |

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Completion label and insertion. Optional fields use LSP values.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Completion {
     pub label: String,
@@ -12,6 +12,16 @@ pub struct Completion {
     pub kind: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_text_edits: Vec<TextEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl Completion {
@@ -61,22 +71,54 @@ pub struct Diagnostic {
 }
 
 /// A single replacement on the document supplied by the IDE.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextEdit {
     pub range: Range,
     pub new_text: String,
 }
 
-/// A code action can only affect the document that triggered the request.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CodeActionCommand {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<serde_json::Value>,
+}
+
+/// A code action targeting the current document or authorized workspace documents.
+#[derive(Clone, Debug, Default)]
 pub struct CodeAction {
     pub title: String,
     pub kind: Option<String>,
     pub is_preferred: bool,
-    #[serde(rename = "edit", serialize_with = "serialize_edits")]
     pub edits: Vec<TextEdit>,
+    pub workspace_edits: std::collections::BTreeMap<String, Vec<TextEdit>>,
+    pub command: Option<CodeActionCommand>,
+}
+
+impl Serialize for CodeAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("title", &self.title)?;
+        if let Some(kind) = &self.kind {
+            map.serialize_entry("kind", kind)?;
+        }
+        map.serialize_entry("isPreferred", &self.is_preferred)?;
+        if !self.workspace_edits.is_empty() {
+            map.serialize_entry(
+                "edit",
+                &serde_json::json!({ "changes": self.workspace_edits }),
+            )?;
+        } else if !self.edits.is_empty() || self.command.is_none() {
+            map.serialize_entry("edit", &workspace_edit(&self.edits))?;
+        }
+        if let Some(command) = &self.command {
+            map.serialize_entry("command", command)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -129,13 +171,6 @@ pub(crate) fn location(range: Range) -> Location {
 
 pub(crate) fn workspace_edit(edits: &[TextEdit]) -> serde_json::Value {
     serde_json::json!({"changes": {(CURRENT_DOCUMENT): edits}})
-}
-
-fn serialize_edits<S: serde::Serializer>(
-    edits: &[TextEdit],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    workspace_edit(edits).serialize(serializer)
 }
 
 pub(crate) fn request_range(request: &crate::Request) -> Result<Range, String> {

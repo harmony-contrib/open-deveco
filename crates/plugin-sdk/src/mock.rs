@@ -7,8 +7,9 @@
 //! responses.
 use crate::api::ContextValue;
 use crate::api::host::{
-    Context, DirEntry, HostCall, HostEvent, HttpMethod, HttpResponse, PluginNotification,
-    PluginTaskUpdate, Project, SyntaxNode,
+    Context, DirEntry, HostCall, HostEvent, HttpMethod, HttpResponse, LspHoverResult,
+    LspSymbolEntry, LspTargetLocation, PluginNotification, PluginTaskUpdate, Project, PsiNodeInfo,
+    PsiQueryResult, PsiSubtree, SyntaxNode,
 };
 use crate::{Extension, Request, Response, Storage};
 use serde_json::Value;
@@ -63,6 +64,13 @@ struct MockState {
     downloads: BTreeMap<String, Vec<u8>>,
     syntax: BTreeMap<String, Vec<SyntaxNode>>,
     document_syntax: BTreeMap<(String, String), Vec<SyntaxNode>>,
+    psi_query_results: BTreeMap<String, PsiQueryResult>,
+    psi_nodes: BTreeMap<String, PsiNodeInfo>,
+    psi_subtrees: BTreeMap<String, PsiSubtree>,
+    lsp_definitions: BTreeMap<String, Vec<LspTargetLocation>>,
+    lsp_references: BTreeMap<String, Vec<LspTargetLocation>>,
+    lsp_hovers: BTreeMap<String, LspHoverResult>,
+    lsp_symbols: BTreeMap<String, Vec<LspSymbolEntry>>,
     syntax_queries: Vec<(String, Option<String>)>,
     psi_records: Vec<(String, Option<String>, Vec<SyntaxNode>)>,
     logs: Vec<String>,
@@ -95,6 +103,13 @@ impl Default for MockState {
             downloads: BTreeMap::new(),
             syntax: BTreeMap::new(),
             document_syntax: BTreeMap::new(),
+            psi_query_results: BTreeMap::new(),
+            psi_nodes: BTreeMap::new(),
+            psi_subtrees: BTreeMap::new(),
+            lsp_definitions: BTreeMap::new(),
+            lsp_references: BTreeMap::new(),
+            lsp_hovers: BTreeMap::new(),
+            lsp_symbols: BTreeMap::new(),
             syntax_queries: Vec::new(),
             psi_records: Vec::new(),
             logs: Vec::new(),
@@ -327,6 +342,36 @@ impl MockHost {
     ) -> Self {
         self.set_document_syntax(language, uri, nodes);
         self
+    }
+
+    pub fn set_psi_query_result(&self, language: impl Into<String>, result: PsiQueryResult) {
+        self.state()
+            .psi_query_results
+            .insert(language.into(), result);
+    }
+
+    pub fn set_psi_node_at(&self, language: impl Into<String>, node: PsiNodeInfo) {
+        self.state().psi_nodes.insert(language.into(), node);
+    }
+
+    pub fn set_psi_subtree(&self, language: impl Into<String>, subtree: PsiSubtree) {
+        self.state().psi_subtrees.insert(language.into(), subtree);
+    }
+
+    pub fn set_lsp_definition(&self, path: impl Into<String>, links: Vec<LspTargetLocation>) {
+        self.state().lsp_definitions.insert(path.into(), links);
+    }
+
+    pub fn set_lsp_references(&self, path: impl Into<String>, links: Vec<LspTargetLocation>) {
+        self.state().lsp_references.insert(path.into(), links);
+    }
+
+    pub fn set_lsp_hover(&self, path: impl Into<String>, hover: LspHoverResult) {
+        self.state().lsp_hovers.insert(path.into(), hover);
+    }
+
+    pub fn set_lsp_document_symbols(&self, path: impl Into<String>, symbols: Vec<LspSymbolEntry>) {
+        self.state().lsp_symbols.insert(path.into(), symbols);
     }
 
     pub fn set_storage(&self, storage: BTreeMap<String, Value>) {
@@ -757,6 +802,57 @@ impl MockHost {
             HostCall::SecretsDelete { key } => {
                 crate::api::storage::validate_key(&key)?;
                 Ok(Value::Bool(state.secrets.remove(&key).is_some()))
+            }
+            HostCall::SyntaxQuery { language, uri, .. } => {
+                state.syntax_queries.push((language.clone(), uri));
+                let out = state
+                    .psi_query_results
+                    .get(&language)
+                    .cloned()
+                    .unwrap_or_default();
+                serde_json::to_value(out).map_err(|e| e.to_string())
+            }
+            HostCall::SyntaxNodeAt { language, uri, .. } => {
+                state.syntax_queries.push((language.clone(), uri));
+                let node = state
+                    .psi_nodes
+                    .get(&language)
+                    .cloned()
+                    .ok_or_else(|| format!("No mock PSI node for {language}"))?;
+                serde_json::to_value(node).map_err(|e| e.to_string())
+            }
+            HostCall::SyntaxSubtree { language, uri, .. } => {
+                state.syntax_queries.push((language.clone(), uri));
+                let subtree = state
+                    .psi_subtrees
+                    .get(&language)
+                    .cloned()
+                    .unwrap_or_default();
+                serde_json::to_value(subtree).map_err(|e| e.to_string())
+            }
+            HostCall::LspDefinition { path, .. } => {
+                valid_path(&path)?;
+                let links = state
+                    .lsp_definitions
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_default();
+                serde_json::to_value(links).map_err(|e| e.to_string())
+            }
+            HostCall::LspReferences { path, .. } => {
+                valid_path(&path)?;
+                let links = state.lsp_references.get(&path).cloned().unwrap_or_default();
+                serde_json::to_value(links).map_err(|e| e.to_string())
+            }
+            HostCall::LspHover { path, .. } => {
+                valid_path(&path)?;
+                let hover = state.lsp_hovers.get(&path).cloned();
+                serde_json::to_value(hover).map_err(|e| e.to_string())
+            }
+            HostCall::LspDocumentSymbols { path } => {
+                valid_path(&path)?;
+                let symbols = state.lsp_symbols.get(&path).cloned().unwrap_or_default();
+                serde_json::to_value(symbols).map_err(|e| e.to_string())
             }
         }
     }

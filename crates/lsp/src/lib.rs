@@ -13,11 +13,13 @@ pub mod whitescan;
 mod cpp;
 mod dispatch;
 mod gutter;
+pub mod handlers;
 mod i18n;
 mod inspection;
 mod interfaces;
 mod interop;
 mod lite;
+mod lsp_bridge;
 mod manager;
 mod migration;
 mod oxk;
@@ -35,7 +37,12 @@ pub mod templates;
 mod text;
 mod usages;
 
+pub use handlers::{EnterHandlerOutcome, TypedHandlerOutcome};
 pub use manager::LspManager;
+pub use plugin::stub_index::PluginStubRecord;
+
+#[cfg(test)]
+mod code_insight_tests;
 
 #[cfg(test)]
 mod tests {
