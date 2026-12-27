@@ -25,6 +25,7 @@ enum Entry {
     Panel(Tool),
     Device,
     PartnerSdk,
+    Coverage,
     Survey,
     Feedback,
 }
@@ -37,6 +38,7 @@ impl Entry {
             Self::Panel(tool) => tool.key(),
             Self::Device => "tabs.device",
             Self::PartnerSdk => "kit.partner",
+            Self::Coverage => "testing.coverage",
             Self::Survey => "maintenance.survey",
             Self::Feedback => "maintenance.feedback",
         }
@@ -59,6 +61,7 @@ impl Entry {
             Self::Panel(tool) => tool.icon(),
             Self::Device => crate::icons::DEVICE_MANAGER_ICON,
             Self::PartnerSdk => Lucide::Package,
+            Self::Coverage => Lucide::ShieldCheck,
             Self::Survey => Lucide::MessageCircleQuestionMark,
             Self::Feedback => Lucide::MessageSquare,
         }
@@ -69,6 +72,7 @@ impl Entry {
             Self::Panel(tool) => tool.visible(),
             Self::Device => store::show_device_window(),
             Self::PartnerSdk => store::kit::partners(),
+            Self::Coverage => store::coverage_view_visible(),
             Self::Survey => false,
             Self::Feedback => crate::maintenance::feedback_open(),
         }
@@ -79,6 +83,7 @@ impl Entry {
             Self::Panel(tool) => tool.toggle(),
             Self::Device => store::toggle_device_window(),
             Self::PartnerSdk => store::kit::toggle_partners(),
+            Self::Coverage => store::open_coverage_report(),
             Self::Survey => crate::maintenance::open_survey(),
             Self::Feedback => crate::maintenance::open_feedback(),
         }
@@ -151,6 +156,7 @@ impl Entry {
             }
             Self::Panel(Tool::Ohpm) => &["kit.ohpm", "menu.open_ohpm", "tabs.ohpm_index"],
             Self::Device => &["panels.device_title"],
+            Self::Coverage => &["coverage.title", "cloud.reports"],
             _ => &[],
         };
         let mut names = self.key().to_owned();
@@ -282,7 +288,7 @@ fn search(query: &str) -> Vec<Entry> {
         })
         .map(Entry::Panel)
         .chain(Entry::WINDOWS)
-        .chain([Entry::Survey, Entry::Feedback])
+        .chain([Entry::Coverage, Entry::Survey, Entry::Feedback])
         .filter(|entry| !entry.in_stripe() && entry.matches(&needle))
         .collect::<Vec<_>>();
     entries.sort_by_cached_key(|entry| entry.group());
@@ -3213,6 +3219,59 @@ mod tests {
             app.wait_for("id:migration.panel")?;
             app.wait_for("MigVis false ApiVis true")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_more_entry_opens_reports_directly_without_running() -> Result<(), String> {
+        #[component]
+        fn CoverageEntryHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(text(|| {
+                    format!(
+                        "visible={} running={}",
+                        store::BottomTab::Reports.visible(),
+                        store::tool_running()
+                    )
+                }))
+                .child(text(|| format!("tab={:?}", store::active_bottom_tab())))
+                .child(stripe(true, std::array::from_fn(|_| signal(false))))
+                .child(store::report_panel())
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<CoverageEntryHarness>(),
+        ))
+        .unwrap();
+        let timeout = std::time::Duration::from_secs(2);
+        app.wait_for("id:stripe.more")?;
+
+        // Open More popup and cancel with Escape -> Reports stays closed.
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.search")?;
+        app.type_text("id:stripe.search", "Coverage")?;
+        app.wait_for("id:stripe.open.testing.coverage")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("text:visible=false running=false")?;
+
+        // Open Coverage from More via keyboard Enter -> opens empty state without running.
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.search")?;
+        app.type_text("id:stripe.search", "Coverage")?;
+        app.wait_for("id:stripe.open.testing.coverage")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:stripe.search", timeout)?;
+        app.wait_for("text:visible=true running=false")?;
+        app.wait_for("text:tab=Reports")?;
         Ok(())
     }
 }

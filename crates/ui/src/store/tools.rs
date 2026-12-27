@@ -9,7 +9,9 @@ use open_deveco_core::{
     model::developer_tools::ToolConsole,
     plugin::{TestRequest, ToolAction, ToolRequest, ToolResult},
 };
-pub(crate) use results::{has_report, report_panel, test_document_saved};
+pub(crate) use results::{
+    coverage_view_visible, has_report, open_coverage_report, report_panel, test_document_saved,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -34,6 +36,7 @@ pub(super) fn reset_workspace() {
     cancel_tool();
     crate::projects::local::<ActiveTool>().set(ActiveTool(None));
     results::stop_watch();
+    results::reset_coverage_view();
     coverage::reset();
 }
 
