@@ -78,11 +78,92 @@ impl Item {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
     Command(Task),
     Category(&'static str),
+    BlockedCategory {
+        kind: &'static str,
+        tool: &'static str,
+    },
     Attach(Item),
+    BlockedAttach {
+        item: Item,
+        tool: &'static str,
+    },
+}
+
+impl Choice {
+    pub(crate) fn blocked_tool(&self) -> Option<&'static str> {
+        match self {
+            Self::BlockedCategory { tool, .. } | Self::BlockedAttach { tool, .. } => Some(*tool),
+            Self::Command(_) | Self::Category(_) | Self::Attach(_) => None,
+        }
+    }
+}
+
+pub(crate) fn required_mcp_tool(source: &Source) -> Option<&'static str> {
+    match source {
+        Source::File(_) => Some("read_file"),
+        Source::Folder(_) => Some("list_directory_tree"),
+        Source::Docs(_) | Source::Screenshot(_) | Source::Patch(_, _) | Source::Text(_) => None,
+    }
+}
+
+pub(crate) fn required_mcp_tool_for_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "file" => Some("read_file"),
+        "folder" => Some("list_directory_tree"),
+        _ => None,
+    }
+}
+
+pub(crate) fn mcp_tool_hidden(tool: &str) -> bool {
+    state().with(|_| crate::store::mcp::hidden_tools().contains(tool))
+}
+
+pub(crate) fn blocked_mcp_tool(source: &Source) -> Option<&'static str> {
+    let tool = required_mcp_tool(source)?;
+    mcp_tool_hidden(tool).then_some(tool)
+}
+
+pub(crate) fn blocked_mcp_tool_for_kind(kind: &str) -> Option<&'static str> {
+    let tool = required_mcp_tool_for_kind(kind)?;
+    mcp_tool_hidden(tool).then_some(tool)
+}
+
+pub(crate) fn permission_error_for_tool(tool: &str) -> String {
+    nsh_core::t!("ai.mcp_tool_disabled", tool = tool)
+}
+
+pub(crate) fn blocked_kind_in_prompt(prompt: &str) -> Option<&'static str> {
+    let (_, word) = suffix(prompt)?;
+    if word.starts_with('/') {
+        return None;
+    }
+    let raw = &word[1..];
+    if let Some((kind, _)) = raw.split_once(' ') {
+        return blocked_mcp_tool_for_kind(kind);
+    }
+    let has_category = KINDS.into_iter().any(|k| fuzzy(k, raw));
+    if has_category {
+        if fuzzy("file", raw)
+            && !fuzzy("folder", raw)
+            && let Some(tool) = blocked_mcp_tool_for_kind("file")
+        {
+            return Some(tool);
+        }
+        if fuzzy("folder", raw)
+            && !fuzzy("file", raw)
+            && let Some(tool) = blocked_mcp_tool_for_kind("folder")
+        {
+            return Some(tool);
+        }
+        return None;
+    }
+    (!raw.is_empty())
+        .then(|| blocked_mcp_tool_for_kind("file"))
+        .flatten()
 }
 
 pub(crate) fn suffix(prompt: &str) -> Option<(usize, &str)> {
@@ -324,6 +405,9 @@ fn inspect_live_buffer(s: &IdeState, rel_path: &str) -> Option<LiveBuffer> {
 }
 
 pub(crate) fn live_file_state(rel_path: &str) -> Option<LiveBuffer> {
+    if mcp_tool_hidden("read_file") {
+        return None;
+    }
     state().with(|s| inspect_live_buffer(s, rel_path))
 }
 
@@ -341,6 +425,9 @@ fn capture_live_buffers_in_state(s: &IdeState, items: &[Item]) -> HashMap<String
 }
 
 pub(crate) fn capture_live_buffers(items: &[Item]) -> HashMap<String, LiveBuffer> {
+    if mcp_tool_hidden("read_file") {
+        return HashMap::new();
+    }
     state().with_untracked(|s| capture_live_buffers_in_state(s, items))
 }
 
@@ -474,11 +561,14 @@ fn slice_symbol_span(
 
 fn targets(kind: &str, query: &str) -> Vec<Choice> {
     let mut out = Vec::new();
+    let blocked_tool = blocked_mcp_tool_for_kind(kind);
     let mut attach = |value: &str, source: Source| {
-        out.push(Choice::Attach(Item::new(
-            format!("@{kind} {value}"),
-            source,
-        )))
+        let item = Item::new(format!("@{kind} {value}"), source);
+        if let Some(tool) = blocked_tool {
+            out.push(Choice::BlockedAttach { item, tool });
+        } else {
+            out.push(Choice::Attach(item));
+        }
     };
     match kind {
         "file" | "git-diff" => {
@@ -586,6 +676,9 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
 // The Add Context menu owns its search text. It must never parse or
 // replace a draft's unfinished @mention or slash command.
 pub(crate) fn context_items(docs: bool, query: &str) -> Vec<Item> {
+    if !docs && blocked_mcp_tool_for_kind("file").is_some() {
+        return Vec::new();
+    }
     targets(if docs { "docs" } else { "file" }, query.trim())
         .into_iter()
         .filter_map(|choice| match choice {
@@ -625,7 +718,10 @@ pub(crate) fn choices(prompt: &str) -> Vec<Choice> {
     let mut choices = KINDS
         .into_iter()
         .filter(|k| fuzzy(k, raw))
-        .map(Choice::Category)
+        .map(|kind| match blocked_mcp_tool_for_kind(kind) {
+            Some(tool) => Choice::BlockedCategory { kind, tool },
+            None => Choice::Category(kind),
+        })
         .collect::<Vec<_>>();
     if choices.is_empty() && !raw.is_empty() {
         choices = targets("file", raw)
@@ -634,6 +730,9 @@ pub(crate) fn choices(prompt: &str) -> Vec<Choice> {
 }
 
 pub(crate) fn pick(choice: &Choice) {
+    if choice.blocked_tool().is_some() {
+        return;
+    }
     let prompt = chat().with_untracked(|s| s.prompt.clone());
     let Some((at, _)) = suffix(&prompt) else {
         return;
@@ -646,6 +745,11 @@ pub(crate) fn pick(choice: &Choice) {
         };
         choice = entry;
     }
+    if choice.blocked_tool().is_some()
+        || matches!(&choice, Choice::Attach(item) if blocked_mcp_tool(&item.source).is_some())
+    {
+        return;
+    }
     chat().update(|c| {
         match choice {
             Choice::Category(kind) => prefix.push_str(&format!("@{kind} ")),
@@ -654,6 +758,7 @@ pub(crate) fn pick(choice: &Choice) {
                 c.error.clear();
             }
             Choice::Attach(item) => attach(c, item),
+            Choice::BlockedCategory { .. } | Choice::BlockedAttach { .. } => {}
         }
         c.prompt = prefix;
     })
@@ -699,10 +804,13 @@ impl ResolveFailure {
 pub(super) struct ResolveEnv<'a> {
     pub local: Option<&'a agent::Local>,
     pub live_buffers: &'a HashMap<String, LiveBuffer>,
+    pub hidden_tools: &'a BTreeSet<String>,
     pub services: &'a open_deveco_core::AppServices,
     pub cancel: &'a AtomicBool,
     pub too_large: &'a str,
     pub unavailable: &'a str,
+    pub disabled_read_file: &'a str,
+    pub disabled_list_tree: &'a str,
 }
 
 fn resolve_item(
@@ -715,10 +823,13 @@ fn resolve_item(
     let ResolveEnv {
         local,
         live_buffers,
+        hidden_tools,
         services,
         cancel,
         too_large,
         unavailable,
+        disabled_read_file,
+        disabled_list_tree,
     } = *env;
     let value = match &item.source {
         Source::Text(text) => text.clone(),
@@ -739,6 +850,9 @@ fn resolve_item(
             return Ok(None);
         }
         Source::File(path) => {
+            if hidden_tools.contains("read_file") {
+                return Err(disabled_read_file.to_owned());
+            }
             if !allowed_file_or_module_profile(path) {
                 return Err(format!("{unavailable} · {header}"));
             }
@@ -757,6 +871,9 @@ fn resolve_item(
             }
         }
         Source::Folder(path) => {
+            if hidden_tools.contains("list_directory_tree") {
+                return Err(disabled_list_tree.to_owned());
+            }
             if !allowed_workspace_path(path) {
                 return Err(format!("{unavailable} · {header}"));
             }
@@ -1128,13 +1245,17 @@ mod tests {
         let mut req = AiRequest::default();
         req.context.tool_result = "prior".into();
         let empty_buffers = HashMap::new();
+        let empty_hidden = BTreeSet::new();
         let env = ResolveEnv {
             local: Some(&local),
             live_buffers: &empty_buffers,
+            hidden_tools: &empty_hidden,
             services: &services,
             cancel: &cancel,
             too_large: "limit",
             unavailable: "absent",
+            disabled_read_file: "read_file disabled",
+            disabled_list_tree: "list_directory_tree disabled",
         };
         let attach = |req: &mut AiRequest| resolve(req, items.clone(), &env);
         req.context.code = "a".repeat(MAX_BYTES - 45);
@@ -1363,16 +1484,20 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut req = AiRequest::default();
         let empty_buffers = HashMap::new();
+        let empty_hidden = BTreeSet::new();
         resolve(
             &mut req,
             chat.attachments.clone(),
             &ResolveEnv {
                 local: None,
                 live_buffers: &empty_buffers,
+                hidden_tools: &empty_hidden,
                 services: &services,
                 cancel: &cancel,
                 too_large: "limit",
                 unavailable: "absent",
+                disabled_read_file: "read_file disabled",
+                disabled_list_tree: "list_directory_tree disabled",
             },
         )
         .unwrap();
@@ -1640,6 +1765,7 @@ mod tests {
         let live_clean = capture_live_buffers_in_state(&ide, &attachment);
         assert!(live_clean.is_empty());
         let mut req = AiRequest::default();
+        let empty_hidden = BTreeSet::new();
         let resolve_with =
             |req: &mut AiRequest, items: Vec<Item>, live_buffers: &HashMap<String, LiveBuffer>| {
                 resolve(
@@ -1648,10 +1774,13 @@ mod tests {
                     &ResolveEnv {
                         local: Some(&local),
                         live_buffers,
+                        hidden_tools: &empty_hidden,
                         services: &services,
                         cancel: &cancel,
                         too_large: "too large",
                         unavailable: "unavailable",
+                        disabled_read_file: "read_file disabled",
+                        disabled_list_tree: "list_directory_tree disabled",
                     },
                 )
             };
@@ -1822,13 +1951,17 @@ mod tests {
         }
 
         let local: agent::Local = Arc::new(ReadResultSession);
+        let empty_hidden = BTreeSet::new();
         let env = ResolveEnv {
             local: Some(&local),
             live_buffers: &empty_buffers,
+            hidden_tools: &empty_hidden,
             services: &services,
             cancel: &cancel,
             too_large: "Context exceeds limit",
             unavailable: "Context unavailable",
+            disabled_read_file: "read_file disabled",
+            disabled_list_tree: "list_directory_tree disabled",
         };
 
         // 1. Valid file + unreadable file identifies the unreadable file without partial append.
@@ -1912,5 +2045,90 @@ mod tests {
         .unwrap_err();
         assert!(err.cancelled);
         assert_eq!(err.item_id, None);
+    }
+
+    #[test]
+    fn resolve_detailed_enforces_hidden_mcp_tools_without_calling_session_or_live_buffers() {
+        use std::sync::atomic::AtomicUsize;
+        let services = crate::services::default_services();
+        let cancel = AtomicBool::new(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        struct SpySession(Arc<AtomicUsize>);
+        impl open_deveco_core::mcp::AgentSession for SpySession {
+            fn tools(&self) -> Vec<open_deveco_core::ai::McpTool> {
+                Vec::new()
+            }
+            fn call(
+                &self,
+                _: &str,
+                _: &str,
+                _: &AtomicBool,
+            ) -> open_deveco_core::CoreResult<String> {
+                self.0.fetch_add(1, Ordering::AcqRel);
+                Ok("should never be called".into())
+            }
+            fn poll(
+                &self,
+                _: &mut dyn FnMut() -> open_deveco_core::mcp::View,
+            ) -> Option<open_deveco_core::mcp::Approval> {
+                None
+            }
+            fn decide(&self, _: u64, _: bool) {}
+            fn stop(&self) {}
+        }
+
+        let local: agent::Local = Arc::new(SpySession(calls.clone()));
+        let mut live_buffers = HashMap::new();
+        live_buffers.insert(
+            "entry/Index.ets".to_owned(),
+            LiveBuffer::Ready("UNSAVED_SECRET_MUST_NOT_BYPASS".into()),
+        );
+
+        let hidden_file: BTreeSet<String> = ["read_file".to_owned()].into_iter().collect();
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![Item::new(
+                "@file entry/Index.ets",
+                Source::File("entry/Index.ets".into()),
+            )],
+            &ResolveEnv {
+                local: Some(&local),
+                live_buffers: &live_buffers,
+                hidden_tools: &hidden_file,
+                services: &services,
+                cancel: &cancel,
+                too_large: "limit",
+                unavailable: "unavailable",
+                disabled_read_file: "MCP tool read_file is disabled",
+                disabled_list_tree: "MCP tool list_directory_tree is disabled",
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.item_id.as_deref(), Some("@file entry/Index.ets"));
+        assert!(err.display_message().contains("read_file"));
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        let hidden_folder: BTreeSet<String> =
+            ["list_directory_tree".to_owned()].into_iter().collect();
+        let err = resolve_detailed(
+            &mut AiRequest::default(),
+            vec![Item::new("@folder entry", Source::Folder("entry".into()))],
+            &ResolveEnv {
+                local: Some(&local),
+                live_buffers: &live_buffers,
+                hidden_tools: &hidden_folder,
+                services: &services,
+                cancel: &cancel,
+                too_large: "limit",
+                unavailable: "unavailable",
+                disabled_read_file: "MCP tool read_file is disabled",
+                disabled_list_tree: "MCP tool list_directory_tree is disabled",
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.item_id.as_deref(), Some("@folder entry"));
+        assert!(err.display_message().contains("list_directory_tree"));
+        assert_eq!(calls.load(Ordering::Acquire), 0);
     }
 }

@@ -20,9 +20,15 @@ impl AgentSession for Local {
 
     fn call(&self, name: &str, arguments: &str, cancel: &AtomicBool) -> CoreResult<String> {
         let invalid = || CoreError::InvalidInput("MCP tool or arguments".into());
-        let spec = catalog::find(name)
-            .filter(|_| !self.0.settings.hidden.contains(name) && arguments.len() <= MAX_REQUEST)
-            .ok_or_else(invalid)?;
+        let spec = catalog::find(name).ok_or_else(invalid)?;
+        if self.0.settings.hidden.contains(name) {
+            return Err(CoreError::InvalidInput(format!(
+                "MCP tool disabled: {name}"
+            )));
+        }
+        if arguments.len() > MAX_REQUEST {
+            return Err(invalid());
+        }
         let args: Value = serde_json::from_str(arguments).map_err(|_| invalid())?;
         if !spec.valid(&args) {
             return Err(invalid());

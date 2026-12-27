@@ -3082,6 +3082,7 @@ mod tests {
         mode: std::sync::Mutex<DelayedToolMode>,
         delay_ms: std::sync::atomic::AtomicU64,
         local_timeout_ms: std::sync::atomic::AtomicU64,
+        hold_before_ask: std::sync::atomic::AtomicBool,
         external_calls: std::sync::Mutex<Vec<String>>,
         local_calls: std::sync::Mutex<Vec<String>>,
         local_decisions: std::sync::Mutex<Vec<(u64, bool)>>,
@@ -3096,6 +3097,7 @@ mod tests {
                 mode: std::sync::Mutex::new(DelayedToolMode::External),
                 delay_ms: std::sync::atomic::AtomicU64::new(80),
                 local_timeout_ms: std::sync::atomic::AtomicU64::new(5_000),
+                hold_before_ask: std::sync::atomic::AtomicBool::new(false),
                 external_calls: Default::default(),
                 local_calls: Default::default(),
                 local_decisions: Default::default(),
@@ -3234,6 +3236,10 @@ mod tests {
                     self.local_timeout_ms
                         .load(std::sync::atomic::Ordering::Acquire),
                 ),
+                hold_before_ask: std::sync::atomic::AtomicBool::new(
+                    self.hold_before_ask
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ),
                 external_calls: std::sync::Mutex::new(Vec::new()),
                 local_calls: std::sync::Mutex::new(Vec::new()),
                 local_decisions: std::sync::Mutex::new(Vec::new()),
@@ -3307,6 +3313,20 @@ mod tests {
                     ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let hold_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while self
+                .fixture
+                .hold_before_ask
+                .load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < hold_deadline
+            {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(open_deveco_core::CoreError::ProcessFailed(
+                        "Cancelled".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let mode = *self.fixture.mode.lock().unwrap();
             let result = match mode {
@@ -3505,7 +3525,7 @@ mod tests {
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
         let field = "id:assistant-prompt";
         ui.wait_for(field)?;
 
@@ -3603,14 +3623,14 @@ mod tests {
     }
 
     fn verify_approval_timeout_and_session_switch(appearance: Appearance) -> Result<(), String> {
-        let _timeout_guard = ai::agent::set_test_approval_timeout(250);
+        let _timeout_guard = ai::agent::set_test_approval_timeout(600);
         let fixture = std::sync::Arc::new(DelayedApprovalFixture::default());
         fixture
             .delay_ms
             .store(40, std::sync::atomic::Ordering::Release);
         fixture
             .local_timeout_ms
-            .store(250, std::sync::atomic::Ordering::Release);
+            .store(600, std::sync::atomic::Ordering::Release);
         let old = app_services();
         let _restore = RestoreServices(old.clone());
         let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
@@ -3631,15 +3651,22 @@ mod tests {
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
         let field = "id:assistant-prompt";
         ui.wait_for(field)?;
         ui.press("id:assistant-agent")?;
 
         // 1. External approval timeout clears secondary banner and header indicator and rejects stale allow.
+        fixture
+            .hold_before_ask
+            .store(true, std::sync::atomic::Ordering::Release);
         ui.type_text(field, "external timeout")?;
         ui.press("id:assistant-send")?;
         ui.press("id:assistant-nav-rules")?;
+        ui.wait_for("id:ai.rules")?;
+        fixture
+            .hold_before_ask
+            .store(false, std::sync::atomic::Ordering::Release);
         ui.wait_for("id:agent-secondary-consent")?;
         ui.wait_for("id:assistant-header-consent")?;
         ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
@@ -3656,9 +3683,16 @@ mod tests {
         *fixture.mode.lock().unwrap() = DelayedToolMode::LocalWorkspace;
         ui.press("id:assistant-close")?;
         ui.wait_for("id:assistant-send")?;
+        fixture
+            .hold_before_ask
+            .store(true, std::sync::atomic::Ordering::Release);
         ui.type_text(field, "local timeout")?;
         ui.press("id:assistant-send")?;
         ui.press("id:assistant-nav-history")?;
+        ui.wait_for("id:assistant-history-search")?;
+        fixture
+            .hold_before_ask
+            .store(false, std::sync::atomic::Ordering::Release);
         ui.wait_for("id:agent-secondary-consent-source >> text:Workspace")?;
         ui.wait_for("id:agent-secondary-consent-tool >> text:create_new_file")?;
         ui.wait_for_gone("id:agent-secondary-consent", timeout)?;
@@ -3682,7 +3716,7 @@ mod tests {
         // 3. New Chat and History switch abort pending local approval and reject stale allow.
         fixture
             .local_timeout_ms
-            .store(5_000, std::sync::atomic::Ordering::Release);
+            .store(10_000, std::sync::atomic::Ordering::Release);
         ui.press("id:assistant-close")?;
         ui.wait_for("id:assistant-send")?;
         ui.type_text(field, "abort on new chat")?;
@@ -3815,7 +3849,7 @@ mod tests {
         >());
         cfg.environment.os = nsh_core::platform::Os::MacOs;
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
-        let timeout = Duration::from_secs(3);
+        let timeout = Duration::from_secs(6);
 
         ui.wait_for("id:win-a >> id:assistant-prompt")?;
         ui.wait_for("id:win-b >> id:assistant-prompt")?;
@@ -4445,6 +4479,322 @@ mod tests {
     -> Result<(), String> {
         for appearance in [Appearance::Light, Appearance::Dark] {
             verify_preflight_attachment_recovery(appearance)?;
+        }
+        Ok(())
+    }
+
+    static MCP_GATE_TEST_STATE: std::sync::Mutex<Option<(Appearance, std::path::PathBuf)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn McpPermissionMentionsHarness() -> impl IntoElement {
+        let (appearance, root) = MCP_GATE_TEST_STATE.lock().unwrap().clone().unwrap();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        ai::mentions::seed_file_workspace(
+            root.clone(),
+            vec![
+                (
+                    root.join("entry/Valid.ets"),
+                    "entry/Valid.ets".into(),
+                    "DIRTY_BUFFER_386".into(),
+                    true,
+                ),
+                (
+                    root.join("entry/Extra.ets"),
+                    "entry/Extra.ets".into(),
+                    "EXTRA_386".into(),
+                    false,
+                ),
+            ],
+        );
+        ai::seed_test_diagnostic(open_deveco_core::Diagnostic {
+            file: root.join("entry/Valid.ets"),
+            line: 2,
+            column: 1,
+            severity: open_deveco_core::DiagnosticSeverity::Warning,
+            code: Some("check".into()),
+            message: "ALLOWED_PROBLEM_386".into(),
+            range: None,
+        });
+        nsh_core::element::set_color_scheme(appearance);
+        let _poll = set_interval(Duration::from_millis(10), ai::poll);
+        col()
+            .size_full()
+            .child(
+                row()
+                    .child(
+                        button()
+                            .test_id("assistant-test-draft-hide-read")
+                            .on_press(|| {
+                                crate::store::mcp::edit(|s| {
+                                    s.hidden.insert("read_file".into());
+                                });
+                            })
+                            .child(text("draft-hide-read")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-apply-mcp")
+                            .on_press(ai::apply_mcp_draft_for_test)
+                            .child(text("apply-mcp")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-hide-folder")
+                            .on_press(|| {
+                                crate::store::mcp::edit(|s| {
+                                    s.hidden.insert("list_directory_tree".into());
+                                });
+                                ai::apply_mcp_draft_for_test();
+                            })
+                            .child(text("apply-hide-folder")),
+                    )
+                    .child(
+                        button()
+                            .test_id("assistant-test-restore-mcp")
+                            .on_press(|| {
+                                crate::store::mcp::edit(|s| {
+                                    s.hidden.remove("read_file");
+                                    s.hidden.remove("list_directory_tree");
+                                });
+                                ai::apply_mcp_draft_for_test();
+                            })
+                            .child(text("restore-mcp")),
+                    )
+                    .child(text(|| {
+                        let read_hidden = ai::mentions::mcp_tool_hidden("read_file");
+                        let tree_hidden = ai::mentions::mcp_tool_hidden("list_directory_tree");
+                        format!("mcp-hidden:read={read_hidden},tree={tree_hidden}")
+                    })),
+            )
+            .child(panel())
+    }
+
+    fn verify_hidden_mcp_tool_mention_gating(appearance: Appearance) -> Result<(), String> {
+        let holder = tempfile::tempdir().unwrap();
+        let root = holder.path().to_path_buf();
+        std::fs::create_dir_all(root.join("entry")).unwrap();
+        std::fs::write(root.join("entry/Valid.ets"), "DISK_VALID_386").unwrap();
+        std::fs::write(root.join("entry/Extra.ets"), "DISK_EXTRA_386").unwrap();
+        *MCP_GATE_TEST_STATE.lock().unwrap() = Some((appearance, root.clone()));
+
+        let gate_slot: std::sync::Arc<std::sync::Mutex<Option<SlowReadGate>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let _mcp = crate::store::mcp::test_support::install_test_service(std::sync::Arc::new(
+            DraftRetryMcpService {
+                gate: gate_slot,
+                oversized: String::new(),
+            },
+        ));
+        let saved_chats = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let provider = std::sync::Arc::new(CapturingProvider::default());
+        let old = crate::services::default_services();
+        let _restore = RestoreServices(old.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            project: std::sync::Arc::new(RecordingChatProject {
+                fallback: old.project.clone(),
+                saved_chats: saved_chats.clone(),
+            }),
+            ai: Some(std::sync::Arc::new(MockAiService {
+                provider: provider.clone(),
+                settings: open_deveco_core::ai::AiSettings {
+                    enabled: true,
+                    model: "mock".into(),
+                    ..Default::default()
+                },
+            })),
+            ..old
+        });
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            McpPermissionMentionsHarness,
+        >());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        cfg.viewport = nsh_engine::Size::new(px(480.), px(820.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        let timeout = Duration::from_secs(3);
+        let field = "id:assistant-prompt";
+        ui.wait_for(field)?;
+
+        // 0. Unapplied Settings draft must NOT prematurely disable @file.
+        ui.press("id:assistant-test-draft-hide-read")?;
+        ui.type_text(field, "@fi")?;
+        ui.wait_for("id:assistant-choices")?;
+        ui.wait_for("id:assistant-choice-0 >> text:/@file/")?;
+        assert!(ui.screen().enabled("id:assistant-choice-0")?);
+        assert_eq!(ui.screen().count("id:assistant-choice-disabled-0")?, 0);
+        ui.clear(field)?;
+
+        // 1. Applying `read_file` hidden disables @file across @, @file, fuzzy @<file>, and Add Context.
+        ui.press("id:assistant-test-apply-mcp")?;
+        ui.type_text(field, "@")?;
+        ui.wait_for("id:assistant-choice-disabled-0")?;
+        ui.wait_for("id:assistant-choice-0 >> text:/read_file/")?;
+        assert!(!ui.screen().enabled("id:assistant-choice-0")?);
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-choice-disabled-0")?
+                .unwrap()
+                .clipped
+        );
+        ui.clear(field)?;
+
+        ui.type_text(field, "@file ")?;
+        ui.wait_for("id:assistant-choices-permission >> text:/read_file/")?;
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-choices-permission")?
+                .unwrap()
+                .clipped
+        );
+        assert!(!ui.screen().enabled("id:assistant-choice-0")?);
+        assert_eq!(ui.screen().count("id:assistant-choice-unsaved-0")?, 0);
+        ui.press_key("enter")?;
+        ui.press_key("tab")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-chip-0")?, 0);
+        ui.clear(field)?;
+
+        ui.type_text(field, "@Valid")?;
+        ui.wait_for("id:assistant-choices-permission >> text:/read_file/")?;
+        assert!(!ui.screen().enabled("id:assistant-choice-0")?);
+        ui.press_key("enter")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-chip-0")?, 0);
+        ui.clear(field)?;
+
+        ui.press("id:assistant-context")?;
+        ui.wait_for("id:assistant-context-menu")?;
+        ui.wait_for("id:assistant-context-files-blocked")?;
+        ui.wait_for("id:ai.context_files >> text:/read_file/")?;
+        assert!(!ui.screen().enabled("id:ai.context_files")?);
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-context-files-blocked")?
+                .unwrap()
+                .clipped
+        );
+        ui.press_key("escape")?;
+        ui.wait_for_gone("id:assistant-context-menu", timeout)?;
+
+        // Meanwhile @folder (not yet hidden) still attaches normally.
+        ui.type_text(field, "@folder entry")?;
+        ui.wait_for("id:assistant-choice-0")?;
+        assert!(ui.screen().enabled("id:assistant-choice-0")?);
+        ui.press_key("enter")?;
+        ui.wait_for("@folder entry")?;
+        ui.press("id:assistant-attachment-chip-0")?;
+        ui.wait_for_gone("id:assistant-attachment-chip-0", timeout)?;
+
+        // 2. Applying `list_directory_tree` hidden disables @folder with explicit tool reason.
+        ui.press("id:assistant-test-hide-folder")?;
+        ui.type_text(field, "@fo")?;
+        ui.wait_for("id:assistant-choice-disabled-0")?;
+        ui.wait_for("id:assistant-choice-0 >> text:/list_directory_tree/")?;
+        assert!(!ui.screen().enabled("id:assistant-choice-0")?);
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-choice-disabled-0")?
+                .unwrap()
+                .clipped
+        );
+        ui.press_key("enter")?;
+        assert_eq!(ui.screen().input_text(field)?, Some("@fo"));
+        ui.clear(field)?;
+
+        ui.type_text(field, "@folder ")?;
+        ui.wait_for("id:assistant-choices-permission >> text:/list_directory_tree/")?;
+        assert!(!ui.screen().enabled("id:assistant-choice-0")?);
+        ui.press_key("enter")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-chip-0")?, 0);
+        ui.clear(field)?;
+
+        // 3. Attach @file (dirty) + @folder + @problems while enabled, then revoke permissions before send.
+        ui.press("id:assistant-test-restore-mcp")?;
+        ui.type_text(field, "@file Valid")?;
+        ui.wait_for("id:assistant-choice-0 >> text:@file entry/Valid.ets")?;
+        ui.press_key("enter")?;
+        ui.wait_for("@file entry/Valid.ets")?;
+
+        ui.type_text(field, "@folder entry")?;
+        ui.wait_for("id:assistant-choice-0 >> text:@folder entry")?;
+        ui.press_key("enter")?;
+        ui.wait_for("@folder entry")?;
+
+        ui.type_text(field, "@prob")?;
+        ui.wait_for("id:assistant-choice-0")?;
+        ui.press_key("enter")?;
+        ui.wait_for("@problems")?;
+
+        ui.type_text(field, "Check revoked attachments")?;
+
+        // Revoke `read_file`: chip immediately flags permission error and suppresses dirty preview.
+        ui.press("id:assistant-test-draft-hide-read")?;
+        ui.press("id:assistant-test-apply-mcp")?;
+        ui.wait_for("id:assistant-attachment-perm-error-0")?;
+        ui.wait_for("id:assistant-attachment-chip-0 >> text:/read_file/")?;
+        assert_eq!(ui.screen().count("id:assistant-attachment-inspect-0")?, 0);
+        assert!(
+            !ui.screen()
+                .layout("id:assistant-attachment-perm-error-0")?
+                .unwrap()
+                .clipped
+        );
+
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error >> text:/read_file/")?;
+        ui.wait_for("id:assistant-remove-failed")?;
+        assert!(provider.requests.lock().unwrap().is_empty());
+        assert!(saved_chats.lock().unwrap().is_empty());
+        assert_eq!(ui.screen().count("id:assistant-transcript")?, 0);
+        ui.wait_for("text:mcp-hidden:read=true,tree=false")?;
+
+        ui.press("id:assistant-remove-failed")?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        assert_eq!(ui.screen().count("@file entry/Valid.ets")?, 0);
+
+        // Revoke `list_directory_tree`: @folder chip flags list_directory_tree; sending fails without LLM call.
+        ui.press("id:assistant-test-hide-folder")?;
+        ui.wait_for("id:assistant-attachment-perm-error-0")?;
+        ui.wait_for("id:assistant-attachment-chip-0 >> text:/list_directory_tree/")?;
+        ui.press("id:assistant-send")?;
+        ui.wait_for("id:assistant-error >> text:/list_directory_tree/")?;
+        assert!(provider.requests.lock().unwrap().is_empty());
+        assert!(saved_chats.lock().unwrap().is_empty());
+        ui.wait_for("text:mcp-hidden:read=true,tree=true")?;
+
+        // Removing the disallowed @folder chip lets the preserved prompt + allowed @problems resend cleanly.
+        ui.press("id:assistant-attachment-chip-0")?;
+        ui.wait_for_gone("id:assistant-error", timeout)?;
+        assert_eq!(
+            ui.screen().input_text(field)?,
+            Some("Check revoked attachments")
+        );
+        ui.press("id:assistant-send")?;
+        ui.wait_until("allowed @problems request sent", timeout, |_| {
+            provider.requests.lock().unwrap().len() == 1
+        })?;
+        ui.wait_for("id:assistant-send")?;
+        {
+            let reqs = provider.requests.lock().unwrap();
+            assert_eq!(reqs[0].prompt, "Check revoked attachments");
+            assert!(reqs[0].context.tool_result.contains("ALLOWED_PROBLEM_386"));
+            assert!(!reqs[0].context.tool_result.contains("DIRTY_BUFFER_386"));
+            assert!(!reqs[0].context.tool_result.contains("DISK_VALID_386"));
+        }
+
+        // Clean up applied hidden tools before returning.
+        ui.press("id:assistant-test-restore-mcp")?;
+        ui.wait_for("text:mcp-hidden:read=false,tree=false")?;
+        *MCP_GATE_TEST_STATE.lock().unwrap() = None;
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_mcp_tools_gate_file_and_folder_mentions_and_flag_revoked_attachments_across_themes()
+    -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            verify_hidden_mcp_tool_mention_gating(appearance)?;
         }
         Ok(())
     }

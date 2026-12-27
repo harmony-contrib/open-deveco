@@ -84,9 +84,18 @@ pub(super) fn menu(open: Signal<bool>, input: ElementRef) -> impl IntoElement {
 }
 
 fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
-    let selected = signal(0usize);
+    let blocked_files = computed(|| model::blocked_mcp_tool_for_kind("file"));
+    let selected = signal(if blocked_files.with_untracked(Option::is_some) {
+        1usize
+    } else {
+        0usize
+    });
     let submenu = signal(None::<bool>);
+    let files_blocked = move || blocked_files.get_untracked().is_some();
     let select = move |i: usize| {
+        if i == 0 && files_blocked() {
+            return;
+        }
         selected.set(i);
         if let Some(context) = ITEMS[i].2 {
             chat().update(|s| {
@@ -110,7 +119,13 @@ fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
         if submenu.get().is_none() {
             for (key, offset) in [("up", ITEMS.len() - 1), ("down", 1)] {
                 popup_key(key, move || {
-                    selected.update(|i| *i = (*i + offset) % ITEMS.len())
+                    selected.update(|i| {
+                        let mut next = (*i + offset) % ITEMS.len();
+                        if next == 0 && files_blocked() {
+                            next = (next + offset) % ITEMS.len();
+                        }
+                        *i = next;
+                    })
                 });
             }
             popup_key("right", move || {
@@ -124,7 +139,7 @@ fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
     });
     let mut categories = view()
         .flex_col()
-        .w(px(168.))
+        .w(px(200.))
         .flex_shrink_0()
         .p_1()
         .gap_0p5();
@@ -132,48 +147,93 @@ fn choices(open: Signal<bool>, trigger: ElementRef, input: ElementRef) -> View {
         if i == 2 {
             categories = categories.child(view().w_full().h(px(1.)).bg(|| theme().border));
         }
-        let active = move || selected.get() == i;
-        categories = categories.child(
-            button()
-                .test_id(key)
-                .accessibility_label(tr(key))
-                .focusable(false)
-                .on_press(move || select(i))
-                .selected(active)
-                .h(px(26.))
-                .w_full()
-                .px_1p5()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .cursor_pointer()
-                .rounded(px(4.))
-                .bg(move || item_background(active(), false))
-                .hover(|s| s.bg(move || item_background(active(), true)))
-                .child(lucide_icon(icon, 13., move || color(item_color(active()))))
-                .child(
-                    text(tr(key))
-                        .text_size(px(12.))
-                        .min_w(px(0.))
-                        .flex_1()
-                        .truncate()
-                        .text_color(move || {
-                            if active() {
-                                theme().sidebar_primary_foreground
-                            } else {
-                                theme().foreground
-                            }
-                        }),
-                )
+        let row_blocked = move || i == 0 && blocked_files.get().is_some();
+        let active = move || !row_blocked() && selected.get() == i;
+        let mut cat_btn = button()
+            .test_id(key)
+            .accessibility_label(tr(key))
+            .focusable(false)
+            .disabled(row_blocked)
+            .on_press(move || select(i))
+            .selected(active)
+            .h(px(26.))
+            .w_full()
+            .px_1p5()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .cursor_pointer()
+            .rounded(px(4.))
+            .bg(move || {
+                if row_blocked() {
+                    theme().popover.opacity(0.0)
+                } else {
+                    item_background(active(), false)
+                }
+            })
+            .hover(move |s| {
+                if i == 0 && files_blocked() {
+                    s
+                } else {
+                    s.bg(move || item_background(active(), true))
+                }
+            })
+            .child(lucide_icon(icon, 13., move || {
+                color(if row_blocked() {
+                    theme().muted_foreground
+                } else {
+                    item_color(active())
+                })
+            }))
+            .child(
+                text(tr(key))
+                    .text_size(px(12.))
+                    .min_w(px(0.))
+                    .flex_1()
+                    .truncate()
+                    .text_color(move || {
+                        if row_blocked() {
+                            theme().muted_foreground
+                        } else if active() {
+                            theme().sidebar_primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    }),
+            );
+        if i == 0 {
+            cat_btn = cat_btn
+                .tooltip(crate::controls::hint_tooltip(move || {
+                    blocked_files
+                        .get()
+                        .map(|tool| SharedString::from(model::permission_error_for_tool(tool)))
+                        .unwrap_or_default()
+                }))
                 .child(when(
-                    move || context.is_none(),
-                    move || {
-                        lucide_icon(Lucide::ChevronRight, 12., move || {
-                            color(item_color(active()))
-                        })
+                    move || blocked_files.get().is_some(),
+                    || {
+                        text(move || nsh_core::t!("ai.mcp_tool_disabled_badge", tool = "read_file"))
+                            .test_id("assistant-context-files-blocked")
+                            .flex_shrink_0()
+                            .px_1()
+                            .py_0p5()
+                            .rounded(px(3.))
+                            .bg(|| theme().destructive.opacity(0.12))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(|| theme().destructive)
                     },
-                )),
-        );
+                ));
+        }
+        cat_btn = cat_btn.child(when(
+            move || context.is_none() && !row_blocked(),
+            move || {
+                lucide_icon(Lucide::ChevronRight, 12., move || {
+                    color(item_color(active()))
+                })
+            },
+        ));
+        categories = categories.child(cat_btn);
     }
     view()
         .test_id("assistant-context-menu")
@@ -196,10 +256,26 @@ fn results(
     input: ElementRef,
 ) -> View {
     let query = signal(String::new());
-    let items = computed(move || model::context_items(docs, &query.get()));
+    let blocked_files = computed(move || {
+        (!docs)
+            .then(|| model::blocked_mcp_tool_for_kind("file"))
+            .flatten()
+    });
+    let items = computed(move || {
+        if blocked_files.get().is_some() {
+            Vec::new()
+        } else {
+            model::context_items(docs, &query.get())
+        }
+    });
     let selected = popup_selection(move || items.with(Vec::len));
     let choose = move |i: usize| {
-        if let Some(item) = items.with(|v| v.get(i).cloned()) {
+        if blocked_files.get_untracked().is_some() {
+            return;
+        }
+        if let Some(item) = items.with(|v| v.get(i).cloned())
+            && model::blocked_mcp_tool(&item.source).is_none()
+        {
             chat().update(|s| model::attach(s, item));
             open.set(false);
             input.focus();
@@ -214,7 +290,7 @@ fn results(
         }
     });
     view()
-        .w(px(282.))
+        .w(px(256.))
         .min_w(px(0.))
         .flex_col()
         .border_l_1()
@@ -239,11 +315,24 @@ fn results(
         .child(when(
             move || items.with(Vec::is_empty),
             move || {
-                muted(tr(if docs {
-                    "agent.api_query"
+                if let Some(tool) = blocked_files.get() {
+                    text(move || model::permission_error_for_tool(tool))
+                        .test_id("assistant-context-permission")
+                        .w_full()
+                        .whitespace_normal()
+                        .px_1p5()
+                        .py_1()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().destructive)
+                        .into_element()
                 } else {
-                    "agent.no_matches"
-                }))
+                    muted(tr(if docs {
+                        "agent.api_query"
+                    } else {
+                        "agent.no_matches"
+                    }))
+                    .into_element()
+                }
             },
         ))
         .child(scroll().w_full().max_h(px(208.)).child(col().child(each(

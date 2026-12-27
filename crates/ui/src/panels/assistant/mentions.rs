@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::{icon_button, popup_key, popup_selection};
+use crate::controls::{icon_button, popup_key};
 use ai::mentions::{self as model, Choice, LiveBuffer, Source, SymbolNotice};
 
 const ROW_HEIGHT: f32 = 26.;
@@ -79,9 +79,12 @@ fn item_tooltip_text(
     item: &model::Item,
     live: Option<&LiveBuffer>,
     is_failed: bool,
+    perm_blocked: Option<&'static str>,
 ) -> Option<String> {
     let mut sections = Vec::new();
-    if is_failed {
+    if let Some(tool) = perm_blocked {
+        sections.push(nsh_core::t!("ai.mcp_tool_disabled_chip_hint", tool = tool));
+    } else if is_failed {
         sections.push(nsh_core::t!("ai.attachment_failed_hint"));
     }
     if let Some(module) = &item.module {
@@ -124,8 +127,15 @@ fn item_tooltip_text(
 pub(super) fn attachments() -> impl IntoElement {
     let items =
         computed(|| chat().with(|s| (s.attachments.clone(), s.failed_attachment_id.clone())));
+    let mcp_gate = computed(|| {
+        (
+            model::blocked_mcp_tool_for_kind("file"),
+            model::blocked_mcp_tool_for_kind("folder"),
+        )
+    });
     let expanded_id: Signal<Option<String>> = signal(None);
     dynamic(move || {
+        let _ = mcp_gate.get();
         let (entries, failed_id) = items.get();
         if entries.is_empty() {
             return vec![];
@@ -137,8 +147,9 @@ pub(super) fn attachments() -> impl IntoElement {
             let item_id = item.id.clone();
             let title = item.title.clone();
             let remove_id = item_id.clone();
+            let perm_blocked = model::blocked_mcp_tool(&item.source);
             let live_state = match &item.source {
-                Source::File(path) => model::live_file_state(path),
+                Source::File(path) if perm_blocked.is_none() => model::live_file_state(path),
                 _ => None,
             };
             let is_unsaved = live_state.is_some();
@@ -148,20 +159,24 @@ pub(super) fn attachments() -> impl IntoElement {
                 _ => None,
             };
             let is_failed = failed_id.as_deref() == Some(item_id.as_str());
-            let has_error = is_failed || live_issue.is_some();
-            let preview_text = match &item.source {
-                Source::Text(snippet) => Some(snippet.clone()),
-                Source::File(_) => match &live_state {
-                    Some(LiveBuffer::Ready(snippet)) => Some(snippet.clone()),
+            let has_error = is_failed || live_issue.is_some() || perm_blocked.is_some();
+            let preview_text = if perm_blocked.is_some() {
+                None
+            } else {
+                match &item.source {
+                    Source::Text(snippet) => Some(snippet.clone()),
+                    Source::File(_) => match &live_state {
+                        Some(LiveBuffer::Ready(snippet)) => Some(snippet.clone()),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
+                }
             };
             let is_expanded = expanded.as_deref() == Some(item_id.as_str());
             if is_expanded && let Some(snippet) = &preview_text {
                 active_preview = Some((i, item.clone(), snippet.clone(), is_unsaved));
             }
-            let tip = item_tooltip_text(&item, live_state.as_ref(), is_failed);
+            let tip = item_tooltip_text(&item, live_state.as_ref(), is_failed, perm_blocked);
             let mut chip_btn = button()
                 .test_id(&format!("assistant-attachment-chip-{i}"))
                 .accessibility_label(title.clone())
@@ -241,7 +256,20 @@ pub(super) fn attachments() -> impl IntoElement {
                     || false,
                 ));
             }
-            if let Some(issue_key) = live_issue {
+            if let Some(tool) = perm_blocked {
+                chip_btn = chip_btn.child(
+                    text(move || nsh_core::t!("ai.mcp_tool_disabled_badge", tool = tool))
+                        .test_id(&format!("assistant-attachment-perm-error-{i}"))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(|| theme().destructive.opacity(0.14))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().destructive),
+                );
+            } else if let Some(issue_key) = live_issue {
                 chip_btn = chip_btn.child(
                     text(tr(issue_key))
                         .test_id(&format!("assistant-attachment-live-error-{i}"))
@@ -406,8 +434,53 @@ pub(super) fn attachments() -> impl IntoElement {
     })
 }
 
+fn step_enabled_choice(enabled: &[usize], current: Option<usize>, forward: bool) -> Option<usize> {
+    if enabled.is_empty() {
+        return None;
+    }
+    let pos = current
+        .and_then(|idx| enabled.iter().position(|&item| item == idx))
+        .unwrap_or(0);
+    let next_pos = if forward {
+        (pos + 1) % enabled.len()
+    } else {
+        (pos + enabled.len() - 1) % enabled.len()
+    };
+    enabled.get(next_pos).copied()
+}
+
+fn permission_notice_banner(tool: &'static str) -> View {
+    row()
+        .test_id("assistant-choices-permission")
+        .w_full()
+        .items_start()
+        .gap_1p5()
+        .px_2()
+        .py_1p5()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().destructive.opacity(0.08))
+        .child(lucide_icon(Lucide::TriangleExclamationPoint, 12., || {
+            color(theme().destructive)
+        }))
+        .child(
+            text(move || model::permission_error_for_tool(tool))
+                .flex_1()
+                .min_w(px(0.))
+                .whitespace_normal()
+                .text_size(px(11.5))
+                .text_color(|| theme().destructive),
+        )
+}
+
 pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl IntoElement {
     let prompt = computed(|| chat().with(|c| c.prompt.clone()));
+    let mcp_gate = computed(|| {
+        (
+            model::blocked_mcp_tool_for_kind("file"),
+            model::blocked_mcp_tool_for_kind("folder"),
+        )
+    });
     let focused = signal(false);
     input.on_focus_in(move || focused.set(true));
     input.on_focus_out(move || focused.set(false));
@@ -417,6 +490,7 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
         dismissed.set(false);
     });
     dynamic(move || {
+        let _ = mcp_gate.get();
         let value = prompt.get();
         if context_open.get()
             || !focused.get()
@@ -429,6 +503,18 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
         let choices = untracked(|| model::choices(&value));
         let len = choices.len();
         if len == 0 {
+            if let Some(tool) = untracked(|| model::blocked_kind_in_prompt(&value)) {
+                return vec![
+                    col()
+                        .w_full()
+                        .test_id("assistant-choices")
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().popover)
+                        .child(permission_notice_banner(tool))
+                        .into_element(),
+                ];
+            }
             return vec![
                 muted(tr(if value.ends_with("@docs ") {
                     "agent.api_query"
@@ -438,20 +524,60 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                 .into_element(),
             ];
         }
-        let selected = popup_selection(move || len);
+        let enabled_indices: Vec<usize> = choices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, choice)| choice.blocked_tool().is_none().then_some(i))
+            .collect();
+        let selected = signal(enabled_indices.first().copied());
+        let nav_forward = enabled_indices.clone();
+        popup_key("down", move || {
+            selected.update(|cur| *cur = step_enabled_choice(&nav_forward, *cur, true));
+        });
+        let nav_backward = enabled_indices;
+        popup_key("up", move || {
+            selected.update(|cur| *cur = step_enabled_choice(&nav_backward, *cur, false));
+        });
+        let targeted_blocked = choices
+            .iter()
+            .filter_map(Choice::blocked_tool)
+            .collect::<Vec<_>>();
+        let banner_tool = if targeted_blocked.len() == choices.len() {
+            targeted_blocked.first().copied()
+        } else {
+            untracked(|| model::blocked_kind_in_prompt(&value))
+        };
         let choices = stored(choices);
         let choose = move |i: usize| {
-            if let Some(item) = choices.with(|items| items.get(i).cloned()) {
+            if let Some(item) = choices.with(|items| items.get(i).cloned())
+                && item.blocked_tool().is_none()
+            {
                 model::pick(&item);
                 input.focus();
             }
         };
-        popup_key("enter", move || choose(selected.get_untracked()));
-        popup_key("tab", move || choose(selected.get_untracked()));
+        popup_key("enter", move || {
+            if let Some(i) = selected.get_untracked() {
+                choose(i);
+            }
+        });
+        popup_key("tab", move || {
+            if let Some(i) = selected.get_untracked() {
+                choose(i);
+            }
+        });
         let mut menu = col().gap_0p5().p_1();
         for (i, choice) in choices.with(|items| items.clone()).into_iter().enumerate() {
+            let blocked_tool = choice.blocked_tool();
             let (title, module, notice, is_unsaved, tip) = match choice {
                 Choice::Category(kind) => (format!("@{kind}"), None, None, false, None),
+                Choice::BlockedCategory { kind, tool } => (
+                    format!("@{kind}"),
+                    None,
+                    None,
+                    false,
+                    Some(model::permission_error_for_tool(tool)),
+                ),
                 Choice::Command(task) => (
                     model::COMMANDS
                         .into_iter()
@@ -469,13 +595,20 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                         Source::File(path) => model::live_file_state(path),
                         _ => None,
                     };
-                    let tip = item_tooltip_text(&item, live.as_ref(), false);
+                    let tip = item_tooltip_text(&item, live.as_ref(), false, None);
                     (item.title, item.module, item.notice, live.is_some(), tip)
                 }
+                Choice::BlockedAttach { item, tool } => (
+                    item.title,
+                    item.module,
+                    item.notice,
+                    false,
+                    Some(model::permission_error_for_tool(tool)),
+                ),
             };
             let item = element_ref();
             effect(move || {
-                if i == selected.get() {
+                if blocked_tool.is_none() && selected.get() == Some(i) {
                     item.reveal(Default::default())
                 }
             });
@@ -483,9 +616,14 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                 .element_ref(&item)
                 .test_id(&format!("assistant-choice-{i}"))
                 .focusable(false)
-                .selected(move || i == selected.get())
+                .disabled(blocked_tool.is_some())
+                .selected(move || blocked_tool.is_none() && selected.get() == Some(i))
                 .accessibility_label(title.clone())
-                .on_press(move || choose(i))
+                .on_press(move || {
+                    if blocked_tool.is_none() {
+                        choose(i);
+                    }
+                })
                 .w_full()
                 .h(px(ROW_HEIGHT))
                 .px_2()
@@ -493,10 +631,17 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                 .items_center()
                 .justify_start()
                 .gap_1()
-                .cursor_pointer()
                 .rounded(px(4.))
-                .bg(move || crate::controls::item_background(i == selected.get(), false))
-                .hover(|s| s.bg(|| theme().accent));
+                .bg(move || {
+                    if blocked_tool.is_some() {
+                        theme().popover.opacity(0.0)
+                    } else {
+                        crate::controls::item_background(selected.get() == Some(i), false)
+                    }
+                });
+            if blocked_tool.is_none() {
+                row_btn = row_btn.cursor_pointer().hover(|s| s.bg(|| theme().accent));
+            }
             if let Some(module_name) = module {
                 row_btn = row_btn.child(module_pill(
                     format!("assistant-choice-module-{i}"),
@@ -510,7 +655,9 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                     .truncate()
                     .text_size(px(12.))
                     .text_color(move || {
-                        if i == selected.get() {
+                        if blocked_tool.is_some() {
+                            theme().muted_foreground
+                        } else if selected.get() == Some(i) {
                             theme().sidebar_primary_foreground
                         } else {
                             theme().foreground
@@ -522,30 +669,45 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                     SharedString::from(tip_text.clone())
                 }));
             }
-            if let Some(notice) = notice {
-                row_btn = row_btn.child(warning_pill(
-                    format!("assistant-choice-warning-{i}"),
-                    notice,
-                ));
-            }
-            if is_unsaved {
-                row_btn = row_btn.child(unsaved_pill(
-                    format!("assistant-choice-unsaved-{i}"),
-                    move || i == selected.get(),
-                ));
+            if let Some(tool) = blocked_tool {
+                row_btn = row_btn.child(
+                    text(move || nsh_core::t!("ai.mcp_tool_disabled_badge", tool = tool))
+                        .test_id(&format!("assistant-choice-disabled-{i}"))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.))
+                        .bg(|| theme().destructive.opacity(0.12))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().destructive),
+                );
+            } else {
+                if let Some(notice) = notice {
+                    row_btn = row_btn.child(warning_pill(
+                        format!("assistant-choice-warning-{i}"),
+                        notice,
+                    ));
+                }
+                if is_unsaved {
+                    row_btn = row_btn.child(unsaved_pill(
+                        format!("assistant-choice-unsaved-{i}"),
+                        move || selected.get() == Some(i),
+                    ));
+                }
             }
             menu = menu.child(row_btn);
         }
-        vec![
-            scroll()
-                .w_full()
-                .max_h(px(PICKER_HEIGHT))
-                .test_id("assistant-choices")
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .child(menu)
-                .into_element(),
-        ]
+        let mut container = col()
+            .w_full()
+            .test_id("assistant-choices")
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().popover);
+        if let Some(tool) = banner_tool {
+            container = container.child(permission_notice_banner(tool));
+        }
+        container = container.child(scroll().w_full().max_h(px(PICKER_HEIGHT)).child(menu));
+        vec![container.into_element()]
     })
 }
