@@ -358,22 +358,46 @@ fn unpack_zip_inner(
     Ok(())
 }
 
-fn detect_tar_wrapper_prefix(bytes: &[u8]) -> Option<String> {
-    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes));
+fn tar_stream_limit(total_slack: u64) -> u64 {
+    PACKAGE_LIMIT + total_slack + (MAX_ARCHIVE_MEMBERS as u64) * 1536 + 2048
+}
+
+fn detect_tar_wrapper_prefix(bytes: &[u8], total_slack: u64) -> Result<Option<String>, String> {
+    let total_cap = PACKAGE_LIMIT + total_slack;
+    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes)).take(tar_stream_limit(total_slack));
     let mut archive = tar::Archive::new(gz);
-    let entries = archive.entries().ok()?;
+    let entries = archive.entries().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
+    let mut running_total = 0u64;
     for next in entries {
         if paths.len() >= MAX_ARCHIVE_MEMBERS {
-            return None;
+            return Err("Too many package archive members".into());
         }
-        let entry = next.ok()?;
+        let entry = next.map_err(|e| e.to_string())?;
         let entry_type = entry.header().entry_type();
         if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
             continue;
         }
-        let raw_path = entry.path().ok()?;
-        let raw_name = raw_path.to_str()?;
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return Err("Symlink or hardlink rejected in tar archive".into());
+        }
+        if !entry_type.is_dir() && !entry_type.is_file() {
+            return Err("Package archive entry is not a regular file".into());
+        }
+        if entry_type.is_file() {
+            let declared_size = entry.header().size().map_err(|e| e.to_string())?;
+            if declared_size > COMPONENT_LIMIT {
+                return Err("Package resource size or count rejected".into());
+            }
+            running_total = running_total
+                .checked_add(declared_size)
+                .ok_or("Package exceeds size limit")?;
+            if running_total > total_cap {
+                return Err("Package exceeds size limit".into());
+            }
+        }
+        let raw_path = entry.path().map_err(|e| e.to_string())?;
+        let raw_name = raw_path.to_str().ok_or("Invalid tar member path")?;
         let owned = if entry_type.is_dir() && !raw_name.ends_with('/') {
             format!("{raw_name}/")
         } else {
@@ -381,14 +405,14 @@ fn detect_tar_wrapper_prefix(bytes: &[u8]) -> Option<String> {
         };
         paths.push(owned);
     }
-    common_wrapper_prefix(paths.iter().map(String::as_str))
+    Ok(common_wrapper_prefix(paths.iter().map(String::as_str)))
 }
 
 /// Unpack a `.tar.gz` archive into `root` while strictly forbidding path traversal,
 /// symlinks, hardlinks, special files, and gzip/tar decompression bombs.
 pub(crate) fn unpack_tar_gz(bytes: &[u8], root: &Path, total_slack: u64) -> Result<(), String> {
-    let wrapper_prefix = detect_tar_wrapper_prefix(bytes);
-    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes));
+    let wrapper_prefix = detect_tar_wrapper_prefix(bytes, total_slack)?;
+    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes)).take(tar_stream_limit(total_slack));
     let mut archive = tar::Archive::new(gz);
     let mut quota = PackageQuota::new(PACKAGE_LIMIT + total_slack, 0);
     let mut members = 0usize;
@@ -1342,5 +1366,23 @@ mod tests {
             QuotaTier::classify("nested/themes/dark.json"),
             QuotaTier::TextResource
         );
+
+        // Forged huge tar header (30 GiB) must be rejected immediately at header inspection
+        // before attempting to decompress body bytes.
+        let mut huge_hdr = tar::Header::new_gnu();
+        huge_hdr.set_entry_type(tar::EntryType::Regular);
+        huge_hdr.set_path("extension.wasm").unwrap();
+        huge_hdr.set_size(30 * 1024 * 1024 * 1024);
+        huge_hdr.set_mode(0o644);
+        huge_hdr.set_cksum();
+        let mut huge_tar = Vec::from(huge_hdr.as_bytes());
+        huge_tar.resize(1024, 0);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, &huge_tar).unwrap();
+        let huge_gz = gz.finish().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        assert!(unpack_tar_gz(&huge_gz, root.path(), 0).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

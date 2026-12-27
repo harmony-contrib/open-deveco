@@ -581,7 +581,7 @@ impl PluginHost {
     }
 
     pub(super) fn install_dev_dir(&self, dir: &Path, build_wasm: bool) -> Result<(), String> {
-        dev::install_local_dev(self, dir, build_wasm, None)
+        dev::install_local_dev(self, dir, build_wasm)
     }
 
     pub(super) fn install_market(
