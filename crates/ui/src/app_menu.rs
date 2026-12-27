@@ -407,7 +407,6 @@ fn view_menu() -> Item {
         "migration.migrate_title",
         store::migration::open_migrate,
     ));
-    items.push(registered_action("source.api"));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
@@ -428,8 +427,13 @@ fn view_menu() -> Item {
         RightPanelTab::Obfuscation,
         RightPanelTab::Hierarchy,
         RightPanelTab::IncludeHierarchy,
+        RightPanelTab::ApiReference,
     ] {
         items.push(action(tab.i18n_key(), move || {
+            if tab == RightPanelTab::ApiReference {
+                store::source::reference::open_tool_window();
+                return;
+            }
             store::select_right_stripe_tab(tab);
             if tab == RightPanelTab::QuickStart && tab.visible() {
                 crate::workspace::quick_start::focus_panel();

@@ -50,7 +50,6 @@ pub(crate) struct Reference {
     pub query: String,
     pub items: Arc<Vec<ApiEntry>>,
     pub selection: usize,
-    pub focus: u64,
     pub back: Vec<NavState>,
     pub forward: Vec<NavState>,
     pub api: Option<u32>,
@@ -59,6 +58,7 @@ pub(crate) struct Reference {
     pub compare_api: Option<u32>,
     pub compare: Option<CompareView>,
     pending: Option<NavState>,
+    searched: Option<(String, Option<u32>)>,
     pub unavailable: bool,
     pub error: Option<String>,
     pub busy: bool,
@@ -68,6 +68,34 @@ pub(crate) fn browser() -> Signal<Reference> {
 }
 const TAB: RightPanelTab = RightPanelTab::ApiReference;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FocusRequest(pub bool);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PanelFocused(pub bool);
+
+pub(crate) fn focus_request() -> Signal<FocusRequest> {
+    crate::projects::local::<FocusRequest>()
+}
+
+pub(crate) fn panel_focused() -> Signal<PanelFocused> {
+    crate::projects::local::<PanelFocused>()
+}
+
+pub(crate) fn request_focus() {
+    focus_request().set(FocusRequest(true));
+}
+
+pub(crate) fn clear_focus_request() {
+    focus_request().set(FocusRequest(false));
+}
+
+pub(crate) fn return_focus_to_editor() {
+    crate::projects::after_render(|| {
+        crate::plugins::EditorTarget::active().focus_source();
+    });
+}
+
 pub(crate) fn window_open() -> bool {
     TAB.visible() && dock::Tool::Right(TAB).mode() == dock::Mode::Window
 }
@@ -75,17 +103,21 @@ pub(crate) fn window_open() -> bool {
 pub(crate) fn dismiss_window() {
     if window_open() {
         select_right_stripe_tab(TAB);
-        crate::projects::after_render(|| {
-            if let Some((_, editor)) = crate::editor::editing::target().api() {
-                editor.focus();
-            }
-        });
+        return_focus_to_editor();
     }
 }
 
+/// Reveal API Reference in its active dock/window placement without overwriting
+/// the existing search query, selection, or navigation history.
+pub(crate) fn open_tool_window() {
+    dock::ensure_tool(TAB);
+    request_focus();
+}
+
 pub(crate) fn open() {
-    if window_open() {
-        browser().update(|s| s.focus = s.focus.wrapping_add(1));
+    if TAB.visible() {
+        dock::ensure_tool(TAB);
+        request_focus();
     } else {
         open_selection();
     }
@@ -114,11 +146,16 @@ pub(crate) fn open_selection() {
 }
 
 pub(crate) fn open_query(query: String) {
-    if !window_open() {
+    if !TAB.visible() {
         dock::Tool::Right(TAB).set_mode(dock::Mode::Window);
+    } else {
+        dock::ensure_tool(TAB);
     }
+    request_focus();
     browser().update(|s| {
-        s.focus = s.focus.wrapping_add(1);
+        if s.query != query {
+            s.searched = None;
+        }
         s.query = query;
         s.back.clear();
         s.forward.clear();
@@ -146,7 +183,18 @@ pub(crate) fn watch() {
         let ((root, api), settings, override_api) = target.get();
         let text = query.get();
         if !settings {
-            untracked(|| search(text, root, override_api.or(api)));
+            let active_api = override_api.or(api);
+            untracked(|| {
+                browser().update(|s| {
+                    if s.pending.is_none()
+                        && !s.items.is_empty()
+                        && s.searched.as_ref() == Some(&(text.clone(), active_api))
+                    {
+                        s.pending = Some(s.snapshot());
+                    }
+                });
+                search(text, root, active_api);
+            });
         }
     });
 }
@@ -157,6 +205,7 @@ fn search(query: String, root: Option<PathBuf>, api: Option<u32>) {
         s.error = None;
         s.unavailable = false;
         s.api = api;
+        s.searched = Some((query.clone(), api));
     });
     let lsp = app_services().lsp;
     Query::Api.schedule(
@@ -276,6 +325,7 @@ pub(crate) fn set_query(query: String) {
     browser().update(|s| {
         if s.query != query {
             s.query = query;
+            s.searched = None;
             s.back.clear();
             s.forward.clear();
             s.pending = None;
@@ -306,6 +356,7 @@ pub(crate) fn jump_to(label: String) {
             s.back.push(current);
             s.forward.clear();
             s.query = label.clone();
+            s.searched = None;
             should_search = true;
         }
         let api = s.api_override.or(base_api);
@@ -331,6 +382,7 @@ pub(crate) fn set_api(api: Option<u32>) {
     }
     browser().update(|s| {
         s.api_override = api;
+        s.searched = None;
         s.back.clear();
         s.forward.clear();
         s.selection = 0;
@@ -454,6 +506,8 @@ pub(super) fn reset() {
     Query::Api.cancel();
     Query::ApiCompare.cancel();
     Query::Documentation.cancel();
+    clear_focus_request();
+    panel_focused().set(PanelFocused(false));
     browser().set(Reference::default());
     close();
 }
