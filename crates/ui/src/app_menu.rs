@@ -486,6 +486,8 @@ fn view_menu() -> Item {
                 registered_action("appearance.ui_font"),
                 Item::separator(),
                 registered_action("menu.toolbar").checked(store::toolbar_visible()),
+                registered_action("menu.tool_window_bars")
+                    .checked(store::tool_window_bars_visible()),
                 registered_action("menu.status_bar").checked(store::status_bar_visible()),
                 menu("navigation.bar", positions),
             ],

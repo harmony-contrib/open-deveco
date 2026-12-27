@@ -142,6 +142,7 @@ menu:
   nav_hidden: "隐藏"
   nav_members: "显示成员"
   status_bar: "状态栏"
+  tool_window_bars: "工具窗口栏"
   toolbar: "工具栏"
   active_editor: "当前编辑器"
   distraction_free: "进入免打扰模式"

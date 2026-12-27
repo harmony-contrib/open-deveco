@@ -466,10 +466,7 @@ pub(super) fn work_area() -> impl IntoElement {
             height.set(b.size.height);
             dock::set_viewport_height(b.size.height.0);
         })
-        .child(when(
-            || !store::distraction_free_layout(),
-            move || stripe(true),
-        ))
+        .child(when(store::tool_window_bars_visible, move || stripe(true)))
         .child(
             view().flex_1().h_full().min_w(px(0.)).child(
                 v_resizable()
@@ -510,10 +507,7 @@ pub(super) fn work_area() -> impl IntoElement {
                     ),
             ),
         )
-        .child(when(
-            || !store::distraction_free_layout(),
-            move || stripe(false),
-        ))
+        .child(when(store::tool_window_bars_visible, move || stripe(false)))
         .children(dock::tools().map(|t| {
             let mode = computed(move || t.mode());
             dynamic(move || match mode.get() {
