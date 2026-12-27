@@ -259,7 +259,7 @@ fn label(value: &str) -> CoreResult<&str> {
 }
 
 impl Symbols {
-    pub(super) fn decode(path: &Path, text: &str, data: &Value) -> CoreResult<Self> {
+    pub(crate) fn decode(path: &Path, text: &str, data: &Value) -> CoreResult<Self> {
         let mut symbols = Self::default();
         if data.is_null() {
             return Ok(symbols);

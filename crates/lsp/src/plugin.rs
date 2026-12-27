@@ -3,7 +3,8 @@
 mod assets;
 mod events;
 mod index;
-mod symbols;
+pub(crate) mod stub_index;
+pub(crate) mod symbols;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -34,9 +35,120 @@ pub(super) struct PluginLanguages {
     pub(crate) lsp_provider: Option<Arc<dyn PluginLspProvider>>,
     servers: RwLock<BTreeMap<String, Arc<Server>>>,
     pub(super) dynamic_servers: RwLock<BTreeMap<DynamicServerKey, Arc<DynamicServer>>>,
-    syntax: Option<Arc<dyn open_deveco_core::SyntaxService>>,
+    pub(crate) syntax: Option<Arc<dyn open_deveco_core::SyntaxService>>,
     disk: RwLock<index::FileIndex>,
+    pub(crate) stubs: Mutex<stub_index::StubIndexState>,
+    completion_resolves: Mutex<PluginCompletionCache>,
+    pending_actions: Mutex<PendingCodeActionCache>,
     assets: RwLock<BTreeMap<String, Arc<assets::Assets>>>,
+}
+
+static NEXT_PLUGIN_RESOLVE_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1 << 60);
+
+struct CachedPluginCompletion {
+    generation: u64,
+    path: PathBuf,
+    version: i64,
+    lang_index: usize,
+    raw: Value,
+}
+
+#[derive(Default)]
+pub(super) struct PluginCompletionCache {
+    items: BTreeMap<u64, CachedPluginCompletion>,
+    order: std::collections::VecDeque<u64>,
+}
+
+impl PluginCompletionCache {
+    pub(super) fn insert(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        version: i64,
+        lang_index: usize,
+        raw: Value,
+    ) -> u64 {
+        const MAX_CACHED: usize = 2048;
+        while self.order.len() >= MAX_CACHED {
+            if let Some(oldest) = self.order.pop_front() {
+                self.items.remove(&oldest);
+            }
+        }
+        let id = NEXT_PLUGIN_RESOLVE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.order.push_back(id);
+        self.items.insert(
+            id,
+            CachedPluginCompletion {
+                generation,
+                path: path.to_path_buf(),
+                version,
+                lang_index,
+                raw,
+            },
+        );
+        id
+    }
+
+    pub(super) fn clear_generation(&mut self, generation: u64) {
+        self.items.retain(|_, v| v.generation == generation);
+        self.order.retain(|id| self.items.contains_key(id));
+    }
+}
+
+pub(super) struct PendingPluginAction {
+    pub(super) generation: u64,
+    pub(super) version: i64,
+    pub(super) lang_index: usize,
+    pub(super) raw: Value,
+    pub(super) uris: BTreeMap<String, PathBuf>,
+    pub(super) snapshot: Arc<open_deveco_core::WorkspaceEditSnapshot>,
+}
+
+#[derive(Default)]
+pub(super) struct PendingCodeActionCache {
+    items: BTreeMap<(PathBuf, String, Option<String>), PendingPluginAction>,
+    order: std::collections::VecDeque<(PathBuf, String, Option<String>)>,
+}
+
+impl PendingCodeActionCache {
+    pub(super) fn insert(
+        &mut self,
+        path: &Path,
+        title: &str,
+        kind: Option<&str>,
+        entry: PendingPluginAction,
+    ) {
+        const MAX_PENDING: usize = 256;
+        let key = (
+            path.to_path_buf(),
+            title.to_owned(),
+            kind.map(str::to_owned),
+        );
+        if !self.items.contains_key(&key) {
+            while self.order.len() >= MAX_PENDING {
+                if let Some(old) = self.order.pop_front() {
+                    self.items.remove(&old);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.items.insert(key, entry);
+    }
+
+    pub(super) fn get(
+        &self,
+        path: &Path,
+        title: &str,
+        kind: Option<&str>,
+    ) -> Option<&PendingPluginAction> {
+        let key = (
+            path.to_path_buf(),
+            title.to_owned(),
+            kind.map(str::to_owned),
+        );
+        self.items.get(&key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -619,6 +731,73 @@ impl LspManager {
                 });
         }
     }
+    pub(crate) fn resolve_plugin_completion(
+        &self,
+        path: &Path,
+        content: &str,
+        item: &CompletionItem,
+    ) -> CoreResult<Option<CompletionItem>> {
+        let Some(resolve_id) = item.resolve_id else {
+            return Ok(None);
+        };
+        let Some(service) = self.plugins.service.as_ref() else {
+            return Ok(None);
+        };
+        let expired = || CoreError::InvalidInput("Completion expired".into());
+        let version = self.document_revision(path, content).ok_or_else(expired)?;
+        let entry = {
+            let cache = self
+                .plugins
+                .completion_resolves
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(found) = cache.items.get(&resolve_id) else {
+                return Ok(None);
+            };
+            if found.path != path || found.version != version {
+                return Err(expired());
+            }
+            (found.generation, found.lang_index, found.raw.clone())
+        };
+        let catalog = service.catalog();
+        if catalog.generation != entry.0 {
+            return Err(expired());
+        }
+        if entry.2.get("label").and_then(Value::as_str) != Some(item.label.as_str()) {
+            return Err(expired());
+        }
+        let Some(lang) = catalog.languages.get(entry.1) else {
+            return Err(expired());
+        };
+        let response = service
+            .invoke(Request {
+                generation: catalog.generation,
+                kind: "completionResolve".into(),
+                language: lang.id.clone(),
+                target: path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                text: content.to_owned(),
+                data: entry.2.clone(),
+                ..Default::default()
+            })
+            .map_err(CoreError::ProcessFailed)?;
+        if service.catalog().generation != catalog.generation
+            || self.document_revision(path, content) != Some(version)
+        {
+            return Err(expired());
+        }
+        let resolved = if response.data.is_null() {
+            let mut updated = item.clone();
+            updated.resolve_id = None;
+            updated
+        } else {
+            jsonrpc::resolve_completion_value(entry.2, response.data)?
+        };
+        Ok(Some(resolved))
+    }
 }
 
 fn inactive() -> CoreError {
@@ -992,7 +1171,42 @@ impl Document<'_> {
                 "completion",
                 pos,
                 json!({}),
-                |data| Ok(jsonrpc::parse_completion_response(data)),
+                |data| {
+                    let version = self
+                        .manager
+                        .document_revision(self.path, self.text)
+                        .unwrap_or(0);
+                    let parsed = jsonrpc::parse_completion_response_with_raw(data);
+                    let lang_index = match self.backend {
+                        DocumentBackend::LanguageExtension { index, .. } => index,
+                        DocumentBackend::PluginServer { .. } => 0,
+                    };
+                    let mut cache = self
+                        .manager
+                        .plugins
+                        .completion_resolves
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    cache.clear_generation(self.catalog.generation);
+                    Ok(parsed
+                        .into_iter()
+                        .map(|(mut item, raw)| {
+                            if raw.get("data").is_some_and(|v| !v.is_null())
+                                && version > 0
+                                && matches!(self.backend, DocumentBackend::LanguageExtension { .. })
+                            {
+                                item.resolve_id = Some(cache.insert(
+                                    self.catalog.generation,
+                                    self.path,
+                                    version,
+                                    lang_index,
+                                    raw,
+                                ));
+                            }
+                            item
+                        })
+                        .collect())
+                },
                 |client| client.complete(self.path, pos),
             )?
             .into_iter()

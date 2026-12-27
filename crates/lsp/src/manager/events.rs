@@ -85,6 +85,9 @@ impl LspManager {
                 return Ok(result);
             }
         }
+        if let Some(result) = self.resolve_plugin_completion(path, content, item)? {
+            return Ok(result);
+        }
         Err(expired())
     }
 
@@ -100,10 +103,18 @@ impl LspManager {
                     .save_open(path, content, document.content == content),
             );
         }
+        drop(docs);
+        if let Err(err) = self.update_stub_file(path, Some(content)) {
+            log::debug!("Stub index save update skipped: {err}");
+        }
         result
     }
 
     pub(crate) fn notify_changed(&self, changes: &[WatchedFileChange]) -> CoreResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.apply_stub_watched_changes(changes);
         // Workspace paths are host data. Only trusted built-in adapters see
         // the inventory, filtered again by the server's registered watchers.
         let backends = self
@@ -114,7 +125,7 @@ impl LspManager {
             .iter()
             .map(|(key, backend)| (key.root.clone(), backend.clone()))
             .collect::<Vec<_>>();
-        if changes.is_empty() || backends.is_empty() {
+        if backends.is_empty() {
             return Ok(());
         }
         let changes: Arc<[WatchedFileChange]> = Arc::from(changes);

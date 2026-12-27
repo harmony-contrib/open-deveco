@@ -116,6 +116,7 @@ impl LspManager {
             return;
         }
         let catalog = service.catalog();
+        self.set_stub_workspace_files(root, &paths);
         let files = paths
             .into_iter()
             .filter(|p| eligible(root, p, &catalog))

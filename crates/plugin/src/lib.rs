@@ -953,6 +953,7 @@ impl PluginHost {
             ..Context::default()
         };
         let mut annotation = false;
+        let mut host_text: Option<String> = None;
         let id = match req.kind.as_str() {
             "command" => {
                 let location = req.data["location"].as_str().unwrap_or("commandPalette");
@@ -992,17 +993,40 @@ impl PluginHost {
                     )
                 {
                     return Err("Reserved IDE event payload".into());
+                } else if req.kind == "extension"
+                    && matches!(
+                        ext.point.as_str(),
+                        "index.provider"
+                            | "inspection.provider"
+                            | "completion.weigher"
+                            | "codeInsight.liveTemplate"
+                            | "codeInsight.postfixTemplate"
+                            | "editor.typedHandler"
+                            | "editor.enterHandler"
+                    )
+                    && !req.text.is_empty()
+                {
+                    // Preserve explicit host-owned document text for host-side SyntaxService
+                    // calls without exposing Request::text in generic guest extension payloads.
+                    host_text = Some(std::mem::take(&mut req.text));
                 }
                 ext.plugin_id.clone()
             }
             "refactor" => refactor::authorize(catalog, &mut req)?,
-            kind => catalog
-                .languages
-                .iter()
-                .find(|l| l.id == req.language && l.providers.iter().any(|p| p == kind))
-                .ok_or("Unknown language provider")?
-                .plugin_id
-                .clone(),
+            kind => {
+                let provider = match kind {
+                    "completionResolve" => "completion",
+                    "codeActionResolve" => "codeAction",
+                    other => other,
+                };
+                catalog
+                    .languages
+                    .iter()
+                    .find(|l| l.id == req.language && l.providers.iter().any(|p| p == provider))
+                    .ok_or("Unknown language provider")?
+                    .plugin_id
+                    .clone()
+            }
         };
         let entry = &snapshot.entries[&id];
         let manifest = &entry.package.as_ref().map_err(Clone::clone)?.manifest;
@@ -1098,7 +1122,7 @@ impl PluginHost {
         let api::storage::Reply {
             response: reply,
             storage,
-        } = self.invoke_component(&snapshot, &id, call, background)?;
+        } = self.invoke_component(&snapshot, &id, call, host_text.as_deref(), background)?;
         if let Some(text) = source {
             annotations::check_reply(manifest, &text, &reply)?;
         }

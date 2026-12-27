@@ -214,6 +214,26 @@ fn decode(item: &Value) -> Option<CompletionItem> {
     })
 }
 
+pub(crate) fn parse_with_raw(response: &Value) -> Vec<(CompletionItem, Value)> {
+    let Some(items) = response
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| response.as_array())
+    else {
+        return Vec::new();
+    };
+    let defaults = &response["itemDefaults"];
+    items
+        .iter()
+        .filter_map(|raw| {
+            let item = with_defaults(Cow::Borrowed(raw), defaults)?;
+            let parsed = decode(&item)?;
+            Some((parsed, item.into_owned()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
 pub(super) fn parse(response: &Value) -> Vec<CompletionItem> {
     let Some(items) = response
         .get("items")
@@ -398,7 +418,7 @@ fn parse_native_with_meta(
     decode_items_with_meta(items.into_iter().map(Cow::Owned), &defaults, cache)
 }
 
-fn resolved(mut initial: Value, response: Value) -> CoreResult<CompletionItem> {
+pub(crate) fn resolved(mut initial: Value, response: Value) -> CoreResult<CompletionItem> {
     let error = || CoreError::InvalidInput("Invalid completion resolve response".into());
     let Value::Object(fields) = response else {
         return Err(error());

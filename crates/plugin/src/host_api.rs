@@ -1,6 +1,7 @@
 //! The sole guest-to-host import. Requests carry data, never authority.
 mod files;
 mod https;
+mod lsp;
 mod syntax;
 
 use crate::{
@@ -8,8 +9,9 @@ use crate::{
     api::{
         Request,
         host::{
-            Context, HostCall, HostEvent, HostOptions, NOTIFICATION_GROUPS,
-            NOTIFICATION_SEVERITIES, PluginNotification,
+            Context, HostCall, HostEvent, HostOptions, LspReadBridge, NOTIFICATION_GROUPS,
+            NOTIFICATION_SEVERITIES, PluginNotification, SyntaxNodeAtOptions, SyntaxQueryOptions,
+            SyntaxSubtreeOptions,
         },
     },
     package::valid_id,
@@ -18,10 +20,10 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::{
-        Arc, RwLock, Weak,
+        Arc, Mutex, OnceLock, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc::SyncSender,
     },
@@ -31,11 +33,72 @@ use std::{
 const MAX_CALLS: usize = 128;
 const MAX_BACKGROUND_CALLS: usize = 1024;
 const MAX_REQUEST: usize = 512 << 10;
+const MAX_SYNTAX_DOCUMENT: usize = 2 << 20;
 const MAX_EVENT: usize = 16 << 10;
 const MAX_TRAFFIC: usize = 4 << 20;
 const MAX_BACKGROUND_TRAFFIC: usize = 16 << 20;
 const MAX_HTTPS: usize = 8;
 const MAX_NOTIFICATION_ACTIONS: usize = 4;
+
+type RegistryOwner = Weak<RwLock<Arc<Registry>>>;
+
+#[derive(Default)]
+struct HostBridgeSlot {
+    owner: RegistryOwner,
+    syntax_service: Option<Arc<dyn open_deveco_core::SyntaxService>>,
+    lsp_read: Option<Arc<dyn LspReadBridge>>,
+}
+
+static HOST_BRIDGES: OnceLock<Mutex<HashMap<usize, HostBridgeSlot>>> = OnceLock::new();
+
+fn bridges() -> &'static Mutex<HashMap<usize, HostBridgeSlot>> {
+    HOST_BRIDGES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_bridge_slot_mut(
+    current: &Arc<RwLock<Arc<Registry>>>,
+    update: impl FnOnce(&mut HostBridgeSlot) -> Result<(), String>,
+) -> Result<(), String> {
+    let key = Arc::as_ptr(current) as usize;
+    let owner = Arc::downgrade(current);
+    let mut map = bridges().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, slot| slot.owner.strong_count() > 0);
+    let slot = map.entry(key).or_insert_with(|| HostBridgeSlot {
+        owner: owner.clone(),
+        ..Default::default()
+    });
+    if !slot.owner.ptr_eq(&owner) {
+        *slot = HostBridgeSlot {
+            owner,
+            ..Default::default()
+        };
+    }
+    update(slot)
+}
+
+pub(super) fn syntax_service_bridge(
+    current: &RegistryOwner,
+) -> Option<Arc<dyn open_deveco_core::SyntaxService>> {
+    let key = current.as_ptr() as usize;
+    let map = bridges().lock().unwrap_or_else(|e| e.into_inner());
+    let slot = map.get(&key)?;
+    if slot.owner.ptr_eq(current) {
+        slot.syntax_service.clone()
+    } else {
+        None
+    }
+}
+
+pub(super) fn lsp_read_bridge(current: &RegistryOwner) -> Option<Arc<dyn LspReadBridge>> {
+    let key = current.as_ptr() as usize;
+    let map = bridges().lock().unwrap_or_else(|e| e.into_inner());
+    let slot = map.get(&key)?;
+    if slot.owner.ptr_eq(current) {
+        slot.lsp_read.clone()
+    } else {
+        None
+    }
+}
 
 pub(super) fn validate(options: &HostOptions, permissions: &[String]) -> Result<(), String> {
     for (permission, scopes) in [
@@ -71,11 +134,38 @@ impl PluginHost {
             .map_err(|_| "Plugin event sender already set".to_owned())
     }
 
+    /// Register the host `SyntaxService` for incremental queries, node lookups,
+    /// and subtree inspection across large documents.
+    pub fn set_syntax_service(
+        &self,
+        service: Arc<dyn open_deveco_core::SyntaxService>,
+    ) -> Result<(), String> {
+        with_bridge_slot_mut(&self.current, |slot| {
+            if slot.syntax_service.is_some() {
+                return Err("Syntax service already set".to_owned());
+            }
+            slot.syntax_service = Some(service);
+            Ok(())
+        })
+    }
+
+    /// Register the host semantic LSP bridge (`lsp.read`).
+    pub fn set_lsp_read_bridge(&self, bridge: Arc<dyn LspReadBridge>) -> Result<(), String> {
+        with_bridge_slot_mut(&self.current, |slot| {
+            if slot.lsp_read.is_some() {
+                return Err("LSP semantic bridge already set".to_owned());
+            }
+            slot.lsp_read = Some(bridge);
+            Ok(())
+        })
+    }
+
     pub(super) fn host_context(
         &self,
         snapshot: &Registry,
         id: &str,
         request: &Request,
+        host_text: Option<&str>,
         background: bool,
     ) -> Result<HostContext, String> {
         let manifest = &snapshot.entries[id]
@@ -90,12 +180,13 @@ impl PluginHost {
                     .iter()
                     .any(|ext| ext.id == request.command && ext.point == "plugin.events"));
         // Never infer a document from a target, path, event or guest data.
+        let syntax_source = host_text.unwrap_or(&request.text);
         let text = (!incoming
-            && !request.text.is_empty()
-            && request.text.len() <= MAX_REQUEST
+            && !syntax_source.is_empty()
+            && syntax_source.len() <= MAX_SYNTAX_DOCUMENT
             && snapshot.catalog.has_permission(id, "syntax.read")
             && snapshot.catalog.has_permission(id, "editor.read-document"))
-        .then(|| Arc::<str>::from(request.text.as_str()));
+        .then(|| Arc::<str>::from(syntax_source));
         Ok(HostContext {
             text,
             syntax: self.syntax.get().cloned(),
@@ -253,6 +344,17 @@ impl HostContext {
         if self.calls > self.call_limit() || self.traffic > self.traffic_limit() {
             return Err("Host request quota exceeded".into());
         }
+        if lsp::is_active()
+            && matches!(
+                call,
+                HostCall::LspDefinition { .. }
+                    | HostCall::LspReferences { .. }
+                    | HostCall::LspHover { .. }
+                    | HostCall::LspDocumentSymbols { .. }
+            )
+        {
+            return Err("Reentrant lsp.read host call rejected".into());
+        }
         let result = match call {
             HostCall::Project {} => {
                 self.authorized(Some("project.read"), deadline, |registry| {
@@ -268,6 +370,85 @@ impl HostContext {
             HostCall::DocumentSyntaxTree { language, uri } => {
                 self.syntax_tree(language, Some(&uri), deadline)?
             }
+            HostCall::SyntaxQuery {
+                language,
+                uri,
+                query,
+                start,
+                end,
+                include_unnamed,
+                include_trivia,
+                max_matches,
+            } => self.syntax_query(
+                language,
+                uri.as_deref(),
+                SyntaxQueryOptions {
+                    query,
+                    start,
+                    end,
+                    include_unnamed,
+                    include_trivia,
+                    max_matches,
+                },
+                deadline,
+            )?,
+            HostCall::SyntaxNodeAt {
+                language,
+                uri,
+                offset,
+                include_unnamed,
+                include_trivia,
+            } => self.syntax_node_at(
+                language,
+                uri.as_deref(),
+                SyntaxNodeAtOptions {
+                    offset,
+                    include_unnamed,
+                    include_trivia,
+                },
+                deadline,
+            )?,
+            HostCall::SyntaxSubtree {
+                language,
+                uri,
+                node_id,
+                start,
+                end,
+                depth,
+                include_unnamed,
+                include_trivia,
+                max_nodes,
+            } => self.syntax_subtree(
+                language,
+                uri.as_deref(),
+                SyntaxSubtreeOptions {
+                    node_id,
+                    start,
+                    end,
+                    depth,
+                    include_unnamed,
+                    include_trivia,
+                    max_nodes,
+                },
+                deadline,
+            )?,
+            HostCall::LspDefinition {
+                path,
+                line,
+                character,
+            } => self.lsp_definition(path, line, character, deadline)?,
+            HostCall::LspReferences {
+                path,
+                line,
+                character,
+                include_declaration,
+            } => self.lsp_references(path, line, character, include_declaration, deadline)?,
+            HostCall::LspHover {
+                path,
+                line,
+                character,
+            } => self.lsp_hover(path, line, character, deadline)?,
+            HostCall::LspDocumentSymbols { path } => self.lsp_document_symbols(path, deadline)?,
             HostCall::Context {} => self.authorized(None, deadline, |_| encode(&self.meta))?,
             HostCall::Log { message } => self.authorized(None, deadline, |_| {
                 if message.len() > 1024 || message.chars().any(char::is_control) {

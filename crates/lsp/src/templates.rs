@@ -32,6 +32,15 @@ fn push_utf16(out: &mut String, units: &mut usize, text: &str) {
 /// Supports `$SELECTION$`, `$CLASS_NAME$`, `$FILE_NAME$`, `$PROJECT_NAME$`,
 /// `${NAME}`, `$END$`, `$0`, `$N`, `${N:default}` and `$$` escapes.
 pub fn expand_template(template: &str, vars: &LiveTemplateVariables) -> ExpandedTemplate {
+    expand_template_with_extras(template, vars, &std::collections::BTreeMap::new())
+}
+
+/// Expand one live template with runtime variables plus dynamic plugin-supplied values.
+pub fn expand_template_with_extras(
+    template: &str,
+    vars: &LiveTemplateVariables,
+    extra: &std::collections::BTreeMap<String, String>,
+) -> ExpandedTemplate {
     let chars: Vec<char> = template.chars().collect();
     let mut out = String::new();
     let mut units = 0usize;
@@ -70,14 +79,15 @@ pub fn expand_template(template: &str, vars: &LiveTemplateVariables) -> Expanded
             k += 1;
         }
         if !name.is_empty() {
+            let resolved = extra.get(&name).cloned().or_else(|| variable(&name, vars));
             if braced && k < chars.len() && chars[k] == '}' {
-                if let Some(value) = variable(&name, vars) {
+                if let Some(value) = resolved {
                     push_utf16(&mut out, &mut units, &value);
                     i = k + 1;
                     continue;
                 }
             } else if !braced && k < chars.len() && chars[k] == '$' {
-                if let Some(value) = variable(&name, vars) {
+                if let Some(value) = resolved {
                     push_utf16(&mut out, &mut units, &value);
                     i = k + 1;
                     continue;

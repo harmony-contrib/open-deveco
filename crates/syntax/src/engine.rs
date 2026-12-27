@@ -1,4 +1,13 @@
-use open_deveco_core::{SyntaxRegion, plugin::GrammarQueries};
+use open_deveco_core::{
+    SyntaxRegion,
+    plugin::{
+        GrammarQueries,
+        host::{
+            PsiNodeInfo, PsiQueryCapture, PsiQueryMatch, PsiQueryResult, PsiSubtree,
+            SyntaxNodeAtOptions, SyntaxQueryOptions, SyntaxSubtreeOptions,
+        },
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ops::{ControlFlow, Range},
@@ -161,8 +170,13 @@ impl Engine {
         self.tree.as_ref()
     }
 
-    pub fn parse(&mut self, text: &str) -> Result<Snapshot, String> {
-        let deadline = Instant::now() + Duration::from_millis(750);
+    /// Ensure the syntax tree matches `text` using incremental parsing when available,
+    /// without running full highlight/outline query passes.
+    pub fn ensure_tree(&mut self, text: &str) -> Result<(), String> {
+        if self.tree.is_some() && self.text == text {
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_millis(1500);
         if let Some(tree) = self.tree.as_mut() {
             tree.edit(&change(&self.text, text));
         }
@@ -172,11 +186,329 @@ impl Engine {
             self.tree.as_ref(),
             Some(ParseOptions::new().progress_callback(&mut progress)),
         );
-        let Some(tree) = &self.tree else {
+        if self.tree.is_none() {
             self.parser.reset();
             return Err("Tree-sitter parse cancelled".into());
-        };
+        }
         text.clone_into(&mut self.text);
+        Ok(())
+    }
+
+    /// Execute a host-side Tree-sitter query over optional byte range without
+    /// hitting whole-tree serialization limits.
+    pub fn syntax_query(&self, opts: &SyntaxQueryOptions) -> Result<PsiQueryResult, String> {
+        let tree = self.tree.as_ref().ok_or("Missing syntax tree")?;
+        if opts.query.is_empty() || opts.query.len() > 64 * 1024 {
+            return Err("Invalid syntax query length".into());
+        }
+        let start = opts.start.unwrap_or(0).min(self.text.len());
+        let end = opts.end.unwrap_or(self.text.len()).min(self.text.len());
+        if start > end {
+            return Err("Invalid syntax query byte range".into());
+        }
+        let query = Query::new(&tree.language(), &opts.query)
+            .map_err(|e| format!("Invalid syntax query: {e}"))?;
+        let max_matches = opts.max_matches.unwrap_or(4096).clamp(1, 32_768) as usize;
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start..end);
+        cursor.set_match_limit(max_matches.saturating_mul(2).min(65_536) as u32);
+        let mut progress = |_: &tree_sitter::QueryCursorState| check_time(deadline);
+        let capture_names = query.capture_names();
+        let mut results = cursor.matches_with_options(
+            &query,
+            tree.root_node(),
+            self.text.as_bytes(),
+            QueryCursorOptions::new().progress_callback(&mut progress),
+        );
+        let mut matches = Vec::new();
+        let mut truncated = false;
+        while let Some(m) = results.next() {
+            if check_time(deadline).is_break() {
+                drop(results);
+                return Err("Tree-sitter query timed out".into());
+            }
+            if matches.len() >= max_matches {
+                truncated = true;
+                break;
+            }
+            let mut captures = Vec::with_capacity(m.captures().len());
+            for c in m.captures() {
+                let name = capture_names
+                    .get(c.index as usize)
+                    .copied()
+                    .unwrap_or_default();
+                let node = node_info(c.node, None, None, &self.text, 1024)?;
+                captures.push(PsiQueryCapture {
+                    name: name.into(),
+                    node,
+                });
+            }
+            matches.push(PsiQueryMatch {
+                pattern_index: m.pattern_index as u32,
+                captures,
+            });
+        }
+        drop(results);
+        if check_time(deadline).is_break() {
+            return Err("Tree-sitter query timed out".into());
+        }
+        Ok(PsiQueryResult {
+            matches,
+            truncated,
+            match_limit_hit: cursor.did_exceed_match_limit(),
+        })
+    }
+
+    /// Look up the deepest CST/AST node at UTF-8 byte `offset`, with optional
+    /// unnamed token and whitespace/comment trivia support.
+    pub fn syntax_node_at(&self, opts: &SyntaxNodeAtOptions) -> Result<PsiNodeInfo, String> {
+        let tree = self.tree.as_ref().ok_or("Missing syntax tree")?;
+        if opts.offset > self.text.len() {
+            return Err("Syntax offset out of bounds".into());
+        }
+        let mut cursor = tree.walk();
+        let probe = if opts.offset == self.text.len() && !self.text.is_empty() {
+            opts.offset - 1
+        } else {
+            opts.offset
+        };
+        let mut landed_in_gap = None;
+        loop {
+            let parent = cursor.node();
+            let prev_count = cursor.goto_first_child_for_byte(probe);
+            if prev_count.is_none() {
+                // Offset may lie after the last child inside `parent` (trailing trivia).
+                if opts.include_trivia && parent.child_count() > 0 {
+                    let last = parent.child(parent.child_count() - 1);
+                    if let Some(last) = last
+                        && opts.offset >= last.end_byte()
+                        && opts.offset <= parent.end_byte()
+                        && last.end_byte() < parent.end_byte()
+                        && self
+                            .text
+                            .get(last.end_byte()..parent.end_byte())
+                            .is_some_and(|s| s.chars().all(char::is_whitespace))
+                    {
+                        landed_in_gap = Some((last.end_byte(), parent.end_byte()));
+                    }
+                }
+                break;
+            }
+            let child = cursor.node();
+            if probe < child.start_byte() {
+                // `probe` falls between previous sibling/parent start and `child`.
+                if opts.include_trivia {
+                    let gap_start = child
+                        .prev_sibling()
+                        .map_or_else(|| parent.start_byte(), |p| p.end_byte());
+                    let gap_end = child.start_byte();
+                    if gap_start < gap_end
+                        && self
+                            .text
+                            .get(gap_start..gap_end)
+                            .is_some_and(|s| s.chars().all(char::is_whitespace))
+                    {
+                        landed_in_gap = Some((gap_start, gap_end));
+                    }
+                }
+                cursor.goto_parent();
+                break;
+            }
+            if !opts.include_trivia && is_comment_or_extra(child) {
+                cursor.goto_parent();
+                break;
+            }
+        }
+        if let Some((start, end)) = landed_in_gap {
+            return Ok(PsiNodeInfo {
+                id: 0,
+                parent: None,
+                kind: "trivia".into(),
+                field: None,
+                named: false,
+                is_error: false,
+                is_missing: false,
+                start,
+                end,
+                child_count: 0,
+                text: self
+                    .text
+                    .get(start..end)
+                    .filter(|s| s.len() <= 4096)
+                    .map(str::to_owned),
+            });
+        }
+        if !opts.include_unnamed {
+            while !cursor.node().is_named() {
+                if !cursor.goto_parent() {
+                    break;
+                }
+            }
+        }
+        node_info(cursor.node(), None, cursor.field_name(), &self.text, 1024)
+    }
+
+    /// Collect a bounded pre-order CST/AST subtree anchored by node ID or byte range.
+    pub fn syntax_subtree(&self, opts: &SyntaxSubtreeOptions) -> Result<PsiSubtree, String> {
+        let tree = self.tree.as_ref().ok_or("Missing syntax tree")?;
+        let root_node = if let Some(target_id) = opts.node_id {
+            find_node_by_id(tree, target_id, opts.start)?
+                .ok_or_else(|| "Unknown syntax node id".to_owned())?
+        } else if opts.start.is_some() || opts.end.is_some() {
+            let s = opts.start.unwrap_or(0).min(self.text.len());
+            let e = opts
+                .end
+                .unwrap_or(self.text.len())
+                .clamp(s, self.text.len());
+            let found = if opts.include_unnamed {
+                tree.root_node().descendant_for_byte_range(s, e)
+            } else {
+                tree.root_node().named_descendant_for_byte_range(s, e)
+            };
+            found.ok_or_else(|| "Syntax range outside tree".to_owned())?
+        } else {
+            tree.root_node()
+        };
+
+        let max_depth = opts.depth.unwrap_or(u32::MAX);
+        let max_nodes = opts.max_nodes.unwrap_or(4096).clamp(1, 65_536) as usize;
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        enum Frame<'t> {
+            Visit {
+                node: tree_sitter::Node<'t>,
+                field: Option<&'t str>,
+                parent: Option<u32>,
+                depth: u32,
+            },
+            Trivia {
+                parent: u32,
+                start: usize,
+                end: usize,
+            },
+        }
+        let mut nodes = Vec::new();
+        let mut truncated = false;
+        let mut stack = vec![Frame::Visit {
+            node: root_node,
+            field: None,
+            parent: None,
+            depth: 0,
+        }];
+        while let Some(frame) = stack.pop() {
+            if check_time(deadline).is_break() {
+                return Err("Syntax subtree walk timed out".into());
+            }
+            if nodes.len() >= max_nodes {
+                truncated = true;
+                break;
+            }
+            match frame {
+                Frame::Trivia { parent, start, end } => {
+                    nodes.push(PsiNodeInfo {
+                        id: 0,
+                        parent: Some(parent),
+                        kind: "trivia".into(),
+                        field: None,
+                        named: false,
+                        is_error: false,
+                        is_missing: false,
+                        start,
+                        end,
+                        child_count: 0,
+                        text: self
+                            .text
+                            .get(start..end)
+                            .filter(|s| s.len() <= 4096)
+                            .map(str::to_owned),
+                    });
+                }
+                Frame::Visit {
+                    node,
+                    field,
+                    parent,
+                    depth,
+                } => {
+                    let local_idx = nodes.len() as u32;
+                    nodes.push(node_info(node, parent, field, &self.text, 512)?);
+                    if depth >= max_depth || node.child_count() == 0 {
+                        continue;
+                    }
+                    let mut children = Vec::new();
+                    let mut cursor = node.walk();
+                    let mut pos = node.start_byte();
+                    if cursor.goto_first_child() {
+                        loop {
+                            let child = cursor.node();
+                            let child_field = cursor.field_name();
+                            if opts.include_trivia && pos < child.start_byte() {
+                                let gap = &self.text[pos..child.start_byte()];
+                                if !gap.is_empty() && gap.chars().all(char::is_whitespace) {
+                                    children.push(Frame::Trivia {
+                                        parent: local_idx,
+                                        start: pos,
+                                        end: child.start_byte(),
+                                    });
+                                }
+                            }
+                            let is_comment = is_comment_or_extra(child);
+                            let keep = if is_comment {
+                                opts.include_trivia
+                            } else {
+                                child.is_named() || opts.include_unnamed
+                            };
+                            if keep {
+                                children.push(Frame::Visit {
+                                    node: child,
+                                    field: child_field,
+                                    parent: Some(local_idx),
+                                    depth: depth + 1,
+                                });
+                            }
+                            pos = child.end_byte();
+                            if !cursor.goto_next_sibling() {
+                                break;
+                            }
+                        }
+                    }
+                    if opts.include_trivia && pos < node.end_byte() {
+                        let gap = &self.text[pos..node.end_byte()];
+                        if !gap.is_empty() && gap.chars().all(char::is_whitespace) {
+                            children.push(Frame::Trivia {
+                                parent: local_idx,
+                                start: pos,
+                                end: node.end_byte(),
+                            });
+                        }
+                    }
+                    for item in children.into_iter().rev() {
+                        stack.push(item);
+                    }
+                }
+            }
+        }
+        Ok(PsiSubtree { nodes, truncated })
+    }
+
+    pub fn parse(&mut self, text: &str) -> Result<Snapshot, String> {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        if self.tree.is_none() || self.text != text {
+            if let Some(tree) = self.tree.as_mut() {
+                tree.edit(&change(&self.text, text));
+            }
+            let mut progress = |_: &tree_sitter::ParseState| check_time(deadline);
+            self.tree = self.parser.parse_with_options(
+                &mut |offset, _| text.as_bytes().get(offset..).unwrap_or_default(),
+                self.tree.as_ref(),
+                Some(ParseOptions::new().progress_callback(&mut progress)),
+            );
+            if self.tree.is_none() {
+                self.parser.reset();
+                return Err("Tree-sitter parse cancelled".into());
+            }
+            text.clone_into(&mut self.text);
+        }
+        let tree = self.tree.as_ref().expect("parsed tree");
         let mut output = Snapshot {
             has_syntax_errors: tree.root_node().has_error(),
             ..Default::default()
@@ -242,7 +574,7 @@ impl Snapshot {
         deadline: Instant,
     ) -> Result<(), String> {
         let mut cursor = QueryCursor::new();
-        cursor.set_match_limit(4096);
+        cursor.set_match_limit(65_536);
         let mut progress = |_: &tree_sitter::QueryCursorState| check_time(deadline);
         let mut results = cursor.matches_with_options(
             query,
@@ -358,4 +690,81 @@ impl Snapshot {
         }
         Ok(())
     }
+}
+
+fn is_comment_or_extra(node: tree_sitter::Node<'_>) -> bool {
+    node.is_extra()
+        || matches!(
+            node.kind(),
+            "comment" | "line_comment" | "block_comment" | "doc_comment"
+        )
+}
+
+fn node_info(
+    node: tree_sitter::Node<'_>,
+    parent: Option<u32>,
+    field: Option<&str>,
+    text: &str,
+    text_cap: usize,
+) -> Result<PsiNodeInfo, String> {
+    let kind = node.kind();
+    if kind.is_empty() || kind.len() > 256 || field.is_some_and(|f| f.len() > 256) {
+        return Err("Invalid syntax node label".into());
+    }
+    let start = node.start_byte();
+    let end = node.end_byte();
+    let snippet = (end.saturating_sub(start) <= text_cap)
+        .then(|| text.get(start..end).map(str::to_owned))
+        .flatten();
+    Ok(PsiNodeInfo {
+        id: node.id() as u64,
+        parent,
+        kind: kind.into(),
+        field: field.map(str::to_owned),
+        named: node.is_named(),
+        is_error: node.is_error(),
+        is_missing: node.is_missing(),
+        start,
+        end,
+        child_count: node.child_count(),
+        text: snippet,
+    })
+}
+
+fn find_node_by_id<'t>(
+    tree: &'t Tree,
+    target_id: u64,
+    hint_start: Option<usize>,
+) -> Result<Option<tree_sitter::Node<'t>>, String> {
+    if let Some(byte) = hint_start {
+        let mut cursor = tree.walk();
+        loop {
+            if cursor.node().id() as u64 == target_id {
+                return Ok(Some(cursor.node()));
+            }
+            if cursor.goto_first_child_for_byte(byte).is_none() {
+                break;
+            }
+        }
+    }
+    let mut stack = vec![tree.root_node()];
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Some(node) = stack.pop() {
+        if check_time(deadline).is_break() {
+            return Err("Syntax node lookup timed out".into());
+        }
+        if node.id() as u64 == target_id {
+            return Ok(Some(node));
+        }
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                stack.push(cursor.node());
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(None)
 }

@@ -1,11 +1,135 @@
-use open_deveco_core::{CoreError, CoreResult, Diagnostic, LanguageId, TextEdit};
-use std::{fs, path::Path, sync::Arc};
+use open_deveco_core::plugin::point::ExtensionPoint;
+use open_deveco_core::plugin::point::code_insight::{
+    InspectionInput, InspectionProvider, TextSpan,
+};
+use open_deveco_core::{
+    CoreError, CoreResult, Diagnostic, DiagnosticSeverity, LanguageId, LintRuleInfo, TextEdit,
+    TextPosition, TextRange,
+};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 use walkdir::WalkDir;
 
 use crate::{
     LspManager,
     oxc_engine::{lint::inspect_with_rtl, policy::Policy},
 };
+
+fn parse_severity(raw: &str) -> DiagnosticSeverity {
+    match raw.to_ascii_lowercase().as_str() {
+        "error" => DiagnosticSeverity::Error,
+        "info" | "information" => DiagnosticSeverity::Information,
+        "hint" | "suggestion" => DiagnosticSeverity::Hint,
+        _ => DiagnosticSeverity::Warning,
+    }
+}
+
+fn severity_tag(level: DiagnosticSeverity) -> &'static str {
+    match level {
+        DiagnosticSeverity::Error => "error",
+        DiagnosticSeverity::Warning => "warn",
+        DiagnosticSeverity::Information => "info",
+        DiagnosticSeverity::Hint => "hint",
+    }
+}
+
+fn lang_aliases(path: &Path, catalog: &open_deveco_core::plugin::Catalog) -> (String, String) {
+    if let Some(lang) = catalog.language_for_path(path) {
+        return (format!("plugin:{}", lang.id), lang.id.clone());
+    }
+    let kind = LanguageId::from_path(path, catalog);
+    let base = match kind {
+        LanguageId::ArkTs => "arkts",
+        LanguageId::TypeScript => "typescript",
+        LanguageId::Cpp => "cpp",
+        LanguageId::Rust => "rust",
+        LanguageId::Cangjie => "cangjie",
+        LanguageId::Json5 => "json5",
+        LanguageId::Css => "css",
+        LanguageId::Hml => "hml",
+        LanguageId::Idl => "idl",
+        LanguageId::Taihe => "taihe",
+        LanguageId::CMake => "cmake",
+        LanguageId::PlainText => "plaintext",
+        LanguageId::Plugin => "plugin",
+    };
+    (base.to_owned(), base.to_owned())
+}
+
+fn inspection_lang_matches(configured: &[String], prefixed: &str, short: &str) -> bool {
+    configured.is_empty()
+        || configured
+            .iter()
+            .any(|l| l == "*" || l.eq_ignore_ascii_case(prefixed) || l.eq_ignore_ascii_case(short))
+}
+
+fn extract_directive_codes(line: &str) -> Option<(bool, Vec<String>)> {
+    let markers = [
+        ("codelinter-disable-next-line", false),
+        ("codelinter-disable-line", true),
+        ("noinspection", false),
+        ("eslint-disable-next-line", false),
+    ];
+    for &(marker, same_line_only) in &markers {
+        if let Some(idx) = line.find(marker) {
+            let prefix = line[..idx].trim_end();
+            let comment_started = prefix.contains("//")
+                || prefix.contains("/*")
+                || prefix.trim_start().starts_with('#');
+            if !comment_started {
+                continue;
+            }
+            let same_line = same_line_only || !line.trim_start().starts_with(['/', '#']);
+            let rest = &line[idx + marker.len()..];
+            let body = rest
+                .split("*/")
+                .next()
+                .unwrap_or(rest)
+                .split("--")
+                .next()
+                .unwrap_or(rest);
+            let codes: Vec<String> = body
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            return Some((same_line, codes));
+        }
+    }
+    None
+}
+
+pub(crate) fn is_inline_suppressed(content: &str, line_1_based: u32, code: Option<&str>) -> bool {
+    let lines: Vec<&str> = content.lines().collect();
+    let idx = line_1_based.saturating_sub(1) as usize;
+    let matches_code = |codes: &[String]| -> bool {
+        codes.is_empty()
+            || codes.iter().any(|c| {
+                c == "all"
+                    || c == "*"
+                    || code.is_some_and(|rule| {
+                        c == rule
+                            || crate::oxc_engine::policy::canonical_code(c)
+                                == crate::oxc_engine::policy::canonical_code(rule)
+                    })
+            })
+    };
+    if let Some(cur) = lines.get(idx)
+        && let Some((same_line, codes)) = extract_directive_codes(cur)
+        && same_line
+        && matches_code(&codes)
+    {
+        return true;
+    }
+    if idx > 0
+        && let Some(prev) = lines.get(idx - 1)
+        && let Some((same_line, codes)) = extract_directive_codes(prev)
+        && !same_line
+        && matches_code(&codes)
+    {
+        return true;
+    }
+    false
+}
 
 fn inspection_kind(path: &Path) -> Option<LanguageId> {
     match LanguageId::builtin(path)? {
@@ -81,6 +205,8 @@ impl LspManager {
                 .diagnostics
             } else if let Some(kind) = inspection_kind(&path) {
                 self.inspect_source(&path, kind, &change.source, policy, self.rtl_project(&path))
+            } else if self.supports_plugin_inspection(&path) {
+                self.inspect_source(&path, LanguageId::Plugin, &change.source, policy, false)
             } else {
                 continue;
             };
@@ -94,6 +220,217 @@ impl LspManager {
         task.report(changes.len(), changes.len())?;
         Ok(diagnostics)
     }
+    pub(crate) fn has_plugin_inspection_providers(&self) -> bool {
+        let Some(service) = self.plugins.service.as_ref() else {
+            return false;
+        };
+        !InspectionProvider::bind(service.as_ref())
+            .providers()
+            .is_empty()
+    }
+
+    pub(crate) fn plugin_lint_rules(&self) -> Vec<LintRuleInfo> {
+        let Some(service) = self.plugins.service.as_ref() else {
+            return Vec::new();
+        };
+        let binding = InspectionProvider::bind(service.as_ref());
+        let mut out = Vec::new();
+        for provider in binding.providers() {
+            let Ok(cfg) = &provider.config else {
+                continue;
+            };
+            for rule in &cfg.rules {
+                let default_severity = parse_severity(&rule.severity);
+                out.push(LintRuleInfo {
+                    code: rule.id.clone(),
+                    group: if rule.group.is_empty() {
+                        format!("Plugin ({})", provider.plugin_id)
+                    } else {
+                        rule.group.clone()
+                    },
+                    enabled: rule.enabled,
+                    severity: default_severity,
+                    default_enabled: rule.enabled,
+                    default_severity,
+                });
+            }
+        }
+        out
+    }
+
+    pub(crate) fn supports_plugin_inspection(&self, path: &Path) -> bool {
+        let Some(service) = self.plugins.service.as_ref() else {
+            return false;
+        };
+        let catalog = service.catalog();
+        if catalog.language_for_path(path).is_some() {
+            return true;
+        }
+        let (prefixed, short) = lang_aliases(path, &catalog);
+        InspectionProvider::bind(service.as_ref())
+            .providers()
+            .iter()
+            .any(|p| {
+                p.executable
+                    && p.config
+                        .as_ref()
+                        .is_ok_and(|c| inspection_lang_matches(&c.languages, &prefixed, &short))
+            })
+    }
+
+    pub(crate) fn collect_plugin_inspections(
+        &self,
+        path: &Path,
+        content: &str,
+        policy: &Policy,
+        selected_range: Option<TextSpan>,
+        fix_codes: &[String],
+    ) -> CoreResult<Vec<(Diagnostic, Vec<TextEdit>)>> {
+        let Some(service) = self.plugins.service.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if !policy.accepts(path) {
+            return Ok(Vec::new());
+        }
+        let catalog = service.catalog();
+        let (prefixed, short) = lang_aliases(path, &catalog);
+        let binding = InspectionProvider::bind(service.as_ref());
+        let uri = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let mut results = Vec::new();
+        for provider in binding.providers() {
+            let Ok(cfg) = &provider.config else {
+                continue;
+            };
+            if !provider.executable || !inspection_lang_matches(&cfg.languages, &prefixed, &short) {
+                continue;
+            }
+            let mut enabled_rules = BTreeMap::new();
+            let mut any_enabled = false;
+            for rule in &cfg.rules {
+                let default_level = parse_severity(&rule.severity);
+                if let Some(level) = policy.plugin_rule_level(&rule.id, rule.enabled, default_level)
+                {
+                    any_enabled = true;
+                    enabled_rules.insert(rule.id.clone(), severity_tag(level).to_owned());
+                } else {
+                    enabled_rules.insert(rule.id.clone(), "off".into());
+                }
+            }
+            if !cfg.rules.is_empty() && !any_enabled {
+                continue;
+            }
+            let input = InspectionInput {
+                uri: uri.clone(),
+                language: prefixed.clone(),
+                text: content.to_owned(),
+                enabled_rules,
+                selected_range,
+                fix_codes: fix_codes.to_vec(),
+            };
+            let output = match binding.invoke_with_text(&provider.id, content.to_owned(), &input) {
+                Ok(output) => output,
+                Err(err) => {
+                    log::debug!("Inspection provider {} failed: {err}", provider.id);
+                    continue;
+                }
+            };
+            for finding in output.findings {
+                let line = finding.range.start_line.saturating_add(1);
+                let col = finding.range.start_col.saturating_add(1);
+                if is_inline_suppressed(content, line, Some(&finding.code)) {
+                    continue;
+                }
+                let default_cfg = cfg.rules.iter().find(|r| r.id == finding.code);
+                let default_enabled = default_cfg.is_none_or(|r| r.enabled);
+                let default_level = default_cfg.map_or_else(
+                    || parse_severity(&finding.severity),
+                    |r| parse_severity(&r.severity),
+                );
+                let Some(severity) =
+                    policy.plugin_rule_level(&finding.code, default_enabled, default_level)
+                else {
+                    continue;
+                };
+                let range = TextRange {
+                    start: TextPosition {
+                        line: finding.range.start_line,
+                        column: finding.range.start_col,
+                    },
+                    end: TextPosition {
+                        line: finding.range.end_line,
+                        column: finding.range.end_col,
+                    },
+                };
+                let diag = Diagnostic {
+                    file: path.to_path_buf(),
+                    line,
+                    column: col,
+                    range: Some(range),
+                    severity,
+                    message: finding.message,
+                    code: Some(finding.code),
+                };
+                let edits = finding
+                    .fix_edits
+                    .into_iter()
+                    .map(|e| TextEdit {
+                        range: TextRange {
+                            start: TextPosition {
+                                line: e.range.start_line,
+                                column: e.range.start_col,
+                            },
+                            end: TextPosition {
+                                line: e.range.end_line,
+                                column: e.range.end_col,
+                            },
+                        },
+                        new_text: e.new_text,
+                    })
+                    .collect();
+                results.push((diag, edits));
+            }
+        }
+        Ok(results)
+    }
+
+    pub(crate) fn plugin_inspection_fixes(
+        &self,
+        path: &Path,
+        content: &str,
+        rows: &[Diagnostic],
+    ) -> CoreResult<Vec<TextEdit>> {
+        let policy = self.policy_for(path)?;
+        let fix_codes: Vec<String> = rows.iter().filter_map(|r| r.code.clone()).collect();
+        let findings = self.collect_plugin_inspections(path, content, &policy, None, &fix_codes)?;
+        let mut edits = Vec::new();
+        for (diag, mut fix_edits) in findings {
+            if !fix_edits.is_empty()
+                && rows.iter().any(|r| {
+                    r.file == diag.file
+                        && r.code == diag.code
+                        && r.line == diag.line
+                        && r.column == diag.column
+                })
+            {
+                let mut candidate = edits.clone();
+                candidate.extend(fix_edits.iter().cloned());
+                if TextEdit::apply_all(content, &candidate).is_ok() {
+                    edits.append(&mut fix_edits);
+                } else {
+                    log::debug!(
+                        "Skipping conflicting or invalid plugin fix edits for {:?}",
+                        diag.code
+                    );
+                }
+            }
+        }
+        Ok(edits)
+    }
+
     fn inspect_source(
         &self,
         path: &Path,
@@ -132,6 +469,22 @@ impl LspManager {
                 });
                 rows.extend(external);
             }
+        } else if kind == LanguageId::Plugin
+            && let Ok(plugin_rows) = self.dispatch(path, source).first(
+                crate::registry::Method::Diagnostics,
+                |c| Ok(Some(c.document_diagnostics(path).unwrap_or_default())),
+                |d| d.diagnostics().map(Some),
+            )
+            && let Some(plugin_rows) = plugin_rows
+        {
+            rows.extend(
+                plugin_rows
+                    .into_iter()
+                    .filter(|d| !is_inline_suppressed(source, d.line, d.code.as_deref())),
+            );
+        }
+        if let Ok(extra) = self.collect_plugin_inspections(path, source, policy, None, &[]) {
+            rows.extend(extra.into_iter().map(|(diag, _)| diag));
         }
         rows
     }
@@ -157,7 +510,7 @@ impl LspManager {
         }
         let base = self.lint_policy.load(root)?;
         let policy = if groups.is_empty() {
-            base
+            base.clone()
         } else {
             Arc::new(base.limited(groups))
         };
@@ -166,9 +519,24 @@ impl LspManager {
         } else {
             self.inspect_workspace(root, task, under, &policy)?
         };
+        let plugin_group_codes: std::collections::HashSet<String> = if groups.is_empty() {
+            Default::default()
+        } else {
+            base.rules_info_with_plugins(&self.plugin_lint_rules())
+                .into_iter()
+                .filter(|rule| rule.enabled && groups.contains(&rule.group))
+                .map(|rule| rule.code)
+                .collect()
+        };
         rows.retain(|row| {
             under.is_none_or(|p| row.file.starts_with(p))
-                && (groups.is_empty() || row.code.as_deref().is_some_and(|id| policy.enabled(id)))
+                && (groups.is_empty()
+                    || row.code.as_deref().is_some_and(|id| {
+                        policy.enabled(id)
+                            || plugin_group_codes.contains(id)
+                            || plugin_group_codes
+                                .contains(crate::oxc_engine::policy::canonical_code(id))
+                    }))
         });
         Ok(rows)
     }
@@ -198,7 +566,7 @@ impl LspManager {
             .filter(|(path, doc)| {
                 path.starts_with(root)
                     && under.is_none_or(|p| path.starts_with(p))
-                    && matches!(
+                    && (matches!(
                         doc.language,
                         LanguageId::ArkTs
                             | LanguageId::TypeScript
@@ -206,7 +574,8 @@ impl LspManager {
                             | LanguageId::Json5
                             | LanguageId::Hml
                             | LanguageId::Css
-                    )
+                            | LanguageId::Plugin
+                    ) || self.supports_plugin_inspection(path))
             })
             .map(|(path, doc)| (path.clone(), doc.content.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
@@ -246,6 +615,9 @@ impl LspManager {
                     | LanguageId::Hml
                     | LanguageId::Css),
                 ) if policy.accepts(path) => k,
+                _ if policy.accepts(path) && self.supports_plugin_inspection(path) => {
+                    LanguageId::Plugin
+                }
                 _ => continue,
             };
             files.push((entry, kind));
@@ -277,7 +649,9 @@ impl LspManager {
                     sdk.as_deref(),
                 ));
             }
-            if inspection_kind(path).is_some() && policy.accepts(path) {
+            if (inspection_kind(path).is_some() || kind == LanguageId::Plugin)
+                && policy.accepts(path)
+            {
                 // A narrowed walk may never enter the sibling resources directory.
                 let rtl = rtl || (under.is_some() && self.rtl_project(path));
                 diagnostics.extend(self.inspect_source(path, kind, &text, policy, rtl));

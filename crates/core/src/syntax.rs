@@ -38,6 +38,39 @@ pub trait SyntaxService: Send + Sync {
             "No syntax tree provider".into(),
         ))
     }
+    /// Execute a host-side Tree-sitter query over optional range without whole-tree flattening.
+    fn syntax_query(
+        &self,
+        _language: &str,
+        _text: &str,
+        _options: &crate::plugin::host::SyntaxQueryOptions,
+    ) -> CoreResult<crate::plugin::host::PsiQueryResult> {
+        Err(crate::CoreError::InvalidInput(
+            "No syntax query provider".into(),
+        ))
+    }
+    /// Inspect the deepest CST node at `options.offset`, optionally including unnamed tokens or trivia.
+    fn syntax_node_at(
+        &self,
+        _language: &str,
+        _text: &str,
+        _options: &crate::plugin::host::SyntaxNodeAtOptions,
+    ) -> CoreResult<crate::plugin::host::PsiNodeInfo> {
+        Err(crate::CoreError::InvalidInput(
+            "No syntax node lookup provider".into(),
+        ))
+    }
+    /// Inspect a bounded subtree anchored by node ID or byte range, preserving unnamed tokens and trivia.
+    fn syntax_subtree(
+        &self,
+        _language: &str,
+        _text: &str,
+        _options: &crate::plugin::host::SyntaxSubtreeOptions,
+    ) -> CoreResult<crate::plugin::host::PsiSubtree> {
+        Err(crate::CoreError::InvalidInput(
+            "No syntax subtree provider".into(),
+        ))
+    }
     /// Native grammar name or `plugin:<id>`. All ranges are UTF-8 byte offsets.
     fn highlight(&self, _language: &str, _text: &str) -> CoreResult<Vec<PluginHighlight>> {
         Ok(Vec::new())

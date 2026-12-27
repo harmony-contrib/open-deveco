@@ -15,7 +15,14 @@ mod worker;
 use engine::{Engine, Snapshot};
 use open_deveco_core::{
     CoreError, CoreResult, PluginHighlight, SyntaxService, SyntaxStructure,
-    plugin::{Language, NoPlugins, PluginService},
+    plugin::{
+        Language, NoPlugins, PluginService,
+        host::{
+            PsiNodeInfo, PsiQueryResult, PsiSubtree, SyntaxNodeAtOptions, SyntaxQueryOptions,
+            SyntaxSubtreeOptions,
+        },
+        psi::{validate_query_result, validate_subtree},
+    },
 };
 #[cfg(not(target_env = "ohos"))]
 use std::path::PathBuf;
@@ -42,6 +49,20 @@ struct Document {
 }
 
 impl Document {
+    fn ensure_tree(&mut self, text: &str) -> Result<(), String> {
+        if let Some((previous, _)) = &self.last
+            && previous == text
+        {
+            return Ok(());
+        }
+        match &mut self.parser {
+            Parser::Native(engine) => engine.ensure_tree(text),
+            #[cfg(not(target_env = "ohos"))]
+            Parser::Guest(worker) => worker.ensure_tree(text),
+            _ => Err("No Tree-sitter grammar registered".into()),
+        }
+    }
+
     fn parse(&mut self, text: &str) -> Result<Arc<Snapshot>, String> {
         if let Some((previous, snapshot)) = &self.last
             && previous == text
@@ -175,7 +196,7 @@ impl SyntaxManager {
         language: &str,
         text: &str,
     ) -> CoreResult<Vec<open_deveco_core::plugin::host::SyntaxNode>> {
-        self.with_document(language, text, |parser, _| {
+        self.with_document_tree(language, text, |parser| {
             let nodes = match parser {
                 Parser::Native(engine) => engine.nodes()?,
                 #[cfg(not(target_env = "ohos"))]
@@ -199,11 +220,84 @@ impl SyntaxManager {
         })
     }
 
+    pub fn syntax_query(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxQueryOptions,
+    ) -> CoreResult<PsiQueryResult> {
+        let result = self.with_document_tree(language, text, |parser| match parser {
+            Parser::Native(engine) => engine.syntax_query(options),
+            #[cfg(not(target_env = "ohos"))]
+            Parser::Guest(worker) => worker.syntax_query(options),
+            _ => Err("No Tree-sitter grammar registered".into()),
+        })?;
+        validate_query_result(text, &result).map_err(CoreError::ProcessFailed)?;
+        Ok(result)
+    }
+
+    pub fn syntax_node_at(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxNodeAtOptions,
+    ) -> CoreResult<PsiNodeInfo> {
+        let node = self.with_document_tree(language, text, |parser| match parser {
+            Parser::Native(engine) => engine.syntax_node_at(options),
+            #[cfg(not(target_env = "ohos"))]
+            Parser::Guest(worker) => worker.syntax_node_at(options),
+            _ => Err("No Tree-sitter grammar registered".into()),
+        })?;
+        if node.kind.is_empty() || node.slice(text).is_none() {
+            return Err(CoreError::ProcessFailed(
+                "Invalid syntax node offset".into(),
+            ));
+        }
+        Ok(node)
+    }
+
+    pub fn syntax_subtree(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxSubtreeOptions,
+    ) -> CoreResult<PsiSubtree> {
+        let subtree = self.with_document_tree(language, text, |parser| match parser {
+            Parser::Native(engine) => engine.syntax_subtree(options),
+            #[cfg(not(target_env = "ohos"))]
+            Parser::Guest(worker) => worker.syntax_subtree(options),
+            _ => Err("No Tree-sitter grammar registered".into()),
+        })?;
+        validate_subtree(text, &subtree).map_err(CoreError::ProcessFailed)?;
+        Ok(subtree)
+    }
+
+    fn with_document_tree<T>(
+        &self,
+        language: &str,
+        text: &str,
+        read: impl FnOnce(&mut Parser) -> Result<T, String>,
+    ) -> CoreResult<T> {
+        self.with_parser(language, text, false, |parser, _| read(parser))
+    }
+
     fn with_document<T>(
         &self,
         language: &str,
         text: &str,
         read: impl FnOnce(&mut Parser, Arc<Snapshot>) -> Result<T, String>,
+    ) -> CoreResult<T> {
+        self.with_parser(language, text, true, |parser, snapshot| {
+            read(parser, snapshot.expect("snapshot requested"))
+        })
+    }
+
+    fn with_parser<T>(
+        &self,
+        language: &str,
+        text: &str,
+        collect_snapshot: bool,
+        read: impl FnOnce(&mut Parser, Option<Arc<Snapshot>>) -> Result<T, String>,
     ) -> CoreResult<T> {
         let limit = if language.starts_with("plugin:") {
             512 * 1024
@@ -254,7 +348,14 @@ impl SyntaxManager {
             .as_ref()
             .map_err(|error| CoreError::InvalidInput(error.clone()))?;
         let mut document = document.lock().unwrap();
-        let snapshot = document.parse(text).map_err(CoreError::ProcessFailed)?;
+        let snapshot = if collect_snapshot {
+            Some(document.parse(text).map_err(CoreError::ProcessFailed)?)
+        } else {
+            document
+                .ensure_tree(text)
+                .map_err(CoreError::ProcessFailed)?;
+            None
+        };
         let output = read(&mut document.parser, snapshot).map_err(CoreError::ProcessFailed)?;
         drop(document);
         if generation.is_some_and(|g| g != self.plugins.catalog().generation) {
@@ -309,6 +410,33 @@ impl SyntaxService for SyntaxManager {
         text: &str,
     ) -> CoreResult<Vec<open_deveco_core::plugin::host::SyntaxNode>> {
         SyntaxManager::syntax_tree(self, language, text)
+    }
+
+    fn syntax_query(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxQueryOptions,
+    ) -> CoreResult<PsiQueryResult> {
+        SyntaxManager::syntax_query(self, language, text, options)
+    }
+
+    fn syntax_node_at(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxNodeAtOptions,
+    ) -> CoreResult<PsiNodeInfo> {
+        SyntaxManager::syntax_node_at(self, language, text, options)
+    }
+
+    fn syntax_subtree(
+        &self,
+        language: &str,
+        text: &str,
+        options: &SyntaxSubtreeOptions,
+    ) -> CoreResult<PsiSubtree> {
+        SyntaxManager::syntax_subtree(self, language, text, options)
     }
 
     fn languages(&self) -> &'static [&'static str] {

@@ -14,8 +14,10 @@
 pub use crate::api::ContextValue;
 use crate::api::host::HostCall;
 pub use crate::api::host::{
-    Context, DirEntry, HostEvent, HttpMethod, HttpResponse, NotificationAction, Project,
-    ProjectModule, SyntaxNode,
+    Context, DirEntry, HostEvent, HttpMethod, HttpResponse, LspHoverResult, LspPoint, LspSpan,
+    LspSymbolEntry, LspTargetLocation, NotificationAction, Project, ProjectModule, PsiNodeInfo,
+    PsiQueryCapture, PsiQueryMatch, PsiQueryResult, PsiSubtree, SyntaxNode, SyntaxNodeAtOptions,
+    SyntaxQueryOptions, SyntaxSubtreeOptions,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
@@ -74,6 +76,160 @@ pub fn document_syntax_tree(language: &str, uri: &str) -> Result<Vec<SyntaxNode>
         language: language.into(),
         uri: uri.into(),
     })
+}
+
+/// Run an incremental host-side Tree-sitter `.scm` query over the current document
+/// within an optional byte `[start, end)` range (`syntax.read` + `editor.read-document`).
+pub fn syntax_query(
+    language: &str,
+    query: &str,
+    range: Option<(usize, usize)>,
+) -> Result<PsiQueryResult, String> {
+    call(HostCall::SyntaxQuery {
+        language: language.into(),
+        uri: None,
+        query: query.into(),
+        start: range.map(|(s, _)| s),
+        end: range.map(|(_, e)| e),
+        include_unnamed: false,
+        include_trivia: false,
+        max_matches: None,
+    })
+}
+
+/// Run a parameterized host-side Tree-sitter `.scm` query on the current document
+/// or an authorized refactoring snapshot (`uri`).
+pub fn syntax_query_with(
+    language: &str,
+    uri: Option<&str>,
+    options: SyntaxQueryOptions,
+) -> Result<PsiQueryResult, String> {
+    call(HostCall::SyntaxQuery {
+        language: language.into(),
+        uri: uri.map(str::to_owned),
+        query: options.query,
+        start: options.start,
+        end: options.end,
+        include_unnamed: options.include_unnamed,
+        include_trivia: options.include_trivia,
+        max_matches: options.max_matches,
+    })
+}
+
+/// Inspect the deepest CST/AST node at UTF-8 byte `offset`.
+pub fn syntax_node_at(
+    language: &str,
+    offset: usize,
+    include_unnamed: bool,
+) -> Result<PsiNodeInfo, String> {
+    call(HostCall::SyntaxNodeAt {
+        language: language.into(),
+        uri: None,
+        offset,
+        include_unnamed,
+        include_trivia: false,
+    })
+}
+
+/// Inspect the deepest CST/AST node with full control over trivia and snapshot URI.
+pub fn syntax_node_at_with(
+    language: &str,
+    uri: Option<&str>,
+    options: SyntaxNodeAtOptions,
+) -> Result<PsiNodeInfo, String> {
+    call(HostCall::SyntaxNodeAt {
+        language: language.into(),
+        uri: uri.map(str::to_owned),
+        offset: options.offset,
+        include_unnamed: options.include_unnamed,
+        include_trivia: options.include_trivia,
+    })
+}
+
+/// Inspect a bounded subtree anchored at a node ID or byte range, preserving
+/// unnamed tokens, comments, and whitespace trivia when requested.
+pub fn syntax_subtree(
+    language: &str,
+    node_id_or_range: Option<(u64, Option<(usize, usize)>)>,
+    depth: Option<u32>,
+    include_trivia: bool,
+) -> Result<PsiSubtree, String> {
+    let (node_id, range) = match node_id_or_range {
+        Some((id, range)) => (Some(id), range),
+        None => (None, None),
+    };
+    call(HostCall::SyntaxSubtree {
+        language: language.into(),
+        uri: None,
+        node_id,
+        start: range.map(|(s, _)| s),
+        end: range.map(|(_, e)| e),
+        depth,
+        include_unnamed: include_trivia,
+        include_trivia,
+        max_nodes: None,
+    })
+}
+
+/// Inspect a bounded subtree with explicit `SyntaxSubtreeOptions` and optional snapshot URI.
+pub fn syntax_subtree_with(
+    language: &str,
+    uri: Option<&str>,
+    options: SyntaxSubtreeOptions,
+) -> Result<PsiSubtree, String> {
+    call(HostCall::SyntaxSubtree {
+        language: language.into(),
+        uri: uri.map(str::to_owned),
+        node_id: options.node_id,
+        start: options.start,
+        end: options.end,
+        depth: options.depth,
+        include_unnamed: options.include_unnamed,
+        include_trivia: options.include_trivia,
+        max_nodes: options.max_nodes,
+    })
+}
+
+/// Resolve definitions via built-in semantic language servers (`lsp.read`).
+pub fn lsp_definition(
+    path: &str,
+    line: u32,
+    character: u32,
+) -> Result<Vec<LspTargetLocation>, String> {
+    call(HostCall::LspDefinition {
+        path: path.into(),
+        line,
+        character,
+    })
+}
+
+/// Find references via built-in semantic language servers (`lsp.read`).
+pub fn lsp_references(
+    path: &str,
+    line: u32,
+    character: u32,
+    include_declaration: bool,
+) -> Result<Vec<LspTargetLocation>, String> {
+    call(HostCall::LspReferences {
+        path: path.into(),
+        line,
+        character,
+        include_declaration,
+    })
+}
+
+/// Query hover type/documentation via built-in semantic language servers (`lsp.read`).
+pub fn lsp_hover(path: &str, line: u32, character: u32) -> Result<Option<LspHoverResult>, String> {
+    call(HostCall::LspHover {
+        path: path.into(),
+        line,
+        character,
+    })
+}
+
+/// Query semantic document symbols via built-in semantic language servers (`lsp.read`).
+pub fn lsp_document_symbols(path: &str) -> Result<Vec<LspSymbolEntry>, String> {
+    call(HostCall::LspDocumentSymbols { path: path.into() })
 }
 
 /// Iterate direct children as (index, node) pairs in document order.

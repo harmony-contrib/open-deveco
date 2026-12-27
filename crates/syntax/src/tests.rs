@@ -257,3 +257,110 @@ fn markdown_and_toml_highlight_inject_fold_and_outline() {
         toml_struct.outline
     );
 }
+
+#[test]
+fn five_thousand_line_arkts_file_queries_and_subtrees_without_truncation() {
+    use open_deveco_core::plugin::host::{
+        SyntaxNodeAtOptions, SyntaxQueryOptions, SyntaxSubtreeOptions,
+    };
+
+    let mut source = String::with_capacity(320 * 1024);
+    for i in 0..5200 {
+        source.push_str(&format!("const v_{i}: number = {i}; // comment line {i}\n"));
+    }
+    let marker = "const targetTailArrow = (x: number): number => x + 1;\n";
+    let marker_offset = source.len();
+    source.push_str(marker);
+
+    let syntax = SyntaxManager::default();
+    // Legacy whole-tree serialization remains capped at 4096 nodes.
+    assert!(
+        syntax
+            .syntax_tree("arkts", &source)
+            .unwrap_err()
+            .to_string()
+            .contains("node or time limit")
+    );
+
+    // Host-side ranged .scm query operates accurately beyond line 5,000 without truncation.
+    let tail_query = syntax
+        .syntax_query(
+            "arkts",
+            &source,
+            &SyntaxQueryOptions {
+                query: "(identifier) @id (comment) @doc".into(),
+                start: Some(marker_offset.saturating_sub(128)),
+                end: Some(source.len()),
+                include_unnamed: false,
+                include_trivia: false,
+                max_matches: Some(128),
+            },
+        )
+        .expect("ranged query on 5200+ line ArkTS succeeds");
+    assert!(!tail_query.truncated);
+    assert!(tail_query.matches.iter().any(|m| {
+        m.captures
+            .iter()
+            .any(|c| c.name == "id" && c.node.text.as_deref() == Some("targetTailArrow"))
+    }));
+
+    // Unnamed token lookup at `=>` on line 5201+.
+    let arrow_offset = marker_offset + marker.find("=>").expect("arrow offset");
+    let arrow_node = syntax
+        .syntax_node_at(
+            "arkts",
+            &source,
+            &SyntaxNodeAtOptions {
+                offset: arrow_offset,
+                include_unnamed: true,
+                include_trivia: false,
+            },
+        )
+        .expect("unnamed token lookup");
+    assert!(!arrow_node.named);
+    assert_eq!(arrow_node.text.as_deref(), Some("=>"));
+
+    // Bounded subtree including unnamed tokens, comments, and whitespace trivia.
+    let marker_end = marker_offset + marker.trim_end().len();
+    let sub_with_trivia = syntax
+        .syntax_subtree(
+            "arkts",
+            &source,
+            &SyntaxSubtreeOptions {
+                node_id: None,
+                start: Some(marker_offset),
+                end: Some(marker_end),
+                depth: Some(6),
+                include_unnamed: true,
+                include_trivia: true,
+                max_nodes: Some(256),
+            },
+        )
+        .expect("subtree with trivia");
+    assert!(sub_with_trivia.nodes.iter().any(|n| n.kind == "trivia"));
+    assert!(
+        sub_with_trivia
+            .nodes
+            .iter()
+            .any(|n| !n.named && n.kind == "=>")
+    );
+
+    // Same subtree without unnamed tokens or trivia omits punctuation & trivia nodes.
+    let sub_ast_only = syntax
+        .syntax_subtree(
+            "arkts",
+            &source,
+            &SyntaxSubtreeOptions {
+                node_id: None,
+                start: Some(marker_offset),
+                end: Some(marker_end),
+                depth: Some(6),
+                include_unnamed: false,
+                include_trivia: false,
+                max_nodes: Some(256),
+            },
+        )
+        .expect("ast subtree");
+    assert!(!sub_ast_only.nodes.iter().any(|n| n.kind == "trivia"));
+    assert!(!sub_ast_only.nodes.iter().any(|n| !n.named));
+}

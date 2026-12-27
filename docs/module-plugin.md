@@ -217,6 +217,7 @@ config = { events = ["document.opened", "document.saved"], extensions = ["demo"]
 | `editor.read-workspace` | 同一工程已打开的同语言文档，须同时声明 `workspace = true` |
 | `editor.edit-workspace` | 允许返回跨文档重命名建议，宿主逐一验证快照后统一应用 |
 | `editor.index-workspace` | 允许语言模块将匹配的索引文档加入已有工作区上下文，另需 `workspace = true`、`index_workspace = true`、文档和工作区读取权限 |
+| `lsp.read` | 查询内置语言服务器和离线语义索引（`definition` / `references` / `hover` / `documentSymbol`），受工作区路径边界与非重入守卫限制 |
 | `service.call.<插件 ID>` | 调用一个已声明依赖的服务，服务端须明确接受客户端 |
 | `storage.private` | 读写每个安装实例的私有明文 JSON，上限 256 键、64 KiB |
 | `storage.secrets` | 通过操作系统密钥库按插件 ID 与工作区读写加密凭据 |

@@ -82,6 +82,12 @@ scripts/test-plugin.sh
 
 `SyntaxService::syntax_tree` 从同一次解析提取最多 4096 个命名节点，保留父节点序号、字段、类型和 UTF-8 区间。`SyntaxStructure::has_syntax_errors` 反映根节点的错误状态，增量修复后重新计算。宿主在接受[节点编辑](module-plugin-sdk.md#api-16-的节点级重构)前重解析候选文本，语法层不提交编辑。
 
+为支持 5,000 行以上的大型文件与未命名标记/注释/空白分析，`SyntaxService` 额外提供三项宿主侧增量查询原语（原生与 Wasm `--syntax-worker` 均受支持，不再受整树 4,096 节点上限限制）：
+
+- `SyntaxService::syntax_query`：在指定 UTF-8 字节区间上直接执行 Tree-sitter `.scm` 查询并按 `max_matches` 截断。
+- `SyntaxService::syntax_node_at`：按字节偏移查找最深 CST/AST 节点，通过 `include_unnamed` 和 `include_trivia` 控制是否暴露未命名标记、注释与空白 trivia。
+- `SyntaxService::syntax_subtree`：按节点 ID 或字节区间提取有界前序子树（支持 `depth`、`max_nodes`、`include_unnamed` 与 `include_trivia`）。
+
 ## Gutter 测试与预览解析
 
 `SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。

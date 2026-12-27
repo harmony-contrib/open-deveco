@@ -494,9 +494,17 @@ impl Policy {
             .transpose()
     }
 
+    #[cfg(test)]
     pub(crate) fn rules_info(&self) -> Vec<open_deveco_core::LintRuleInfo> {
+        self.rules_info_with_plugins(&[])
+    }
+
+    pub(crate) fn rules_info_with_plugins(
+        &self,
+        plugin_rules: &[open_deveco_core::LintRuleInfo],
+    ) -> Vec<open_deveco_core::LintRuleInfo> {
         let defaults = Policy::default();
-        Rule::catalog()
+        let mut items: Vec<open_deveco_core::LintRuleInfo> = Rule::catalog()
             .iter()
             .map(|&(group, rule, code, fallback_level)| {
                 let current = self.settings.get(&rule);
@@ -510,8 +518,49 @@ impl Policy {
                     default_severity: default.map_or(fallback_level, |s| s.level),
                 }
             })
-            .collect()
+            .collect();
+        for rule in plugin_rules {
+            if Rule::parse(&rule.code).is_some() {
+                continue;
+            }
+            let effective = self
+                .external
+                .get(canonical_code(&rule.code))
+                .copied()
+                .or_else(|| self.external.get(&rule.code).copied())
+                .unwrap_or_else(|| rule.default_enabled.then_some(rule.default_severity));
+            items.push(open_deveco_core::LintRuleInfo {
+                code: rule.code.clone(),
+                group: rule.group.clone(),
+                enabled: effective.is_some(),
+                severity: effective.unwrap_or(rule.default_severity),
+                default_enabled: rule.default_enabled,
+                default_severity: rule.default_severity,
+            });
+        }
+        items
     }
+
+    pub(crate) fn plugin_rule_level(
+        &self,
+        code: &str,
+        default_enabled: bool,
+        default_level: Level,
+    ) -> Option<Level> {
+        self.external
+            .get(canonical_code(code))
+            .copied()
+            .or_else(|| self.external.get(code).copied())
+            .unwrap_or_else(|| default_enabled.then_some(default_level))
+    }
+}
+
+pub(crate) fn valid_custom_rule_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 128
+        && code.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'@' | b'_' | b'-' | b'/' | b':')
+        })
 }
 
 pub(crate) fn canonical_code(code: &str) -> &str {
@@ -551,8 +600,39 @@ pub(crate) fn save_rules(
         .as_object_mut()
         .ok_or_else(|| invalid("root value must be an object"))?;
     for rule in rules {
-        let id = Rule::parse(&rule.code)
-            .ok_or_else(|| invalid(format!("unknown rule {}", rule.code)))?;
+        let new = Value::String(
+            match rule.enabled.then_some(rule.severity) {
+                None => "off",
+                Some(Level::Error) => "error",
+                Some(Level::Warning) => "warn",
+                Some(Level::Information) => "info",
+                Some(Level::Hint) => "hint",
+            }
+            .into(),
+        );
+        let Some(id) = Rule::parse(&rule.code) else {
+            if !valid_custom_rule_code(&rule.code) {
+                return Err(invalid(format!("unknown rule {}", rule.code)));
+            }
+            let current =
+                baseline.plugin_rule_level(&rule.code, rule.default_enabled, rule.default_severity);
+            if current == rule.enabled.then_some(rule.severity) {
+                continue;
+            }
+            let map = obj
+                .entry("rules")
+                .or_insert_with(|| Value::Object(Default::default()))
+                .as_object_mut()
+                .ok_or_else(|| invalid("rules must be an object"))?;
+            if let Some(Value::Array(options)) = map.get_mut(&rule.code)
+                && let Some(level) = options.first_mut()
+            {
+                *level = new;
+            } else {
+                map.insert(rule.code.clone(), new);
+            }
+            continue;
+        };
         let existing = baseline.rule(id);
         if existing.map(|s| s.level) == rule.enabled.then_some(rule.severity) {
             continue;
@@ -576,16 +656,6 @@ pub(crate) fn save_rules(
             })
             .unwrap_or(&rule.code)
             .to_owned();
-        let new = Value::String(
-            match rule.enabled.then_some(rule.severity) {
-                None => "off",
-                Some(Level::Error) => "error",
-                Some(Level::Warning) => "warn",
-                Some(Level::Information) => "info",
-                Some(Level::Hint) => "hint",
-            }
-            .into(),
-        );
         if let Some(Value::Array(options)) = map.get_mut(&key)
             && let Some(level) = options.first_mut()
         {

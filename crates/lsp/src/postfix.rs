@@ -220,6 +220,17 @@ fn abbreviation_at(content: &str, offset: usize) -> Option<(usize, String)> {
     Some((start - 1, abbreviation.to_owned()))
 }
 
+pub(crate) fn extract_target(
+    content: &str,
+    pos: TextPosition,
+) -> Option<(usize, String, usize, String)> {
+    let offset = offset_at(content, pos);
+    let (dot, abbreviation) = abbreviation_at(content, offset)?;
+    let start = receiver_start(content, dot)?;
+    let receiver = content[start..dot].trim_end();
+    (!receiver.is_empty()).then(|| (dot, abbreviation, start, receiver.to_owned()))
+}
+
 /// Expand the postfix abbreviation ending at `pos`.
 pub fn expand(
     content: &str,

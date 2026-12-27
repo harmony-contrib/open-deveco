@@ -78,6 +78,9 @@ impl LspService for LspManager {
         pos: TextPosition,
         custom: &[open_deveco_core::PostfixTemplate],
     ) -> CoreResult<Option<open_deveco_core::PostfixExpansion>> {
+        if let Some(plugin_hit) = self.plugin_postfix_expansion(path, content, pos)? {
+            return Ok(Some(plugin_hit));
+        }
         if !crate::postfix::applies(path) {
             return Ok(None);
         }
@@ -90,9 +93,11 @@ impl LspService for LspManager {
         pos: TextPosition,
         custom: &[open_deveco_core::model::LiveTemplate],
     ) -> CoreResult<Vec<open_deveco_core::LiveTemplateItem>> {
-        Ok(crate::templates::live_template_catalog(
-            path, content, pos, custom,
-        ))
+        let mut items = crate::templates::live_template_catalog(path, content, pos, custom);
+        items.extend(self.plugin_live_templates(path, content, pos)?);
+        items.sort_by(|a, b| a.abbreviation.cmp(&b.abbreviation));
+        items.dedup_by(|a, b| a.abbreviation == b.abbreviation && a.body == b.body);
+        Ok(items)
     }
     fn expand_live_template(
         &self,
@@ -586,11 +591,21 @@ impl LspService for LspManager {
         if rows.is_empty() || rows.iter().any(|d| d.file != path) {
             return Ok(Vec::new());
         }
-        if self.dispatch(path, content).kind == LanguageId::Cpp {
-            return Ok(crate::cpp::tidy_fixes(self, path, rows));
+        let mut fixes = if self.dispatch(path, content).kind == LanguageId::Cpp {
+            crate::cpp::tidy_fixes(self, path, rows)
+        } else if self.dispatch(path, content).script() {
+            self.script_fixes(path, content, Some(rows))?
+        } else {
+            Vec::new()
+        };
+        if let Ok(plugin_fixes) = self.plugin_inspection_fixes(path, content, rows)
+            && !plugin_fixes.is_empty()
+        {
+            fixes.extend(plugin_fixes);
+            return Ok(fixes);
         }
-        if self.dispatch(path, content).script() {
-            return self.script_fixes(path, content, Some(rows));
+        if !fixes.is_empty() {
+            return Ok(fixes);
         }
         // Resource repairs may replace an entire JSON5 object. Never smuggle
         // a filtered-out diagnostic into an apparently partial repair.
@@ -606,7 +621,7 @@ impl LspService for LspManager {
     }
     fn load_lint_rules(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintRuleInfo>> {
         let policy = self.lint_policy.load(root)?;
-        Ok(policy.rules_info())
+        Ok(policy.rules_info_with_plugins(&self.plugin_lint_rules()))
     }
     fn lint_rule_docs(&self) -> CoreResult<Vec<open_deveco_core::LintRuleDocumentation>> {
         Ok(crate::oxc_engine::rule_docs::rule_docs())
@@ -785,6 +800,22 @@ impl LspService for LspManager {
             self.resource_document(path, content, crate::i18n::Request::Diagnostics)?
                 .diagnostics,
         );
+        if self.has_plugin_inspection_providers()
+            && let Some(resolved_policy) = policy
+                .as_deref()
+                .map(std::borrow::Cow::Borrowed)
+                .or_else(|| {
+                    self.policy_for(path)
+                        .ok()
+                        .map(|p| std::borrow::Cow::Owned((*p).clone()))
+                })
+            && let Ok(findings) =
+                self.collect_plugin_inspections(path, content, &resolved_policy, None, &[])
+        {
+            for (diag, _) in findings {
+                diagnostics.push(diag);
+            }
+        }
         Ok(diagnostics)
     }
 
@@ -867,10 +898,14 @@ impl LspService for LspManager {
             },
             |pair| pair.0.label.clone(),
         )?;
-        if let Some(items) = import_refined {
-            return Ok(items.into_iter().map(|item| (item, None)).collect());
+        if let Some(mut items) = import_refined {
+            let mut labeled: Vec<_> = items.drain(..).map(|item| (item, None)).collect();
+            self.apply_completion_weighers(path, content, pos, &mut labeled);
+            return Ok(labeled);
         }
-        Ok(result)
+        let mut final_items = result;
+        self.apply_completion_weighers(path, content, pos, &mut final_items);
+        Ok(final_items)
     }
 
     fn hover(
@@ -1587,14 +1622,18 @@ impl LspService for LspManager {
     }
 
     fn index_workspace(&self) -> CoreResult<usize> {
-        self.index_plugin_files(&Default::default())
+        let legacy = self.index_plugin_files(&Default::default())?;
+        let stubs = self.sync_plugin_stub_index()?;
+        Ok(legacy.max(stubs))
     }
 
     fn index_workspace_with_progress(
         &self,
         task: &open_deveco_core::TaskContext,
     ) -> CoreResult<usize> {
-        self.index_plugin_files(task)
+        let legacy = self.index_plugin_files(task)?;
+        let stubs = self.sync_plugin_stub_index_with_progress(task)?;
+        Ok(legacy.max(stubs))
     }
 
     fn refactor(
@@ -1753,6 +1792,7 @@ impl LspService for LspManager {
         symbols.extend(
             self.indexed_plugin_symbols(query)
                 .into_iter()
+                .chain(self.stub_workspace_symbols(query))
                 .filter(|item| !claimed.contains(&item.file))
                 .map(|item| (item, None)),
         );

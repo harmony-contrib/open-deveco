@@ -516,6 +516,7 @@ impl LspManager {
         servers.send(self, path, &docs[path], previous);
         drop(docs);
         drop(servers);
+        self.mark_stub_dirty(path);
         self.warmup_plugin_servers(path, language, content, fresh_open);
     }
 
@@ -529,6 +530,8 @@ impl LspManager {
         if let Some(doc) = removed {
             self.plugins.close_document(path);
             servers.close(path, doc.language);
+            drop(servers);
+            self.reload_or_drop_stub_file(path);
         }
     }
 }
