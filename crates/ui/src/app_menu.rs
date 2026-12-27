@@ -377,6 +377,7 @@ fn view_menu() -> Item {
             store::select_left_stripe_tab(tab)
         }));
     }
+    items.push(registered_action("vcs.commit_tab"));
     items.push(Item::separator());
     for tab in [
         BottomTab::BuildOutput,
