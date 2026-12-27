@@ -1056,9 +1056,9 @@ mod tests {
 
             // Multi-tab wrapping via select_tab_offset
             assert!(select_tab_offset("demo.profiler", 1));
-            assert_eq!(tabs("demo.profiler")[1].2, true);
+            assert!(tabs("demo.profiler")[1].2);
             assert!(select_tab_offset("demo.profiler", 1));
-            assert_eq!(tabs("demo.profiler")[0].2, true);
+            assert!(tabs("demo.profiler")[0].2);
 
             // apply_command_response strips window_id cleanly before deserializing ToolWindowUpdate
             apply_command_response(
