@@ -467,8 +467,8 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
             }
         },
         move || {
-            crate::windows::track_tool_focus(t.key());
             crate::controls::isolate_floating_menus();
+            crate::windows::track_tool_focus(t.key());
             let header_title = if let Some(pid) = t.plugin_id() {
                 let title_id = pid.to_owned();
                 view()
@@ -545,6 +545,7 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
 }
 
 pub(super) fn work_area() -> impl IntoElement {
+    dock::mount_dock_area();
     let tracking: [_; 6] = std::array::from_fn(|_| tool_focus());
     let refs = tracking.map(|p| p.0);
     let focus = tracking.map(|p| p.1);
@@ -2442,5 +2443,346 @@ mod tests {
             run_e2e_flow::<E2eLight>(nsh_core::platform::ColorScheme::Light)?;
             run_e2e_flow::<E2eDark>(nsh_core::platform::ColorScheme::Dark)
         }
+    }
+
+    #[component]
+    fn HideActiveToolHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::store::seed_plugin_editor();
+        store::set_ui_language(LanguageOption::En);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "active={} proj={} bm={} preview={} content={}",
+                        dock::active_tool().map_or("none", |t| t.key()),
+                        LeftToolTab::Project.visible(),
+                        LeftToolTab::Bookmarks.visible(),
+                        RightPanelTab::Previewer.visible(),
+                        store::active_content().replace('\n', "|"),
+                    )
+                })
+                .test_id("hide-tool-state"),
+            )
+            .child(workspace_shell())
+            .child(
+                view()
+                    .absolute()
+                    .right(px(4.))
+                    .bottom(px(4.))
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        crate::controls::secondary_button("Focus Editor", || {
+                            crate::plugins::EditorTarget::active().focus_source();
+                        })
+                        .test_id("hide-focus-editor"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Focus Bookmarks", || {
+                            crate::panels::bookmarks::request_focus();
+                        })
+                        .test_id("hide-focus-bookmarks"),
+                    )
+                    .child(
+                        crate::controls::popup(Placement::Top)
+                            .trigger(
+                                crate::controls::secondary_button("Open Popover", || {})
+                                    .test_id("hide-open-popover"),
+                            )
+                            .child(text("ToolPopoverBody").p_2()),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Dark", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                        })
+                        .test_id("hide-theme-dark"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Light", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                        })
+                        .test_id("hide-theme-light"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Float Previewer", || {
+                            dock::Tool::Right(RightPanelTab::Previewer).set_mode(Mode::Float);
+                        })
+                        .test_id("hide-float-previewer"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Window Previewer", || {
+                            dock::Tool::Right(RightPanelTab::Previewer).set_mode(Mode::Window);
+                        })
+                        .test_id("hide-window-previewer"),
+                    ),
+            )
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn hide_active_tool_routes_by_focus_preserves_siblings_and_returns_editor_focus()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HideActiveToolHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("hide active tool harness");
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("text:/proj=true bm=false preview=false/")?;
+
+        // Open Bookmarks alongside Project on the left edge (`LeftTop` + `LeftBottom`).
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.open.tabs.bookmarks")?;
+        app.press("id:stripe.open.tabs.bookmarks")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("text:/active=tabs\\.bookmarks proj=true bm=true/")?;
+
+        // Returning focus to the editor clears active_tool; Shift+Escape must not hide panels.
+        app.press("id:hide-focus-editor")?;
+        app.wait_for("text:/active=none proj=true bm=true/")?;
+        app.press_key("shift+escape")?;
+        app.press_key("x")?;
+        app.wait_for("text:/active=none proj=true bm=true.*content=.*x/")?;
+
+        // Refocus Bookmarks, then hide ONLY Bookmarks via Window -> Active Tool Window menu.
+        app.press("id:hide-focus-bookmarks")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks proj=true bm=true/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.press("Hide Active Tool Window")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for("text:/active=none proj=true bm=false/")?;
+        app.press_key("y")?;
+        app.wait_for("text:/content=.*y/")?;
+
+        // With an overlay popover open, Shift+Escape must not prematurely hide the tool;
+        // Escape dismisses the popover first, and then Shift+Escape hides Bookmarks only.
+        app.press_key("ctrl+2")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("text:/active=tabs\\.bookmarks proj=true bm=true/")?;
+        app.press("id:hide-open-popover")?;
+        app.wait_for("ToolPopoverBody")?;
+        app.press_key("shift+escape")?;
+        app.wait_for("id:bookmarks.panel")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("ToolPopoverBody", Duration::from_secs(1))?;
+        app.press("id:hide-theme-dark")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks proj=true bm=true/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for("text:/active=none proj=true bm=false/")?;
+        app.press_key("z")?;
+        app.wait_for("text:/content=.*z/")?;
+
+        // Detached Float and Window tool windows obey the same Shift+Escape rule and preserve mode.
+        app.press("id:hide-theme-light")?;
+        app.press("id:hide-float-previewer")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.previewer")),
+            "expected detached Float window in {:?}",
+            app.window_ids()?
+        );
+        app.press("id:preview.zoom-percent")?;
+        app.wait_for("text:/preview=true/")?;
+        app.wait_for("text:/active=tabs\\.previewer/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for_gone("id:preview.zoom-percent", Duration::from_secs(1))?;
+        app.wait_for("text:/active=none proj=true bm=false preview=false/")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press_key("w")?;
+        app.wait_for("text:/content=.*w/")?;
+
+        app.press("id:hide-window-previewer")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.previewer")),
+            "expected detached Window in {:?}",
+            app.window_ids()?
+        );
+        app.press("id:preview.zoom-percent")?;
+        app.wait_for("text:/preview=true/")?;
+        app.wait_for("text:/active=tabs\\.previewer/")?;
+        app.press_key("shift+escape")?;
+        app.wait_for_gone("id:preview.zoom-percent", Duration::from_secs(1))?;
+        app.wait_for("text:/active=none proj=true bm=false preview=false/")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press_key("q")?;
+        app.wait_for("text:/content=.*q/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn hide_active_tool_isolates_projects_and_handles_plugin_dock_tools() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("win-a");
+        let root_b = holder.path().join("win-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static DOCK_ISOLATION_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *DOCK_ISOLATION_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn IsolatedDockHarness() -> impl IntoElement {
+            let (root_a, root_b) = DOCK_ISOLATION_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("dock-win-a".to_owned())
+                        .title(|| "Dock Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                100,
+                                "dock-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+                                    let project = dock::Tool::Left(LeftToolTab::Project);
+                                    bookmarks.set_mode(Mode::Dock);
+                                    project.set_mode(Mode::Dock);
+                                    dock::set_active_tool(Some(bookmarks));
+                                    text(move || {
+                                        format!(
+                                            "winA active={} bm={} proj={}",
+                                            dock::active_tool().map_or("none", |t| t.key()),
+                                            bookmarks.visible(),
+                                            project.visible(),
+                                        )
+                                    })
+                                    .test_id("dock-win-a-state")
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("dock-win-b".to_owned())
+                        .title(|| "Dock Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                101,
+                                "dock-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let plugin = dock::Tool::Plugin(dock::PluginToolId::intern(
+                                        "demo.inspector",
+                                    ));
+                                    let left = dock::Tool::Left(LeftToolTab::Project);
+                                    let bottom = dock::Tool::Bottom(BottomTab::BuildOutput);
+                                    let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+                                    left.set_mode(Mode::Dock);
+                                    bottom.set_mode(Mode::Dock);
+                                    plugin.set_mode(Mode::Dock);
+                                    dock::set_active_tool(Some(plugin));
+                                    view()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            text(move || {
+                                                format!(
+                                                    "winB active={} plugin={} proj={} build={} preview={}",
+                                                    dock::active_tool().map_or("none", |t| t.key()),
+                                                    plugin.visible(),
+                                                    left.visible(),
+                                                    bottom.visible(),
+                                                    previewer.visible(),
+                                                )
+                                            })
+                                            .test_id("dock-win-b-state"),
+                                        )
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Hide Plugin",
+                                                move || {
+                                                    dock::set_active_tool(Some(plugin));
+                                                    dock::hide_active_tool();
+                                                },
+                                            )
+                                            .test_id("dock-win-b-hide-plugin"),
+                                        )
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Open Previewer",
+                                                move || {
+                                                    previewer.set_mode(Mode::Dock);
+                                                    dock::set_active_tool(Some(previewer));
+                                                },
+                                            )
+                                            .test_id("dock-win-b-open-previewer"),
+                                        )
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Hide Previewer",
+                                                move || {
+                                                    dock::set_active_tool(Some(previewer));
+                                                    dock::hide_active_tool();
+                                                },
+                                            )
+                                            .test_id("dock-win-b-hide-previewer"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<IsolatedDockHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("isolated dock tool harness");
+
+        app.wait_for("id:dock-win-a >> text:winA active=tabs.bookmarks bm=true proj=true")?;
+        app.wait_for(
+            "id:dock-win-b >> text:winB active=plugin:demo.inspector plugin=true proj=true build=true preview=false",
+        )?;
+
+        app.press("id:dock-win-b >> id:dock-win-b-hide-plugin")?;
+        app.wait_for(
+            "id:dock-win-b >> text:winB active=none plugin=false proj=true build=true preview=false",
+        )?;
+        app.wait_for("id:dock-win-a >> text:winA active=tabs.bookmarks bm=true proj=true")?;
+
+        app.press("id:dock-win-b >> id:dock-win-b-open-previewer")?;
+        app.wait_for(
+            "id:dock-win-b >> text:winB active=tabs.previewer plugin=false proj=true build=true preview=true",
+        )?;
+        app.press("id:dock-win-b >> id:dock-win-b-hide-previewer")?;
+        app.wait_for(
+            "id:dock-win-b >> text:winB active=none plugin=false proj=true build=true preview=false",
+        )?;
+        app.wait_for("id:dock-win-a >> text:winA active=tabs.bookmarks bm=true proj=true")?;
+        Ok(())
     }
 }

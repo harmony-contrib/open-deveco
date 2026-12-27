@@ -1460,6 +1460,12 @@ fn active_tool_menu() -> Item {
                 active.is_some() && state.can_close_all,
                 "window.close_all_tabs_unavailable",
             ),
+            Item::separator(),
+            active_tool_tab_item(
+                "window.hide_active_tool",
+                active.is_some(),
+                "window.resize_unavailable_inactive",
+            ),
         ],
     )
     .disabled(active.is_none())

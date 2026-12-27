@@ -1208,6 +1208,7 @@ window:
   close_active_tab: "关闭活动标签页"
   close_other_tabs: "关闭其他标签页"
   close_all_tabs: "关闭所有标签页"
+  hide_active_tool: "隐藏活动工具窗口"
   close_active_tab_unavailable: "当前活动标签页无法关闭"
   close_other_tabs_unavailable: "没有可关闭的其他标签页"
   close_all_tabs_unavailable: "没有可关闭的标签页"

@@ -77,6 +77,19 @@ fn hide_inspection() {
     }
 }
 
+fn hide_active_tool_shortcut(fallback_inspection: bool) {
+    if crate::controls::any_overlay_open() {
+        return;
+    }
+    if store::dock::dock_mounted() || !fallback_inspection {
+        if store::dock::can_hide_active_tool() {
+            (action("window.hide_active_tool").run)();
+        }
+    } else if inspection_tab().is_some() {
+        (action("inspection.hide").run)();
+    }
+}
+
 fn split(direction: SplitDirection) {
     if let Some(index) = store::active_file_index() {
         store::split_tab(index, direction);
@@ -282,6 +295,7 @@ actions! {
         "window.close_active_tab", "ctrl+shift+f4", "", store::dock::can_close_active_tab, store::dock::close_active_tab;
         "window.close_other_tabs", "", "", store::dock::can_close_other_tabs, store::dock::close_other_tabs;
         "window.close_all_tabs", "", "", store::dock::can_close_all_tabs, store::dock::close_all_tabs;
+        "window.hide_active_tool", "shift+escape", "", store::dock::can_hide_active_tool, store::dock::hide_active_tool;
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
@@ -452,7 +466,13 @@ actions! {
 /// Shortcuts that intentionally share a key with a global command and dispatch
 /// by editor context (Parameter Info vs Search Everywhere, Type Info vs palette).
 pub(crate) fn contextual_shortcut(id: &str) -> bool {
-    matches!(id, "source.parameter_info" | "source.type_info")
+    matches!(
+        id,
+        "source.parameter_info"
+            | "source.type_info"
+            | "window.hide_active_tool"
+            | "inspection.hide"
+    )
 }
 
 impl Action {
@@ -896,13 +916,32 @@ pub(crate) fn bind(welcome: bool) {
                         ))
             })
             .collect();
+        let hide_active_stroke = active
+            .iter()
+            .find(|(a, _, _)| a.id == "window.hide_active_tool")
+            .map(|(_, _, stroke)| *stroke);
+        let inspection_stroke = active
+            .iter()
+            .find(|(a, _, _)| a.id == "inspection.hide")
+            .map(|(_, _, stroke)| *stroke);
+        let shared_hide_stroke =
+            hide_active_stroke.is_some() && hide_active_stroke == inspection_stroke;
         for (action, key, _) in &active {
+            if shared_hide_stroke && action.id == "inspection.hide" {
+                continue;
+            }
             let action = *action;
-            crate::bind_main_shortcut(key, move || {
-                if (action.enabled)() {
-                    (action.run)()
-                }
-            });
+            if action.id == "window.hide_active_tool" {
+                crate::bind_main_shortcut(key, move || {
+                    hide_active_tool_shortcut(shared_hide_stroke);
+                });
+            } else {
+                crate::bind_main_shortcut(key, move || {
+                    if (action.enabled)() {
+                        (action.run)()
+                    }
+                });
+            }
         }
         if !welcome {
             for digit in BOOKMARK_MNEMONICS.chars().filter(char::is_ascii_digit) {
