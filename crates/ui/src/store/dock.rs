@@ -321,7 +321,7 @@ pub(crate) fn detached_plugin_tools() -> Vec<(Tool, Mode)> {
             .filter_map(|t| {
                 t.plugin_id()?;
                 let mode = s.dock.placement(t).mode;
-                (mode != Mode::Dock && s.tool_visible(t)).then_some((t, mode))
+                (!mode.is_docked() && s.tool_visible(t)).then_some((t, mode))
             })
             .collect()
     })
@@ -590,7 +590,7 @@ pub(crate) fn close_confirm_in_workspace() -> bool {
         pending
             .0
             .as_ref()
-            .is_some_and(|pending| pending.tool.mode() == Mode::Dock)
+            .is_some_and(|pending| pending.tool.mode().is_docked())
     })
 }
 
@@ -599,7 +599,7 @@ pub(crate) fn close_confirm_for_detached(tool: Tool) -> bool {
         pending
             .0
             .as_ref()
-            .is_some_and(|pending| pending.tool == tool && pending.tool.mode() != Mode::Dock)
+            .is_some_and(|pending| pending.tool == tool && !pending.tool.mode().is_docked())
     })
 }
 
@@ -1155,7 +1155,7 @@ impl Layout {
         self.placement(t).slot.unwrap_or_else(|| t.home())
     }
     fn docked(&self, t: Tool) -> Option<Slot> {
-        (self.placement(t).mode == Mode::Dock).then(|| self.slot(t))
+        self.placement(t).mode.is_docked().then(|| self.slot(t))
     }
     fn show(&mut self, t: Tool) {
         let slot = self.docked(t);
@@ -1348,7 +1348,7 @@ pub(crate) fn drop_on_icon(dragged: Tool, target: Tool, before: bool) {
 
 /// Drop `dragged` on an empty part of the stripe segment for `slot`.
 pub(crate) fn drop_on_slot(dragged: Tool, slot: Slot) {
-    if dragged.slot() == slot && dragged.mode() == Mode::Dock {
+    if dragged.slot() == slot && dragged.mode().is_docked() {
         return;
     }
     dragged.move_to(slot);
@@ -1608,7 +1608,7 @@ fn resize_availability(
     let Some(tool) = active else {
         return ResizeAvailability::Inactive;
     };
-    if tool.mode() != Mode::Dock {
+    if !tool.mode().is_docked() {
         return ResizeAvailability::Floating;
     }
     let slot = tool.slot();
@@ -1787,7 +1787,7 @@ fn target_tool(contextual: Option<Tool>) -> Option<Tool> {
 
 fn edge_maximized(s: &IdeState) -> Option<DockEdge> {
     s.maximized_tool
-        .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode == Mode::Dock)
+        .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode.is_docked())
         .map(|tool| DockEdge::from_slot(s.dock.slot(tool)))
 }
 
@@ -1795,11 +1795,32 @@ pub(crate) fn maximized_edge() -> Option<DockEdge> {
     state().with(edge_maximized)
 }
 
+/// Collapse all visible tool windows whose dock mode is `DockUnpinned` without
+/// altering their dock mode, slot, or stripe icon pin state.
+pub(crate) fn collapse_unpinned_tools() {
+    state().update(|s| {
+        let to_hide: Vec<Tool> = s
+            .dock
+            .open
+            .iter()
+            .copied()
+            .filter(|&tool| s.dock.placement(tool).mode == Mode::DockUnpinned)
+            .collect();
+        if to_hide.is_empty() {
+            return;
+        }
+        s.dock.open.retain(|tool| !to_hide.contains(tool));
+        if s.maximized_tool.is_some_and(|m| to_hide.contains(&m)) {
+            s.maximized_tool = None;
+        }
+    });
+}
+
 pub(crate) fn maximize_availability_for(tool: Option<Tool>) -> MaximizeAvailability {
     let Some(tool) = tool else {
         return MaximizeAvailability::Inactive;
     };
-    if tool.mode() != Mode::Dock {
+    if !tool.mode().is_docked() {
         MaximizeAvailability::Detached
     } else {
         MaximizeAvailability::Enabled
@@ -1813,7 +1834,7 @@ pub(crate) fn maximize_availability_in(contextual: Option<Tool>) -> MaximizeAvai
 pub(crate) fn is_tool_maximized(tool: Tool) -> bool {
     state().with(|s| {
         s.tool_visible(tool)
-            && s.dock.placement(tool).mode == Mode::Dock
+            && s.dock.placement(tool).mode.is_docked()
             && edge_maximized(s) == Some(DockEdge::from_slot(s.dock.slot(tool)))
     })
 }
@@ -1825,7 +1846,7 @@ pub(crate) fn tool_maximized_in(contextual: Option<Tool>) -> bool {
 pub(crate) fn toggle_maximize_tool(tool: Tool) {
     let mut toggled = false;
     state().update(|s| {
-        if s.dock.placement(tool).mode != Mode::Dock {
+        if !s.dock.placement(tool).mode.is_docked() {
             return;
         }
         let tool_edge = DockEdge::from_slot(s.dock.slot(tool));
@@ -2358,5 +2379,44 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("bookmarks dock slot tests")
             .wait_for("bookmarks-dock-slot-ok")
+    }
+
+    #[test]
+    fn dock_unpinned_collapses_on_editor_focus_and_preserves_mode_and_pin() -> Result<(), String> {
+        #[component]
+        fn UnpinnedHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            let project = Tool::Left(LeftToolTab::Project);
+            let build = Tool::Bottom(BottomTab::BuildOutput);
+            project.set_mode(Mode::DockUnpinned);
+            build.set_mode(Mode::Dock);
+            state().update(|s| {
+                s.open_tool(project);
+                s.open_tool(build);
+            });
+            assert!(project.visible());
+            assert!(build.visible());
+            assert_eq!(project.mode(), Mode::DockUnpinned);
+            assert_eq!(build.mode(), Mode::Dock);
+
+            // Returning focus to the editor collapses only DockUnpinned panels.
+            collapse_unpinned_tools();
+            assert!(!project.visible());
+            assert!(build.visible());
+            assert_eq!(project.mode(), Mode::DockUnpinned);
+            assert!(project.in_stripe());
+
+            // Re-activating restores the unpinned panel in its dock mode.
+            project.toggle();
+            assert!(project.visible());
+            assert_eq!(project.mode(), Mode::DockUnpinned);
+
+            text("dock-unpinned-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<UnpinnedHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("dock unpinned tests")
+            .wait_for("dock-unpinned-ok")
     }
 }

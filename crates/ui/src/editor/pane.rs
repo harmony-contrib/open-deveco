@@ -1165,6 +1165,7 @@ fn code_editor_pane(
         focused.set(active);
         if active {
             crate::store::dock::set_active_tool(None);
+            crate::store::dock::collapse_unpinned_tools();
         }
         crate::controls::viewport::InputFocus::Source(editor_ref).changed(active);
     };

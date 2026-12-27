@@ -11,8 +11,9 @@ const LOCATIONS: [(Slot, &str); 6] = [
     (Slot::RightBottom, "dock.right_bottom"),
     (Slot::RightTop, "dock.right_top"),
 ];
-const MODES: [(Mode, &str); 3] = [
-    (Mode::Dock, "dock.dock"),
+const MODES: [(Mode, &str); 4] = [
+    (Mode::Dock, "dock.pinned"),
+    (Mode::DockUnpinned, "dock.unpinned"),
     (Mode::Float, "dock.float"),
     (Mode::Window, "dock.window"),
 ];
@@ -219,7 +220,7 @@ fn context_actions(entry: Entry) -> Vec<AnyElement> {
     if let Entry::Panel(tool) = entry {
         actions.push(
             when(
-                move || tool.mode() != Mode::Dock,
+                move || !tool.mode().is_docked(),
                 move || {
                     context_menu_action(
                         Some(Lucide::PanelLeft),
@@ -650,7 +651,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         let highlighted = move || {
             entry.visible()
                 && match entry {
-                    Entry::Panel(tool) if tool.mode() == Mode::Dock => {
+                    Entry::Panel(tool) if tool.mode().is_docked() => {
                         dock_focus.is_some_and(|s| s.get())
                     }
                     _ => crate::windows::tool_focused(entry.key()),
@@ -713,7 +714,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
     } else {
         stripe_button(
             move || match entry {
-                Entry::Panel(tool) if tool.mode() == Mode::Dock => {
+                Entry::Panel(tool) if tool.mode().is_docked() => {
                     dock_focus.is_some_and(|s| s.get())
                 }
                 _ => crate::windows::tool_focused(entry.key()),

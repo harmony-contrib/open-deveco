@@ -1417,6 +1417,7 @@ fn active_tool_menu() -> Item {
                 "stripe.view_mode",
                 [
                     radio("dock.pinned", Mode::Dock),
+                    radio("dock.unpinned", Mode::DockUnpinned),
                     radio("dock.float", Mode::Float),
                     radio("dock.window", Mode::Window),
                 ],

@@ -87,7 +87,7 @@ fn auxiliary_tools() -> View {
 fn plugin_panel(tool: Tool, id: &str) -> AnyElement {
     let owned_id = id.to_owned();
     let docked_body = crate::plugins::dock_tools::render_docked_panel(id);
-    if tool.mode() != Mode::Dock {
+    if !tool.mode().is_docked() {
         return docked_body;
     }
     let header_id = owned_id.clone();
@@ -232,7 +232,7 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
         }))
         // Keep Ghostty's session and scrollback mounted across tab switches.
         .child(when(
-            move || terminal.slot() == slot && terminal.mode() == Mode::Dock,
+            move || terminal.slot() == slot && terminal.mode().is_docked(),
             move || panel(terminal),
         ))
 }
@@ -613,7 +613,7 @@ pub(super) fn work_area() -> impl IntoElement {
         .children(dock::builtin_tools().map(|t| {
             let mode = computed(move || t.mode());
             dynamic(move || match mode.get() {
-                Mode::Dock => view().hidden().into_element(),
+                Mode::Dock | Mode::DockUnpinned => view().hidden().into_element(),
                 m => untracked(|| detached(t, m).into_element()),
             })
         }))
