@@ -25,6 +25,7 @@ impl Snapshot {
         for (target, source) in [
             (&mut structure.textobjects, &self.textobjects),
             (&mut structure.runnables, &self.runnables),
+            (&mut structure.overrides, &self.overrides),
         ] {
             target.extend(
                 source
@@ -35,6 +36,9 @@ impl Snapshot {
                     .cloned(),
             );
         }
+        structure
+            .redactions
+            .extend(self.redactions.iter().filter(|r| valid(r)).cloned());
         let lines: Vec<_> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
@@ -101,12 +105,13 @@ impl Snapshot {
                 name: name.into(),
                 kind: match item.kind.as_str() {
                     "function" => CompletionKind::Function,
-                    "class" | "type" => CompletionKind::Class,
+                    "class" | "type" | "impl" => CompletionKind::Class,
                     "method" => CompletionKind::Method,
-                    "struct" => CompletionKind::Struct,
-                    "property" | "field" => CompletionKind::Property,
-                    "interface" => CompletionKind::Interface,
-                    "variable" => CompletionKind::Variable,
+                    "struct" | "enum" => CompletionKind::Struct,
+                    "property" | "field" | "table" | "heading" => CompletionKind::Property,
+                    "interface" | "trait" => CompletionKind::Interface,
+                    "variable" | "constant" => CompletionKind::Variable,
+                    "module" | "mod" => CompletionKind::Keyword,
                     _ => CompletionKind::Text,
                 },
                 container: stack.last().map(|&(_, n)| n.to_owned()),

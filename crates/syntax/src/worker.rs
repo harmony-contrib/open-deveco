@@ -220,6 +220,9 @@ fn validate(name: &str, queries: &GrammarQueries, module: &[u8]) -> Result<(), S
         &queries.indents,
         &queries.textobjects,
         &queries.runnables,
+        &queries.tasks,
+        &queries.overrides,
+        &queries.redactions,
     ]
     .iter()
     .any(|q| q.len() > TEXT_LIMIT)

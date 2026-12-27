@@ -208,7 +208,7 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
             "version = \"0.3.0\"\n",
             "schema_version = 1\n",
             "authors = [\"Zed\"]\n",
-            "snippets = \"snippets/toml.json\"\n",
+            "snippets = [\"snippets/toml.json\", \"snippets/shared.json\"]\n",
             "\n",
             "[grammars.toml]\n",
             "repository = \"https://github.com/ikatyang/tree-sitter-toml\"\n",
@@ -224,6 +224,19 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
             "grammar = \"toml\"\n",
             "path_suffixes = [\"toml\", \"Cargo.lock\"]\n",
             "line_comments = [\"# \"]\n",
+            "block_comment = [\"/*\", \"*/\"]\n",
+            "brackets = [\n",
+            "  { start = \"{\", end = \"}\", close = true, newline = true },\n",
+            "  { start = \"\\\"\", end = \"\\\"\", close = true, newline = false, not_in = [\"string\"] },\n",
+            "]\n",
+            "autoclose_before = \";:.,=}])> \\n\\t\"\n",
+            "collapsed_placeholder = \" ... \"\n",
+            "word_characters = [\"-\", \"_\"]\n",
+            "hard_tabs = true\n",
+            "first_line_pattern = \"^#.*toml$\"\n",
+            "increase_indent_pattern = \"\\\\[[^\\\\]]*$\"\n",
+            "decrease_indent_pattern = \"^\\\\s*\\\\]\"\n",
+            "code_fence_block_name = \"toml\"\n",
             "tab_size = 2\n",
         ),
     )
@@ -245,13 +258,24 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
         "(comment) @comment",
     )
     .unwrap();
+    fs::write(
+        root.join("languages/toml/tasks.scm"),
+        "((table) @run (#set! tags \"toml-table\"))",
+    )
+    .unwrap();
+    fs::write(root.join("languages/toml/redactions.scm"), "(pair) @redact").unwrap();
     fs::create_dir_all(root.join("grammars")).unwrap();
     let wasm_bytes = b"\0asm\x01\0\0\0custom-toml-grammar";
     fs::write(root.join("grammars/toml.wasm"), wasm_bytes).unwrap();
     fs::create_dir_all(root.join("snippets")).unwrap();
     fs::write(
         root.join("snippets/toml.json"),
-        r#"{"package":{"prefix":"pkg","body":["[package]"]}}"#,
+        "// JSONC comment\n{\"package\":{\"prefix\":\"pkg\",\"body\":[\"[package]\"],},}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("snippets/shared.json"),
+        r#"{"deps":{"prefix":"deps","body":["[dependencies]"]}}"#,
     )
     .unwrap();
 
@@ -259,14 +283,10 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
     let pre_enable = host.catalog();
     let installed = pre_enable.plugins.iter().find(|p| p.id == id).unwrap();
     assert!(
-        !installed.enabled,
-        "grammar/query permissions require enabling"
+        installed.enabled,
+        "pure grammar/query Zed packs should activate with zero host permissions"
     );
-    assert_eq!(
-        installed.permissions,
-        vec!["editor.read-document".to_owned()]
-    );
-    host.set_enabled(&id, true).unwrap();
+    assert!(installed.permissions.is_empty());
 
     let catalog = host.catalog();
     let toml_lang = catalog
@@ -280,12 +300,36 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
     assert_eq!(toml_lang.extensions, vec!["toml"]);
     assert_eq!(toml_lang.filenames, vec!["Cargo.lock"]);
     assert_eq!(toml_lang.tab_size, 2);
+    assert!(toml_lang.hard_tabs);
+    assert_eq!(
+        toml_lang.block_comment,
+        Some(("/*".to_owned(), "*/".to_owned()))
+    );
+    assert_eq!(toml_lang.brackets.len(), 2);
+    assert_eq!(toml_lang.autoclose_before, ";:.,=}])> \n\t");
+    assert_eq!(toml_lang.collapsed_placeholder, " ... ");
+    assert_eq!(toml_lang.word_characters, vec!["-", "_"]);
+    assert_eq!(toml_lang.first_line_pattern, "^#.*toml$");
+    assert_eq!(toml_lang.code_fence_block_name, "toml");
     assert_eq!(toml_lang.queries.highlights, "(pair) @property");
     assert_eq!(toml_lang.queries.outline, "(table) @item");
     assert_eq!(toml_lang.queries.brackets, "(\"[\" \"]\") @open");
     assert_eq!(toml_lang.queries.indents, "(table) @indent");
+    assert_eq!(toml_lang.queries.overrides, "(comment) @comment");
+    assert_eq!(
+        toml_lang.queries.tasks,
+        "((table) @run (#set! tags \"toml-table\"))"
+    );
+    assert_eq!(toml_lang.queries.redactions, "(pair) @redact");
     assert_eq!(toml_lang.snippet_file, "snippets/toml.json");
     assert!(toml_lang.snippet_source.contains("[package]"));
+    assert_eq!(toml_lang.extra_snippet_files, vec!["snippets/shared.json"]);
+    assert!(
+        toml_lang
+            .extra_snippet_sources
+            .iter()
+            .any(|s| s.contains("[dependencies]"))
+    );
 
     assert!(catalog.extensions.iter().any(|ext| {
         ext.plugin_id == id && ext.point == "zed.grammar" && ext.config["grammar"] == "toml"
@@ -295,8 +339,25 @@ fn zed_language_extension_discovers_config_wasm_grammar_queries_and_snippets() {
             && ext.point == "zed.snippets"
             && ext.config["path"] == "snippets/toml.json"
     }));
+    assert!(catalog.extensions.iter().any(|ext| {
+        ext.plugin_id == id
+            && ext.point == "zed.snippets"
+            && ext.config["path"] == "snippets/shared.json"
+    }));
     assert_eq!(
         host.grammar_bytes(catalog.generation, "toml")
+            .unwrap()
+            .as_ref(),
+        wasm_bytes
+    );
+    host.set_enabled(&id, false).unwrap();
+    assert!(
+        host.grammar_bytes(host.catalog().generation, "toml")
+            .is_err()
+    );
+    host.set_enabled(&id, true).unwrap();
+    assert_eq!(
+        host.grammar_bytes(host.catalog().generation, "toml")
             .unwrap()
             .as_ref(),
         wasm_bytes

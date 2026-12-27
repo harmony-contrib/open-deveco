@@ -205,6 +205,38 @@ fn build_plan_detects_components_and_tree_sitter_grammars() {
     );
 }
 
+#[test]
+fn zed_import_preview_reports_grammars_and_line_comments() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("zed-full");
+    fs::create_dir_all(source.join("languages/zig")).unwrap();
+    fs::write(
+        source.join("extension.toml"),
+        "id = \"zed.zig\"\nname = \"Zed Zig\"\nversion = \"0.1.0\"\nschema_version = 1\n[grammars.zig]\nrepository = \"https://github.com/maxxnino/tree-sitter-zig\"\ncommit = \"deadbeef\"\n",
+    )
+    .unwrap();
+    fs::write(
+        source.join("languages/zig/config.toml"),
+        "name = \"Zig\"\ngrammar = \"zig\"\npath_suffixes = [\"zig\"]\nline_comments = [\"// \"]\n",
+    )
+    .unwrap();
+    let out = root.path().join("preview.json");
+    run(&[
+        "import-zed",
+        source.to_str().unwrap(),
+        "--json",
+        "--out",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(parsed["grammars"], serde_json::json!(["zig"]));
+    assert_eq!(
+        parsed["languages"][0]["line_comment"],
+        serde_json::json!("//")
+    );
+}
+
 fn hex_decode(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)

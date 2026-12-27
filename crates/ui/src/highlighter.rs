@@ -250,28 +250,117 @@ pub(crate) fn has_tints(language: &str) -> bool {
 /// The language identifier for a document service is not a grammar selector.
 /// For example .js and .tsx share the TypeScript service but not their parsers.
 pub(crate) fn editor_language_name(path: &Path, language: LanguageId) -> &'static str {
-    if language == LanguageId::Plugin
-        && let Some(bindings) = crate::projects::try_local::<Option<Bindings>>()
-    {
-        // Plugin slots alternate by catalog generation. A theme switch can
+    editor_language_for_content(path, "", language)
+}
+
+pub(crate) fn editor_language_for_content(
+    path: &Path,
+    content: &str,
+    language: LanguageId,
+) -> &'static str {
+    editor_mode_for_content(path, content, language).0
+}
+
+/// Resolve both the NSH `EditorLanguage` name and any matched plugin display name.
+pub(crate) fn editor_mode_for_content(
+    path: &Path,
+    content: &str,
+    language: LanguageId,
+) -> (&'static str, Option<String>) {
+    if let Some(bindings) = crate::projects::try_local::<Option<Bindings>>() {
+        // Plugin slots alternate by catalog generation. A theme or reload can
         // change the slot even when the file and its text stay unchanged.
         bindings.with(|_| ());
     }
     let services = app_services();
-    resolve(
+    resolve_mode_with_content(
         path,
+        content,
         language,
         services.syntax.as_ref(),
         services.plugins.as_ref(),
     )
 }
 
+pub(crate) fn plugin_slot_name(
+    index: usize,
+    generation: u64,
+    language: &open_deveco_core::plugin::Language,
+) -> &'static str {
+    plugin::slot(index, generation, language).name()
+}
+
+fn plugin_language_for_first_line<'a>(
+    catalog: &'a Catalog,
+    text: &str,
+) -> Option<(usize, &'a open_deveco_core::plugin::Language)> {
+    let first = text.lines().next()?.trim_end_matches('\r');
+    if first.is_empty() {
+        return None;
+    }
+    let cap = first
+        .char_indices()
+        .take_while(|(idx, _)| *idx < 1024)
+        .last()
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    let first = &first[..cap];
+    catalog.languages.iter().enumerate().find(|(_, lang)| {
+        lang.targets.is_empty()
+            && !lang.first_line_pattern.is_empty()
+            && matches_first_line(&lang.first_line_pattern, first)
+    })
+}
+
+fn matches_first_line(pattern: &str, line: &str) -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, Option<onig::Regex>>>> =
+        std::sync::OnceLock::new();
+    if pattern.is_empty() || pattern.len() > 512 {
+        return false;
+    }
+    let mut cache = CACHE
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !cache.contains_key(pattern) {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(pattern.to_owned(), onig::Regex::new(pattern).ok());
+    }
+    cache
+        .get(pattern)
+        .and_then(Option::as_ref)
+        .is_some_and(|re| re.is_match(line))
+}
+
+#[cfg(test)]
 fn resolve(
     path: &Path,
     language: LanguageId,
     syntax: &dyn SyntaxService,
     plugins: &dyn PluginService,
 ) -> &'static str {
+    resolve_with_content(path, "", language, syntax, plugins)
+}
+
+#[cfg(test)]
+fn resolve_with_content(
+    path: &Path,
+    content: &str,
+    language: LanguageId,
+    syntax: &dyn SyntaxService,
+    plugins: &dyn PluginService,
+) -> &'static str {
+    resolve_mode_with_content(path, content, language, syntax, plugins).0
+}
+
+fn resolve_mode_with_content(
+    path: &Path,
+    content: &str,
+    language: LanguageId,
+    syntax: &dyn SyntaxService,
+    plugins: &dyn PluginService,
+) -> (&'static str, Option<String>) {
     let builtin = syntax.language_for_path(path);
     if language == LanguageId::Plugin {
         let catalog = plugins.catalog();
@@ -279,10 +368,39 @@ fn resolve(
             && (item.is_highlighted() || builtin.is_none())
             && let Some(index) = catalog.languages.iter().position(|l| l.id == item.id)
         {
-            return plugin::slot(index, catalog.generation, item).name();
+            return (
+                plugin::slot(index, catalog.generation, item).name(),
+                Some(item.name.clone()),
+            );
         }
     }
-    builtin.unwrap_or("plaintext")
+    if let Some(name) = builtin {
+        return (name, None);
+    }
+    if !content.is_empty() {
+        let catalog = plugins.catalog();
+        if let Some((index, item)) = plugin_language_for_first_line(&catalog, content) {
+            return (
+                plugin::slot(index, catalog.generation, item).name(),
+                Some(item.name.clone()),
+            );
+        }
+        if let Some(detected) = syntax.language_for_content(path, content) {
+            if let Some(plugin_id) = detected.strip_prefix("plugin:")
+                && let Some(index) = catalog.languages.iter().position(|l| l.id == plugin_id)
+            {
+                let item = &catalog.languages[index];
+                return (
+                    plugin::slot(index, catalog.generation, item).name(),
+                    Some(item.name.clone()),
+                );
+            }
+            if let Some(name) = syntax.languages().iter().copied().find(|l| *l == detected) {
+                return (name, None);
+            }
+        }
+    }
+    ("plaintext", None)
 }
 
 pub(crate) fn register_plugin_languages(catalog: &Catalog) {

@@ -3,6 +3,7 @@
 mod icon_theme;
 #[path = "zed_theme.rs"]
 mod theme;
+use super::protocol::LanguageBracket;
 use super::{
     Extension, GrammarQueries, HOST_API_VERSION, Language, PluginManifest, SCHEMA_VERSION,
 };
@@ -227,6 +228,61 @@ pub struct ZedCapability {
     pub config: BTreeMap<String, Value>,
 }
 
+/// Block-comment delimiter pair accepted in Zed `languages/<name>/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ZedBlockComment {
+    Pair(String, String),
+    Map { start: String, end: String },
+}
+
+impl ZedBlockComment {
+    pub fn into_pair(self) -> Option<(String, String)> {
+        match self {
+            Self::Pair(start, end) | Self::Map { start, end }
+                if !start.is_empty() && !end.is_empty() =>
+            {
+                Some((start, end))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Extra word characters accepted as either a list (`["-", "$"]`) or string (`"-$"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ZedWordCharacters {
+    List(Vec<String>),
+    Text(String),
+}
+
+impl ZedWordCharacters {
+    pub fn into_chars(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        match self {
+            Self::List(items) => {
+                for item in items {
+                    for ch in item.chars() {
+                        if !ch.is_control() && seen.insert(ch) {
+                            out.push(ch.to_string());
+                        }
+                    }
+                }
+            }
+            Self::Text(text) => {
+                for ch in text.chars() {
+                    if !ch.is_control() && seen.insert(ch) {
+                        out.push(ch.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Language metadata parsed from a Zed `languages/<name>/config.toml` file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -235,9 +291,17 @@ pub struct ZedLanguageConfig {
     pub grammar: Option<String>,
     pub path_suffixes: Vec<String>,
     pub line_comments: Vec<String>,
+    pub block_comment: Option<ZedBlockComment>,
+    pub brackets: Vec<LanguageBracket>,
+    pub autoclose_before: Option<String>,
+    pub collapsed_placeholder: Option<String>,
+    pub word_characters: Option<ZedWordCharacters>,
     pub tab_size: Option<u32>,
     pub hard_tabs: Option<bool>,
     pub first_line_pattern: Option<String>,
+    pub increase_indent_pattern: Option<String>,
+    pub decrease_indent_pattern: Option<String>,
+    pub code_fence_block_name: Option<String>,
 }
 
 impl ZedLanguageConfig {
@@ -252,12 +316,17 @@ impl ZedLanguageConfig {
     ) -> Language {
         let mut extensions = Vec::new();
         let mut filenames = Vec::new();
+        let mut path_suffixes = Vec::new();
         let mut seen_ext = BTreeSet::new();
         let mut seen_files = BTreeSet::new();
+        let mut seen_suffixes = BTreeSet::new();
         for suffix in &self.path_suffixes {
             let trimmed = suffix.trim();
             if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
                 continue;
+            }
+            if seen_suffixes.insert(trimmed.to_owned()) {
+                path_suffixes.push(trimmed.to_owned());
             }
             if is_filename_suffix(trimmed) {
                 if seen_files.insert(trimmed.to_owned()) {
@@ -275,11 +344,27 @@ impl ZedLanguageConfig {
         } else {
             self.name.trim().to_owned()
         };
-        let line_comment = self
+        let line_comments: Vec<String> = self
             .line_comments
             .iter()
-            .find(|comment| !comment.trim().is_empty())
+            .filter(|comment| !comment.trim().is_empty())
             .cloned()
+            .collect();
+        let line_comment = line_comments.first().cloned().unwrap_or_default();
+        let block_comment = self
+            .block_comment
+            .clone()
+            .and_then(ZedBlockComment::into_pair);
+        let brackets = self
+            .brackets
+            .iter()
+            .filter(|b| !b.start.is_empty() && !b.end.is_empty())
+            .cloned()
+            .collect();
+        let word_characters = self
+            .word_characters
+            .as_ref()
+            .map(ZedWordCharacters::into_chars)
             .unwrap_or_default();
         let tab_size = self.tab_size.unwrap_or(4).clamp(1, 8);
         Language {
@@ -288,7 +373,29 @@ impl ZedLanguageConfig {
             name,
             extensions,
             filenames,
+            path_suffixes,
+            first_line_pattern: self
+                .first_line_pattern
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned(),
             line_comment,
+            line_comments,
+            block_comment,
+            brackets,
+            autoclose_before: self.autoclose_before.clone().unwrap_or_default(),
+            collapsed_placeholder: self.collapsed_placeholder.clone().unwrap_or_default(),
+            word_characters,
+            hard_tabs: self.hard_tabs.unwrap_or(false),
+            increase_indent_pattern: self.increase_indent_pattern.clone().unwrap_or_default(),
+            decrease_indent_pattern: self.decrease_indent_pattern.clone().unwrap_or_default(),
+            code_fence_block_name: self
+                .code_fence_block_name
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned(),
             grammar: grammar_name,
             grammar_wasm,
             query_files,
@@ -587,5 +694,63 @@ mod tests {
             ..Default::default()
         };
         assert!(unsupported_schema.into_plugin_manifest().is_err());
+    }
+
+    #[test]
+    fn zed_language_config_preserves_brackets_block_comment_indents_and_fence() {
+        let cfg = ZedLanguageConfig {
+            name: "Zig".into(),
+            grammar: Some("zig".into()),
+            path_suffixes: vec!["zig".into(), "zon".into(), "build.zig".into()],
+            line_comments: vec!["// ".into(), "/// ".into()],
+            block_comment: Some(ZedBlockComment::Pair("/*".into(), "*/".into())),
+            brackets: vec![
+                LanguageBracket {
+                    start: "{".into(),
+                    end: "}".into(),
+                    close: true,
+                    newline: true,
+                    not_in: vec![],
+                },
+                LanguageBracket {
+                    start: "\"".into(),
+                    end: "\"".into(),
+                    close: true,
+                    newline: false,
+                    not_in: vec!["string".into()],
+                },
+            ],
+            autoclose_before: Some(";.,}])".into()),
+            collapsed_placeholder: Some("...".into()),
+            word_characters: Some(ZedWordCharacters::List(vec!["@".into(), "_".into()])),
+            tab_size: Some(4),
+            hard_tabs: Some(true),
+            first_line_pattern: Some(r"^#!.*\bzig\b".into()),
+            increase_indent_pattern: Some(r"\{[^}]*$".into()),
+            decrease_indent_pattern: Some(r"^\s*\}".into()),
+            code_fence_block_name: Some("zig".into()),
+        };
+        let lang = cfg.to_language(
+            "zig".into(),
+            "org.zig".into(),
+            "zig".into(),
+            "grammars/zig.wasm".into(),
+            GrammarQueries::default(),
+        );
+        assert_eq!(lang.extensions, vec!["zig", "zon"]);
+        assert_eq!(lang.filenames, vec!["build.zig"]);
+        assert_eq!(lang.path_suffixes, vec!["zig", "zon", "build.zig"]);
+        assert_eq!(lang.effective_line_comments(), vec!["// ", "/// "]);
+        assert_eq!(lang.block_comment, Some(("/*".into(), "*/".into())));
+        assert_eq!(lang.brackets.len(), 2);
+        assert_eq!(lang.brackets[1].not_in, vec!["string"]);
+        assert_eq!(lang.autoclose_before, ";.,}])");
+        assert_eq!(lang.collapsed_placeholder, "...");
+        assert_eq!(lang.word_characters, vec!["@", "_"]);
+        assert!(lang.hard_tabs);
+        assert_eq!(lang.first_line_pattern, r"^#!.*\bzig\b");
+        assert_eq!(lang.increase_indent_pattern, r"\{[^}]*$");
+        assert_eq!(lang.decrease_indent_pattern, r"^\s*\}");
+        assert_eq!(lang.code_fence_block_name, "zig");
     }
 }

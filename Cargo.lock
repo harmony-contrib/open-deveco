@@ -8581,6 +8581,7 @@ dependencies = [
  "nsh-engine",
  "nsh-ghostty",
  "nsh-testing",
+ "onig",
  "open-deveco-core",
  "open-deveco-syntax",
  "regex",

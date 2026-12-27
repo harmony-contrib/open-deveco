@@ -21,6 +21,9 @@ enum Role {
     Indents,
     TextObjects,
     Runnables,
+    Tasks,
+    Overrides,
+    Redactions,
 }
 
 pub(super) fn read(
@@ -97,6 +100,21 @@ pub(super) fn read(
                 &language.query_files.runnables,
                 &mut language.queries.runnables,
             ),
+            (
+                Role::Tasks,
+                &language.query_files.tasks,
+                &mut language.queries.tasks,
+            ),
+            (
+                Role::Overrides,
+                &language.query_files.overrides,
+                &mut language.queries.overrides,
+            ),
+            (
+                Role::Redactions,
+                &language.query_files.redactions,
+                &mut language.queries.redactions,
+            ),
         ] {
             if name.is_empty() {
                 continue;
@@ -117,6 +135,24 @@ pub(super) fn read(
             *source = std::str::from_utf8(bytes)
                 .map_err(|e| format!("{name}: invalid UTF-8: {e}"))?
                 .to_owned();
+        }
+        language.extra_snippet_sources.clear();
+        for extra in &language.extra_snippet_files {
+            if extra.is_empty() {
+                continue;
+            }
+            if text_files.insert((Role::Snippets, extra.as_str())) {
+                files.insert(PathBuf::from(extra), load(extra, QuotaTier::TextResource)?);
+            }
+            let bytes = &files[Path::new(extra)];
+            expanded += bytes.len() as u64;
+            if expanded > PACKAGE_LIMIT {
+                return Err("Expanded language resources exceed 32 MiB".into());
+            }
+            let text = std::str::from_utf8(bytes)
+                .map_err(|e| format!("{extra}: invalid UTF-8: {e}"))?
+                .to_owned();
+            language.extra_snippet_sources.push(text);
         }
     }
     Ok(grammars)
@@ -152,6 +188,7 @@ pub(super) fn validate_provider(language: &Language, builtin: bool) -> Result<()
             || !language.grammar_file.is_empty()
             || !language.patterns.is_empty()
             || !language.snippet_file.is_empty()
+            || !language.extra_snippet_files.is_empty()
             || !language.snippets.is_empty())
     {
         return Err(format!("Invalid auxiliary provider {}", language.id));

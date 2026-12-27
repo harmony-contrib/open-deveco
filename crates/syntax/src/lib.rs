@@ -386,21 +386,223 @@ impl SyntaxManager {
             }
         }
         if depth < 3 {
-            for (range, id) in &snapshot.injections {
-                // Guest queries may select a trusted built-in parser only.
+            let catalog = self.plugins.catalog();
+            for (range, raw_id) in &snapshot.injections {
                 if *budget == 0 || output.len() == 32_768 {
                     break;
                 }
-                if (builtin::LANGUAGES.contains(&id.as_str()) || id == "markdown_inline")
-                    && let Some(inner) = text.get(range.clone())
-                {
+                let Some(target) = resolve_injection_target(raw_id, &catalog) else {
+                    continue;
+                };
+                if target == language && range.start == 0 && range.end == text.len() {
+                    continue;
+                }
+                if let Some(inner) = text.get(range.clone()) {
                     *budget -= 1;
-                    self.scopes(id, inner, offset + range.start, depth + 1, budget, output)?;
+                    self.scopes(
+                        &target,
+                        inner,
+                        offset + range.start,
+                        depth + 1,
+                        budget,
+                        output,
+                    )?;
+                }
+            }
+            for group in &snapshot.combined_injections {
+                if *budget == 0 || output.len() == 32_768 {
+                    break;
+                }
+                let Some(target) = resolve_injection_target(&group.language, &catalog) else {
+                    continue;
+                };
+                if target == language
+                    && group.ranges.len() == 1
+                    && group.ranges[0].start == 0
+                    && group.ranges[0].end == text.len()
+                {
+                    continue;
+                }
+                let max_bytes = if target.starts_with("plugin:") {
+                    512 * 1024
+                } else {
+                    2 * 1024 * 1024
+                };
+                let mut combined = String::new();
+                let mut segments = Vec::with_capacity(group.ranges.len());
+                for range in &group.ranges {
+                    let Some(piece) = text.get(range.clone()) else {
+                        continue;
+                    };
+                    let sep = usize::from(!combined.is_empty());
+                    if combined.len() + sep + piece.len() > max_bytes {
+                        break;
+                    }
+                    if sep == 1 {
+                        combined.push('\n');
+                    }
+                    let start = combined.len();
+                    combined.push_str(piece);
+                    segments.push((start..combined.len(), range.start));
+                }
+                if combined.is_empty() {
+                    continue;
+                }
+                *budget -= 1;
+                let mut inner_tokens = Vec::new();
+                self.scopes(&target, &combined, 0, depth + 1, budget, &mut inner_tokens)?;
+                for token in inner_tokens {
+                    if output.len() == 32_768 {
+                        break;
+                    }
+                    for (seg_range, orig_start) in &segments {
+                        let start = token.range.start.max(seg_range.start);
+                        let end = token.range.end.min(seg_range.end);
+                        if start < end {
+                            let mapped_start = offset + orig_start + (start - seg_range.start);
+                            let mapped_end = offset + orig_start + (end - seg_range.start);
+                            output.push(PluginHighlight {
+                                range: mapped_start..mapped_end,
+                                scope: token.scope.clone(),
+                            });
+                            if output.len() == 32_768 {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
         Ok(())
     }
+
+    /// Resolve a file or extensionless first-line buffer (`#!` / `first_line_pattern`) to a syntax target.
+    pub fn language_for_content(&self, path: &Path, text: &str) -> Option<String> {
+        let catalog = self.plugins.catalog();
+        if let Some(plugin_lang) = catalog.language_for_path(path)
+            && (plugin_lang.is_highlighted() || builtin::for_path(path).is_none())
+        {
+            return Some(format!("plugin:{}", plugin_lang.id));
+        }
+        if let Some(id) = builtin::for_path(path) {
+            return Some(id.to_owned());
+        }
+        let first_line = first_line_prefix(text)?;
+        if let Some(plugin_lang) = catalog.languages.iter().find(|l| {
+            l.targets.is_empty()
+                && !l.first_line_pattern.is_empty()
+                && first_line_matches(&l.first_line_pattern, first_line)
+        }) {
+            return Some(format!("plugin:{}", plugin_lang.id));
+        }
+        builtin_first_line(first_line).map(str::to_owned)
+    }
+}
+
+fn first_line_prefix(text: &str) -> Option<&str> {
+    let raw = text.lines().next()?.trim_end_matches('\r');
+    if raw.is_empty() {
+        return None;
+    }
+    let cap = raw
+        .char_indices()
+        .take_while(|(idx, _)| *idx < 1024)
+        .last()
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    let slice = &raw[..cap];
+    (!slice.is_empty()).then_some(slice)
+}
+
+fn first_line_matches(pattern: &str, line: &str) -> bool {
+    if pattern.is_empty() || pattern.len() > 512 {
+        return false;
+    }
+    onig::Regex::new(pattern).is_ok_and(|re| re.is_match(line))
+}
+
+fn builtin_first_line(line: &str) -> Option<&'static str> {
+    let rest = line.strip_prefix("#!")?.trim_start();
+    let token = if let Some(after_env) = rest.strip_prefix("/usr/bin/env") {
+        after_env
+            .split_whitespace()
+            .find(|part| !part.starts_with('-'))?
+    } else {
+        rest.split_whitespace()
+            .next()?
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+    };
+    Some(match token.to_ascii_lowercase().as_str() {
+        "sh" | "bash" | "zsh" | "ash" | "dash" => "bash",
+        "python" | "python3" | "python2" => "python",
+        "node" | "nodejs" => "javascript",
+        "ts-node" | "tsx" => "typescript",
+        _ => return None,
+    })
+}
+
+fn resolve_injection_target(
+    raw: &str,
+    catalog: &open_deveco_core::plugin::Catalog,
+) -> Option<String> {
+    let candidate = raw.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    let first_word = candidate
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | ':'))
+        .next()
+        .unwrap_or(candidate)
+        .trim();
+    for probe in [candidate, first_word] {
+        if probe.is_empty() {
+            continue;
+        }
+        if let Some(id) = probe.strip_prefix("plugin:") {
+            if catalog
+                .languages
+                .iter()
+                .any(|l| l.id == id && l.is_highlighted())
+            {
+                return Some(format!("plugin:{id}"));
+            }
+            continue;
+        }
+        if let Some(lang) = catalog.languages.iter().find(|l| {
+            l.targets.is_empty()
+                && l.is_highlighted()
+                && (l.id.eq_ignore_ascii_case(probe)
+                    || (!l.code_fence_block_name.is_empty()
+                        && l.code_fence_block_name.eq_ignore_ascii_case(probe))
+                    || l.name.eq_ignore_ascii_case(probe)
+                    || l.extensions.iter().any(|e| e.eq_ignore_ascii_case(probe)))
+        }) {
+            return Some(format!("plugin:{}", lang.id));
+        }
+        let canonical = match probe.to_ascii_lowercase().as_str() {
+            "c++" | "cxx" => "cpp",
+            "js" => "javascript",
+            "ts" => "typescript",
+            "sh" | "shell" | "zsh" => "bash",
+            "py" => "python",
+            "yml" => "yaml",
+            "md" => "markdown",
+            "htm" => "html",
+            "ets" => "arkts",
+            other => {
+                if let Some(&builtin) = builtin::LANGUAGES.iter().find(|b| **b == other) {
+                    builtin
+                } else if other == "markdown_inline" {
+                    "markdown_inline"
+                } else {
+                    continue;
+                }
+            }
+        };
+        return Some(canonical.into());
+    }
+    None
 }
 
 impl SyntaxService for SyntaxManager {
@@ -445,6 +647,10 @@ impl SyntaxService for SyntaxManager {
 
     fn language_for_path(&self, path: &Path) -> Option<&'static str> {
         builtin::for_path(path)
+    }
+
+    fn language_for_content(&self, path: &Path, text: &str) -> Option<String> {
+        SyntaxManager::language_for_content(self, path, text)
     }
 
     fn highlight(&self, language: &str, text: &str) -> CoreResult<Vec<PluginHighlight>> {
@@ -521,7 +727,8 @@ impl SyntaxService for SyntaxManager {
 
     fn structure(&self, language: &str, path: &Path, text: &str) -> CoreResult<SyntaxStructure> {
         let catalog = self.plugins.catalog();
-        let mut tree = self.snapshot(language, text)?.structure(path, text);
+        let snapshot = self.snapshot(language, text)?;
+        let mut tree = snapshot.structure(path, text);
         let owner = language
             .strip_prefix("plugin:")
             .and_then(|id| catalog.languages.iter().find(|l| l.id == id));
@@ -533,6 +740,19 @@ impl SyntaxService for SyntaxManager {
                     .any(|c| c.id == region.kind && c.plugin_id == l.plugin_id)
             })
         });
+        for task in &snapshot.tasks {
+            if tree.runnables.len() >= 256 {
+                break;
+            }
+            if !task.range.is_empty()
+                && text.get(task.range.clone()).is_some()
+                && !task.kind.is_empty()
+                && task.kind.len() <= 128
+                && task.name.len() <= 256
+            {
+                tree.runnables.push(task.clone());
+            }
+        }
         if owner.is_some() && self.plugins.catalog().generation != catalog.generation {
             return Err(inactive());
         }

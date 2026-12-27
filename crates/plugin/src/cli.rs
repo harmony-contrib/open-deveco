@@ -612,7 +612,19 @@ pub fn build(directory: &Path, release: bool, grammar: bool) -> Result<BuildPlan
         fs::copy(&built, output).map_err(|e| e.to_string())?;
         println!("Built grammar {}", output.display());
     }
-    if plan.component.is_none() && plan.grammar.is_none() {
+    let staged_zed = if grammar
+        && let Some(zed) = manifest_plugin(&directory)?.zed.as_ref()
+        && let Some(cache_dir) = crate::grammar_cache::cache_root()
+    {
+        let outputs = crate::grammar_cache::stage_zed_grammars(&directory, zed, &cache_dir)?;
+        for path in &outputs {
+            println!("Built grammar {}", path.display());
+        }
+        !outputs.is_empty()
+    } else {
+        false
+    };
+    if plan.component.is_none() && plan.grammar.is_none() && !staged_zed {
         println!("Nothing to build; validating package");
         validate_package(&directory)?;
     }

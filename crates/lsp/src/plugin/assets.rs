@@ -51,54 +51,78 @@ fn strings(value: &Value) -> Result<Vec<&str>, String> {
         .collect()
 }
 
+fn scope_matches_language(scope: &str, language: &Language) -> bool {
+    let scope = scope.trim();
+    if scope.is_empty() {
+        return true;
+    }
+    scope.split(',').any(|part| {
+        let entry = part.trim();
+        let tail = entry.strip_prefix("source.").unwrap_or(entry);
+        tail.eq_ignore_ascii_case(&language.id)
+            || (!language.name.is_empty() && tail.eq_ignore_ascii_case(&language.name))
+            || language
+                .extensions
+                .iter()
+                .any(|ext| tail.eq_ignore_ascii_case(ext))
+    })
+}
+
 fn parse_snippets(language: &Language) -> Result<Vec<CompletionItem>, String> {
-    let source: Value =
-        serde_json::from_str(&language.snippet_source).map_err(|e| e.to_string())?;
+    let sources = language.all_snippet_sources();
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut output = Vec::new();
+    let mut seen_prefixes = std::collections::BTreeSet::new();
     let mut bytes = 0;
-    for (name, entry) in source.as_object().ok_or("expected a snippet map")? {
-        if let Some(scope) = entry["scope"].as_str()
-            && !scope.is_empty()
-            && !scope.split(',').any(|s| s.trim() == language.id)
-        {
-            continue;
-        }
-        let body = strings(&entry["body"])?.join("\n");
-        let description = entry
-            .get("description")
-            .map(strings)
-            .transpose()?
-            .map(|lines| lines.join("\n"));
-        let prefixes = match entry.get("prefix") {
-            Some(value) => strings(value)?,
-            None => vec![name.as_str()],
-        };
-        for prefix in prefixes {
-            if prefix.is_empty() || prefix.len() > 256 || prefix.chars().any(char::is_control) {
-                return Err("invalid snippet prefix".into());
-            }
-            if language.snippets.contains_key(prefix) {
+    for raw in sources {
+        let source: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        for (name, entry) in source.as_object().ok_or("expected a snippet map")? {
+            if let Some(scope) = entry["scope"].as_str()
+                && !scope_matches_language(scope, language)
+            {
                 continue;
             }
-            bytes += body.len()
-                + prefix.len()
-                + name.len()
-                + description.as_ref().map_or(0, String::len);
-            if bytes > 1024 * 1024 || output.len() >= 2048 {
-                return Err("snippet expansion limit exceeded".into());
+            let body = strings(&entry["body"])?.join("\n");
+            let description = entry
+                .get("description")
+                .map(strings)
+                .transpose()?
+                .map(|lines| lines.join("\n"));
+            let prefixes = match entry.get("prefix") {
+                Some(value) => strings(value)?,
+                None => vec![name.as_str()],
+            };
+            for prefix in prefixes {
+                if prefix.is_empty() || prefix.len() > 256 || prefix.chars().any(char::is_control) {
+                    return Err("invalid snippet prefix".into());
+                }
+                if language.snippets.contains_key(prefix)
+                    || !seen_prefixes.insert(prefix.to_owned())
+                {
+                    continue;
+                }
+                bytes += body.len()
+                    + prefix.len()
+                    + name.len()
+                    + description.as_ref().map_or(0, String::len);
+                if bytes > 1024 * 1024 || output.len() >= 2048 {
+                    return Err("snippet expansion limit exceeded".into());
+                }
+                output.push(CompletionItem {
+                    additional_text_edits: Vec::new(),
+                    resolve_id: None,
+                    label: prefix.into(),
+                    kind: CompletionKind::Snippet,
+                    insert_text: Some(body.clone()),
+                    detail: Some(name.clone()),
+                    documentation: description.clone(),
+                    range: None,
+                    filter_text: None,
+                    sort_text: None,
+                });
             }
-            output.push(CompletionItem {
-                additional_text_edits: Vec::new(),
-                resolve_id: None,
-                label: prefix.into(),
-                kind: CompletionKind::Snippet,
-                insert_text: Some(body.clone()),
-                detail: Some(name.clone()),
-                documentation: description.clone(),
-                range: None,
-                filter_text: None,
-                sort_text: None,
-            });
         }
     }
     Ok(output)
@@ -109,20 +133,36 @@ mod tests {
     use super::*;
     #[test]
     fn vscode_snippets_preserve_tab_stops_and_filter_mismatched_scopes() {
-        let language=Language{
-            id:"demo".into(),
-            snippet_source:serde_json::json!({
-                "Loop":{"prefix":["for","each"],"scope":"demo,other","body":["for ${1:x} {","  $0","}"],"description":["Loop","Body"]},
-                "Private":{"prefix":"other","scope":"other","body":"xyz"}
-            }).to_string(),..Default::default()
+        let language = Language {
+            id: "demo".into(),
+            extensions: vec!["dm".into()],
+            snippet_source: serde_json::json!({
+                "Loop": {"prefix": ["for", "each"], "scope": "demo,other", "body": ["for ${1:x} {", "  $0", "}"], "description": ["Loop", "Body"]},
+                "Private": {"prefix": "other", "scope": "other", "body": "xyz"}
+            })
+            .to_string(),
+            extra_snippet_sources: vec![
+                serde_json::json!({
+                    "Scoped": {"prefix": "sc", "scope": "source.demo", "body": "const ${1:v} = ${2|a,b|};$0"},
+                    "ExtScoped": {"prefix": "ex", "scope": "dm", "body": "ex($1)"},
+                    "Duplicate": {"prefix": "for", "body": "ignored"},
+                    "Global": {"prefix": "gl", "body": "global($0)"}
+                })
+                .to_string(),
+            ],
+            ..Default::default()
         };
         let snippets = parse_snippets(&language).unwrap();
-        assert_eq!(snippets.len(), 2);
-        assert_eq!(snippets[1].label, "each");
+        let labels: Vec<_> = snippets.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["for", "each", "sc", "ex", "gl"]);
         assert_eq!(
             snippets[1].insert_text.as_deref(),
             Some("for ${1:x} {\n  $0\n}")
         );
         assert_eq!(snippets[1].documentation.as_deref(), Some("Loop\nBody"));
+        assert_eq!(
+            snippets[2].insert_text.as_deref(),
+            Some("const ${1:v} = ${2|a,b|};$0")
+        );
     }
 }

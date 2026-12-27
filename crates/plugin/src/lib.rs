@@ -7,6 +7,7 @@ mod dependency;
 mod dev_watch;
 mod editor;
 mod events;
+pub(crate) mod grammar_cache;
 mod host_api;
 mod lifecycle;
 mod lsp_provider;
@@ -1202,9 +1203,8 @@ impl PluginService for PluginHost {
             .iter()
             .find(|lang| lang.id == language && !lang.grammar_wasm.is_empty())
             .ok_or("No active Wasm grammar for this language")?;
-        if !catalog.has_permission(&lang.plugin_id, "editor.read-document") {
-            return Err("Missing editor.read-document permission".into());
-        }
+        // Pure Tree-sitter Wasm parsers execute exclusively inside the isolated
+        // `--syntax-worker` process and never invoke host editor APIs.
         let loaded = current.entries[&lang.plugin_id]
             .package
             .as_ref()

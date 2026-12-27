@@ -675,21 +675,25 @@ fn resolve_editor_mode(s: &IdeState, file: &FileEntry) -> (SharedString, SharedS
         let (syntax_id, label) = syntax_mode_for_language_id(configured);
         return (syntax_id.into(), label.into());
     }
-    resolve_auto_mode(&file.full_path, file.language)
+    resolve_auto_mode_with_content(&file.full_path, file.language, file.content.as_deref())
 }
 
 fn resolve_auto_mode(path: &Path, language: LanguageId) -> (SharedString, SharedString) {
-    let syntax_name = crate::highlighter::editor_language_name(path, language);
-    if language == LanguageId::Plugin {
-        let services = app_services();
-        let catalog = services.plugins.catalog();
-        if let Some(item) = catalog.language_for_path(path)
-            && (item.is_highlighted() || services.syntax.language_for_path(path).is_none())
-        {
-            return (syntax_name.into(), item.name.clone().into());
-        }
-    }
-    (syntax_name.into(), syntax_label(syntax_name).into())
+    resolve_auto_mode_with_content(path, language, None)
+}
+
+fn resolve_auto_mode_with_content(
+    path: &Path,
+    language: LanguageId,
+    content: Option<&str>,
+) -> (SharedString, SharedString) {
+    let text = content.unwrap_or_default();
+    let (syntax_name, plugin_label) =
+        crate::highlighter::editor_mode_for_content(path, text, language);
+    let label = plugin_label
+        .map(SharedString::from)
+        .unwrap_or_else(|| syntax_label(syntax_name).into());
+    (syntax_name.into(), label)
 }
 
 /// Resolve a configured file-type association by name.
