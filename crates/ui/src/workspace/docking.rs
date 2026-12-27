@@ -185,6 +185,7 @@ fn panel(tool: Tool) -> AnyElement {
             B::Git => crate::plugins::vcs::graph::panel().into_element(),
             B::References => references_panel().into_element(),
             B::Reports => store::report_panel().into_element(),
+            B::Services => crate::panels::services::panel().into_element(),
         },
         Tool::Ohpm => crate::windows::ohpm::panel().into_element(),
         Tool::Plugin(p) => plugin_panel(tool, p.id()),

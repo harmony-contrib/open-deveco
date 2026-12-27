@@ -245,10 +245,11 @@ pub enum BottomTab {
     Tests,
     Todo,
     Find,
+    Services,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -273,6 +274,7 @@ impl BottomTab {
         Self::MigrateAssistant,
         Self::Todo,
         Self::Find,
+        Self::Services,
     ];
 
     pub const DEFAULT_PINNED: [Self; 8] = [
@@ -312,6 +314,7 @@ impl BottomTab {
             Self::Tests => "testing.title",
             Self::Todo => "todo.title",
             Self::Find => "find_window.title",
+            Self::Services => "services.title",
         }
     }
 

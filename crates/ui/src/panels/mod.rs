@@ -28,6 +28,7 @@ pub mod resource_index;
 pub(crate) mod run_output;
 pub(crate) mod sandbox;
 pub mod search;
+pub(crate) mod services;
 pub(crate) mod source;
 pub mod structure_outline;
 #[cfg(feature = "terminal")]
