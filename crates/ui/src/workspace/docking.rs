@@ -450,7 +450,7 @@ fn detached(t: Tool, mode: Mode) -> nsh_core::element::desktop::Window {
     if t == Tool::Ohpm {
         return crate::windows::ohpm::detached_window(mode);
     }
-    let kind = if mode == Mode::Float {
+    let kind = if matches!(mode, Mode::Float | Mode::Undock) {
         WindowKind::Panel
     } else {
         WindowKind::Normal

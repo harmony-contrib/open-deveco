@@ -1427,6 +1427,7 @@ fn active_tool_menu() -> Item {
                 [
                     radio("dock.pinned", Mode::Dock),
                     radio("dock.unpinned", Mode::DockUnpinned),
+                    radio("dock.undock", Mode::Undock),
                     radio("dock.float", Mode::Float),
                     radio("dock.window", Mode::Window),
                 ],

@@ -73,6 +73,7 @@ pub enum DockMode {
     #[default]
     Dock,
     DockUnpinned,
+    Undock,
     Float,
     Window,
 }

@@ -508,9 +508,10 @@ fn filtered_scope_deps(scope: OhpmDepScope) -> Vec<(String, String)> {
     }
 }
 
-const TOOL_MODES: [(Mode, &str); 4] = [
+const TOOL_MODES: [(Mode, &str); 5] = [
     (Mode::Dock, "dock.pinned"),
     (Mode::DockUnpinned, "dock.unpinned"),
+    (Mode::Undock, "dock.undock"),
     (Mode::Float, "dock.float"),
     (Mode::Window, "dock.window"),
 ];
@@ -740,7 +741,7 @@ fn standalone_body(dockable: bool) -> impl IntoElement {
 /// Desktop detached OHPM Index window (floating panel or separate window).
 pub(crate) fn detached_window(mode: Mode) -> nsh_core::element::desktop::Window {
     let tool = Tool::Ohpm;
-    let kind = if mode == Mode::Float {
+    let kind = if matches!(mode, Mode::Float | Mode::Undock) {
         WindowKind::Panel
     } else {
         WindowKind::Normal

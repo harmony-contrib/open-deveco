@@ -11,9 +11,10 @@ const LOCATIONS: [(Slot, &str); 6] = [
     (Slot::RightBottom, "dock.right_bottom"),
     (Slot::RightTop, "dock.right_top"),
 ];
-const MODES: [(Mode, &str); 4] = [
+const MODES: [(Mode, &str); 5] = [
     (Mode::Dock, "dock.pinned"),
     (Mode::DockUnpinned, "dock.unpinned"),
+    (Mode::Undock, "dock.undock"),
     (Mode::Float, "dock.float"),
     (Mode::Window, "dock.window"),
 ];

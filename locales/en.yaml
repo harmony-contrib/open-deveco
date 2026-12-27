@@ -272,6 +272,7 @@ dock:
   float: "Float"
   pinned: "Dock Pinned"
   unpinned: "Dock Unpinned"
+  undock: "Undock"
   window: "Window"
 
 tabs:

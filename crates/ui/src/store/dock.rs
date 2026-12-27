@@ -2419,4 +2419,53 @@ mod tests {
             .expect("dock unpinned tests")
             .wait_for("dock-unpinned-ok")
     }
+
+    #[test]
+    fn undock_preserves_original_slot_and_size_on_redock() -> Result<(), String> {
+        #[component]
+        fn UndockHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            let project = Tool::Left(LeftToolTab::Project);
+            project.move_to(Slot::LeftBottom);
+            state().update(|s| {
+                let entry = s
+                    .dock
+                    .saved
+                    .tools
+                    .entry(project.key().to_owned())
+                    .or_default();
+                entry.width = Some(320.);
+                s.open_tool(project);
+            });
+            assert_eq!(project.slot(), Slot::LeftBottom);
+            assert_eq!(project.mode(), Mode::Dock);
+
+            // Switch to Undock -> distinct mode, keeps original slot and size.
+            project.set_mode(Mode::Undock);
+            assert_eq!(project.mode(), Mode::Undock);
+            assert_eq!(project.slot(), Slot::LeftBottom);
+            assert_eq!(
+                state().with(|s| s.dock.placement(project).width),
+                Some(320.)
+            );
+            assert!(project.visible());
+
+            // Re-docking restores previous slot and width.
+            project.set_mode(Mode::Dock);
+            assert_eq!(project.mode(), Mode::Dock);
+            assert_eq!(project.slot(), Slot::LeftBottom);
+            assert_eq!(
+                state().with(|s| s.dock.placement(project).width),
+                Some(320.)
+            );
+            assert!(project.visible());
+
+            text("undock-mode-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<UndockHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("undock mode tests")
+            .wait_for("undock-mode-ok")
+    }
 }
