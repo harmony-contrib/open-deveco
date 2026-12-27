@@ -117,6 +117,16 @@ impl std::fmt::Debug for LspClient {
     }
 }
 
+pub(crate) type ConfigResolver = std::sync::Arc<dyn Fn() -> Option<Value> + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub(crate) struct ServerLaunchConfig {
+    pub env: std::collections::BTreeMap<String, String>,
+    pub init_options: Value,
+    pub config_resolver: Option<ConfigResolver>,
+    pub has_workspace_configuration: bool,
+}
+
 impl LspClient {
     pub fn start(
         name: impl Into<String>,
@@ -142,11 +152,37 @@ impl LspClient {
         options: Value,
         startup_cancelled: Option<&AtomicBool>,
     ) -> CoreResult<Self> {
-        Self::start_command(
+        Self::start_configured(
             name,
-            Command::new(program).args(args),
+            program,
+            args,
             workspace_root,
-            options,
+            ServerLaunchConfig {
+                init_options: options,
+                ..Default::default()
+            },
+            startup_cancelled,
+        )
+    }
+
+    pub(crate) fn start_configured(
+        name: String,
+        program: &Path,
+        args: &[String],
+        workspace_root: &Path,
+        launch: ServerLaunchConfig,
+        startup_cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Self> {
+        let mut command = Command::new(program);
+        command.args(args);
+        if !launch.env.is_empty() {
+            command.envs(&launch.env);
+        }
+        Self::start_command_configured(
+            name,
+            &mut command,
+            workspace_root,
+            launch,
             startup_cancelled,
         )
     }
@@ -156,6 +192,25 @@ impl LspClient {
         command: &mut Command,
         workspace_root: &Path,
         options: Value,
+        startup_cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Self> {
+        Self::start_command_configured(
+            name,
+            command,
+            workspace_root,
+            ServerLaunchConfig {
+                init_options: options,
+                ..Default::default()
+            },
+            startup_cancelled,
+        )
+    }
+
+    fn start_command_configured(
+        name: String,
+        command: &mut Command,
+        workspace_root: &Path,
+        launch: ServerLaunchConfig,
         startup_cancelled: Option<&AtomicBool>,
     ) -> CoreResult<Self> {
         let mut child = command
@@ -183,6 +238,10 @@ impl LspClient {
 
         let watchers = Arc::new(Mutex::new(events::Watchers::new(workspace_root)));
         let diagnostic_publication = Arc::new(Condvar::new());
+        let options = launch.init_options;
+        let has_workspace_configuration = launch.has_workspace_configuration
+            || launch.config_resolver.is_some()
+            || options.get("ets").is_some();
         if let Some(out) = stdout {
             let watches = watchers.clone();
             let publication = diagnostic_publication.clone();
@@ -191,12 +250,26 @@ impl LspClient {
             let sidecar_name = name.clone();
             let output = writer.clone();
             let options = options.clone();
+            let config_resolver = launch.config_resolver.clone();
             let folders = folders.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(out);
                 while let Ok(Some(mut msg)) = read_lsp_frame(&mut reader) {
                     if msg.get("id").is_some() && msg.get("method").is_some() {
-                        let reply = protocol::server_reply(&msg, &options, &folders, &watches);
+                        let dynamic = if msg.get("method").and_then(Value::as_str)
+                            == Some("workspace/configuration")
+                        {
+                            config_resolver.as_ref().and_then(|resolver| resolver())
+                        } else {
+                            None
+                        };
+                        let reply = protocol::server_reply_with_config(
+                            &msg,
+                            &options,
+                            dynamic.as_ref(),
+                            &folders,
+                            &watches,
+                        );
                         if let Err(error) = output.send(reply) {
                             log::warn!("LSP server reply failed: {error}");
                             break;
@@ -267,7 +340,7 @@ impl LspClient {
         // Only ArkTS has host-managed configuration sections. oxk initializes
         // from settings in initializationOptions and would otherwise process
         // the first didOpen before its workspace/configuration round-trip.
-        let configuration = options.get("ets").is_some();
+        let configuration = has_workspace_configuration;
         let init_params = json!({
             "processId": std::process::id(),
             "rootUri": path_to_uri(workspace_root),

@@ -11,13 +11,25 @@ use open_deveco_core::{
 };
 use serde_json::{Value, json};
 
-use super::{DOCUMENT_URI, Document, LspManager, index, jsonrpc};
+use super::{DOCUMENT_URI, Document, DocumentBackend, LspManager, index, jsonrpc};
 
 const MAX_DOCUMENTS: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 
 fn invalid() -> CoreError {
     CoreError::InvalidInput("invalid or stale plugin document set".into())
+}
+
+fn code_action_kind_allowed(kind: Option<&str>, allowed: &[String]) -> bool {
+    let Some(kind) = kind else {
+        return allowed.iter().any(|pattern| pattern.is_empty());
+    };
+    allowed.iter().any(|pattern| {
+        !pattern.is_empty()
+            && kind
+                .strip_prefix(pattern.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 impl LspManager {
@@ -112,9 +124,12 @@ impl Document<'_> {
                 .zip(self.catalog.language_for_path(self.path))
                 .is_some_and(|(a, b)| std::ptr::eq(a, b));
         }
+        let Some(target) = self.target_name() else {
+            return false;
+        };
         self.catalog
             .language_targets(path, kind)
-            .is_some_and(|(base, alias)| self.target == base || self.target == alias)
+            .is_some_and(|(base, alias)| target == base || target == alias)
     }
 
     fn scope(&self, kind: &str) -> CoreResult<Scope> {
@@ -231,6 +246,15 @@ impl Document<'_> {
     }
 
     pub(crate) fn goto_definition(&self, pos: TextPosition) -> CoreResult<Option<LocationLink>> {
+        if let DocumentBackend::PluginServer {
+            server,
+            wire_language_id,
+            ..
+        } = &self.backend
+        {
+            let client = self.dynamic_client(server, wire_language_id)?;
+            return client.goto_definition(self.path, pos);
+        }
         let scope = self.scope("definition")?;
         let result = self.query(
             "definition",
@@ -248,6 +272,15 @@ impl Document<'_> {
         pos: TextPosition,
         include: bool,
     ) -> CoreResult<Vec<LocationLink>> {
+        if let DocumentBackend::PluginServer {
+            server,
+            wire_language_id,
+            ..
+        } = &self.backend
+        {
+            let client = self.dynamic_client(server, wire_language_id)?;
+            return client.references(self.path, pos, include);
+        }
         let scope = self.scope("references")?;
         let result = self.query(
             "references",
@@ -265,6 +298,16 @@ impl Document<'_> {
         pos: TextPosition,
         name: &str,
     ) -> CoreResult<Option<WorkspaceEdit>> {
+        if let DocumentBackend::PluginServer {
+            server,
+            wire_language_id,
+            ..
+        } = &self.backend
+        {
+            self.require_open_buffer()?;
+            let client = self.dynamic_client(server, wire_language_id)?;
+            return client.rename(self.path, pos, name);
+        }
         let scope = self.scope("rename")?;
         let mut result = self.query(
             "rename",
@@ -281,6 +324,19 @@ impl Document<'_> {
     }
 
     pub(crate) fn code_actions(&self, range: TextRange) -> CoreResult<Vec<CodeAction>> {
+        if let DocumentBackend::PluginServer {
+            server,
+            wire_language_id,
+        } = &self.backend
+        {
+            self.require_open_buffer()?;
+            let client = self.dynamic_client(server, wire_language_id)?;
+            let mut actions = client.code_actions(self.path, range)?;
+            if let Some(allowed) = &server.spec.code_action_kinds {
+                actions.retain(|action| code_action_kind_allowed(action.kind.as_deref(), allowed));
+            }
+            return Ok(actions);
+        }
         let scope = self.scope("codeAction")?;
         let mut actions = self.query(
             "codeAction",
@@ -310,6 +366,17 @@ impl Document<'_> {
             }
         }
         Ok(actions)
+    }
+
+    fn require_open_buffer(&self) -> CoreResult<()> {
+        let docs = self.manager.docs.read().unwrap_or_else(|e| e.into_inner());
+        let Some(doc) = docs.get(self.path) else {
+            return Err(invalid());
+        };
+        if doc.content != self.text {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 

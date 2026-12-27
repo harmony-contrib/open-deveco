@@ -794,6 +794,19 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Vec<CompletionItem>> {
+        Ok(self
+            .complete_labeled(path, content, pos)?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect())
+    }
+
+    fn complete_labeled(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<(CompletionItem, Option<open_deveco_core::CodeLabel>)>> {
         let route = self.dispatch(path, content);
         let sidecar_items = std::cell::RefCell::new(Vec::<CompletionItem>::new());
         let mut import_refined: Option<Vec<CompletionItem>> = None;
@@ -802,57 +815,60 @@ impl LspService for LspManager {
             |_, c| {
                 let items = c.complete(path, pos)?;
                 *sidecar_items.borrow_mut() = items.clone();
-                Ok(items)
+                Ok(items.into_iter().map(|item| (item, None)).collect())
             },
-            |d| d.complete(pos),
-            |native| match route.kind {
-                _ if native => vec![],
-                LanguageId::Hml | LanguageId::Css => {
-                    self.lite_completion(path, route.kind, content, pos)
-                }
-                LanguageId::Json5 => json5_validator::complete_json5_with(
-                    path,
-                    content,
-                    pos,
-                    &self.resources_snapshot(),
-                    self.sdk_root_snapshot().as_deref(),
-                ),
-                _ if route.script() => {
-                    let docs = self.open_docs_snapshot();
-                    let sdk_ets_dirs = self.sdk_ets_dirs();
-                    let index = self.offline(&docs, Some((path, content)));
-                    let sidecar = sidecar_items.borrow();
-                    if let Some(mut items) = oxc_engine::refine_import_completions(
+            |d| d.complete_labeled(pos),
+            |native| {
+                let items = match route.kind {
+                    _ if native => vec![],
+                    LanguageId::Hml | LanguageId::Css => {
+                        self.lite_completion(path, route.kind, content, pos)
+                    }
+                    LanguageId::Json5 => json5_validator::complete_json5_with(
                         path,
                         content,
                         pos,
-                        &docs,
-                        Some(&sidecar),
-                        &sdk_ets_dirs,
-                    ) {
-                        index.augment(path, content, pos, &mut items);
-                        import_refined = Some(items);
-                        vec![]
-                    } else if !sidecar.is_empty() {
-                        sidecar.clone()
-                    } else {
-                        let mut items = oxc_engine::complete_arkts(
+                        &self.resources_snapshot(),
+                        self.sdk_root_snapshot().as_deref(),
+                    ),
+                    _ if route.script() => {
+                        let docs = self.open_docs_snapshot();
+                        let sdk_ets_dirs = self.sdk_ets_dirs();
+                        let index = self.offline(&docs, Some((path, content)));
+                        let sidecar = sidecar_items.borrow();
+                        if let Some(mut items) = oxc_engine::refine_import_completions(
                             path,
                             content,
                             pos,
                             &docs,
-                            &self.resource_candidates(path, content, pos),
-                        );
-                        index.augment(path, content, pos, &mut items);
-                        items
+                            Some(&sidecar),
+                            &sdk_ets_dirs,
+                        ) {
+                            index.augment(path, content, pos, &mut items);
+                            import_refined = Some(items);
+                            vec![]
+                        } else if !sidecar.is_empty() {
+                            sidecar.clone()
+                        } else {
+                            let mut items = oxc_engine::complete_arkts(
+                                path,
+                                content,
+                                pos,
+                                &docs,
+                                &self.resource_candidates(path, content, pos),
+                            );
+                            index.augment(path, content, pos, &mut items);
+                            items
+                        }
                     }
-                }
-                _ => vec![],
+                    _ => vec![],
+                };
+                items.into_iter().map(|item| (item, None)).collect()
             },
-            |item| item.label.clone(),
+            |pair| pair.0.label.clone(),
         )?;
         if let Some(items) = import_refined {
-            return Ok(items);
+            return Ok(items.into_iter().map(|item| (item, None)).collect());
         }
         Ok(result)
     }
@@ -1613,13 +1629,37 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        Ok(self
+            .document_symbols_labeled(path, content)?
+            .into_iter()
+            .map(|(sym, _)| sym)
+            .collect())
+    }
+
+    fn document_symbols_labeled(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<
+        Vec<(
+            open_deveco_core::OutlineSymbol,
+            Option<open_deveco_core::CodeLabel>,
+        )>,
+    > {
         let route = self.dispatch(path, content);
         let mut index = Vec::new();
         let outline = route.merge(
             Method::DocumentSymbol,
-            |_, c| crate::plugin::decode_outline(path, content, &c.document_symbols(path)?),
+            |_, c| {
+                Ok(
+                    crate::plugin::decode_outline(path, content, &c.document_symbols(path)?)?
+                        .into_iter()
+                        .map(|s| (s, None))
+                        .collect(),
+                )
+            },
             |d| {
-                let symbols = d.read_symbols()?;
+                let symbols = d.read_symbols_with_labels()?;
                 index.extend(symbols.index);
                 Ok(symbols.outline)
             },
@@ -1627,11 +1667,11 @@ impl LspService for LspManager {
                 idl::dialect(route.kind).map_or_else(Vec::new, |dialect| {
                     idl::symbols(dialect, content)
                         .into_iter()
-                        .map(|s| s.symbol)
+                        .map(|s| (s.symbol, None))
                         .collect()
                 })
             },
-            |symbol| (symbol.name.clone(), symbol.line, symbol.depth),
+            |(symbol, _)| (symbol.name.clone(), symbol.line, symbol.depth),
         )?;
         // Publish the union in a single write. A pending query must not
         // overwrite a newer document's index after a change or close.
@@ -1647,15 +1687,26 @@ impl LspService for LspManager {
         if outline.is_empty() && crate::selection::native::supports(path) {
             return Ok(crate::selection::structure::symbols(path, content)?
                 .into_iter()
-                .map(|s| s.symbol)
+                .map(|s| (s.symbol, None))
                 .collect());
         }
         Ok(outline)
     }
 
     fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+        Ok(self
+            .workspace_symbols_labeled(query)?
+            .into_iter()
+            .map(|(sym, _)| sym)
+            .collect())
+    }
+
+    fn workspace_symbols_labeled(
+        &self,
+        query: &str,
+    ) -> CoreResult<Vec<(WorkspaceSymbol, Option<open_deveco_core::CodeLabel>)>> {
         let registry = self.registry();
-        let mut symbols = Vec::new();
+        let mut symbols: Vec<(WorkspaceSymbol, Option<open_deveco_core::CodeLabel>)> = Vec::new();
         let mut fallback = false;
         // A successful exclusive provider shadows only its own files. A
         // TypeScript extension must never hide unrelated C++ search results.
@@ -1669,22 +1720,27 @@ impl LspService for LspManager {
                     let mut rows = Vec::new();
                     for client in self.workspace_clients(adapter) {
                         match client.workspace_symbols(query) {
-                            Ok(batch) => rows.extend(batch),
+                            Ok(batch) => rows.extend(batch.into_iter().map(|s| (s, None))),
                             Err(err) => log::debug!("Workspace symbol provider failed: {err}"),
                         }
                     }
                     Ok(rows)
                 }
-                Source::Extension(index) => self.server_symbols(&registry, index, query),
+                Source::Extension(index) => self
+                    .server_symbols(&registry, index, query)
+                    .map(|rows| rows.into_iter().map(|s| (s, None)).collect()),
+                Source::PluginServer(spec_idx) => {
+                    self.plugin_server_workspace_symbols(&registry, spec_idx, query)
+                }
             };
             match result {
                 Ok(mut items) => {
                     if !items.is_empty() && binding.source == Source::Native(Adapter::Arkts) {
                         fallback = false;
                     }
-                    items.retain(|item| !claimed.contains(&item.file));
+                    items.retain(|(item, _)| !claimed.contains(&item.file));
                     if binding.exclusive {
-                        claimed.extend(items.iter().map(|item| item.file.clone()));
+                        claimed.extend(items.iter().map(|(item, _)| item.file.clone()));
                     }
                     symbols.extend(items);
                 }
@@ -1697,7 +1753,8 @@ impl LspService for LspManager {
         symbols.extend(
             self.indexed_plugin_symbols(query)
                 .into_iter()
-                .filter(|item| !claimed.contains(&item.file)),
+                .filter(|item| !claimed.contains(&item.file))
+                .map(|item| (item, None)),
         );
         if fallback {
             let docs = self.open_docs_snapshot();
@@ -1707,11 +1764,12 @@ impl LspService for LspManager {
                     .symbols(query)
                     .into_iter()
                     .chain(oxc_engine::workspace_symbols_local(query, &docs))
-                    .filter(|item| !claimed.contains(&item.file)),
+                    .filter(|item| !claimed.contains(&item.file))
+                    .map(|item| (item, None)),
             );
         }
         let mut seen = std::collections::HashSet::new();
-        symbols.retain(|s| {
+        symbols.retain(|(s, _)| {
             seen.insert((
                 s.file.clone(),
                 s.name.clone(),

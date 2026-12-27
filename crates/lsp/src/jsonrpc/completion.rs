@@ -17,6 +17,7 @@ struct Batch {
     first: u64,
     items: Vec<Value>,
     data: Option<Value>,
+    expected_labels: HashMap<u64, String>,
 }
 
 impl Cache {
@@ -48,9 +49,44 @@ impl Cache {
             first,
             items: raw,
             data: data.cloned(),
+            expected_labels: HashMap::new(),
         });
     }
 
+    fn set_expected_label(&mut self, stamp: u64, id: u64, display_label: String) {
+        if let Some(batch) = self
+            .batches
+            .iter_mut()
+            .filter(|b| b.stamp == stamp)
+            .find(|b| id >= b.first && ((id - b.first) as usize) < b.items.len())
+        {
+            batch.expected_labels.insert(id, display_label);
+        }
+    }
+
+    fn get_for_label(&self, stamp: u64, id: u64, item_label: &str) -> Option<(Value, bool)> {
+        self.batches
+            .iter()
+            .filter(|b| b.stamp == stamp)
+            .find_map(|b| {
+                let index = usize::try_from(id.checked_sub(b.first)?).ok()?;
+                let mut item = b.items.get(index)?.clone();
+                if item.get("data").is_none()
+                    && let Some(data) = &b.data
+                {
+                    item["data"] = data.clone();
+                }
+                let expected = b
+                    .expected_labels
+                    .get(&id)
+                    .map(String::as_str)
+                    .or_else(|| item["label"].as_str());
+                let matches = expected == Some(item_label);
+                Some((item, matches))
+            })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     fn get(&self, stamp: u64, id: u64) -> Option<Value> {
         self.batches
             .iter()
@@ -195,6 +231,7 @@ pub(super) fn parse(response: &Value) -> Vec<CompletionItem> {
 
 // A native result can contain thousands of rich candidates. Move the raw
 // JSON items into the resolve cache, retaining the shared defaults once.
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_native(mut response: Value, cache: Option<(&Mutex<Cache>, u64)>) -> Vec<CompletionItem> {
     let defaults = response
         .get_mut("itemDefaults")
@@ -211,11 +248,103 @@ fn parse_native(mut response: Value, cache: Option<(&Mutex<Cache>, u64)>) -> Vec
     decode_items(items.into_iter().map(Cow::Owned), &defaults, cache)
 }
 
+fn plugin_completion_kind(kind: Option<i64>) -> open_deveco_core::PluginLspCompletionKind {
+    use open_deveco_core::PluginLspCompletionKind as K;
+    match kind {
+        Some(1) => K::Text,
+        Some(2) => K::Method,
+        Some(3) => K::Function,
+        Some(4) => K::Constructor,
+        Some(5) => K::Field,
+        Some(6) => K::Variable,
+        Some(7) => K::Class,
+        Some(8) => K::Interface,
+        Some(9) => K::Module,
+        Some(10) => K::Property,
+        Some(11) => K::Unit,
+        Some(12) => K::Value,
+        Some(13) => K::Enum,
+        Some(14) => K::Keyword,
+        Some(15) => K::Snippet,
+        Some(16) => K::Color,
+        Some(17) => K::File,
+        Some(18) => K::Reference,
+        Some(19) => K::Folder,
+        Some(20) => K::EnumMember,
+        Some(21) => K::Constant,
+        Some(22) => K::Struct,
+        Some(23) => K::Event,
+        Some(24) => K::Operator,
+        Some(25) => K::TypeParameter,
+        Some(other) => K::Other(i32::try_from(other).unwrap_or(1)),
+        None => K::Text,
+    }
+}
+
+fn plugin_completion_meta(item: &Value) -> Option<open_deveco_core::PluginLspCompletion> {
+    let label = item.get("label")?.as_str()?.to_owned();
+    let label_details = item.get("labelDetails").and_then(|details| {
+        let detail = details
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let description = details
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        (detail.is_some() || description.is_some()).then_some(
+            open_deveco_core::PluginLspCompletionLabelDetails {
+                detail,
+                description,
+            },
+        )
+    });
+    let detail = item
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let kind = item
+        .get("kind")
+        .and_then(Value::as_i64)
+        .map(|k| plugin_completion_kind(Some(k)));
+    let insert_text_format = item
+        .get("insertTextFormat")
+        .and_then(Value::as_i64)
+        .map(|fmt| match fmt {
+            1 => open_deveco_core::PluginLspInsertTextFormat::PlainText,
+            2 => open_deveco_core::PluginLspInsertTextFormat::Snippet,
+            other => open_deveco_core::PluginLspInsertTextFormat::Other(
+                i32::try_from(other).unwrap_or(1),
+            ),
+        });
+    Some(open_deveco_core::PluginLspCompletion {
+        label,
+        label_details,
+        detail,
+        kind,
+        insert_text_format,
+    })
+}
+
 fn decode_items<'a>(
     items: impl Iterator<Item = Cow<'a, Value>>,
     defaults: &Value,
     cache: Option<(&Mutex<Cache>, u64)>,
 ) -> Vec<CompletionItem> {
+    decode_items_with_meta(items, defaults, cache)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
+}
+
+fn decode_items_with_meta<'a>(
+    items: impl Iterator<Item = Cow<'a, Value>>,
+    defaults: &Value,
+    cache: Option<(&Mutex<Cache>, u64)>,
+) -> Vec<(
+    CompletionItem,
+    Option<open_deveco_core::PluginLspCompletion>,
+)> {
     let mut output = Vec::new();
     let mut raw = Vec::new();
     for item in items.take(MAX_ITEMS) {
@@ -225,21 +354,48 @@ fn decode_items<'a>(
         let Some(mut decoded) = decode(&value) else {
             continue;
         };
+        let meta = plugin_completion_meta(&value);
         if cache.is_some() && decoded.additional_text_edits.is_empty() {
             decoded.resolve_id = Some(raw.len() as u64);
             raw.push(value.into_owned());
         }
-        output.push(decoded);
+        output.push((decoded, meta));
     }
     if let Some((cache, stamp)) = cache {
+        let mut decoded_only: Vec<CompletionItem> = output.iter().map(|(i, _)| i.clone()).collect();
         cache.lock().unwrap_or_else(|e| e.into_inner()).publish(
             stamp,
             raw,
             defaults.get("data"),
-            &mut output,
+            &mut decoded_only,
         );
+        for ((item, _), updated) in output.iter_mut().zip(decoded_only) {
+            item.resolve_id = updated.resolve_id;
+        }
     }
     output
+}
+
+fn parse_native_with_meta(
+    mut response: Value,
+    cache: Option<(&Mutex<Cache>, u64)>,
+) -> Vec<(
+    CompletionItem,
+    Option<open_deveco_core::PluginLspCompletion>,
+)> {
+    let defaults = response
+        .get_mut("itemDefaults")
+        .map(Value::take)
+        .unwrap_or_default();
+    let items = match response {
+        Value::Array(items) => items,
+        Value::Object(mut object) => match object.remove("items") {
+            Some(Value::Array(items)) => items,
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    decode_items_with_meta(items.into_iter().map(Cow::Owned), &defaults, cache)
 }
 
 fn resolved(mut initial: Value, response: Value) -> CoreResult<CompletionItem> {
@@ -268,6 +424,23 @@ fn resolved(mut initial: Value, response: Value) -> CoreResult<CompletionItem> {
 
 impl LspClient {
     pub fn complete(&self, path: &Path, pos: TextPosition) -> CoreResult<Vec<CompletionItem>> {
+        Ok(self
+            .complete_with_meta(path, pos)?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect())
+    }
+
+    pub(crate) fn complete_with_meta(
+        &self,
+        path: &Path,
+        pos: TextPosition,
+    ) -> CoreResult<
+        Vec<(
+            CompletionItem,
+            Option<open_deveco_core::PluginLspCompletion>,
+        )>,
+    > {
         let stamp = self.stamp(path);
         let response = self.request(
             "textDocument/completion",
@@ -281,9 +454,23 @@ impl LspClient {
         let cache = stamp
             .filter(|_| self.resolve_completion_supported)
             .map(|stamp| (&self.completions, stamp));
-        let items = parse_native(response, cache);
+        let items = parse_native_with_meta(response, cache);
         self.require_stamp(path, stamp)?;
         Ok(items)
+    }
+
+    pub(crate) fn update_labeled_resolve(
+        &self,
+        path: &Path,
+        resolve_id: u64,
+        display_label: String,
+    ) {
+        if let Some(stamp) = self.stamp(path) {
+            self.completions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_expected_label(stamp, resolve_id, display_label);
+        }
     }
 
     /// Enrich a selection against the current version of this document.
@@ -310,15 +497,15 @@ impl LspClient {
         let (Some(id), Some(stamp)) = (item.resolve_id, self.stamp(path)) else {
             return Ok(None);
         };
-        let Some(raw) = self
+        let Some((raw, label_matches)) = self
             .completions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(stamp, id)
+            .get_for_label(stamp, id, &item.label)
         else {
             return Ok(None);
         };
-        if raw["label"].as_str() != Some(item.label.as_str()) {
+        if !label_matches {
             return Err(CoreError::InvalidInput(
                 "Completion candidate changed".into(),
             ));

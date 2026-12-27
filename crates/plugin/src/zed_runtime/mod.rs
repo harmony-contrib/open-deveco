@@ -9,7 +9,7 @@ mod capabilities;
 mod host;
 mod http;
 mod instance;
-mod sandbox;
+pub(crate) mod sandbox;
 mod types;
 mod wit_bindings;
 

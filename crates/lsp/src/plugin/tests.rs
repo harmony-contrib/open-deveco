@@ -176,7 +176,7 @@ fn server_requires_absolute_host_mapping_and_both_ids() {
         manager
             .plugin_document(Path::new("sample.DEMO"), "")
             .unwrap()
-            .server
+            .extension_server()
             .is_none()
     );
 }
@@ -438,4 +438,102 @@ fn disk_symbols_and_refactoring_require_grants_and_revalidate_the_file_set() {
     manager.refresh_plugins();
     assert!(manager.workspace_symbols("y").unwrap().is_empty());
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn plugin_server_registry_shares_multi_language_binding_and_filters_code_actions() {
+    use open_deveco_core::{
+        CodeLabel, CodeLabelRange, CodeLabelSpan, PluginLspProvider, PluginLspServerSpec,
+    };
+
+    struct StaticProvider(Vec<PluginLspServerSpec>);
+    impl PluginLspProvider for StaticProvider {
+        fn language_servers(&self, _catalog: &Catalog) -> Vec<PluginLspServerSpec> {
+            self.0.clone()
+        }
+    }
+
+    let catalog = Arc::new(Catalog {
+        generation: 7,
+        languages: vec![Language {
+            plugin_id: "demo.multi".into(),
+            id: "alpha".into(),
+            name: "Alpha".into(),
+            extensions: vec!["alpha".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let spec = PluginLspServerSpec {
+        plugin_id: "demo.multi".into(),
+        server_name: "multi-lsp".into(),
+        display_name: "Multi LSP".into(),
+        languages: vec!["Alpha".into(), "TypeScript".into(), "TSX".into()],
+        language_ids: BTreeMap::from([
+            ("Alpha".into(), "alpha-wire".into()),
+            ("TSX".into(), "typescriptreact".into()),
+        ]),
+        code_action_kinds: Some(vec!["quickfix".into()]),
+    };
+    let registry =
+        crate::registry::Registry::build_with_servers(catalog.clone(), vec![spec.clone()]);
+    assert_eq!(registry.servers.len(), 1);
+    let alpha_chain = registry.chain(
+        Path::new("demo.alpha"),
+        LanguageId::Plugin,
+        crate::registry::Method::Completion,
+    );
+    let ts_chain = registry.chain(
+        Path::new("index.ts"),
+        LanguageId::TypeScript,
+        crate::registry::Method::Completion,
+    );
+    let tsx_chain = registry.chain(
+        Path::new("App.tsx"),
+        LanguageId::TypeScript,
+        crate::registry::Method::Completion,
+    );
+    assert!(
+        alpha_chain
+            .iter()
+            .any(|b| b.source == crate::registry::Source::PluginServer(0))
+    );
+    assert!(
+        ts_chain
+            .iter()
+            .any(|b| b.source == crate::registry::Source::PluginServer(0))
+    );
+    assert!(
+        tsx_chain
+            .iter()
+            .any(|b| b.source == crate::registry::Source::PluginServer(0))
+    );
+    assert_eq!(
+        spec.wire_language_id(Some("Alpha"), Some("alpha"), "alpha"),
+        "alpha-wire"
+    );
+    assert_eq!(
+        spec.wire_language_id(Some("TSX"), Some("typescriptreact"), "typescript"),
+        "typescriptreact"
+    );
+
+    let label = CodeLabel {
+        code: "fn demo(x: i32)".into(),
+        spans: vec![
+            CodeLabelSpan::Literal {
+                text: "fn ".into(),
+                highlight_name: Some("keyword".into()),
+            },
+            CodeLabelSpan::Literal {
+                text: "demo".into(),
+                highlight_name: Some("title".into()),
+            },
+            CodeLabelSpan::CodeRange(CodeLabelRange { start: 7, end: 15 }),
+        ],
+        filter_range: CodeLabelRange { start: 3, end: 7 },
+    };
+    assert_eq!(label.text(), "fn demo(x: i32)");
+    assert_eq!(label.filter_text().as_deref(), Some("demo"));
+
+    let _ = StaticProvider(vec![spec]);
 }

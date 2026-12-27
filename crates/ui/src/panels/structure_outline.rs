@@ -71,6 +71,7 @@ fn row(
     selected: Signal<Option<usize>>,
 ) -> impl IntoElement {
     let Row { index, item, .. } = value.get_untracked();
+    let code_label = store::document_symbol_code_label(&item.symbol);
     let name = item.symbol.name;
     let kind = item.symbol.kind;
     let at = item.selection;
@@ -143,12 +144,57 @@ fn row(
                 })
                 .into_element()
         });
+    let display_name = code_label
+        .as_ref()
+        .map(|l| l.text())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{name}{}", item.detail));
+    let label_element = {
+        let spans = code_label
+            .as_ref()
+            .map(|l| l.rendered_spans())
+            .unwrap_or_default();
+        let default_fg = move || {
+            if active() {
+                theme().sidebar_primary_foreground
+            } else {
+                theme().sidebar_foreground
+            }
+        };
+        if spans.is_empty() {
+            view().min_w(px(0.)).flex_shrink(1.).child(
+                text(format!("{name}{}", item.detail))
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(default_fg),
+            )
+        } else {
+            let mut row_text = view()
+                .min_w(px(0.))
+                .flex_shrink(1.)
+                .flex_row()
+                .items_center()
+                .overflow_hidden();
+            for (fragment, highlight_name) in spans {
+                row_text =
+                    row_text.child(text(fragment).text_size(px(12.5)).text_color(move || {
+                        store::code_label_highlight_color(
+                            highlight_name.as_deref(),
+                            active(),
+                            default_fg(),
+                        )
+                    }));
+            }
+            row_text
+        }
+    };
     let trigger = view()
         .role(AccessibilityRole::TreeItem)
         .test_id(&format!("structure.node:{index}"))
         .focusable(true)
         .element_ref(&anchor)
-        .label(SharedString::from(format!("{name}{}, {kind}", item.detail)))
+        .label(SharedString::from(format!("{display_name}, {kind}")))
         .accessibility_state(move || AccessibilityState {
             selected: active(),
             expanded: expanded(),
@@ -162,8 +208,7 @@ fn row(
             }
         })
         .tooltip(hint_tooltip(SharedString::from(format!(
-            "{name}{} · {kind} · {}:{}",
-            item.detail,
+            "{display_name} · {kind} · {}:{}",
             at.line + 1,
             at.column + 1
         ))))
@@ -179,19 +224,7 @@ fn row(
         .hover(|s| s.bg(move || item_background(active(), true)))
         .focus_visible(|s| s.outline(px(1.)).outline_color(|| theme().ring))
         .child(semantic_icon(crate::icons::outline_icon(&kind), 15.))
-        .child(
-            text(format!("{name}{}", item.detail))
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(move || {
-                    if active() {
-                        theme().sidebar_primary_foreground
-                    } else {
-                        theme().sidebar_foreground
-                    }
-                }),
-        )
+        .child(label_element)
         .children(badges);
     view()
         .flex_row()
@@ -542,6 +575,74 @@ mod tests {
                 .checked,
             Some(Checked::False)
         );
+        Ok(())
+    }
+
+    #[component]
+    fn LabeledTreeHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        store::seed_plugin_editor_arkts(
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = ''\n\n  build() {}\n}",
+        );
+        let active_path = store::active_file_path().unwrap();
+        let label = open_deveco_core::CodeLabel {
+            code: "pub fn build(): void".into(),
+            spans: vec![
+                open_deveco_core::CodeLabelSpan::Literal {
+                    text: "pub fn ".into(),
+                    highlight_name: Some("keyword".into()),
+                },
+                open_deveco_core::CodeLabelSpan::Literal {
+                    text: "build".into(),
+                    highlight_name: Some("title".into()),
+                },
+                open_deveco_core::CodeLabelSpan::Literal {
+                    text: "(): void".into(),
+                    highlight_name: None,
+                },
+            ],
+            filter_range: open_deveco_core::CodeLabelRange { start: 7, end: 12 },
+        };
+        store::seed_document_symbol_code_labels(active_path, vec![((6, 1, "build".into()), label)]);
+        store::seed_outline_symbols(
+            [
+                ("Index", "@Entry @Component struct", 3, 0),
+                ("message", "@State field", 4, 1),
+                ("build", "method", 6, 1),
+            ]
+            .into_iter()
+            .map(
+                |(name, kind, line, depth)| open_deveco_core::OutlineSymbol {
+                    name: name.into(),
+                    kind: kind.into(),
+                    line,
+                    depth,
+                    ..Default::default()
+                },
+            )
+            .collect(),
+        );
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(toolbar())
+            .child(structure_outline_body())
+    }
+
+    #[test]
+    fn structure_outline_renders_and_filters_styled_code_labels() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<LabeledTreeHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(360.), px(430.));
+        let mut app = Headless::start(config).expect("start structure");
+        app.wait_for("pub fn ")?;
+        app.wait_for("build")?;
+        app.wait_for("(): void")?;
+        app.type_text("id:structure.filter", "void")?;
+        app.wait_for("id:structure.node:2")?;
+        app.wait_for_gone("id:structure.node:1", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }

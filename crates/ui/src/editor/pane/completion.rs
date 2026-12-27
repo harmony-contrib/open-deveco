@@ -85,19 +85,23 @@ pub(super) fn refresh(menu: Stored<Menu>, target: EditorTarget) {
             end: point(caret),
         };
         let snapshot = store::pane_content(split);
-        store::request_completions_async(caret.line, caret.column, move |items| {
+        store::request_completions_labeled_async(caret.line, caret.column, move |items| {
             let Some((_, api)) = target.api() else { return };
             if store::pane_path(split).as_ref() != Some(&path) || EditorTarget::active() != target {
                 return;
             }
             let mut pending = HashMap::new();
             let mut entries = Vec::with_capacity(items.len());
-            for (i, item) in items.into_iter().enumerate() {
+            for (i, (item, code_label)) in items.into_iter().enumerate() {
                 let mut entry = EditorCompletionItem::new(item.label.clone());
                 entry.kind = Some(to_editor_completion_kind(item.kind));
                 entry.detail = item.detail.clone().map(Into::into);
                 entry.documentation = item.documentation.clone().map(Into::into);
-                entry.filter_text = item.filter_text.clone().map(Into::into);
+                entry.filter_text = code_label
+                    .as_ref()
+                    .and_then(|l| l.filter_text())
+                    .or_else(|| item.filter_text.clone())
+                    .map(Into::into);
                 if item.resolve_id.is_some() || !item.additional_text_edits.is_empty() {
                     // sortText is not rendered. Preserve the server ordering and
                     // distinguish identical names imported from different modules.
@@ -460,6 +464,84 @@ mod integration {
         ui.wait_for("buffer=[import { TreeNode } from './shared'|TreeNode]")?;
         ui.press_key("ctrl+z")?;
         ui.wait_for("buffer=[Tre]")?;
+        Ok(())
+    }
+
+    struct LabeledBackend;
+    impl LspService for LabeledBackend {
+        fn name(&self) -> &'static str {
+            "labeled completion fixture"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.into())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(vec![])
+        }
+        fn complete_labeled(
+            &self,
+            _: &Path,
+            text: &str,
+            _: TextPosition,
+        ) -> CoreResult<Vec<(CompletionItem, Option<open_deveco_core::CodeLabel>)>> {
+            if !text.ends_with("gr") {
+                return Ok(vec![]);
+            }
+            let code_label = open_deveco_core::CodeLabel {
+                code: "fn greet(name: string)".into(),
+                spans: vec![
+                    open_deveco_core::CodeLabelSpan::Literal {
+                        text: "fn ".into(),
+                        highlight_name: Some("keyword".into()),
+                    },
+                    open_deveco_core::CodeLabelSpan::Literal {
+                        text: "greet".into(),
+                        highlight_name: Some("title".into()),
+                    },
+                    open_deveco_core::CodeLabelSpan::CodeRange(open_deveco_core::CodeLabelRange {
+                        start: 8,
+                        end: 22,
+                    }),
+                ],
+                filter_range: open_deveco_core::CodeLabelRange { start: 3, end: 8 },
+            };
+            let item = CompletionItem {
+                label: code_label.text(),
+                kind: CompletionKind::Function,
+                detail: Some("demo helper".into()),
+                documentation: None,
+                insert_text: Some("greet".into()),
+                range: None,
+                filter_text: code_label.filter_text(),
+                sort_text: None,
+                resolve_id: None,
+                additional_text_edits: vec![],
+            };
+            Ok(vec![(item, Some(code_label))])
+        }
+    }
+
+    #[test]
+    fn code_label_completion_renders_rich_label_and_inserts_original_text() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(LabeledBackend),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<CompletionEditor>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(930.), px(450.));
+        let mut ui = nsh_testing::Headless::start(config).expect("editor");
+        ui.wait_for("buffer=[]")?;
+        ui.type_text("label:代码编辑器", "gr")?;
+        ui.wait_for("fn greet(name: string)")?;
+        ui.press_key("enter")?;
+        ui.wait_for("buffer=[greet]")?;
         Ok(())
     }
 }

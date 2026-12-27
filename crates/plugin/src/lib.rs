@@ -9,6 +9,7 @@ mod editor;
 mod events;
 mod host_api;
 mod lifecycle;
+mod lsp_provider;
 mod marketplace;
 pub use api::marketplace::MarketplaceSource;
 use api::marketplace::*;
@@ -77,6 +78,8 @@ pub struct PluginHost {
     secrets: RwLock<Option<Arc<dyn SecretVault>>>,
     dev_watch: Mutex<Option<dev_watch::Handle>>,
     zed_callbacks: RwLock<zed_runtime::ZedHostCallbacks>,
+    lsp_status_listeners: Arc<Mutex<Vec<open_deveco_core::PluginLspStatusListener>>>,
+    lsp_task_cancels: lsp_provider::LspTaskCancels,
 }
 
 impl PluginHost {
@@ -209,6 +212,8 @@ impl PluginHost {
             secrets: RwLock::new(None),
             dev_watch: Mutex::new(None),
             zed_callbacks: RwLock::default(),
+            lsp_status_listeners: Arc::new(Mutex::new(Vec::new())),
+            lsp_task_cancels: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -272,11 +277,11 @@ impl PluginHost {
             .clone()
     }
 
-    fn sync_active_zed_callbacks(&self, callbacks: &zed_runtime::ZedHostCallbacks) {
+    fn sync_active_zed_callbacks(&self) {
         let snapshot = self.snapshot();
-        for entry in snapshot.entries.values() {
+        for (id, entry) in &snapshot.entries {
             if let Some(Ok(runtime::Compiled::Zed(ext))) = entry.compiled.get() {
-                ext.set_callbacks(callbacks.clone());
+                ext.set_callbacks(self.zed_callbacks_for(id));
             }
         }
     }
@@ -289,9 +294,8 @@ impl PluginHost {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         guard.approval = Some(callback);
-        let cloned = guard.clone();
         drop(guard);
-        self.sync_active_zed_callbacks(&cloned);
+        self.sync_active_zed_callbacks();
     }
 
     /// Replace full host callback configuration for Zed extensions.
@@ -299,8 +303,8 @@ impl PluginHost {
         *self
             .zed_callbacks
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = callbacks.clone();
-        self.sync_active_zed_callbacks(&callbacks);
+            .unwrap_or_else(|e| e.into_inner()) = callbacks;
+        self.sync_active_zed_callbacks();
     }
 
     /// Access (and lazily compile) the singleton Zed extension instance for `id`.
@@ -909,7 +913,7 @@ impl PluginHost {
                         &self.dir,
                         id,
                         package.component().ok_or("Missing Zed Wasm component")?,
-                        self.zed_callbacks(),
+                        self.zed_callbacks_for(id),
                     )?;
                     return Ok(runtime::Compiled::Zed(instance));
                 }

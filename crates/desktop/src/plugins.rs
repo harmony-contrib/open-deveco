@@ -4,7 +4,10 @@ use std::{path::PathBuf, sync::Arc};
 use open_deveco_core::plugin::{NoPlugins, NoTools, PluginService, ToolService};
 use open_deveco_dap::DapManager;
 use open_deveco_lsp::LspManager;
-use open_deveco_plugin::PluginHost;
+use open_deveco_plugin::{
+    PluginHost,
+    zed_runtime::{ZedCapabilityKind, ZedCapabilityRequest},
+};
 use open_deveco_syntax::SyntaxManager;
 use serde::Deserialize;
 
@@ -55,6 +58,49 @@ fn parse_servers(raw: &[u8]) -> Result<Vec<ParsedServer>, String> {
         ));
     }
     Ok(servers)
+}
+
+fn desktop_zed_approval(host: &PluginHost, req: &ZedCapabilityRequest) -> bool {
+    let catalog = host.catalog();
+    if !catalog.workspace_active
+        || !catalog
+            .plugins
+            .iter()
+            .any(|p| p.id == req.extension_id && p.enabled)
+    {
+        return false;
+    }
+    match req.kind {
+        ZedCapabilityKind::HttpRequest
+        | ZedCapabilityKind::GithubApi
+        | ZedCapabilityKind::DownloadFile
+        | ZedCapabilityKind::NpmInstallPackage => true,
+        ZedCapabilityKind::RunCommand => catalog
+            .extensions
+            .iter()
+            .filter(|ext| ext.plugin_id == req.extension_id && ext.point == "zed.capabilities")
+            .any(|ext| zed_allows_process_exec(&ext.config, &req.target)),
+    }
+}
+
+fn zed_allows_process_exec(config: &serde_json::Value, target: &str) -> bool {
+    let Some(caps) = config
+        .get("capabilities")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    let target_name = std::path::Path::new(target)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(target);
+    caps.iter().any(|cap| {
+        cap.get("kind").and_then(serde_json::Value::as_str) == Some("process:exec")
+            && match cap.get("command").and_then(serde_json::Value::as_str) {
+                None | Some("*") => true,
+                Some(allowed) => allowed == target || allowed == target_name,
+            }
+    })
 }
 
 /// Read and atomically publish `.toml` language server mappings. Called at
@@ -156,8 +202,13 @@ pub(super) fn assemble(
             .map_err(|e| e.to_string())
     }))
     .expect("fresh host has no syntax reader");
+    host.set_zed_approval_callback(Arc::new({
+        let host = Arc::clone(&host);
+        move |req| desktop_zed_approval(&host, req)
+    }));
     let lsp = Arc::new(
         LspManager::with_plugins(host.clone())
+            .with_lsp_provider(host.clone())
             .with_toolchains(tools)
             .with_system_oxk()
             .with_syntax(syntax.clone()),

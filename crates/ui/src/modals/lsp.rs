@@ -511,6 +511,12 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                         row.reveal(Default::default());
                                     }
                                 });
+                                let code_label = store::workspace_symbol_code_label(idx);
+                                let display_label = code_label
+                                    .as_ref()
+                                    .map(|label| label.text())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| symbol.name.clone());
                                 let container = symbol
                                     .container
                                     .as_deref()
@@ -519,9 +525,56 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                     .map(str::to_owned);
                                 let a11y_label = match &container {
                                     Some(c) => {
-                                        format!("{} ({c}) — {}", symbol.name, location.full)
+                                        format!("{display_label} ({c}) — {}", location.full)
                                     }
-                                    None => format!("{} — {}", symbol.name, location.full),
+                                    None => format!("{display_label} — {}", location.full),
+                                };
+                                let label_view = {
+                                    let default_fg = move || {
+                                        if is_selected() {
+                                            theme().sidebar_primary_foreground
+                                        } else {
+                                            theme().popover_foreground
+                                        }
+                                    };
+                                    let spans = code_label
+                                        .as_ref()
+                                        .map(|l| l.rendered_spans())
+                                        .unwrap_or_default();
+                                    if spans.is_empty() {
+                                        view().min_w(px(0.)).flex_shrink(1.).child(
+                                            text(symbol.name)
+                                                .min_w(px(0.))
+                                                .flex_shrink(1.)
+                                                .truncate()
+                                                .text_left()
+                                                .text_size(px(12.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(default_fg),
+                                        )
+                                    } else {
+                                        let mut row_text = view()
+                                            .min_w(px(0.))
+                                            .flex_shrink(1.)
+                                            .flex_row()
+                                            .items_center()
+                                            .overflow_hidden();
+                                        for (fragment, highlight_name) in spans {
+                                            row_text = row_text.child(
+                                                text(fragment)
+                                                    .text_size(px(12.5))
+                                                    .line_height(LineHeight::Normal)
+                                                    .text_color(move || {
+                                                        store::code_label_highlight_color(
+                                                            highlight_name.as_deref(),
+                                                            is_selected(),
+                                                            default_fg(),
+                                                        )
+                                                    }),
+                                            );
+                                        }
+                                        row_text
+                                    }
                                 };
                                 let prefix = location.prefix;
                                 let file_line = location.file_line;
@@ -602,23 +655,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                                                     .flex_row()
                                                     .items_center()
                                                     .gap_1p5()
-                                                    .child(
-                                                        text(symbol.name)
-                                                            .min_w(px(0.))
-                                                            .flex_shrink(1.)
-                                                            .truncate()
-                                                            .text_left()
-                                                            .text_size(px(12.5))
-                                                            .line_height(LineHeight::Normal)
-                                                            .text_color(move || {
-                                                                if is_selected() {
-                                                                    theme()
-                                                                        .sidebar_primary_foreground
-                                                                } else {
-                                                                    theme().popover_foreground
-                                                                }
-                                                            }),
-                                                    )
+                                                    .child(label_view)
                                                     .when_some(container, |v, c| {
                                                         v.child(
                                                             text(format!("({c})"))
@@ -1195,5 +1232,131 @@ mod tests {
         app.press_key("enter")?;
         app.wait_for_gone("id:workspace-symbol-modal", gone)?;
         app.wait_for("Active /workspace/demo/moduleB/src/main/ets/pages/Index.ets")
+    }
+
+    struct LabeledSymbolProvider;
+    impl LspService for LabeledSymbolProvider {
+        fn name(&self) -> &'static str {
+            "labeled-symbol-provider"
+        }
+        fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+        fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
+            Ok(text.to_owned())
+        }
+        fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
+            Ok(Vec::new())
+        }
+        fn workspace_symbols_labeled(
+            &self,
+            _: &str,
+        ) -> CoreResult<Vec<(WorkspaceSymbol, Option<open_deveco_core::CodeLabel>)>> {
+            let sym = WorkspaceSymbol {
+                name: "StyledWidget".into(),
+                kind: CompletionKind::Struct,
+                container: Some("moduleA".into()),
+                file: file_a(),
+                range: TextRange {
+                    start: TextPosition { line: 2, column: 0 },
+                    end: TextPosition {
+                        line: 2,
+                        column: 12,
+                    },
+                },
+            };
+            let label = open_deveco_core::CodeLabel {
+                code: "struct StyledWidget".into(),
+                spans: vec![
+                    open_deveco_core::CodeLabelSpan::Literal {
+                        text: "struct ".into(),
+                        highlight_name: Some("keyword".into()),
+                    },
+                    open_deveco_core::CodeLabelSpan::Literal {
+                        text: "StyledWidget".into(),
+                        highlight_name: Some("type".into()),
+                    },
+                ],
+                filter_range: open_deveco_core::CodeLabelRange { start: 7, end: 19 },
+            };
+            Ok(vec![(sym, Some(label))])
+        }
+    }
+
+    #[test]
+    fn workspace_symbols_render_styled_code_labels_in_light_and_dark_themes() -> Result<(), String>
+    {
+        let old = app_services();
+        let _restore = RestoreServices(old.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(LabeledSymbolProvider),
+            ..old
+        });
+        for dark in [false, true] {
+            let mut config = EngineConfig::new(if dark {
+                nsh_testing::windowed_root::<DarkWorkspaceSymbolHarness>()
+            } else {
+                nsh_testing::windowed_root::<LightWorkspaceSymbolHarness>()
+            });
+            config.environment.os = nsh_core::platform::Os::MacOs;
+            config.viewport = Size::new(px(900.), px(640.));
+            let mut app = Headless::start(config).unwrap();
+            let gone = Duration::from_secs(1);
+
+            app.wait_for("Open Symbols")?;
+            app.press("Open Symbols")?;
+            app.wait_for("id:workspace-symbol-row-0")?;
+            app.wait_for("struct ")?;
+            app.wait_for("StyledWidget")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:workspace-symbol-modal", gone)?;
+        }
+        assert_ne!(
+            crate::theme::role("syntax-keyword").light,
+            crate::theme::role("syntax-keyword").dark
+        );
+        Ok(())
+    }
+
+    fn themed_workspace_symbol_harness(dark: bool) -> impl IntoElement {
+        untracked(|| {
+            crate::theme::apply_ide_theme();
+            crate::theme::preview(
+                open_deveco_core::ThemeSettings {
+                    editor: if dark {
+                        open_deveco_core::ColorScheme::Dark
+                    } else {
+                        open_deveco_core::ColorScheme::Light
+                    },
+                    ..Default::default()
+                },
+                None,
+            );
+            init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            store::seed_workspace_symbol_fixture(project_root(), Vec::new(), vec![file_a()]);
+        });
+        nsh_core::element::cleanup(crate::theme::restore);
+        view()
+            .size_full()
+            .flex_col()
+            .child(secondary_button(
+                "Open Symbols",
+                store::open_workspace_symbol_modal,
+            ))
+            .child(when(
+                store::show_workspace_symbol_modal,
+                workspace_symbol_modal,
+            ))
+    }
+
+    #[component]
+    fn LightWorkspaceSymbolHarness() -> impl IntoElement {
+        themed_workspace_symbol_harness(false)
+    }
+
+    #[component]
+    fn DarkWorkspaceSymbolHarness() -> impl IntoElement {
+        themed_workspace_symbol_harness(true)
     }
 }

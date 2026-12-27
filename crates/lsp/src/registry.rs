@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use open_deveco_core::{
-    LanguageId,
+    LanguageId, PluginLspServerSpec,
     plugin::{Catalog, Language},
 };
 use serde::Deserialize;
@@ -121,6 +121,7 @@ static SHIPPED: LazyLock<Vec<Language>> = LazyLock::new(|| {
 pub(crate) enum Source {
     Native(Adapter),
     Extension(usize),
+    PluginServer(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,15 +150,82 @@ struct Entries {
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) catalog: Arc<Catalog>,
+    pub(crate) servers: Vec<PluginLspServerSpec>,
     entries: BTreeMap<String, Entries>,
     pub(crate) adapters: BTreeMap<String, BTreeSet<Adapter>>,
     pub(crate) workspace: Vec<Binding>,
 }
 
+fn normalize_plugin_server_targets(spec: &PluginLspServerSpec, catalog: &Catalog) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |value: String| {
+        if !value.is_empty() && seen.insert(value.clone()) {
+            targets.push(value);
+        }
+    };
+    let mut candidates: Vec<&str> = spec.languages.iter().map(String::as_str).collect();
+    for key in spec.language_ids.keys() {
+        if !candidates.contains(&key.as_str()) {
+            candidates.push(key.as_str());
+        }
+    }
+    for raw in candidates {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for lang in &catalog.languages {
+            if lang.id.eq_ignore_ascii_case(trimmed) || lang.name.eq_ignore_ascii_case(trimmed) {
+                push(lang.id.clone());
+                for t in &lang.targets {
+                    push(t.clone());
+                }
+            }
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let canonical = match lower.as_str() {
+            "arkts" | "ets" => Some("arkts"),
+            "typescript" | "ts" => Some("typescript"),
+            "tsx" | "typescriptreact" | "typescript.tsx" => Some("typescriptreact"),
+            "javascript" | "js" => Some("javascript"),
+            "jsx" | "javascriptreact" | "javascript.jsx" => Some("javascriptreact"),
+            "c++" | "cpp" => Some("cpp"),
+            "c" => Some("c"),
+            "json" => Some("json"),
+            "json5" | "jsonc" => Some("json5"),
+            "rust" => Some("rust"),
+            "cangjie" => Some("cangjie"),
+            "css" => Some("css"),
+            "hml" => Some("hml"),
+            "idl" => Some("idl"),
+            "cmake" => Some("cmake"),
+            "taihe" => Some("taihe"),
+            _ => None,
+        };
+        if let Some(id) = canonical {
+            push(id.to_owned());
+        } else {
+            push(lower);
+            push(trimmed.to_owned());
+        }
+    }
+    targets
+}
+
 impl Registry {
-    fn build(catalog: Arc<Catalog>) -> Self {
+    pub(crate) fn build_with_servers(
+        catalog: Arc<Catalog>,
+        mut servers: Vec<PluginLspServerSpec>,
+    ) -> Self {
+        servers.sort_by(|a, b| {
+            a.plugin_id
+                .cmp(&b.plugin_id)
+                .then_with(|| a.server_name.cmp(&b.server_name))
+        });
         let mut out = Self {
             catalog: catalog.clone(),
+            servers,
             ..Self::default()
         };
         let mut languages = catalog.languages.iter().enumerate().collect::<Vec<_>>();
@@ -178,6 +246,11 @@ impl Registry {
                 }
             }
         }
+        let server_offset = catalog.languages.len() + SHIPPED.len();
+        for spec_idx in 0..out.servers.len() {
+            let targets = normalize_plugin_server_targets(&out.servers[spec_idx], &catalog);
+            out.register_plugin_server(spec_idx, &targets, server_offset + spec_idx);
+        }
         out.workspace.sort_by_key(Binding::rank);
         out.workspace.dedup_by_key(|binding| binding.source);
         for entry in out.entries.values_mut() {
@@ -186,6 +259,48 @@ impl Registry {
             }
         }
         out
+    }
+
+    fn register_plugin_server(&mut self, spec_idx: usize, targets: &[String], order: usize) {
+        use Method::*;
+        let binding = Binding {
+            source: Source::PluginServer(spec_idx),
+            order,
+            priority: 0,
+            exclusive: false,
+        };
+        for target in targets {
+            let entry = self.entries.entry(target.clone()).or_default();
+            for method in [
+                Completion,
+                Diagnostics,
+                Format,
+                Hover,
+                SignatureHelp,
+                Definition,
+                Implementation,
+                References,
+                Rename,
+                CodeAction,
+                InlayHint,
+                DocumentHighlight,
+                CodeLens,
+                LinkedEditingRange,
+                SemanticTokens,
+                FoldingRange,
+                DocumentSymbol,
+                WorkspaceSymbol,
+            ] {
+                entry
+                    .methods
+                    .entry(method.name())
+                    .or_default()
+                    .push(binding);
+                if method == WorkspaceSymbol {
+                    self.workspace.push(binding);
+                }
+            }
+        }
     }
 
     fn register(&mut self, language: &Language, source: Source, order: usize) {
@@ -286,6 +401,10 @@ impl Registry {
                 guest_count += 1;
                 guest_count <= 32
             }
+            Source::PluginServer(_) => {
+                guest_count += 1;
+                guest_count <= 32
+            }
         });
         chain
     }
@@ -329,7 +448,14 @@ impl LspManager {
         {
             return registry.clone();
         }
-        let registry = Arc::new(Registry::build(catalog.unwrap_or_default()));
+        let cat = catalog.unwrap_or_default();
+        let servers = self
+            .plugins
+            .lsp_provider
+            .as_ref()
+            .map(|provider| provider.language_servers(&cat))
+            .unwrap_or_default();
+        let registry = Arc::new(Registry::build_with_servers(cat, servers));
         *self.registry.write().unwrap_or_else(|e| e.into_inner()) = Some(registry.clone());
         registry
     }

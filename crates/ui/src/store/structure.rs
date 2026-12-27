@@ -220,10 +220,22 @@ pub(crate) fn visible(items: &[StructureSymbol], options: &Options, query: &str)
             continue;
         }
         let item = &items[i];
+        let code_label = super::document_symbol_code_label(&item.symbol);
+        let label_text = code_label.as_ref().map(|l| l.text()).unwrap_or_default();
+        let label_filter = code_label
+            .as_ref()
+            .and_then(|l| l.filter_text())
+            .unwrap_or_default();
         matches[i] = query.is_empty()
-            || [&item.symbol.name, &item.symbol.kind, &item.detail]
-                .iter()
-                .any(|s| s.to_lowercase().contains(&query));
+            || [
+                item.symbol.name.as_str(),
+                item.symbol.kind.as_str(),
+                item.detail.as_str(),
+                label_text.as_str(),
+                label_filter.as_str(),
+            ]
+            .iter()
+            .any(|s| !s.is_empty() && s.to_lowercase().contains(&query));
         keep[i] = (options.fields || !is_field(item)) && (matches[i] || !siblings.is_empty());
     }
     let mut pending = std::mem::take(&mut children[root]);

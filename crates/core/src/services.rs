@@ -554,6 +554,19 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Vec<CompletionItem>> {
         Ok(Vec::new())
     }
+    /// Completions enriched with optional plugin-formatted `CodeLabel` segments.
+    fn complete_labeled(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<(CompletionItem, Option<crate::CodeLabel>)>> {
+        Ok(self
+            .complete(path, content, pos)?
+            .into_iter()
+            .map(|item| (item, None))
+            .collect())
+    }
     fn hover(
         &self,
         _path: &Path,
@@ -784,6 +797,18 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Vec<crate::OutlineSymbol>> {
         Ok(Vec::new())
     }
+    /// Document symbols paired with optional plugin-formatted `CodeLabel` segments.
+    fn document_symbols_labeled(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<(crate::OutlineSymbol, Option<crate::CodeLabel>)>> {
+        Ok(self
+            .document_symbols(path, content)?
+            .into_iter()
+            .map(|symbol| (symbol, None))
+            .collect())
+    }
     /// Compute a preview against one host-owned snapshot without editing buffers.
     fn refactor(
         &self,
@@ -803,6 +828,17 @@ pub trait LspService: Send + Sync {
     }
     fn workspace_symbols(&self, _query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
         Ok(Vec::new())
+    }
+    /// Workspace symbols paired with optional plugin-formatted `CodeLabel` segments.
+    fn workspace_symbols_labeled(
+        &self,
+        query: &str,
+    ) -> CoreResult<Vec<(WorkspaceSymbol, Option<crate::CodeLabel>)>> {
+        Ok(self
+            .workspace_symbols(query)?
+            .into_iter()
+            .map(|symbol| (symbol, None))
+            .collect())
     }
     fn update_resource_index(&self, _entries: Vec<ResourceEntry>) {}
     fn shutdown(&self) -> CoreResult<()> {

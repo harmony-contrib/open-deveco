@@ -17,22 +17,34 @@ pub fn uri_to_path(uri: &str) -> PathBuf {
     open_deveco_core::path::file_uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn server_reply(
     request: &Value,
     options: &Value,
     folders: &Value,
     watchers: &Mutex<Watchers>,
 ) -> Value {
+    server_reply_with_config(request, options, None, folders, watchers)
+}
+
+pub(super) fn server_reply_with_config(
+    request: &Value,
+    options: &Value,
+    dynamic_config: Option<&Value>,
+    folders: &Value,
+    watchers: &Mutex<Watchers>,
+) -> Value {
     let mut reply = json!({"jsonrpc":"2.0","id":request["id"]});
     reply["result"] = match request["method"].as_str().unwrap_or_default() {
         "workspace/configuration" => {
+            let source = dynamic_config.unwrap_or(options);
             let sections: Vec<_> = request["params"]["items"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|item| match item["section"].as_str() {
-                    None | Some("") => options,
-                    Some(section) => section.split('.').fold(options, |value, key| &value[key]),
+                    None | Some("") => source,
+                    Some(section) => section.split('.').fold(source, |value, key| &value[key]),
                 })
                 .collect();
             json!(sections)
