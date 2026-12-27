@@ -379,7 +379,7 @@ fn action_rank(query: &str, action: &workbench::Action) -> Option<(usize, String
     let rank = score(query, &label)
         .or_else(|| score(query, &format!("{group} {label}")).map(|v| v + 15))
         .or_else(|| {
-            (action.id == "window.hide_all_tools")
+            matches!(action.id, "window.hide_all_tools" | "window.maximize_tool")
                 .then(|| score(query, &nsh_core::t!(action.id)).map(|v| v + 10))
                 .flatten()
         })

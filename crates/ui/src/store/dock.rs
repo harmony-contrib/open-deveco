@@ -2287,6 +2287,29 @@ pub(crate) fn toggle_tool_maximize_in(contextual: Option<Tool>) {
         toggle_maximize_tool(tool);
     }
 }
+
+pub(crate) fn can_maximize_active_tool() -> bool {
+    if nsh_core::prelude::try_global::<()>().is_none() || super::distraction_free_layout() {
+        return false;
+    }
+    maximize_availability_for(active_tool()).enabled()
+}
+
+pub(crate) fn is_active_tool_maximized() -> bool {
+    if nsh_core::prelude::try_global::<()>().is_none() || super::distraction_free_layout() {
+        return false;
+    }
+    active_tool().is_some_and(is_tool_maximized)
+}
+
+pub(crate) fn toggle_maximize_active_tool() {
+    if !can_maximize_active_tool() {
+        return;
+    }
+    if let Some(tool) = active_tool() {
+        toggle_maximize_tool(tool);
+    }
+}
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
     toggle(Tool::Left(tab))
 }
@@ -3321,5 +3344,119 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("jump to last tool unit tests")
             .wait_for("jump-last-state-ok")
+    }
+
+    #[test]
+    fn active_tool_maximize_tracks_focus_dock_modes_and_preserves_layout() -> Result<(), String> {
+        #[component]
+        fn ActiveMaximizeDockHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            crate::plugins::initialize();
+            crate::store::seed_plugin_editor();
+
+            let project = Tool::Left(LeftToolTab::Project);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let terminal = Tool::Bottom(BottomTab::Terminal);
+
+            project.move_to(Slot::LeftTop);
+            bookmarks.move_to(Slot::LeftBottom);
+            previewer.move_to(Slot::RightTop);
+            terminal.move_to(Slot::BottomLeft);
+
+            set_viewport_width(1280.);
+            set_viewport_height(760.);
+            resize(Slot::LeftTop, 294.);
+            resize(Slot::RightTop, 332.);
+            resize(Slot::BottomLeft, 206.);
+            set_split(Slot::LeftTop, 0.39);
+
+            // Inactive focus disables maximize and ignores toggles.
+            set_active_tool(None);
+            assert!(!can_maximize_active_tool());
+            assert!(!is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+
+            // Switching focus targets the newly focused docked tool and restores prior layout.
+            set_active_tool(Some(bookmarks));
+            assert!(can_maximize_active_tool());
+            assert!(!is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            assert!(is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+            assert!(!is_active_tool_maximized());
+            assert_eq!(size(Slot::LeftTop), Some(294.));
+            assert_eq!(size(Slot::RightTop), Some(332.));
+            assert_eq!(size(Slot::BottomLeft), Some(206.));
+            assert!((split(Slot::LeftTop) - 0.39).abs() < 0.001);
+
+            // Switching active focus to Right and Bottom operates on each active region.
+            set_active_tool(Some(previewer));
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), Some(DockEdge::Right));
+            assert!(is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+
+            set_active_tool(Some(terminal));
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), Some(DockEdge::Bottom));
+            assert!(is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+            assert_eq!(size(Slot::BottomLeft), Some(206.));
+
+            // DockUnpinned keeps maximize support and preserves unpinned mode on restore.
+            bookmarks.set_mode(Mode::DockUnpinned);
+            set_active_tool(Some(bookmarks));
+            assert!(can_maximize_active_tool());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            assert!(is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+            assert_eq!(bookmarks.mode(), Mode::DockUnpinned);
+
+            // Detached Undock/Float/Window modes disable active maximize and ignore toggles.
+            for mode in [Mode::Undock, Mode::Float, Mode::Window] {
+                bookmarks.set_mode(mode);
+                set_active_tool(Some(bookmarks));
+                assert_eq!(
+                    maximize_availability_for(Some(bookmarks)),
+                    MaximizeAvailability::Detached
+                );
+                assert!(!can_maximize_active_tool());
+                assert!(!is_active_tool_maximized());
+                toggle_maximize_active_tool();
+                assert_eq!(maximized_edge(), None);
+            }
+            bookmarks.set_mode(Mode::Dock);
+
+            // Distraction-free layout disables active maximize cleanly without losing placements.
+            set_active_tool(Some(project));
+            crate::store::toggle_distraction_free();
+            assert!(!can_maximize_active_tool());
+            assert!(!is_active_tool_maximized());
+            toggle_maximize_active_tool();
+            assert_eq!(maximized_edge(), None);
+            crate::store::toggle_distraction_free();
+            assert!(can_maximize_active_tool());
+            assert_eq!(size(Slot::LeftTop), Some(294.));
+            assert!((split(Slot::LeftTop) - 0.39).abs() < 0.001);
+
+            text("active-maximize-unit-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ActiveMaximizeDockHarness,
+        >());
+        nsh_testing::Headless::start(config)
+            .expect("active tool maximize store tests")
+            .wait_for("active-maximize-unit-ok")
     }
 }

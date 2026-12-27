@@ -1402,21 +1402,22 @@ fn active_tool_menu() -> Item {
         group_tabs = group_tabs.detail(tr_string("window.group_tabs_unavailable")());
     }
     let maximize_key = if state.maximized {
-        "terminal.restore"
+        "window.restore_tool"
     } else {
-        "terminal.maximize"
+        "window.maximize_tool"
     };
-    let mut maximize = action_if(state.maximize.enabled(), maximize_key, move || {
-        if let Some(tool) = active {
-            store::dock::toggle_maximize_tool(tool);
-        }
-    })
+    let maximize_enabled = state.maximize.enabled();
+    let mut maximize = with_shortcut(
+        command(tr_string(maximize_key)(), maximize_enabled, move || {
+            if let Some(tool) = active {
+                store::dock::toggle_maximize_tool(tool);
+                crate::workspace::presentation_assistant::record_action("window.maximize_tool");
+            }
+        }),
+        "window.maximize_tool",
+    )
     .keyed("window.maximize_tool");
-    if let Some(reason) = state
-        .maximize
-        .reason_key()
-        .filter(|_| !state.maximize.enabled())
-    {
+    if let Some(reason) = state.maximize.reason_key().filter(|_| !maximize_enabled) {
         maximize = maximize.detail(tr_string(reason)());
     }
     let can_select = active.is_some() && state.can_select_tabs;

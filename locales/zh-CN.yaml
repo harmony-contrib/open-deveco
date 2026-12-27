@@ -1200,6 +1200,8 @@ window:
   resize_down: "延伸至底部"
   resize_unavailable_inactive: "需要活动工具窗口"
   resize_unavailable_floating: "请先停靠工具窗口再调整大小"
+  maximize_tool: "最大化工具窗口"
+  restore_tool: "恢复工具窗口"
   maximize_unavailable_detached: "请先停靠工具窗口再最大化"
   resize_unavailable_edge: "当前停靠边不支持该方向"
   resize_unavailable_space: "当前方向没有足够的调整空间"
