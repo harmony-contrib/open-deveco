@@ -174,6 +174,9 @@ pub struct IdePreferences {
     /// Show the workspace main toolbar inside the window header.
     #[serde(default = "default_true")]
     pub toolbar: bool,
+    /// Show the left and right tool window icon bars.
+    #[serde(default = "default_true")]
+    pub tool_window_bars: bool,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -238,6 +241,7 @@ impl Default for IdePreferences {
             interface: InterfacePreferences::default(),
             status_bar: true,
             toolbar: true,
+            tool_window_bars: true,
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),

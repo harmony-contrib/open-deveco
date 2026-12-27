@@ -4035,4 +4035,68 @@ mod tests {
         ui.press("id:verify")?;
         ui.wait_for("text:ok")
     }
+
+    #[test]
+    fn appearance_menu_toggles_tool_window_bars_and_restores_after_distraction_free()
+    -> Result<(), String> {
+        #[component]
+        fn BarsHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::LanguageOption::En);
+                crate::plugins::initialize();
+                store::seed_plugin_editor();
+            });
+            let status = signal(String::from("ready"));
+            view().child(text(move || status.get())).child(
+                nsh_base::button()
+                    .test_id("verify")
+                    .on_press(move || {
+                        assert!(store::tool_window_bars_visible());
+                        assert!((crate::workbench::action("menu.tool_window_bars").enabled)());
+                        let groups = menus(false)();
+                        let appearance = groups
+                            .iter()
+                            .find(|g| g.key == Some("menu.view"))
+                            .and_then(|v| {
+                                v.children.iter().find(|g| g.key == Some("menu.appearance"))
+                            })
+                            .expect("Appearance menu");
+                        let label = nsh_core::t!("menu.tool_window_bars");
+                        let item = appearance
+                            .children
+                            .iter()
+                            .find(|i| i.label == label)
+                            .expect("Tool Window Bars entry");
+                        assert_eq!(item.checked, Some(true));
+
+                        // Toggle off independently without entering distraction-free mode.
+                        store::toggle_tool_window_bars();
+                        assert!(!store::tool_window_bars_visible());
+                        assert!(!store::distraction_free_layout());
+
+                        // Entering and exiting distraction-free preserves the user preference.
+                        store::toggle_distraction_free();
+                        assert!(!store::tool_window_bars_visible());
+                        assert!(!(crate::workbench::action("menu.tool_window_bars").enabled)());
+                        store::toggle_distraction_free();
+                        assert!(!store::tool_window_bars_visible());
+
+                        // Toggle back on restores visibility.
+                        store::toggle_tool_window_bars();
+                        assert!(store::tool_window_bars_visible());
+                        status.set("ok".into());
+                    })
+                    .child(text("Verify")),
+            )
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<BarsHarness>());
+        config.environment.os = Os::MacOs;
+        let mut ui = Headless::start(config).expect("tool window bars menu harness");
+        ui.wait_for("text:ready")?;
+        ui.press("id:verify")?;
+        ui.wait_for("text:ok")
+    }
 }

@@ -142,6 +142,7 @@ menu:
   nav_hidden: "Не показывать"
   nav_members: "Показывать члены"
   status_bar: "Строка состояния"
+  tool_window_bars: "Панели инструментов"
   toolbar: "Панель инструментов"
   active_editor: "Активный редактор"
   distraction_free: "Войти в режим без отвлечений"

@@ -162,6 +162,24 @@ pub(crate) fn toggle_toolbar() {
     quick_preference(|prefs| prefs.toolbar = next);
 }
 
+pub(crate) fn tool_window_bars_preference() -> bool {
+    state().with(|s| s.preferences.tool_window_bars)
+}
+
+pub(crate) fn tool_window_bars_visible() -> bool {
+    state().with(|s| {
+        !s.distraction_free && !s.is_presentation_mode() && s.preferences.tool_window_bars
+    })
+}
+
+pub(crate) fn toggle_tool_window_bars() {
+    if distraction_free_layout() {
+        return;
+    }
+    let next = !tool_window_bars_preference();
+    quick_preference(|prefs| prefs.tool_window_bars = next);
+}
+
 pub(crate) fn effective_interface() -> InterfacePreferences {
     state().with(|s| s.effective_interface())
 }

@@ -46,8 +46,8 @@ mod presentation_mode;
 pub(crate) use presentation_mode::{
     distraction_free, distraction_free_layout, effective_interface, effective_zoom_percent,
     exit_presentation_mode, presentation_mode_active, set_presentation_zoom, status_bar_visible,
-    toggle_distraction_free, toggle_presentation_mode, toggle_status_bar, toggle_toolbar,
-    toolbar_visible,
+    toggle_distraction_free, toggle_presentation_mode, toggle_status_bar, toggle_tool_window_bars,
+    toggle_toolbar, tool_window_bars_visible, toolbar_visible,
 };
 #[cfg(test)]
 pub(crate) use presentation_mode::{status_bar_preference, toolbar_preference};
