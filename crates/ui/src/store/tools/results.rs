@@ -24,6 +24,12 @@ const IMPORTED_COVERAGE_ID: &str = "open-deveco.coverage.imported";
 struct Last(Option<Arc<(ToolAction, ToolReport)>>);
 
 #[derive(Default, Clone)]
+struct LastCoverage(Option<Arc<(ToolAction, ToolReport)>>);
+
+#[derive(Default, Clone, Copy)]
+struct CoverageFocus(bool);
+
+#[derive(Default, Clone)]
 struct Watch {
     runner: Option<(u64, String)>,
     pending: bool,
@@ -106,14 +112,36 @@ pub(super) fn publish(action: ToolAction, operation: &TestRequest, report: ToolR
         if !watching(&action) || matches!(report, ToolReport::Coverage { .. }) {
             stop_watch();
         }
-        crate::projects::local::<Last>().set(Last(Some(Arc::new((action, report)))));
+        let snapshot = Arc::new((action, report));
+        if matches!(snapshot.1, ToolReport::Coverage { .. }) {
+            crate::projects::local::<LastCoverage>().set(LastCoverage(Some(snapshot.clone())));
+        }
+        crate::projects::local::<CoverageFocus>().set(CoverageFocus(false));
+        crate::projects::local::<Last>().set(Last(Some(snapshot)));
     }
 }
 
 pub(super) fn clear_coverage() {
+    crate::projects::local::<LastCoverage>().set(LastCoverage::default());
     if current_coverage().is_some() {
         crate::projects::local::<Last>().set(Last::default());
     }
+}
+
+pub(super) fn reset_coverage_view() {
+    crate::projects::local::<LastCoverage>().set(LastCoverage::default());
+    crate::projects::local::<CoverageFocus>().set(CoverageFocus(false));
+}
+
+pub(crate) fn open_coverage_report() {
+    crate::projects::local::<CoverageFocus>().set(CoverageFocus(true));
+    store::state().update(|s| s.open_tool(store::BottomTab::Reports));
+}
+
+pub(crate) fn coverage_view_visible() -> bool {
+    store::BottomTab::Reports.visible()
+        && store::active_bottom_tab() == store::BottomTab::Reports
+        && (crate::projects::local::<CoverageFocus>().with(|f| f.0) || current_coverage().is_some())
 }
 
 pub(super) fn is_imported(action: &ToolAction) -> bool {
@@ -137,6 +165,13 @@ pub(super) fn publish_imported_coverage(title: String, files: Vec<CoverageFile>)
         test_debug: None,
         discovery_events: vec![],
     };
+    crate::projects::local::<LastCoverage>().set(LastCoverage(Some(Arc::new((
+        action.clone(),
+        ToolReport::Coverage {
+            files: files.clone(),
+        },
+    )))));
+    crate::projects::local::<CoverageFocus>().set(CoverageFocus(false));
     crate::projects::local::<Last>().set(Last(Some(Arc::new((
         action,
         ToolReport::Coverage { files },
@@ -144,6 +179,10 @@ pub(super) fn publish_imported_coverage(title: String, files: Vec<CoverageFile>)
 }
 
 pub(super) fn clear_imported_coverage() {
+    let last_cov = crate::projects::local::<LastCoverage>();
+    if last_cov.with_untracked(|value| value.0.as_ref().is_some_and(|v| is_imported(&v.0))) {
+        last_cov.set(LastCoverage::default());
+    }
     let last = crate::projects::local::<Last>();
     if last.with_untracked(|value| value.0.as_ref().is_some_and(|v| is_imported(&v.0))) {
         last.set(Last::default());
@@ -409,7 +448,12 @@ impl PartialEq for Snapshot {
 }
 
 pub(crate) fn report_panel() -> impl IntoElement {
-    let current = computed(|| Snapshot(live()));
+    let current = computed(|| {
+        if crate::projects::local::<CoverageFocus>().with(|f| f.0) {
+            return Snapshot(crate::projects::local::<LastCoverage>().with(|v| v.0.clone()));
+        }
+        Snapshot(live())
+    });
     dynamic(move || {
         let Some(snapshot) = current.get().0 else {
             return coverage::empty().into_element();

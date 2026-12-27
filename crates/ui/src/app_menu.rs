@@ -476,6 +476,7 @@ fn view_menu() -> Item {
         }));
     }
     items.push(action("kit.partner", store::kit::open_partners));
+    items.push(action("testing.coverage", store::open_coverage_report));
     use crate::store::breadcrumbs::{self, Position};
     let mut positions: Vec<_> = [
         (Position::Top, "menu.nav_top"),
