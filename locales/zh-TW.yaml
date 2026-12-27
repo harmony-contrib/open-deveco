@@ -223,6 +223,13 @@ toolbar:
   lint: "檢查"
   account: "專案帳號"
   ide_settings: "IDE 與專案設定"
+  quick_add_submenu: "新增動作到主工具列"
+  quick_add_back_forward: "返回 / 前進"
+  quick_add_update_push: "更新專案 / 推送"
+  quick_add_commit: "提交…"
+  quick_add_history: "顯示歷史…"
+  quick_add_rollback: "還原…"
+  quick_add_save_all: "全部儲存"
   run_anything: "執行任何項目…"
 
   vcs_update: "更新專案"
