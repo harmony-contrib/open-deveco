@@ -5,9 +5,9 @@
 //! while the host implementation and security boundaries belong to Open-DevEco
 //! under GPL-3.0.
 
-mod capabilities;
-mod host;
-mod http;
+pub(crate) mod capabilities;
+pub(crate) mod host;
+pub(crate) mod http;
 mod instance;
 pub(crate) mod sandbox;
 mod types;

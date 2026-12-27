@@ -435,6 +435,8 @@ pub struct DebugSessionConfig {
     pub watches: Vec<String>,
     pub native_exceptions: (bool, bool),
     pub initial_breakpoints: Vec<SourceBreakpoint>,
+    /// Optional plugin-resolved debug adapter launch specification.
+    pub plugin_adapter: Option<crate::PluginDebugLaunchRequest>,
 }
 
 /// 调试会话句柄。

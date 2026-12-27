@@ -260,3 +260,307 @@ pub(crate) fn launch_native(launch: LaunchJsonImport) {
         },
     );
 }
+
+pub(crate) fn plugin_debug_adapters() -> Vec<PluginDebugAdapterSpec> {
+    app_services().dap.plugin_debug_adapters()
+}
+
+pub(crate) fn plugin_debug_locators() -> Vec<PluginDebugLocatorSpec> {
+    app_services().dap.plugin_debug_locators()
+}
+
+#[cfg(test)]
+pub(crate) fn validate_plugin_debug_config(
+    plugin_id: &str,
+    adapter_name: &str,
+    config_json: &str,
+) -> CoreResult<()> {
+    app_services()
+        .dap
+        .validate_debug_adapter_config(plugin_id, adapter_name, config_json)
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_plugin_debug_scenario(
+    plugin_id: &str,
+    config: &PluginDebugConfig,
+) -> CoreResult<PluginDebugScenario> {
+    app_services()
+        .dap
+        .plugin_dap_config_to_scenario(plugin_id, config)
+}
+
+fn merge_locator_into_request(
+    api: &dyn open_deveco_core::DapService,
+    build: Option<PluginBuildTaskDefinition>,
+    request: &mut PluginDebugLaunchRequest,
+) -> CoreResult<()> {
+    let Some(PluginBuildTaskDefinition::Template {
+        locator_name: Some(locator),
+        template,
+    }) = build
+    else {
+        return Ok(());
+    };
+    let resolved_req = api.plugin_run_dap_locator(&request.plugin_id, &locator, &template)?;
+    let raw = if request.config.trim().is_empty() {
+        "{}"
+    } else {
+        &request.config
+    };
+    let mut parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+        CoreError::InvalidInput(nsh_core::t!("debugger.plugin_scenario_json", error = e))
+    })?;
+    let Some(obj) = parsed.as_object_mut() else {
+        return Err(CoreError::InvalidInput(nsh_core::t!(
+            "debugger.plugin_scenario_object"
+        )));
+    };
+    match resolved_req {
+        PluginDebugRequest::Launch {
+            program,
+            cwd,
+            args,
+            envs,
+        } => {
+            obj.entry("program".to_owned())
+                .or_insert_with(|| serde_json::Value::String(program));
+            if let Some(cwd) = cwd {
+                obj.entry("cwd".to_owned())
+                    .or_insert_with(|| serde_json::Value::String(cwd));
+            }
+            if !args.is_empty() {
+                obj.entry("args".to_owned()).or_insert_with(|| {
+                    serde_json::Value::Array(
+                        args.into_iter().map(serde_json::Value::String).collect(),
+                    )
+                });
+            }
+            if !envs.is_empty() {
+                obj.entry("env".to_owned())
+                    .or_insert_with(|| serde_json::json!(envs));
+            }
+        }
+        PluginDebugRequest::Attach { process_id } => {
+            if let Some(pid) = process_id {
+                obj.entry("processId".to_owned())
+                    .or_insert_with(|| serde_json::json!(pid));
+            }
+        }
+    }
+    request.config = serde_json::to_string(&parsed).map_err(|e| {
+        CoreError::InvalidInput(nsh_core::t!("debugger.plugin_config_encode", error = e))
+    })?;
+    Ok(())
+}
+
+fn scenario_to_launch_request(
+    api: &dyn open_deveco_core::DapService,
+    plugin_id: &str,
+    scenario: PluginDebugScenario,
+) -> CoreResult<PluginDebugLaunchRequest> {
+    let mut request = PluginDebugLaunchRequest {
+        plugin_id: plugin_id.to_owned(),
+        adapter_name: scenario.adapter,
+        label: scenario.label,
+        config: scenario.config,
+        tcp_connection: scenario.tcp_connection,
+        user_installed_path: None,
+    };
+    merge_locator_into_request(api, scenario.build, &mut request)?;
+    Ok(request)
+}
+
+fn is_empty_json_object(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .is_some_and(|v| v.as_object().is_some_and(|o| o.is_empty()))
+}
+
+fn run_plugin_debug_job<F>(resolve: F)
+where
+    F: FnOnce(
+            &dyn open_deveco_core::DapService,
+            &std::path::Path,
+        ) -> CoreResult<PluginDebugLaunchRequest>
+        + Send
+        + 'static,
+{
+    if debug_active() || build_busy() {
+        return;
+    }
+    let api = app_services().dap;
+    let root = current_project_root();
+    let config =
+        state().with(|s| debug_config(s, String::new(), String::new(), DebuggerType::ArkTs));
+    let job = execution::Job::new(Activity::Debug);
+    let owner = job.token();
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.open_tool(BottomTab::Debug);
+        s.clear_debug_session();
+        s.debug_console_logs.clear();
+        s.status_message = StatusText::Key("status.debug_progress");
+    });
+    let job_root = root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            cancel.check().map_err(|e| e.to_string())?;
+            let request = resolve(api.as_ref(), &job_root).map_err(|e| e.to_string())?;
+            // Skip pre-check only when raw config is `{}` because adapters without
+            // `dap-config-to-scenario` synthesize launch params inside `get_dap_binary`,
+            // where `start_plugin_debug_session` validates final params against schema.
+            if !is_empty_json_object(&request.config) {
+                api.validate_debug_adapter_config(
+                    &request.plugin_id,
+                    &request.adapter_name,
+                    &request.config,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let mut session_config = config;
+            session_config.plugin_adapter = Some(request.clone());
+            let handle = api
+                .start_plugin_debug_session(&request, session_config)
+                .map_err(|e| e.to_string())?;
+            api.snapshot(&handle.session_id)
+                .ok_or_else(|| nsh_core::t!("debugger.stopped"))
+        },
+        move |result| {
+            if !owner.owns_job() {
+                if let Ok(snap) = result {
+                    release(snap.session_id);
+                }
+                return;
+            }
+            let cancelled = owner.requested()
+                || root != current_project_root()
+                || current_screen() != AppScreen::Workspace;
+            state().update(|s| s.job = None);
+            if cancelled {
+                if let Ok(snap) = result {
+                    release(snap.session_id);
+                }
+                set_status_custom(nsh_core::t!("status.task_stopped"));
+                return;
+            }
+            match result {
+                Ok(snap) => state().update(|s| {
+                    s.status_message = StatusText::Key("status.debug_running");
+                    s.record_session(snap);
+                }),
+                Err(e) => report_error(e),
+            }
+        },
+    );
+}
+
+pub(crate) fn start_plugin_debug_adapter(plugin_id: &str, adapter_name: &str, label: &str) {
+    let plugin_id = plugin_id.to_owned();
+    let adapter_name = adapter_name.to_owned();
+    let label = label.to_owned();
+    let active_file = state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.full_path.clone())
+    });
+    run_plugin_debug_job(move |api, root| {
+        let cwd = (!root.as_os_str().is_empty()).then(|| root.to_string_lossy().into_owned());
+        let program = active_file
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| cwd.clone())
+            .unwrap_or_default();
+        let cfg = PluginDebugConfig {
+            label: label.clone(),
+            adapter: adapter_name.clone(),
+            request: PluginDebugRequest::Launch {
+                program,
+                cwd,
+                args: Vec::new(),
+                envs: Default::default(),
+            },
+            stop_on_entry: None,
+        };
+        match api.plugin_dap_config_to_scenario(&plugin_id, &cfg) {
+            Ok(scenario) => scenario_to_launch_request(api, &plugin_id, scenario),
+            Err(CoreError::NotImplemented(_)) => Ok(PluginDebugLaunchRequest {
+                plugin_id,
+                adapter_name,
+                label,
+                config: "{}".into(),
+                tcp_connection: None,
+                user_installed_path: None,
+            }),
+            Err(CoreError::ProcessFailed(msg))
+                if msg.contains("does not export 'dap-config-to-scenario'") =>
+            {
+                Ok(PluginDebugLaunchRequest {
+                    plugin_id,
+                    adapter_name,
+                    label,
+                    config: "{}".into(),
+                    tcp_connection: None,
+                    user_installed_path: None,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    });
+}
+
+pub(crate) fn start_plugin_debug_locator(plugin_id: &str, locator_name: &str, label: &str) {
+    let plugin_id = plugin_id.to_owned();
+    let locator_name = locator_name.to_owned();
+    let label = label.to_owned();
+    run_plugin_debug_job(move |api, root| {
+        let template = PluginTaskTemplate {
+            label: label.clone(),
+            command: String::new(),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: (!root.as_os_str().is_empty()).then(|| root.to_string_lossy().into_owned()),
+        };
+        let adapters = api.plugin_debug_adapters();
+        let mut candidates = Vec::new();
+        for spec in adapters.iter().filter(|a| a.plugin_id == plugin_id) {
+            if !candidates.contains(&spec.adapter_name) {
+                candidates.push(spec.adapter_name.clone());
+            }
+        }
+        for spec in adapters.iter().filter(|a| a.plugin_id != plugin_id) {
+            if !candidates.contains(&spec.adapter_name) {
+                candidates.push(spec.adapter_name.clone());
+            }
+        }
+        if candidates.is_empty() {
+            return Err(CoreError::InvalidInput(nsh_core::t!(
+                "debugger.plugin_locator_no_adapter",
+                locator = locator_name
+            )));
+        }
+        let mut last_err = None;
+        for adapter_name in candidates {
+            match api.plugin_dap_locator_scenario(
+                &plugin_id,
+                &locator_name,
+                &template,
+                &label,
+                &adapter_name,
+            ) {
+                Ok(Some(scenario)) => {
+                    return scenario_to_launch_request(api, &plugin_id, scenario);
+                }
+                Ok(None) => {}
+                Err(err) => last_err = Some(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            CoreError::InvalidInput(nsh_core::t!(
+                "debugger.plugin_locator_no_scenario",
+                locator = locator_name
+            ))
+        }))
+    });
+}

@@ -590,6 +590,26 @@ pub(super) fn picker(input: ElementRef, context_open: Signal<bool>) -> impl Into
                     false,
                     None,
                 ),
+                Choice::PluginCommand(spec) => {
+                    let tip = if !spec.tooltip_text.is_empty() {
+                        Some(spec.tooltip_text)
+                    } else if !spec.description.is_empty() {
+                        Some(spec.description)
+                    } else {
+                        None
+                    };
+                    (
+                        format!("/{}", spec.name),
+                        spec.requires_argument
+                            .then(|| nsh_core::t!("ai.plugin_slash_arg_suffix")),
+                        None,
+                        false,
+                        tip,
+                    )
+                }
+                Choice::SlashArgument { completion, .. } => {
+                    (completion.label, None, None, false, None)
+                }
                 Choice::Attach(item) => {
                     let live = match &item.source {
                         Source::File(path) => model::live_file_state(path),

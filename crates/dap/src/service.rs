@@ -163,6 +163,9 @@ impl DapService for DapManager {
         )
     }
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+        if let Some(plugin_req) = config.plugin_adapter.clone() {
+            return self.start_plugin_adapter(&plugin_req, config, || false);
+        }
         if config.local_test {
             if !config.device_id.is_empty()
                 || config.enable_native_lldb
@@ -202,6 +205,120 @@ impl DapService for DapManager {
     }
     fn select_debug_engine(&self, sid: &str, native: bool) -> CoreResult<()> {
         self.select_engine(sid, native)
+    }
+    fn plugin_debug_adapters(&self) -> Vec<open_deveco_core::PluginDebugAdapterSpec> {
+        let Some(provider) = self.plugin_provider_opt() else {
+            return Vec::new();
+        };
+        let catalog = self.plugin_catalog();
+        provider.debug_adapters(&catalog)
+    }
+    fn plugin_debug_locators(&self) -> Vec<open_deveco_core::PluginDebugLocatorSpec> {
+        let Some(provider) = self.plugin_provider_opt() else {
+            return Vec::new();
+        };
+        let catalog = self.plugin_catalog();
+        provider.debug_locators(&catalog)
+    }
+    fn validate_debug_adapter_config(
+        &self,
+        plugin_id: &str,
+        adapter_name: &str,
+        config: &str,
+    ) -> CoreResult<()> {
+        let provider = self
+            .plugin_provider_opt()
+            .ok_or(CoreError::NotImplemented("plugin debug adapter provider"))?;
+        let parsed: serde_json::Value = if config.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(config).map_err(|e| {
+                CoreError::InvalidInput(format!("Invalid debug configuration JSON: {e}"))
+            })?
+        };
+        if !parsed.is_object() {
+            return Err(CoreError::InvalidInput(
+                "Debug configuration must be a JSON object".into(),
+            ));
+        }
+        if let Some(schema) = provider
+            .debug_adapter_schema(plugin_id, adapter_name)
+            .map_err(CoreError::InvalidInput)?
+        {
+            crate::schema::validate(&schema, &parsed)?;
+        }
+        Ok(())
+    }
+    fn plugin_dap_request_kind(
+        &self,
+        plugin_id: &str,
+        adapter_name: &str,
+        config: &str,
+    ) -> CoreResult<open_deveco_core::PluginDebugStartRequest> {
+        let provider = self
+            .plugin_provider_opt()
+            .ok_or(CoreError::NotImplemented("plugin debug adapter provider"))?;
+        provider
+            .dap_request_kind(plugin_id, adapter_name, config)
+            .map_err(CoreError::ProcessFailed)
+    }
+    fn plugin_dap_config_to_scenario(
+        &self,
+        plugin_id: &str,
+        config: &open_deveco_core::PluginDebugConfig,
+    ) -> CoreResult<open_deveco_core::PluginDebugScenario> {
+        let provider = self
+            .plugin_provider_opt()
+            .ok_or(CoreError::NotImplemented("plugin debug adapter provider"))?;
+        provider
+            .dap_config_to_scenario(plugin_id, config)
+            .map_err(CoreError::ProcessFailed)
+    }
+    fn plugin_dap_locator_scenario(
+        &self,
+        plugin_id: &str,
+        locator_name: &str,
+        template: &open_deveco_core::PluginTaskTemplate,
+        resolved_label: &str,
+        debug_adapter_name: &str,
+    ) -> CoreResult<Option<open_deveco_core::PluginDebugScenario>> {
+        let provider = self
+            .plugin_provider_opt()
+            .ok_or(CoreError::NotImplemented("plugin debug adapter provider"))?;
+        provider
+            .dap_locator_create_scenario(
+                plugin_id,
+                locator_name,
+                template,
+                resolved_label,
+                debug_adapter_name,
+            )
+            .map_err(CoreError::ProcessFailed)
+    }
+    fn plugin_run_dap_locator(
+        &self,
+        plugin_id: &str,
+        locator_name: &str,
+        template: &open_deveco_core::PluginTaskTemplate,
+    ) -> CoreResult<open_deveco_core::PluginDebugRequest> {
+        let provider = self
+            .plugin_provider_opt()
+            .ok_or(CoreError::NotImplemented("plugin debug adapter provider"))?;
+        provider
+            .run_dap_locator(plugin_id, locator_name, template)
+            .map_err(CoreError::ProcessFailed)
+    }
+    fn start_plugin_debug_session(
+        &self,
+        request: &open_deveco_core::PluginDebugLaunchRequest,
+        config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        self.start_plugin_adapter(request, config, || false)
+    }
+    fn plugin_dap_ai_provider(
+        &self,
+    ) -> Option<std::sync::Arc<dyn open_deveco_core::PluginDapAiProvider>> {
+        self.plugin_provider_opt()
     }
     fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()> {
         self.stop_group(handle)

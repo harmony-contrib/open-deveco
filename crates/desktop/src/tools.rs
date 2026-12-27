@@ -60,6 +60,7 @@ impl Tools {
             log::error!("Plugin tools disabled: {err}");
             Profiles::default()
         });
+        dap.set_plugin_bridge(host.clone(), host.clone());
         Arc::new(Self {
             profiles: RwLock::new(Arc::new(profiles)),
             project,
@@ -98,6 +99,8 @@ impl Tools {
                 }
             });
         }
+        drop(active);
+        self.dap.notify_plugin_changed();
     }
 }
 

@@ -129,7 +129,7 @@ fn is_windows_reserved(name: &str) -> bool {
         })
 }
 
-fn normalize_sandbox_rel(raw: &str, allow_root: bool) -> Result<Vec<String>, String> {
+pub(crate) fn normalize_sandbox_rel(raw: &str, allow_root: bool) -> Result<Vec<String>, String> {
     if raw.len() > 1024 || raw.contains(['\0', '\\']) || raw.contains(':') {
         return Err("Invalid sandbox path".into());
     }
@@ -599,15 +599,22 @@ fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && has_executable_permission(&meta))
 }
 
-/// Safely resolve a command returned by a Zed or plugin LSP resolver to an
-/// existing executable file on disk without shell invocation.
-pub(crate) fn resolve_command_binary(workdir: &Path, raw: &str) -> Result<String, String> {
+fn resolve_command_inner(
+    workdir: &Path,
+    raw: &str,
+    allow_host_path: bool,
+) -> Result<String, String> {
     if raw.is_empty() || raw.len() > 2048 || raw.contains('\0') || raw.chars().any(char::is_control)
     {
-        return Err("Invalid plugin LSP executable path".into());
+        return Err("Invalid plugin executable path".into());
     }
     let raw_path = Path::new(raw);
-    if raw_path.is_absolute() {
+    if raw_path.is_absolute() || (!allow_host_path && raw.starts_with(['/', '\\'])) {
+        if !allow_host_path {
+            return Err(format!(
+                "Resolved sandbox executable '{raw}' cannot be an absolute host path"
+            ));
+        }
         if is_executable_file(raw_path) {
             return Ok(raw.to_owned());
         }
@@ -625,30 +632,84 @@ pub(crate) fn resolve_command_binary(workdir: &Path, raw: &str) -> Result<String
             let canonical_workdir = fs::canonicalize(workdir)
                 .map_err(|e| format!("Failed resolving extension sandbox: {e}"))?;
             let canonical_candidate = fs::canonicalize(&candidate)
-                .map_err(|e| format!("Failed resolving LSP executable '{raw}': {e}"))?;
+                .map_err(|e| format!("Failed resolving plugin executable '{raw}': {e}"))?;
             if !canonical_candidate.starts_with(&canonical_workdir) {
                 return Err(format!(
-                    "Resolved relative LSP executable '{raw}' escapes extension sandbox"
+                    "Resolved relative plugin executable '{raw}' escapes extension sandbox"
                 ));
             }
             if is_executable_file(&canonical_candidate) {
                 return candidate
                     .to_str()
                     .map(str::to_owned)
-                    .ok_or_else(|| "Non-UTF-8 LSP executable path".into());
+                    .ok_or_else(|| "Non-UTF-8 plugin executable path".into());
             }
         }
     } else if raw.contains(['/', '\\']) {
-        return Err(format!("Unsafe relative LSP executable path '{raw}'"));
+        return Err(format!("Unsafe relative plugin executable path '{raw}'"));
     }
-    if !raw.contains(['/', '\\'])
+    if allow_host_path
+        && !raw.contains(['/', '\\'])
         && let Some(resolved) = which_in_path(raw)
     {
         return Ok(resolved);
     }
-    Err(format!(
-        "Resolved LSP executable '{raw}' was not found in extension workdir or PATH"
-    ))
+    if allow_host_path {
+        Err(format!(
+            "Resolved LSP executable '{raw}' was not found in extension workdir or PATH"
+        ))
+    } else {
+        Err(format!(
+            "Resolved sandbox executable '{raw}' was not found in extension directory"
+        ))
+    }
+}
+
+/// Safely resolve a command returned by a Zed or plugin LSP resolver to an
+/// existing executable file on disk without shell invocation.
+pub(crate) fn resolve_command_binary(workdir: &Path, raw: &str) -> Result<String, String> {
+    resolve_command_inner(workdir, raw, true)
+}
+
+/// Resolve an executable strictly inside `workdir` without absolute host paths or `$PATH` fallback.
+pub(crate) fn resolve_sandbox_command_binary(workdir: &Path, raw: &str) -> Result<String, String> {
+    resolve_command_inner(workdir, raw, false)
+}
+
+/// Safely remove stale entries in `parent_dir` (opened with nofollow) except `keep_name`.
+pub(crate) fn prune_sandbox_entries(
+    parent_dir: &Path,
+    keep_name: Option<&str>,
+) -> Result<(), String> {
+    let dir = match open_dir_checked(parent_dir) {
+        Ok(dir) => dir,
+        Err(_) if fs::symlink_metadata(parent_dir).is_err() => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let entries = dir
+        .entries()
+        .map_err(|e| format!("Failed listing sandbox directory: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed reading sandbox directory entry: {e}"))?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if keep_name.is_some_and(|keep| keep == name_str) {
+            continue;
+        }
+        let meta = dir
+            .symlink_metadata(&name)
+            .map_err(|e| format!("Failed inspecting sandbox entry '{name_str}': {e}"))?;
+        if meta.is_symlink() || !meta.is_dir() {
+            dir.remove_file(&name)
+                .map_err(|e| format!("Failed removing stale sandbox file '{name_str}': {e}"))?;
+        } else {
+            dir.remove_dir_all(&name)
+                .map_err(|e| format!("Failed removing stale sandbox dir '{name_str}': {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Filter sensitive credential/secret variables before returning `shell-env`.

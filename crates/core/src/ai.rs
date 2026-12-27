@@ -52,6 +52,8 @@ pub struct AiSettings {
     pub mcp_env: Vec<String>,
     /// Other servers never inherit primary credentials.
     pub mcp_servers: Vec<McpServer>,
+    /// Explicit user trust grants for plugin-provided `[context_servers]`.
+    pub trusted_plugin_mcp: Vec<crate::PluginContextServerTrust>,
     pub instructions: String,
     /// User-created prompt presets stored with assistant settings.
     pub prompt_templates: Vec<PromptTemplate>,
@@ -271,4 +273,96 @@ pub trait AiService: Send + Sync {
     }
     /// Remove known credential values from a transcript before persistence or export.
     fn redact_chat(&self, _chat: &mut ChatRecord) {}
+    /// Wire plugin discovery & Zed runtime resolution without exposing concrete plugin crates.
+    #[doc(hidden)]
+    fn attach_plugin_context(
+        &self,
+        _plugins: std::sync::Arc<dyn crate::plugin::PluginService>,
+        _provider: std::sync::Arc<dyn crate::PluginDapAiProvider>,
+    ) {
+    }
+    /// Discover enabled plugin MCP context servers along with trust & live connection state.
+    fn plugin_context_servers(&self) -> Vec<crate::PluginContextServerState> {
+        Vec::new()
+    }
+    /// Grant or revoke spawn consent for a plugin MCP context server.
+    fn set_plugin_context_server_trusted(
+        &self,
+        _plugin_id: &str,
+        _server_name: &str,
+        _trusted: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("plugin context servers"))
+    }
+    /// Immediately evict any pooled context server connections whose plugin or grant was revoked.
+    fn sync_plugin_context_servers(&self) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Discover AI slash commands contributed by enabled plugins.
+    fn plugin_slash_commands(&self) -> Vec<crate::PluginSlashCommandSpec> {
+        Vec::new()
+    }
+    /// Complete arguments for a plugin-provided slash command.
+    fn complete_plugin_slash_command(
+        &self,
+        _plugin_id: &str,
+        _command_name: &str,
+        _args: &[String],
+    ) -> CoreResult<Vec<crate::PluginSlashCommandCompletion>> {
+        Ok(Vec::new())
+    }
+    /// Execute a plugin-provided slash command into structured output sections.
+    fn run_plugin_slash_command(
+        &self,
+        _plugin_id: &str,
+        _command_name: &str,
+        _args: &[String],
+        _workspace_root: Option<&Path>,
+    ) -> CoreResult<crate::PluginSlashCommandOutput> {
+        Err(crate::CoreError::NotImplemented("plugin slash commands"))
+    }
+    /// Discover indexed documentation providers contributed by enabled plugins.
+    fn plugin_indexed_docs_providers(&self) -> Vec<crate::PluginIndexedDocsProviderSpec> {
+        Vec::new()
+    }
+    /// Suggest available package names for an indexed documentation provider.
+    fn suggest_plugin_docs_packages(
+        &self,
+        _plugin_id: &str,
+        _provider_name: &str,
+    ) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Index documentation entries for a package via its plugin provider.
+    fn index_plugin_docs(
+        &self,
+        _plugin_id: &str,
+        _provider_name: &str,
+        _package_name: &str,
+    ) -> CoreResult<std::collections::BTreeMap<String, String>> {
+        Err(crate::CoreError::NotImplemented("plugin indexed docs"))
+    }
+    /// Discover external coding agent servers declared by enabled plugins.
+    fn plugin_agent_servers(&self) -> Vec<crate::PluginAgentServerSpec> {
+        Vec::new()
+    }
+    /// Inspect runtime install/running status of external agent servers.
+    fn plugin_agent_server_statuses(&self) -> Vec<crate::PluginAgentServerStatus> {
+        Vec::new()
+    }
+    /// Explicitly confirm user trust and launch a plugin-defined external agent server.
+    fn launch_plugin_agent_server(
+        &self,
+        _plugin_id: &str,
+        _server_id: &str,
+        _trusted_confirm: bool,
+        _allow_download: bool,
+        _workspace_root: Option<&Path>,
+    ) -> CoreResult<crate::PluginAgentServerStatus> {
+        Err(crate::CoreError::NotImplemented("plugin agent servers"))
+    }
+    /// Stop and reap a running plugin-defined external agent server process.
+    fn stop_plugin_agent_server(&self, _plugin_id: &str, _server_id: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("plugin agent servers"))
+    }
 }

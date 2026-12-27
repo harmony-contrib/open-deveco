@@ -1183,7 +1183,16 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
     } else {
         ("ai.mcp_command", settings.mcp_command)
     };
-    let configured = settings.enabled && (!address.is_empty() || !settings.mcp_servers.is_empty());
+    let plugin_servers = app_services()
+        .ai
+        .map(|s| s.plugin_context_servers())
+        .unwrap_or_default();
+    let has_plugins = !plugin_servers.is_empty();
+    let plugin_error = signal(None::<String>);
+    let configured = settings.enabled
+        && (!address.is_empty()
+            || !settings.mcp_servers.is_empty()
+            || plugin_servers.iter().any(|s| s.trusted));
     let addresses = settings.mcp_servers.into_iter().map(|s| {
         let host = if s.command.is_empty() {
             s.endpoint
@@ -1192,12 +1201,108 @@ fn tools_for(settings: AiSettings) -> impl IntoElement {
         };
         muted(format!("{} · {host}", s.name))
     });
+    let plugin_cards = plugin_servers.into_iter().map(|server| {
+        let pid = server.plugin_id.clone();
+        let sname = server.server_name.clone();
+        let trust_target = !server.trusted;
+        let test_id = format!(
+            "assistant-plugin-mcp-trust-{}-{}",
+            server.plugin_id, server.server_name
+        );
+        let status_key = if !server.trusted {
+            "ai.plugin_mcp_untrusted"
+        } else if server.connected {
+            "ai.plugin_mcp_connected"
+        } else {
+            "ai.plugin_mcp_trusted"
+        };
+        let mut card = col()
+            .p_2()
+            .gap_1()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().muted.opacity(0.35))
+            .child(
+                row()
+                    .justify_between()
+                    .child(label(format!(
+                        "{} ({})",
+                        server.server_name, server.plugin_id
+                    )))
+                    .child(
+                        text(tr(status_key))
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .text_size(px(11.0))
+                            .bg(move || {
+                                if server.trusted {
+                                    theme().secondary
+                                } else {
+                                    crate::theme::warning().opacity(0.14)
+                                }
+                            })
+                            .text_color(move || {
+                                if server.trusted {
+                                    theme().secondary_foreground
+                                } else {
+                                    crate::theme::warning()
+                                }
+                            }),
+                    )
+                    .child(
+                        secondary_button(
+                            tr(if server.trusted {
+                                "ai.plugin_mcp_revoke"
+                            } else {
+                                "ai.plugin_mcp_trust"
+                            }),
+                            move || {
+                                plugin_error.set(None);
+                                if let Some(ai_svc) = app_services().ai {
+                                    match ai_svc.set_plugin_context_server_trusted(
+                                        &pid,
+                                        &sname,
+                                        trust_target,
+                                    ) {
+                                        Ok(()) => ai::sync_settings_revision(),
+                                        Err(e) => plugin_error.set(Some(e.to_string())),
+                                    }
+                                }
+                            },
+                        )
+                        .test_id(&test_id)
+                        .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring)),
+                    ),
+            );
+        if !server.installation_instructions.is_empty() {
+            card = card.child(muted(server.installation_instructions));
+        }
+        if !server.default_settings.is_empty() {
+            card = card.child(muted(server.default_settings));
+        }
+        card
+    });
     col()
         .p_3()
         .gap_2()
         .child(label(tr(name)))
         .child(muted(address))
         .children(addresses)
+        .child(when(
+            move || has_plugins,
+            || label(tr("ai.plugin_mcp_servers")),
+        ))
+        .children(plugin_cards)
+        .child(when(
+            move || plugin_error.with(Option::is_some),
+            move || {
+                text(move || plugin_error.get().unwrap_or_default())
+                    .text_size(px(11.5))
+                    .text_color(|| theme().destructive)
+            },
+        ))
         .child(
             row()
                 .flex_wrap()

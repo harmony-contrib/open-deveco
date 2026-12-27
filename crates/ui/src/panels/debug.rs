@@ -189,6 +189,56 @@ fn session_actions() -> View {
         )
 }
 
+fn plugin_adapters_menu() -> impl IntoElement {
+    popup_menu()
+        .trigger(
+            button()
+                .test_id("debugger.plugin_adapters")
+                .accessibility_label(tr("ai.plugin_dap_adapters"))
+                .focusable(true)
+                .h(px(24.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(4.))
+                .hover(|v| v.bg(|| theme().sidebar_accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .child(lucide_icon(Lucide::Plug, 12., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(dynamic(|| {
+            let mut items: Vec<AnyElement> = Vec::new();
+            for spec in store::plugin_debug_adapters() {
+                let plugin_id = spec.plugin_id.clone();
+                let adapter_name = spec.adapter_name.clone();
+                let label = format!("{} ({})", spec.adapter_name, spec.plugin_id);
+                items.push(
+                    menu_action(label.clone(), move || {
+                        store::start_plugin_debug_adapter(&plugin_id, &adapter_name, &label);
+                    })
+                    .into_element(),
+                );
+            }
+            for loc in store::plugin_debug_locators() {
+                let plugin_id = loc.plugin_id.clone();
+                let locator_name = loc.locator_name.clone();
+                let label = format!("@locator: {} ({})", loc.locator_name, loc.plugin_id);
+                items.push(
+                    menu_action(label.clone(), move || {
+                        store::start_plugin_debug_locator(&plugin_id, &locator_name, &label);
+                    })
+                    .into_element(),
+                );
+            }
+            items
+        }))
+}
+
 fn toolbar(console: Signal<bool>) -> impl IntoElement {
     // Keep the close button reachable when a second dock takes half the width.
     let narrow = signal(false);
@@ -338,6 +388,13 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                 }))
                 .child(text(tr("debugger.console")).text_size(px(12.))),
         )
+        .child(when(
+            || {
+                !store::plugin_debug_adapters().is_empty()
+                    || !store::plugin_debug_locators().is_empty()
+            },
+            plugin_adapters_menu,
+        ))
         .child(when(move || !narrow.get(), debug_status));
     view()
         .w_full()
@@ -1498,6 +1555,13 @@ fn debug_intro() -> impl IntoElement {
         .child(
             super::tool_header()
                 .child(super::panel_title(store::BottomTab::Debug))
+                .child(when(
+                    || {
+                        !store::plugin_debug_adapters().is_empty()
+                            || !store::plugin_debug_locators().is_empty()
+                    },
+                    plugin_adapters_menu,
+                ))
                 .child(view().flex_1())
                 .child(
                     icon_menu(Lucide::EllipsisVertical, "debugger.options", 24.)

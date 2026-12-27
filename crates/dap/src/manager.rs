@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use open_deveco_core::{
     CoreError, CoreResult, DebugBackendKind, DebugSessionConfig, DebugSessionHandle,
-    DebugSessionSnapshot, DebugSessionStatus, SourceBreakpoint,
+    DebugSessionSnapshot, DebugSessionStatus, PluginDapAiProvider, SourceBreakpoint,
+    plugin::{Catalog, PluginService},
+    validate_loopback_socket_str,
 };
 use serde_json::{Value, json};
 
@@ -34,6 +36,9 @@ pub struct DapManager {
     pub(super) groups: Mutex<HashMap<String, crate::orchestration::Group>>,
     pub(super) device: Option<Arc<dyn open_deveco_core::DeviceService>>,
     pub(super) recordings: crate::orchestration::Recordings,
+    pub(super) plugins: RwLock<Option<Arc<dyn PluginService>>>,
+    pub(super) plugin_provider: RwLock<Option<Arc<dyn PluginDapAiProvider>>>,
+    pub(super) plugin_change_listener: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl std::fmt::Debug for DapManager {
@@ -45,6 +50,64 @@ impl std::fmt::Debug for DapManager {
 impl DapManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach plugin catalog + `PluginDapAiProvider` for Zed/plugin DAP adapter
+    /// resolution, schema validation, and debug locator scenario conversion.
+    pub fn set_plugin_bridge(
+        &self,
+        plugins: Arc<dyn PluginService>,
+        provider: Arc<dyn PluginDapAiProvider>,
+    ) {
+        *self.plugins.write().unwrap_or_else(|e| e.into_inner()) = Some(plugins);
+        *self
+            .plugin_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(provider);
+    }
+
+    /// Attach a `PluginDapAiProvider` (tests without a `PluginService` fall back to empty catalog).
+    pub fn set_plugin_provider(&self, provider: Arc<dyn PluginDapAiProvider>) {
+        *self
+            .plugin_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(provider);
+    }
+
+    /// Register a callback invoked whenever the host reloads plugin enablement/catalog state.
+    pub fn set_plugin_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .plugin_change_listener
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    }
+
+    /// Notify registered listeners (for example AI context server eviction) on plugin catalog change.
+    pub fn notify_plugin_changed(&self) {
+        let listener = self
+            .plugin_change_listener
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+
+    pub(super) fn plugin_catalog(&self) -> Arc<Catalog> {
+        self.plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|p| p.catalog())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn plugin_provider_opt(&self) -> Option<Arc<dyn PluginDapAiProvider>> {
+        self.plugin_provider
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(super) fn get_session(&self, session_id: &str) -> CoreResult<Arc<ManagedDebugSession>> {
@@ -191,6 +254,7 @@ impl DapManager {
         addr: &str,
         config: DebugSessionConfig,
     ) -> CoreResult<DebugSessionHandle> {
+        let _ = validate_loopback_socket_str(addr).map_err(CoreError::InvalidInput)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session_id = format!("dap-{id}");
         let backend = if config.enable_native_lldb {

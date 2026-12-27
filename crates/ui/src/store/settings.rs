@@ -341,6 +341,10 @@ pub(crate) mod assistant_draft {
                 mcp_args,
                 instructions: self.rules.clone(),
                 prompt_templates: self.saved.prompt_templates.clone(),
+                trusted_plugin_mcp: app_services()
+                    .ai
+                    .map(|service| service.settings().trusted_plugin_mcp)
+                    .unwrap_or_else(|| self.saved.trusted_plugin_mcp.clone()),
             };
             let mcp_secret = if http {
                 self.mcp_key.clone()
@@ -2966,6 +2970,17 @@ mod tests {
             "gpt-conflict-draft"
         );
         close_settings_modal();
+
+        // Concurrent plugin MCP trust changes after opening Settings must not be overwritten.
+        let trust_entry = open_deveco_core::PluginContextServerTrust {
+            plugin_id: "zed.demo".into(),
+            server_name: "ctx-mcp".into(),
+            trusted: true,
+        };
+        let initial_draft = assistant_draft::AssistantFormDraft::from_service();
+        spy.settings.lock().unwrap().trusted_plugin_mcp = vec![trust_entry.clone()];
+        let submission = initial_draft.build_submission().unwrap();
+        assert_eq!(submission.settings.trusted_plugin_mcp, vec![trust_entry]);
 
         text("AI draft lifecycle checks")
     }

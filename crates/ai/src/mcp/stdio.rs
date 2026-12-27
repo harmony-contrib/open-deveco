@@ -2,6 +2,7 @@
 //! Only the configured executable and its explicit argument vector are used.
 use super::*;
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -19,6 +20,24 @@ impl Drop for Process {
     }
 }
 
+pub(crate) fn validate_env_key(name: &str) -> CoreResult<()> {
+    let upper = name.to_ascii_uppercase();
+    if name.is_empty()
+        || name.len() > 128
+        || !name.bytes().all(|v| v.is_ascii_alphanumeric() || v == b'_')
+        || matches!(
+            upper.as_str(),
+            "PATH" | "HOME" | "SHELL" | "BASH_ENV" | "ENV" | "IFS"
+        )
+        || ["LD_", "DYLD_", "NODE_", "PYTHON", "RUBY", "PERL"]
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+    {
+        return Err(invalid("Invalid MCP environment variable name"));
+    }
+    Ok(())
+}
+
 pub(super) struct Pipe {
     _child: Process,
     request: mpsc::SyncSender<(String, Option<u32>)>,
@@ -27,9 +46,36 @@ pub(super) struct Pipe {
 
 impl Pipe {
     pub(super) fn open(settings: &AiSettings) -> CoreResult<Self> {
-        let mut command = Command::new(&settings.mcp_command);
+        let empty = BTreeMap::new();
+        Self::open_exec(
+            &settings.mcp_command,
+            &settings.mcp_args,
+            &settings.mcp_env,
+            &empty,
+        )
+    }
+
+    pub(super) fn open_exec(
+        exec_path: &str,
+        args: &[String],
+        env_names: &[String],
+        explicit_env: &BTreeMap<String, String>,
+    ) -> CoreResult<Self> {
+        let path = std::path::Path::new(exec_path);
+        if !path.is_absolute()
+            || !path.is_file()
+            || path
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("cmd") || v.eq_ignore_ascii_case("bat"))
+        {
+            return Err(invalid("Use an absolute path to an MCP executable"));
+        }
+        if args.len() > 128 || args.iter().any(|arg| arg.contains('\0')) {
+            return Err(invalid("Invalid MCP argument vector"));
+        }
+        let mut command = Command::new(path);
         command
-            .args(&settings.mcp_args)
+            .args(args)
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -49,10 +95,18 @@ impl Pipe {
                 command.env(name, value);
             }
         }
-        for name in &settings.mcp_env {
+        for name in env_names {
+            validate_env_key(name)?;
             let value = std::env::var_os(name)
                 .ok_or_else(|| invalid("Missing MCP environment variable"))?;
             command.env(name, value);
+        }
+        for (key, value) in explicit_env {
+            validate_env_key(key)?;
+            if value.contains('\0') {
+                return Err(invalid("Invalid MCP environment variable value"));
+            }
+            command.env(key, value);
         }
         let mut child = Process(command.spawn().map_err(failed)?);
         let mut input = child

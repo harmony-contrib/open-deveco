@@ -35,11 +35,13 @@ mod maintenance;
 #[cfg(feature = "ide")]
 pub mod mcp;
 pub mod plugin;
+pub mod plugin_dap_ai;
 pub mod plugin_lsp;
 #[cfg(feature = "ide")]
 pub use analysis::*;
 #[cfg(feature = "ide")]
 pub use maintenance::*;
+pub use plugin_dap_ai::*;
 pub use plugin_lsp::*;
 
 #[cfg(feature = "ide")]

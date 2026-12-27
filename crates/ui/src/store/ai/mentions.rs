@@ -45,6 +45,11 @@ pub(crate) enum Source {
     File(String),
     Folder(String),
     Docs(String),
+    PluginDocs {
+        plugin_id: String,
+        provider_id: String,
+        package: String,
+    },
     Screenshot(String),
     Patch(PathBuf, String),
     Text(String),
@@ -81,6 +86,12 @@ impl Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
     Command(Task),
+    PluginCommand(open_deveco_core::PluginSlashCommandSpec),
+    SlashArgument {
+        plugin_id: String,
+        command: String,
+        completion: open_deveco_core::PluginSlashCommandCompletion,
+    },
     Category(&'static str),
     BlockedCategory {
         kind: &'static str,
@@ -97,7 +108,11 @@ impl Choice {
     pub(crate) fn blocked_tool(&self) -> Option<&'static str> {
         match self {
             Self::BlockedCategory { tool, .. } | Self::BlockedAttach { tool, .. } => Some(*tool),
-            Self::Command(_) | Self::Category(_) | Self::Attach(_) => None,
+            Self::Command(_)
+            | Self::PluginCommand(_)
+            | Self::SlashArgument { .. }
+            | Self::Category(_)
+            | Self::Attach(_) => None,
         }
     }
 }
@@ -106,7 +121,11 @@ pub(crate) fn required_mcp_tool(source: &Source) -> Option<&'static str> {
     match source {
         Source::File(_) => Some("read_file"),
         Source::Folder(_) => Some("list_directory_tree"),
-        Source::Docs(_) | Source::Screenshot(_) | Source::Patch(_, _) | Source::Text(_) => None,
+        Source::Docs(_)
+        | Source::PluginDocs { .. }
+        | Source::Screenshot(_)
+        | Source::Patch(_, _)
+        | Source::Text(_) => None,
     }
 }
 
@@ -166,16 +185,43 @@ pub(crate) fn blocked_kind_in_prompt(prompt: &str) -> Option<&'static str> {
         .flatten()
 }
 
+pub(crate) fn plugin_slash_commands() -> Vec<open_deveco_core::PluginSlashCommandSpec> {
+    app_services()
+        .ai
+        .map(|s| s.plugin_slash_commands())
+        .unwrap_or_default()
+}
+
+pub(crate) fn plugin_command_call(
+    prompt: &str,
+) -> Option<(open_deveco_core::PluginSlashCommandSpec, String)> {
+    let trimmed = prompt.trim_start();
+    let word = trimmed.split_whitespace().next()?;
+    if !word.starts_with('/') || COMMANDS.iter().any(|(k, _)| *k == word) {
+        return None;
+    }
+    let name = &word[1..];
+    let spec = plugin_slash_commands()
+        .into_iter()
+        .find(|spec| spec.name == name)?;
+    let args = trimmed[word.len()..].trim().to_owned();
+    Some((spec, args))
+}
+
 pub(crate) fn suffix(prompt: &str) -> Option<(usize, &str)> {
     if prompt.starts_with('/') && !prompt.contains(char::is_whitespace) {
         return Some((0, prompt));
     }
-    let index = prompt.rfind('@')?;
-    if index > 0 && !prompt[..index].ends_with(char::is_whitespace) {
-        return None;
+    if let Some(index) = prompt.rfind('@')
+        && (index == 0 || prompt[..index].ends_with(char::is_whitespace))
+        && !prompt[index..].contains('\n')
+    {
+        return Some((index, &prompt[index..]));
     }
-    let word = &prompt[index..];
-    (!word.contains('\n')).then_some((index, word))
+    if prompt.starts_with('/') && !prompt.contains('\n') && plugin_command_call(prompt).is_some() {
+        return Some((0, prompt));
+    }
+    None
 }
 
 pub(crate) fn command(prompt: &str) -> Option<(Task, &str)> {
@@ -667,7 +713,39 @@ fn targets(kind: &str, query: &str) -> Vec<Choice> {
                 );
             }
         }
-        "docs" if !query.is_empty() => attach(query, Source::Docs(query.to_owned())),
+        "docs" => {
+            let mut plugin_docs = Vec::new();
+            if let Some(ai_svc) = app_services().ai {
+                for provider in ai_svc.plugin_indexed_docs_providers() {
+                    if let Ok(packages) = ai_svc
+                        .suggest_plugin_docs_packages(&provider.plugin_id, &provider.provider_name)
+                    {
+                        for pkg in packages {
+                            if query.is_empty() || fuzzy(&pkg, query) {
+                                let mut item = Item::new(
+                                    format!("{pkg} · {}", provider.provider_name),
+                                    Source::PluginDocs {
+                                        plugin_id: provider.plugin_id.clone(),
+                                        provider_id: provider.provider_name.clone(),
+                                        package: pkg.clone(),
+                                    },
+                                );
+                                item.id = format!(
+                                    "plugin-docs:{}:{}:{}",
+                                    provider.plugin_id, provider.provider_name, pkg
+                                );
+                                item.module = Some(provider.provider_name.clone());
+                                plugin_docs.push(Choice::Attach(item));
+                            }
+                        }
+                    }
+                }
+            }
+            if !query.is_empty() {
+                attach(query, Source::Docs(query.to_owned()));
+            }
+            out.splice(0..0, plugin_docs);
+        }
         _ => {}
     }
     out
@@ -704,12 +782,48 @@ pub(crate) fn choices(prompt: &str) -> Vec<Choice> {
     let Some((_, word)) = suffix(prompt) else {
         return vec![];
     };
-    if word.starts_with('/') {
-        return COMMANDS
+    if let Some(needle) = word.strip_prefix('/') {
+        if let Some((spec, _)) = word
+            .contains(char::is_whitespace)
+            .then(|| plugin_command_call(word))
+            .flatten()
+        {
+            let trimmed = word.trim_start();
+            let prefix_len = 1 + spec.name.len();
+            let raw_args = trimmed.get(prefix_len..).unwrap_or_default();
+            let trailing_space = raw_args.ends_with(char::is_whitespace);
+            let mut arg_tokens = shell_words::split(raw_args)
+                .unwrap_or_else(|_| raw_args.split_whitespace().map(str::to_owned).collect());
+            if arg_tokens.is_empty() || trailing_space {
+                arg_tokens.push(String::new());
+            }
+            let completions = app_services()
+                .ai
+                .and_then(|s| {
+                    s.complete_plugin_slash_command(&spec.plugin_id, &spec.name, &arg_tokens)
+                        .ok()
+                })
+                .unwrap_or_default();
+            return completions
+                .into_iter()
+                .map(|completion| Choice::SlashArgument {
+                    plugin_id: spec.plugin_id.clone(),
+                    command: spec.name.clone(),
+                    completion,
+                })
+                .collect();
+        }
+        let mut out: Vec<Choice> = COMMANDS
             .into_iter()
             .filter(|(cmd, _)| cmd.starts_with(word))
             .map(|(_, task)| Choice::Command(task))
             .collect();
+        for spec in plugin_slash_commands() {
+            if spec.name.starts_with(needle) || fuzzy(&spec.name, needle) {
+                out.push(Choice::PluginCommand(spec));
+            }
+        }
+        return out;
     }
     let raw = &word[1..];
     if let Some((kind, q)) = raw.split_once(' ') {
@@ -737,7 +851,7 @@ pub(crate) fn pick(choice: &Choice) {
     let Some((at, _)) = suffix(&prompt) else {
         return;
     };
-    let mut prefix = prompt[..at].to_owned();
+    let prefix = prompt[..at].to_owned();
     let mut choice = choice.clone();
     if let Choice::Category(kind @ ("problems" | "build-log")) = choice {
         let Some(entry) = targets(kind, "").into_iter().next() else {
@@ -750,18 +864,46 @@ pub(crate) fn pick(choice: &Choice) {
     {
         return;
     }
+    let mut run_immediately = false;
     chat().update(|c| {
+        let mut next_prompt = prefix;
         match choice {
-            Choice::Category(kind) => prefix.push_str(&format!("@{kind} ")),
+            Choice::Category(kind) => next_prompt.push_str(&format!("@{kind} ")),
             Choice::Command(task) => {
                 c.task = task;
+                c.error.clear();
+            }
+            Choice::PluginCommand(spec) => {
+                next_prompt = if spec.requires_argument {
+                    format!("/{} ", spec.name)
+                } else {
+                    format!("/{}", spec.name)
+                };
+                c.task = Task::Ask;
+                c.error.clear();
+            }
+            Choice::SlashArgument {
+                command,
+                completion,
+                ..
+            } => {
+                run_immediately = completion.run_command;
+                next_prompt = if completion.new_text.starts_with('/') {
+                    completion.new_text
+                } else {
+                    format!("/{command} {}", completion.new_text)
+                };
+                c.task = Task::Ask;
                 c.error.clear();
             }
             Choice::Attach(item) => attach(c, item),
             Choice::BlockedCategory { .. } | Choice::BlockedAttach { .. } => {}
         }
-        c.prompt = prefix;
-    })
+        c.prompt = next_prompt;
+    });
+    if run_immediately {
+        super::send();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -901,6 +1043,25 @@ fn resolve_item(
             })
             .collect::<Vec<_>>()
             .join("\n"),
+        Source::PluginDocs {
+            plugin_id,
+            provider_id,
+            package,
+        } => {
+            if cancel.load(Ordering::Acquire) {
+                return Err(unavailable.to_owned());
+            }
+            services
+                .ai
+                .as_ref()
+                .ok_or_else(|| unavailable.to_owned())?
+                .index_plugin_docs(plugin_id, provider_id, package)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(k, v)| format!("### {k}\n{v}"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        }
     };
     if value.trim().is_empty() || value.contains('\0') {
         return Err(format!("{unavailable} · {header}"));
