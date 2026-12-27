@@ -4149,4 +4149,152 @@ mod tests {
         ui.press("id:verify")?;
         ui.wait_for("text:ok")
     }
+
+    #[component]
+    fn ZenModeMenuHarness() -> impl IntoElement {
+        use crate::i18n::LanguageOption;
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+        let bar = std::rc::Rc::new(menus(false));
+        let native_bar = std::rc::Rc::new(menus(true));
+        let appearance_item = move |native: bool, expected: &str| {
+            let items = if native { native_bar() } else { bar() };
+            let view_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.view"))
+                .expect("View menu");
+            let appearance = view_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("menu.appearance"))
+                .expect("Appearance submenu");
+            appearance
+                .children
+                .into_iter()
+                .find(|item| item.label == expected)
+        };
+
+        assert!((crate::workbench::action("appearance.zen_mode").enabled)());
+        assert_eq!(
+            crate::workbench::shortcut("appearance.zen_mode").as_deref(),
+            Some("mod+alt+shift+z")
+        );
+
+        let enter_en = appearance_item(false, "Enter Zen Mode").expect("Enter Zen Mode menu item");
+        assert_eq!(enter_en.shortcut.as_deref(), Some("mod+alt+shift+z"));
+        assert!(!enter_en.disabled);
+        (enter_en.run.as_ref().expect("enter zen"))();
+        assert!(store::zen_mode_active());
+        assert!(store::distraction_free_layout());
+
+        // Standalone distraction-free & chrome items disable cleanly while Zen Mode owns layout.
+        let df_disabled = appearance_item(false, "Enter Distraction Free Mode")
+            .expect("Distraction Free menu item");
+        assert!(df_disabled.disabled);
+        let status_disabled = appearance_item(false, "Status Bar").expect("Status Bar menu item");
+        assert!(status_disabled.disabled);
+        assert_eq!(status_disabled.checked, Some(false));
+        let toolbar_disabled = appearance_item(false, "Toolbar").expect("Toolbar menu item");
+        assert!(toolbar_disabled.disabled);
+        assert_eq!(toolbar_disabled.checked, Some(false));
+
+        let exit_en = appearance_item(false, "Exit Zen Mode").expect("Exit Zen Mode menu item");
+        assert_eq!(exit_en.shortcut.as_deref(), Some("mod+alt+shift+z"));
+        (exit_en.run.as_ref().expect("exit zen"))();
+        assert!(!store::zen_mode_active());
+        assert!(!store::distraction_free_layout());
+        assert!(
+            !appearance_item(false, "Enter Distraction Free Mode")
+                .unwrap()
+                .disabled
+        );
+        assert!(!appearance_item(false, "Status Bar").unwrap().disabled);
+        assert_eq!(
+            appearance_item(false, "Status Bar").unwrap().checked,
+            Some(true)
+        );
+        assert!(!appearance_item(false, "Toolbar").unwrap().disabled);
+        assert_eq!(
+            appearance_item(false, "Toolbar").unwrap().checked,
+            Some(true)
+        );
+
+        let zen_label = move || {
+            let enter = nsh_core::t!("menu.zen_mode");
+            let exit = nsh_core::t!("menu.exit_zen_mode");
+            let action_label = nsh_core::t!("appearance.zen_mode");
+            let expected = if store::zen_mode_active() {
+                &exit
+            } else {
+                &enter
+            };
+            let active = appearance_item(false, expected).expect("localized zen menu item");
+            let native_active =
+                appearance_item(true, expected).expect("native localized zen menu item");
+            assert_eq!(active.label, native_active.label);
+            format!("ZenMenu:{}:{action_label}", active.label)
+        };
+        view()
+            .flex_col()
+            .child(text(zen_label))
+            .child(crate::controls::secondary_button("Toggle Zen", || {
+                store::toggle_zen_mode();
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn zen_mode_appearance_menu_syncs_labels_shortcuts_and_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ZenModeMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("zen mode appearance menu");
+        app.wait_for("ZenMenu:Enter Zen Mode:Toggle Zen Mode")?;
+        for (button, enter_expected, exit_expected) in [
+            (
+                "Lang ZhCn",
+                "ZenMenu:进入禅模式:切换禅模式",
+                "ZenMenu:退出禅模式:切换禅模式",
+            ),
+            (
+                "Lang ZhTw",
+                "ZenMenu:進入禪模式:切換禪模式",
+                "ZenMenu:結束禪模式:切換禪模式",
+            ),
+            (
+                "Lang Ru",
+                "ZenMenu:Войти в режим Zen:Переключить режим Zen",
+                "ZenMenu:Выйти из режима Zen:Переключить режим Zen",
+            ),
+            (
+                "Lang En",
+                "ZenMenu:Enter Zen Mode:Toggle Zen Mode",
+                "ZenMenu:Exit Zen Mode:Toggle Zen Mode",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(enter_expected)?;
+            app.press("Toggle Zen")?;
+            app.wait_for(exit_expected)?;
+            app.press("Toggle Zen")?;
+            app.wait_for(enter_expected)?;
+        }
+        Ok(())
+    }
 }

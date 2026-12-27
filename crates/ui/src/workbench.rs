@@ -276,6 +276,7 @@ actions! {
         "appearance.zoom_reset", "ctrl+alt+0", "ctrl+alt+0", || display::can_step(0), || display::step(0);
         "appearance.ui_font", "", "", always, store::open_preferences;
         "appearance.presentation_mode", "mod+alt+shift+p", "mod+alt+shift+p", || store::current_screen() == store::AppScreen::Workspace, store::toggle_presentation_mode;
+        "appearance.zen_mode", "mod+alt+shift+z", "mod+alt+shift+z", || store::current_screen() == store::AppScreen::Workspace, store::toggle_zen_mode;
         "menu.status_bar", "", "", || !store::distraction_free_layout(), store::toggle_status_bar;
         "menu.tool_window_bars", "", "", || !store::distraction_free_layout(), store::toggle_tool_window_bars;
         "menu.toolbar", "", "", || !store::distraction_free_layout(), store::toggle_toolbar;

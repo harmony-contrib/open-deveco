@@ -44,10 +44,11 @@ mod groups;
 mod presentation;
 mod presentation_mode;
 pub(crate) use presentation_mode::{
-    distraction_free, distraction_free_layout, effective_interface, effective_zoom_percent,
-    exit_presentation_mode, presentation_mode_active, set_presentation_zoom, status_bar_visible,
-    toggle_distraction_free, toggle_presentation_mode, toggle_status_bar, toggle_tool_window_bars,
-    toggle_toolbar, tool_window_bars_visible, toolbar_visible,
+    bind_workspace_window, distraction_free, distraction_free_layout, effective_interface,
+    effective_zoom_percent, exit_presentation_mode, exit_zen_mode, presentation_mode_active,
+    set_presentation_zoom, status_bar_visible, toggle_distraction_free, toggle_presentation_mode,
+    toggle_status_bar, toggle_tool_window_bars, toggle_toolbar, toggle_zen_mode,
+    tool_window_bars_visible, toolbar_visible, zen_mode_active,
 };
 #[cfg(test)]
 pub(crate) use presentation_mode::{status_bar_preference, toolbar_preference};
@@ -533,6 +534,7 @@ pub(super) struct IdeState {
     maximized_tool: Option<dock::Tool>,
     distraction_free: bool,
     presentation_mode: Option<presentation_mode::PresentationMode>,
+    zen_mode: Option<presentation_mode::ZenMode>,
     signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
     profile_editor: Option<configurations::Editor>,
@@ -910,6 +912,7 @@ impl Default for IdeState {
             maximized_tool: None,
             distraction_free: false,
             presentation_mode: None,
+            zen_mode: None,
             signing_products: Vec::new(),
             profiles,
             profile_editor: None,
