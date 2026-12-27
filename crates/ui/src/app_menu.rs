@@ -1378,6 +1378,7 @@ fn active_tool_menu() -> Item {
     use store::dock::Mode;
     let state = store::dock::menu_state();
     let active = state.active;
+    let has_side = state.has_visible_side;
     let mode = state.mode;
     let radio = move |key: &'static str, target: Mode| {
         let tool = active;
@@ -1431,9 +1432,10 @@ fn active_tool_menu() -> Item {
                     radio("dock.float", Mode::Float),
                     radio("dock.window", Mode::Window),
                 ],
-            ),
+            )
+            .disabled(active.is_none()),
             group_tabs,
-            resize_menu(state.resize),
+            resize_menu(state.resize).disabled(active.is_none()),
             maximize,
             Item::separator(),
             active_tool_tab_item(
@@ -1468,9 +1470,14 @@ fn active_tool_menu() -> Item {
                 active.is_some(),
                 "window.resize_unavailable_inactive",
             ),
+            active_tool_tab_item(
+                "window.hide_side_tools",
+                has_side,
+                "window.hide_side_tools_unavailable",
+            ),
         ],
     )
-    .disabled(active.is_none())
+    .disabled(active.is_none() && !has_side)
 }
 
 fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {

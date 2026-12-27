@@ -1164,7 +1164,8 @@ mod tests {
                 .unwrap()
         };
         let idle = active_menu();
-        assert!(idle.disabled);
+        assert!(!idle.disabled);
+        assert!(idle.children[0].disabled);
         assert_eq!(idle.children[0].key, Some("stripe.view_mode"));
         assert_eq!(
             idle.children[0]
@@ -1180,6 +1181,10 @@ mod tests {
                 ("Window", true, true),
             ]
         );
+
+        store::dock::hide_side_tools();
+        let none_open = active_menu();
+        assert!(none_open.disabled);
 
         let previewer = Tool::Right(store::RightPanelTab::Previewer);
         previewer.set_mode(Mode::Dock);
@@ -4649,9 +4654,10 @@ mod tests {
             Some("shift+escape")
         );
 
-        // Disabled when editor is focused / no active tool window.
+        // With Project visible on the left edge and editor focused, Active Tool Window stays
+        // enabled for Hide Side Tool Windows while Hide Active Tool Window stays disabled.
         let (menu_disabled, idle) = hide_item(false);
-        assert!(menu_disabled);
+        assert!(!menu_disabled);
         assert!(idle.disabled && idle.run.is_none());
         assert_eq!(idle.label, "Hide Active Tool Window");
         assert_eq!(idle.shortcut.as_deref(), Some("shift+escape"));
@@ -4680,6 +4686,9 @@ mod tests {
         assert!(!bookmarks.visible());
         assert!(project.visible());
         assert_eq!(store::dock::active_tool(), None);
+        assert!(!hide_item(false).0);
+        assert!(hide_item(false).1.disabled);
+        store::dock::hide_side_tools();
         assert!(hide_item(false).0);
 
         // Live keymap override reflects immediately on the menu item.
@@ -4739,6 +4748,167 @@ mod tests {
                 "HideToolMenu:Скрыть активное окно инструментов:false",
             ),
             ("Lang En", "HideToolMenu:Hide Active Tool Window:false"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
+
+    #[component]
+    fn HideSideToolsMenuHarness() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+        store::select_bottom_stripe_tab(store::BottomTab::Run);
+        let native = menus(true);
+        let custom = menus(false);
+        let side_item = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            let view_mode = active
+                .children
+                .iter()
+                .find(|item| item.key == Some("stripe.view_mode"))
+                .expect("View Mode menu")
+                .disabled;
+            let hide_active = active
+                .children
+                .iter()
+                .find(|item| item.key == Some("window.hide_active_tool"))
+                .expect("Hide Active Tool Window item")
+                .disabled;
+            let hide_side = active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.hide_side_tools"))
+                .expect("Hide Side Tool Windows item");
+            (active.disabled, view_mode, hide_active, hide_side)
+        };
+
+        // Editor focused with Project open -> parent menu and Hide Side Tool Windows are enabled
+        // while active-only items stay disabled.
+        store::dock::set_active_tool(None);
+        let (menu_disabled, view_disabled, active_disabled, item) = side_item(false);
+        assert!(!menu_disabled && view_disabled && active_disabled);
+        assert!(!item.disabled && item.run.is_some());
+        assert_eq!(item.label, "Hide Side Tool Windows");
+        assert!(item.detail.is_none());
+        assert!((crate::workbench::action("window.hide_side_tools").enabled)());
+
+        // Move Terminal (bottom origin) to RightBottom so it is recognized as a side panel.
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        terminal.move_to(store::dock::Slot::RightBottom);
+        let previewer = Tool::Right(store::RightPanelTab::Previewer);
+        previewer.set_mode(Mode::Float);
+        store::dock::set_active_tool(None);
+        assert!(terminal.visible());
+
+        // Invoke native menu item; side tools (Project + moved Terminal) hide while Run + Float stay.
+        let (_, _, _, native_item) = side_item(true);
+        assert_eq!(native_item.label, item.label);
+        (native_item.run.as_ref().unwrap())();
+        assert!(!Tool::Left(store::LeftToolTab::Project).visible());
+        assert!(!terminal.visible());
+        assert!(store::BottomTab::Run.visible());
+        assert!(previewer.visible());
+
+        // Once no side tools remain visible (with editor focused), submenu and item disable.
+        let (menu_disabled, _, _, disabled_item) = side_item(false);
+        assert!(menu_disabled);
+        assert!(disabled_item.disabled && disabled_item.run.is_none());
+        assert_eq!(
+            disabled_item.detail.as_deref(),
+            Some("Requires at least one visible side tool window")
+        );
+        assert!(!(crate::workbench::action("window.hide_side_tools").enabled)());
+
+        // Keymap override updates custom and native shortcuts immediately.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.hide_side_tools".into(), "ctrl+shift+f11".into());
+        crate::workbench::apply_keymap(keymap);
+        assert_eq!(
+            side_item(false).3.shortcut.as_deref(),
+            Some("ctrl+shift+f11")
+        );
+        assert_eq!(
+            side_item(true).3.shortcut.as_deref(),
+            Some("ctrl+shift+f11")
+        );
+
+        let summary = move || {
+            let custom_item = side_item(false).3;
+            let native_item = side_item(true).3;
+            assert_eq!(custom_item.label, native_item.label);
+            format!(
+                "HideSideMenu:{}:{}:{}",
+                custom_item.label,
+                custom_item.detail.as_deref().unwrap_or(""),
+                store::dock::has_visible_side_tools()
+            )
+        };
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn hide_side_tool_windows_menu_tracks_side_slots_shortcuts_and_all_locales()
+    -> Result<(), String> {
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<HideSideToolsMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("hide side tool windows menu");
+        app.wait_for(
+            "HideSideMenu:Hide Side Tool Windows:Requires at least one visible side tool window:false",
+        )?;
+        for (button, expected) in [
+            (
+                "Lang ZhCn",
+                "HideSideMenu:隐藏侧边工具窗口:至少需要一个可见的侧边工具窗口:false",
+            ),
+            (
+                "Lang ZhTw",
+                "HideSideMenu:隱藏側邊工具視窗:至少需要一個可見的側邊工具視窗:false",
+            ),
+            (
+                "Lang Ru",
+                "HideSideMenu:Скрыть боковые окна инструментов:Требуется хотя бы одно видимое боковое окно инструментов:false",
+            ),
+            (
+                "Lang En",
+                "HideSideMenu:Hide Side Tool Windows:Requires at least one visible side tool window:false",
+            ),
         ] {
             app.press(button)?;
             app.wait_for(expected)?;
