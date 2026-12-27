@@ -1211,6 +1211,8 @@ window:
   close_other_tabs: "Закрыть другие вкладки"
   close_all_tabs: "Закрыть все вкладки"
   hide_active_tool: "Скрыть активное окно инструментов"
+  hide_side_tools: "Скрыть боковые окна инструментов"
+  hide_side_tools_unavailable: "Требуется хотя бы одно видимое боковое окно инструментов"
   close_active_tab_unavailable: "Активную вкладку нельзя закрыть"
   close_other_tabs_unavailable: "Нет других вкладок для закрытия"
   close_all_tabs_unavailable: "Нет вкладок для закрытия"

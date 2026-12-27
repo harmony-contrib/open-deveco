@@ -296,6 +296,7 @@ actions! {
         "window.close_other_tabs", "", "", store::dock::can_close_other_tabs, store::dock::close_other_tabs;
         "window.close_all_tabs", "", "", store::dock::can_close_all_tabs, store::dock::close_all_tabs;
         "window.hide_active_tool", "shift+escape", "", store::dock::can_hide_active_tool, store::dock::hide_active_tool;
+        "window.hide_side_tools", "", "", store::dock::can_hide_side_tools, store::dock::hide_side_tools;
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);

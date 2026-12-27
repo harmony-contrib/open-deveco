@@ -564,6 +564,7 @@ pub(crate) enum CloseAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MenuState {
     pub active: Option<Tool>,
+    pub has_visible_side: bool,
     pub mode: Option<Mode>,
     pub resize: ResizeState,
     pub maximize: MaximizeAvailability,
@@ -792,6 +793,7 @@ pub(crate) fn menu_state() -> MenuState {
     let tabs = active.map(tabs_for).unwrap_or_default();
     MenuState {
         active,
+        has_visible_side: has_visible_side_tools(),
         mode: active.map(Tool::mode),
         resize: resize_state(),
         maximize: maximize_availability_for(active),
@@ -954,13 +956,26 @@ pub(crate) fn can_hide_active_tool() -> bool {
     active_tool().is_some()
 }
 
-pub(crate) fn hide_tool_and_focus_editor(tool: Tool) {
-    if !tool.visible() {
-        clear_active_tool(tool);
-        return;
-    }
-    toggle(tool);
-    set_active_tool(None);
+fn is_side_tool(s: &IdeState, tool: Tool) -> bool {
+    s.dock.docked(tool).is_some_and(|slot| side(slot).is_some())
+}
+
+pub(crate) fn has_visible_side_tools() -> bool {
+    !super::distraction_free_layout()
+        && state().with(|s| {
+            s.dock
+                .open
+                .iter()
+                .copied()
+                .any(|tool| is_side_tool(s, tool) && s.tool_visible(tool))
+        })
+}
+
+pub(crate) fn can_hide_side_tools() -> bool {
+    has_visible_side_tools()
+}
+
+fn return_focus_to_editor() {
     crate::projects::after_render(|| {
         if !crate::modals::is_open() {
             crate::plugins::EditorTarget::active().focus_source();
@@ -968,11 +983,59 @@ pub(crate) fn hide_tool_and_focus_editor(tool: Tool) {
     });
 }
 
+pub(crate) fn hide_tool_and_focus_editor(tool: Tool) {
+    if !tool.visible() {
+        clear_active_tool(tool);
+        return;
+    }
+    toggle(tool);
+    set_active_tool(None);
+    return_focus_to_editor();
+}
+
 pub(crate) fn hide_active_tool() {
     let Some(tool) = active_tool() else {
         return;
     };
     hide_tool_and_focus_editor(tool);
+}
+
+/// Collapse all currently open workspace-docked side tool windows across left
+/// and right slots while keeping bottom and detached windows untouched.
+pub(crate) fn hide_side_tools() {
+    if !has_visible_side_tools() {
+        return;
+    }
+    let to_hide: Vec<Tool> = state().with(|s| {
+        s.dock
+            .open
+            .iter()
+            .copied()
+            .filter(|&tool| is_side_tool(s, tool))
+            .collect()
+    });
+    if to_hide.is_empty() {
+        return;
+    }
+    for &tool in &to_hide {
+        prepare_hide_tool(tool);
+    }
+    let active = active_tool();
+    let mut maximized_hidden = false;
+    state().update(|s| {
+        maximized_hidden = s.maximized_tool.is_some_and(|m| to_hide.contains(&m));
+        for &tool in &to_hide {
+            s.hide_tool(tool);
+        }
+    });
+    for &tool in &to_hide {
+        finish_hide_tool(tool);
+    }
+    if active.is_some_and(|tool| to_hide.contains(&tool)) || (active.is_none() && maximized_hidden)
+    {
+        set_active_tool(None);
+        return_focus_to_editor();
+    }
 }
 
 fn restore_pending_origin(origin: crate::controls::viewport::InputFocus) {
@@ -1758,6 +1821,23 @@ pub fn active_right_tab() -> RightPanelTab {
     }
 }
 
+fn prepare_hide_tool(t: Tool) {
+    match t {
+        Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(false),
+        Tool::Bottom(BottomTab::MigrateAssistant) => {
+            super::migration::prepare_migrate_toggle(false)
+        }
+        _ => {}
+    }
+}
+
+fn finish_hide_tool(t: Tool) {
+    clear_active_tool(t);
+    if t == Tool::Ohpm {
+        super::ohpm::closed();
+    }
+}
+
 fn toggle(t: Tool) {
     let opening = !state().with(|s| s.tool_visible(t));
     if opening {
@@ -1774,13 +1854,7 @@ fn toggle(t: Tool) {
             _ => {}
         }
     } else {
-        match t {
-            Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(false),
-            Tool::Bottom(BottomTab::MigrateAssistant) => {
-                super::migration::prepare_migrate_toggle(false)
-            }
-            _ => {}
-        }
+        prepare_hide_tool(t);
     }
     state().update(|s| {
         if s.tool_visible(t) {
@@ -1797,10 +1871,7 @@ fn toggle(t: Tool) {
         }
         set_active_tool(Some(t));
     } else {
-        clear_active_tool(t);
-        if t == Tool::Ohpm {
-            super::ohpm::closed();
-        }
+        finish_hide_tool(t);
     }
 }
 fn toggle_edge(slot: Slot, last: Tool) {
@@ -2509,5 +2580,141 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("undock mode tests")
             .wait_for("undock-mode-ok")
+    }
+
+    #[test]
+    fn hide_side_tools_collapses_only_side_slots_and_preserves_layout_and_focus()
+    -> Result<(), String> {
+        #[component]
+        fn HideSideToolsStateHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            let project = Tool::Left(LeftToolTab::Project);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let terminal = Tool::Bottom(BottomTab::Terminal);
+            let run = Tool::Bottom(BottomTab::Run);
+            let structure = Tool::Left(LeftToolTab::Structure);
+            let docs = Tool::Right(RightPanelTab::Documentation);
+
+            // Place moved built-in tools across bottom/side slots and open detached Float.
+            terminal.move_to(Slot::RightBottom);
+            structure.move_to(Slot::BottomRight);
+            if !stripe_tool_pinned(bookmarks.key()) {
+                toggle_stripe_pin(bookmarks.key());
+            }
+            previewer.set_mode(Mode::DockUnpinned);
+            docs.set_mode(Mode::Float);
+            state().update(|s| {
+                s.dock
+                    .saved
+                    .tools
+                    .entry(project.key().to_owned())
+                    .or_default()
+                    .width = Some(312.);
+                s.dock
+                    .saved
+                    .tools
+                    .entry(previewer.key().to_owned())
+                    .or_default()
+                    .width = Some(476.);
+                s.dock.saved.left_split = Some(0.62);
+                s.dock.saved.right_split = Some(0.42);
+                s.open_tool(project);
+                s.open_tool(bookmarks);
+                s.open_tool(previewer);
+                s.open_tool(terminal);
+                s.open_tool(run);
+                s.open_tool(structure);
+            });
+
+            assert!(has_visible_side_tools());
+            assert!(
+                project.visible()
+                    && bookmarks.visible()
+                    && previewer.visible()
+                    && terminal.visible()
+                    && run.visible()
+                    && structure.visible()
+                    && docs.visible()
+            );
+
+            // Active side tool becomes cleared on collapse; non-side panels stay open.
+            toggle_maximize_tool(bookmarks);
+            assert_eq!(active_tool(), Some(bookmarks));
+            assert!(is_tool_maximized(bookmarks));
+            hide_side_tools();
+
+            assert!(!project.visible());
+            assert!(!bookmarks.visible());
+            assert!(!previewer.visible());
+            assert!(!terminal.visible());
+            assert!(run.visible());
+            assert!(structure.visible());
+            assert!(docs.visible());
+            assert!(!has_visible_side_tools());
+            assert!(!can_hide_side_tools());
+            assert_eq!(active_tool(), None);
+            assert_eq!(maximized_edge(), None);
+
+            // Plugin tools are classified by their actual dock slot as well.
+            let plugin_side = Tool::Plugin(PluginToolId::intern("test.side_plugin"));
+            let plugin_bottom = Tool::Plugin(PluginToolId::intern("test.bottom_plugin"));
+            plugin_side.move_to(Slot::LeftTop);
+            plugin_bottom.move_to(Slot::BottomLeft);
+            assert!(has_visible_side_tools() && plugin_side.visible() && plugin_bottom.visible());
+            hide_side_tools();
+            assert!(!plugin_side.visible() && plugin_bottom.visible());
+            assert!(!has_visible_side_tools());
+
+            // Reopening side tools restores slot, width, split ratios, mode, and stripe pin.
+            project.toggle();
+            bookmarks.toggle();
+            previewer.toggle();
+            terminal.toggle();
+            assert_eq!(project.slot(), Slot::LeftTop);
+            assert_eq!(bookmarks.slot(), Slot::LeftBottom);
+            assert_eq!(previewer.slot(), Slot::RightTop);
+            assert_eq!(terminal.slot(), Slot::RightBottom);
+            assert_eq!(previewer.mode(), Mode::DockUnpinned);
+            assert!(stripe_tool_pinned(bookmarks.key()));
+            assert!(bookmarks.in_stripe());
+            assert_eq!(split(Slot::LeftTop), 0.62);
+            assert_eq!(split(Slot::RightTop), 0.42);
+            assert_eq!(
+                state().with(|s| s.dock.placement(project).width),
+                Some(312.)
+            );
+            assert_eq!(
+                state().with(|s| s.dock.placement(previewer).width),
+                Some(476.)
+            );
+
+            // Bottom tool focus is preserved when side tools collapse.
+            run.set_mode(Mode::Dock);
+            set_active_tool(Some(run));
+            hide_side_tools();
+            assert!(!project.visible() && !previewer.visible() && !terminal.visible());
+            assert_eq!(active_tool(), Some(run));
+            assert!(run.visible());
+            assert!(!has_visible_side_tools());
+
+            // Distraction-free layout disables side-tool hiding without mutating state.
+            project.toggle();
+            assert!(has_visible_side_tools());
+            crate::store::toggle_distraction_free();
+            assert!(!has_visible_side_tools());
+            hide_side_tools();
+            crate::store::toggle_distraction_free();
+            assert!(project.visible() && has_visible_side_tools());
+
+            text("hide-side-tools-state-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            HideSideToolsStateHarness,
+        >());
+        nsh_testing::Headless::start(config)
+            .expect("hide side tools unit tests")
+            .wait_for("hide-side-tools-state-ok")
     }
 }

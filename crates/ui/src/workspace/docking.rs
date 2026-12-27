@@ -2785,4 +2785,385 @@ mod tests {
         app.wait_for("id:dock-win-a >> text:winA active=tabs.bookmarks bm=true proj=true")?;
         Ok(())
     }
+
+    #[component]
+    fn HideSideToolsHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.hide_side_tools".into(), "ctrl+shift+f11".into());
+        crate::workbench::apply_keymap(keymap);
+        crate::workbench::bind(false);
+        crate::store::seed_plugin_editor();
+        store::set_ui_language(LanguageOption::En);
+
+        let project = dock::Tool::Left(LeftToolTab::Project);
+        let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+        let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+        let terminal = dock::Tool::Bottom(BottomTab::Terminal);
+        let run = dock::Tool::Bottom(BottomTab::Run);
+        let docs = dock::Tool::Right(RightPanelTab::Documentation);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    format!(
+                        "active={} side={} proj={} bm={} preview={} term={} run={} docs={} mode={} width={:.0} split={:.2} content={}",
+                        dock::active_tool().map_or("none", |t| t.key()),
+                        dock::has_visible_side_tools(),
+                        project.visible(),
+                        bookmarks.visible(),
+                        previewer.visible(),
+                        terminal.visible(),
+                        run.visible(),
+                        docs.visible(),
+                        matches!(previewer.mode(), Mode::DockUnpinned),
+                        dock::size(Slot::LeftTop).unwrap_or(0.),
+                        dock::split(Slot::LeftTop),
+                        store::active_content().replace('\n', "|"),
+                    )
+                })
+                .test_id("hide-side-state"),
+            )
+            .child(workspace_shell())
+            .child(
+                view()
+                    .absolute()
+                    .right(px(4.))
+                    .bottom(px(4.))
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        crate::controls::secondary_button("Setup All Side And Bottom", move || {
+                            if !store::stripe_tool_pinned(bookmarks.key()) {
+                                store::toggle_stripe_pin(bookmarks.key());
+                            }
+                            terminal.move_to(Slot::RightBottom);
+                            previewer.set_mode(Mode::Dock);
+                            docs.set_mode(Mode::Float);
+                            project.set_mode(Mode::Dock);
+                            bookmarks.set_mode(Mode::Dock);
+                            run.set_mode(Mode::Dock);
+                            dock::resize(Slot::LeftTop, 312.);
+                            dock::set_split(Slot::LeftTop, 0.62);
+                            dock::set_active_tool(None);
+                        })
+                        .test_id("hide-side-setup"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Focus Editor", || {
+                            crate::plugins::EditorTarget::active().focus_source();
+                        })
+                        .test_id("hide-side-focus-editor"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Reopen Side Panels", move || {
+                            if !project.visible() {
+                                project.toggle();
+                            }
+                            if !bookmarks.visible() {
+                                bookmarks.toggle();
+                            }
+                            if !terminal.visible() {
+                                terminal.toggle();
+                            }
+                            if !previewer.visible() {
+                                previewer.toggle();
+                            }
+                            dock::set_active_tool(Some(bookmarks));
+                            crate::panels::bookmarks::request_focus();
+                        })
+                        .test_id("hide-side-reopen"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Unpin Previewer", move || {
+                            previewer.set_mode(Mode::DockUnpinned);
+                            dock::set_active_tool(Some(bookmarks));
+                            crate::panels::bookmarks::request_focus();
+                        })
+                        .test_id("hide-side-unpin-previewer"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Reopen Previewer", move || {
+                            if !previewer.visible() {
+                                previewer.toggle();
+                            }
+                        })
+                        .test_id("hide-side-reopen-previewer"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Focus Bottom Run", move || {
+                            bookmarks.set_mode(Mode::Dock);
+                            dock::set_active_tool(Some(run));
+                        })
+                        .test_id("hide-side-focus-run"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Prepare Palette Check", move || {
+                            docs.set_mode(Mode::Dock);
+                            if !project.visible() {
+                                project.toggle();
+                            }
+                            if !bookmarks.visible() {
+                                bookmarks.toggle();
+                            }
+                            dock::set_active_tool(Some(bookmarks));
+                            crate::panels::bookmarks::request_focus();
+                        })
+                        .test_id("hide-side-palette-setup"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Dark", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                        })
+                        .test_id("hide-side-theme-dark"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Light", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                        })
+                        .test_id("hide-side-theme-light"),
+                    ),
+            )
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn hide_side_tool_windows_collapses_side_slots_preserves_bottom_float_and_focus()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HideSideToolsHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("hide side tools harness");
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("id:hide-side-setup")?;
+        app.press("id:hide-side-setup")?;
+        app.wait_for(
+            "text:/side=true proj=true bm=true preview=true term=true run=true docs=true/",
+        )?;
+        app.press("id:hide-side-focus-editor")?;
+        app.wait_for(
+            "text:/active=none side=true proj=true bm=true preview=true term=true run=true docs=true/",
+        )?;
+
+        // Escape dismisses Main Menu submenus progressively without hiding panels.
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Hide Side Tool Windows")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Hide Side Tool Windows", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Active Tool Window", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Window", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/side=true proj=true bm=true preview=true term=true run=true docs=true/",
+        )?;
+
+        // Invoking via Main Menu collapses all 4 side partitions even with editor focused,
+        // keeps Run + Float open, and keeps editor typing intact.
+        app.press("Main Menu")?;
+        app.wait_for("Window")?;
+        app.press("Window")?;
+        app.wait_for("Active Tool Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Hide Side Tool Windows")?;
+        app.press("Hide Side Tool Windows")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=none side=false proj=false bm=false preview=false term=false run=true docs=true/",
+        )?;
+        app.press_key("a")?;
+        app.wait_for("text:/content=.*a/")?;
+
+        // Reopening restores saved width, split ratio, and stripe pin.
+        app.press("id:hide-side-reopen")?;
+        app.wait_for(
+            "text:/active=tabs\\.bookmarks side=true proj=true bm=true preview=true term=true.*width=312 split=0\\.62/",
+        )?;
+
+        // DockUnpinned side panel + detached Float Documentation + focused side tool:
+        // keyboard shortcut collapses all side panels under Dark theme, preserves Run & Float,
+        // returns focus to editor, and keeps DockUnpinned mode on reopen.
+        app.press("id:hide-side-unpin-previewer")?;
+        app.wait_for(
+            "text:/active=tabs\\.bookmarks side=true.*preview=true.*docs=true.*mode=true/",
+        )?;
+        app.press("id:hide-side-theme-dark")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks side=true/")?;
+        app.press_key("ctrl+shift+f11")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=none side=false proj=false bm=false preview=false term=false run=true docs=true/",
+        )?;
+        app.press_key("b")?;
+        app.wait_for("text:/content=.*b/")?;
+        app.press("id:hide-side-reopen-previewer")?;
+        app.wait_for("text:/preview=true.*mode=true/")?;
+
+        // When bottom Run owns focus, Hide Side Tool Windows preserves Run visibility and focus.
+        app.press("id:hide-side-focus-run")?;
+        app.wait_for("text:/active=tabs\\.run side=true.*bm=true.*run=true/")?;
+        app.press_key("ctrl+shift+f11")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=tabs\\.run side=false proj=false bm=false preview=false term=false run=true docs=true/",
+        )?;
+        app.press("id:hide-side-theme-light")?;
+
+        // Find Action exposes Hide Side Tool Windows: Escape cancels while preserving panels,
+        // and Enter executes the command and returns focus to editor.
+        app.press("id:hide-side-palette-setup")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks side=true proj=true bm=true.*docs=true/")?;
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Hide Side Tool Windows")?;
+        app.wait_for("id:workbench.result-0 >> Hide Side Tool Windows")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/side=true proj=true bm=true.*docs=true/")?;
+
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Hide Side Tool Windows")?;
+        app.wait_for("id:workbench.result-0 >> Hide Side Tool Windows")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=none side=false proj=false bm=false preview=false term=false run=true docs=false/",
+        )?;
+        app.press_key("c")?;
+        app.wait_for("text:/content=.*c/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn hide_side_tool_windows_isolates_multiple_project_windows() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("side-a");
+        let root_b = holder.path().join("side-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static SIDE_ISOLATION_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *SIDE_ISOLATION_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn MultiWindowSideHarness() -> impl IntoElement {
+            let (root_a, root_b) = SIDE_ISOLATION_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("side-win-a".to_owned())
+                        .title(|| "Side Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                110,
+                                "side-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let proj = dock::Tool::Left(LeftToolTab::Project);
+                                    let bm = dock::Tool::Left(LeftToolTab::Bookmarks);
+                                    proj.set_mode(Mode::Dock);
+                                    bm.set_mode(Mode::Dock);
+                                    text(move || {
+                                        format!(
+                                            "winA side={} proj={} bm={}",
+                                            dock::has_visible_side_tools(),
+                                            proj.visible(),
+                                            bm.visible(),
+                                        )
+                                    })
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("side-win-b".to_owned())
+                        .title(|| "Side Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                111,
+                                "side-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let proj = dock::Tool::Left(LeftToolTab::Project);
+                                    let run = dock::Tool::Bottom(BottomTab::Run);
+                                    proj.set_mode(Mode::Dock);
+                                    run.set_mode(Mode::Dock);
+                                    view()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(text(move || {
+                                            format!(
+                                                "winB side={} proj={} run={}",
+                                                dock::has_visible_side_tools(),
+                                                proj.visible(),
+                                                run.visible(),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Hide Side Tools B",
+                                                dock::hide_side_tools,
+                                            )
+                                            .test_id("win-b-hide-side"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<MultiWindowSideHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("multi window side harness");
+
+        app.wait_for("id:side-win-a >> text:winA side=true proj=true bm=true")?;
+        app.wait_for("id:side-win-b >> text:winB side=true proj=true run=true")?;
+        app.press("id:side-win-b >> id:win-b-hide-side")?;
+        app.wait_for("id:side-win-b >> text:winB side=false proj=false run=true")?;
+        app.wait_for("id:side-win-a >> text:winA side=true proj=true bm=true")?;
+        Ok(())
+    }
 }
