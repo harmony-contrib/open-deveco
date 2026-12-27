@@ -663,19 +663,14 @@ pub(crate) fn badge_tone_color(tone: BadgeTone) -> fn() -> AdaptiveColor {
 }
 
 pub(crate) fn docked_header_badge(id: &str) -> AnyElement {
-    let check_id = id.to_owned();
     let badge_id = id.to_owned();
     view()
-        .child(when(
-            move || badge(&check_id).is_some(),
-            move || {
-                if let Some((label, tone)) = badge(&badge_id) {
-                    badge_pill(SharedString::from(label), badge_tone_color(tone)).into_element()
-                } else {
-                    view().into_element()
-                }
-            },
-        ))
+        .child(dynamic(move || {
+            let Some((label, tone)) = badge(&badge_id) else {
+                return Vec::new();
+            };
+            vec![badge_pill(SharedString::from(label), badge_tone_color(tone)).into_element()]
+        }))
         .into_element()
 }
 

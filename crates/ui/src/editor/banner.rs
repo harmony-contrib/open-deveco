@@ -902,33 +902,35 @@ pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement 
     let split = split.into();
     let stack = computed(move || crate::store::banners::for_pane(split));
     let conflict = computed(move || crate::store::pane_disk_conflict(split));
-    when(
-        move || conflict.get().is_some() || !stack.get().banners.is_empty(),
-        move || {
-            let mut current = stack.get();
-            let active_conflict = conflict.get();
-            let has_conflict = active_conflict.is_some();
-            let mut hidden = current.hidden;
-            if has_conflict && current.banners.len() >= MAX_STACKED {
-                hidden += current.banners.len() + 1 - MAX_STACKED;
-                current.banners.truncate(MAX_STACKED - 1);
-            }
-            let len = current.banners.len() + usize::from(has_conflict);
-            let mut container = view()
-                .test_id(if split.is_primary() {
-                    "editor-banners"
-                } else {
-                    "editor-banners.split"
-                })
-                .w_full()
-                .min_w(px(0.))
-                .flex_col()
-                .flex_shrink_0();
-            if let Some((path, _)) = active_conflict {
-                container =
-                    container.child(disk_conflict_row(path, hidden, len == 1 && hidden > 0));
-            }
-            container.children(current.banners.into_iter().enumerate().map(
+    dynamic(move || {
+        let active_conflict = conflict.get();
+        let mut current = stack.get();
+        let has_conflict = active_conflict.is_some();
+        if !has_conflict && current.banners.is_empty() {
+            return view().hidden().into_element();
+        }
+        let mut hidden = current.hidden;
+        if has_conflict && current.banners.len() >= MAX_STACKED {
+            hidden += current.banners.len() + 1 - MAX_STACKED;
+            current.banners.truncate(MAX_STACKED - 1);
+        }
+        let len = current.banners.len() + usize::from(has_conflict);
+        let mut container = view()
+            .test_id(if split.is_primary() {
+                "editor-banners"
+            } else {
+                "editor-banners.split"
+            })
+            .w_full()
+            .min_w(px(0.))
+            .flex_col()
+            .flex_shrink_0();
+        if let Some((path, _)) = active_conflict {
+            container =
+                container.child(disk_conflict_row(path, hidden, len == 1 && hidden > 0));
+        }
+        container
+            .children(current.banners.into_iter().enumerate().map(
                 move |(index, banner)| {
                     let slot_idx = index + usize::from(has_conflict);
                     row(
@@ -939,8 +941,8 @@ pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement 
                     )
                 },
             ))
-        },
-    )
+            .into_element()
+    })
 }
 
 fn disk_conflict_row(path: PathBuf, hidden: usize, show_more: bool) -> View {

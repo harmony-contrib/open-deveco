@@ -1175,7 +1175,7 @@ mod tests {
                         title: "Jump Callee".into(),
                         icon: Some("arrow-up-right".into()),
                         navigate: Some(AnnotationLocation {
-                            path: Some("/proj/Index.ets".into()),
+                            path: Some("Index.ets".into()),
                             line: 1,
                             column: 7,
                         }),
@@ -1219,6 +1219,7 @@ mod tests {
                     enabled: true,
                     authorized: true,
                     global_authorized: true,
+                    permissions: vec!["editor.read-document".into()],
                     ..Default::default()
                 }],
                 commands: vec![Command {
@@ -1315,7 +1316,7 @@ mod tests {
 
                 // Hovering custom SVG gutter icon renders Markdown tooltip
                 app.hover("id:workspace-editor >> id:gutter-plugin-1")?;
-                app.wait_for("120ms")?;
+                app.wait_for("Hotspot: 120ms self time")?;
 
                 let popover_btn_style = app
                     .screen()

@@ -2085,7 +2085,7 @@ mod tests {
                             .unwrap(),
                         ),
                         navigate: Some(AnnotationLocation {
-                            path: Some("/samples/e2e-458/Index.ets".into()),
+                            path: Some("Index.ets".into()),
                             line: 0,
                             column: 6,
                         }),
@@ -2421,7 +2421,7 @@ mod tests {
             app.wait_for("id:workspace-editor >> id:gutter-plugin-1")?;
             app.wait_for("id:split-editor >> id:gutter-plugin-1")?;
             app.hover("id:workspace-editor >> id:gutter-plugin-1")?;
-            app.wait_for("42ms")?;
+            app.wait_for("Self time: 42ms")?;
             app.press("id:workspace-editor >> id:gutter-plugin-1")?;
             app.wait_for("Hot Path Breakdown")?;
             app.press_key("escape")?;

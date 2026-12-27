@@ -923,7 +923,7 @@ mod tests {
             app.hover("id:plugin-status-widget-demo.build")?;
             app.wait_for("Click to trigger build")?;
             app.hover("id:plugin-status-widget-demo.health")?;
-            app.wait_for("18ms")?;
+            app.wait_for("Latency: 18ms")?;
 
             // Clicking build widget dispatches command and switches text + spinner + markdown tooltip
             app.press("id:plugin-status-widget-demo.build")?;

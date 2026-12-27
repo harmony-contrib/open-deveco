@@ -530,7 +530,7 @@ mod tests {
 
             let matched = for_pane(GroupId::PRIMARY, Some(Path::new("/proj/Index.ets")));
             assert_eq!(matched.len(), 1);
-            assert_eq!(matched[0].id, "demo:demo.banner:critical");
+            assert_eq!(matched[0].id, "plugin:demo:demo.banner:critical");
             assert_eq!(matched[0].actions.len(), 1);
             assert_eq!(matched[0].actions[0].command, "demo.upgrade");
             assert!(!matched[0].dismissible);

@@ -803,58 +803,48 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .bg(|| theme().ring)
         },
     ))
-    .child(when(
-        move || {
-            entry
-                .plugin_id()
-                .and_then(crate::plugins::dock_tools::badge)
-                .is_some()
-        },
-        move || {
-            if let Some((label, tone)) = entry
-                .plugin_id()
-                .and_then(crate::plugins::dock_tools::badge)
-            {
-                let badge_bg = crate::plugins::dock_tools::badge_tone_color(tone);
-                if label.is_empty() {
-                    view()
-                        .test_id(&format!("stripe.badge.{}", entry.key()))
-                        .pointer_events(PointerEvents::None)
-                        .absolute()
-                        .top(px(5.))
-                        .right(px(4.))
-                        .w(px(7.))
-                        .h(px(7.))
-                        .rounded_full()
-                        .bg(badge_bg)
-                        .into_element()
-                } else {
-                    view()
-                        .test_id(&format!("stripe.badge.{}", entry.key()))
-                        .pointer_events(PointerEvents::None)
-                        .absolute()
-                        .top(px(2.))
-                        .right(px(2.))
-                        .px_1()
-                        .min_w(px(14.))
-                        .h(px(13.))
-                        .rounded_full()
-                        .items_center()
-                        .justify_center()
-                        .bg(badge_bg)
-                        .child(
-                            text(SharedString::from(label))
-                                .text_size(px(9.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(|| theme().primary_foreground),
-                        )
-                        .into_element()
-                }
-            } else {
-                view().into_element()
-            }
-        },
-    ))
+    .child(dynamic(move || {
+        let Some((label, tone)) = entry.plugin_id().and_then(crate::plugins::dock_tools::badge)
+        else {
+            return Vec::new();
+        };
+        let badge_bg = crate::plugins::dock_tools::badge_tone_color(tone);
+        let badge_el = if label.is_empty() {
+            view()
+                .test_id(&format!("stripe.badge.{}", entry.key()))
+                .pointer_events(PointerEvents::None)
+                .absolute()
+                .top(px(5.))
+                .right(px(4.))
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(badge_bg)
+                .into_element()
+        } else {
+            view()
+                .test_id(&format!("stripe.badge.{}", entry.key()))
+                .pointer_events(PointerEvents::None)
+                .absolute()
+                .top(px(2.))
+                .right(px(2.))
+                .px_1()
+                .min_w(px(14.))
+                .h(px(13.))
+                .rounded_full()
+                .items_center()
+                .justify_center()
+                .bg(badge_bg)
+                .child(
+                    text(SharedString::from(label))
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(|| theme().primary_foreground),
+                )
+                .into_element()
+        };
+        vec![badge_el]
+    }))
 }
 
 fn segment(slot: Slot, focus: [Signal<bool>; 6]) -> AnyElement {

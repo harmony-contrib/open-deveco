@@ -1901,60 +1901,75 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_window_layout_persists_slot_mode_pin_and_retires_cleanly() {
-        let plugin_tool = Tool::Plugin(PluginToolId::intern("demo.profiler"));
-        let key = plugin_tool.key();
-        assert_eq!(key, "plugin:demo.profiler");
-        assert_eq!(plugin_tool.plugin_id(), Some("demo.profiler"));
+    fn plugin_tool_window_layout_persists_slot_mode_pin_and_retires_cleanly()
+    -> Result<(), String> {
+        #[component]
+        fn PluginDockPersistenceHarness() -> impl IntoElement {
+            crate::projects::test_scope();
 
-        // Restoring a workspace layout BEFORE plugins finish catalog sync keeps plugin order
-        // and remembers open plugin tool windows until `sync_plugin_tools` activates them.
-        let mut saved = WorkspaceDock {
-            open: vec!["tabs.project".into(), key.into()],
-            order: vec![key.into(), "tabs.project".into(), "unknown.tool".into()],
-            ..Default::default()
-        };
-        saved.tools.insert(
-            key.into(),
-            ToolPlacement {
-                slot: Some(Slot::RightBottom),
-                mode: Mode::Float,
-                width: Some(420.),
-                height: None,
-            },
-        );
-        let restored = Layout::restore(saved);
-        assert_eq!(
-            restored.snapshot().order,
-            vec![key.to_owned(), "tabs.project".to_owned()]
-        );
-        assert!(restored.snapshot().open.contains(&key.to_owned()));
+            let plugin_tool = Tool::Plugin(PluginToolId::intern("demo.profiler"));
+            let key = plugin_tool.key();
+            assert_eq!(key, "plugin:demo.profiler");
+            assert_eq!(plugin_tool.plugin_id(), Some("demo.profiler"));
 
-        state().update(|s| {
-            s.dock = restored;
-        });
-        sync_plugin_tools(&["demo.profiler".into()]);
-        assert!(plugin_tool.visible());
-        assert_eq!(plugin_tool.slot(), Slot::RightBottom);
-        assert_eq!(plugin_tool.mode(), Mode::Float);
-        assert_eq!(detached_plugin_tools(), vec![(plugin_tool, Mode::Float)]);
+            // Restoring a workspace layout BEFORE plugins finish catalog sync keeps plugin order
+            // and remembers open plugin tool windows until `sync_plugin_tools` activates them.
+            let mut saved = WorkspaceDock {
+                open: vec!["tabs.project".into(), key.into()],
+                order: vec![key.into(), "tabs.project".into(), "unknown.tool".into()],
+                ..Default::default()
+            };
+            saved.tools.insert(
+                key.into(),
+                ToolPlacement {
+                    slot: Some(Slot::RightBottom),
+                    mode: Mode::Float,
+                    width: Some(420.),
+                    height: None,
+                },
+            );
+            let restored = Layout::restore(saved);
+            assert_eq!(
+                restored.snapshot().order,
+                vec![key.to_owned(), "tabs.project".to_owned()]
+            );
+            assert!(restored.snapshot().open.contains(&key.to_owned()));
 
-        // Disabling or removing the plugin closes runtime state cleanly while keeping
-        // saved placement preferences for re-enable / restore.
-        sync_plugin_tools(&[]);
-        assert!(!plugin_tool.visible());
-        assert!(detached_plugin_tools().is_empty());
-        assert_eq!(plugin_tool.slot(), Slot::RightBottom);
-        assert_eq!(plugin_tool.mode(), Mode::Float);
+            state().update(|s| {
+                s.dock = restored;
+            });
+            sync_plugin_tools(&["demo.profiler".into()]);
+            assert!(plugin_tool.visible());
+            assert_eq!(plugin_tool.slot(), Slot::RightBottom);
+            assert_eq!(plugin_tool.mode(), Mode::Float);
+            assert_eq!(detached_plugin_tools(), vec![(plugin_tool, Mode::Float)]);
 
-        // Re-opening & workspace retirement cleans up active plugin tools
-        sync_plugin_tools(&["demo.profiler".into()]);
-        state().update(|s| s.open_tool(plugin_tool));
-        assert!(plugin_tool.visible());
-        retire_plugin_tools();
-        assert!(!plugin_tool.visible());
-        assert!(detached_plugin_tools().is_empty());
-        state().update(|s| s.dock = Layout::default());
+            // Disabling or removing the plugin closes runtime state cleanly while keeping
+            // saved placement preferences for re-enable / restore.
+            sync_plugin_tools(&[]);
+            assert!(!plugin_tool.visible());
+            assert!(detached_plugin_tools().is_empty());
+            assert_eq!(plugin_tool.slot(), Slot::RightBottom);
+            assert_eq!(plugin_tool.mode(), Mode::Float);
+
+            // Re-opening & workspace retirement cleans up active plugin tools
+            sync_plugin_tools(&["demo.profiler".into()]);
+            state().update(|s| s.open_tool(plugin_tool));
+            assert!(plugin_tool.visible());
+            retire_plugin_tools();
+            assert!(!plugin_tool.visible());
+            assert!(detached_plugin_tools().is_empty());
+            state().update(|s| s.dock = Layout::default());
+
+            text("plugin-dock-persistence-ok")
+        }
+
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            PluginDockPersistenceHarness,
+        >());
+        nsh_testing::Headless::start(config)
+            .expect("plugin dock persistence tests")
+            .wait_for("plugin-dock-persistence-ok")
     }
 
     #[test]
