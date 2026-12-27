@@ -1712,7 +1712,7 @@ impl ClosePlan {
             crate::windows::resources::string_tabs::close_clean(legacy_split);
             crate::editor::compare::close_group(legacy_split);
         }
-        state().update(|s| {
+        let close_files = |s: &mut IdeState| {
             if !save {
                 for index in dirty {
                     let file = &mut s.files[index];
@@ -1758,7 +1758,10 @@ impl ClosePlan {
                 None
             };
             reconcile_open_tabs(s, preferred, previous);
-        });
+        };
+        // Disk conflict observers (including the native menu) also read
+        // IdeState. Publish both signals only after the last tab is removed.
+        nsh_core::prelude::batch(|| state().update(close_files));
         let legacy_split = self.group.legacy_split();
         let no_files_left = state().with_untracked(|s| s.group_tabs(self.group).is_empty());
         if (no_files_left || (self.mode == Closing::Others && self.keep.is_none()))

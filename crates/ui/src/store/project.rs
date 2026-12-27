@@ -2806,7 +2806,7 @@ mod tests {
             "toolbar.project",
             "toolbar.build",
             "toolbar.run",
-            "toolbar.lint",
+            "toolbar.config-more",
         ] {
             assert!(
                 !ui.screen().layout(&format!("id:{item}"))?.unwrap().clipped,

@@ -325,9 +325,9 @@ fn item(
         expanded.with(|v| v.contains(&page)) || query.with(|s| !s.is_empty()) || modified_only.get()
     };
     let mut line = view()
-        .pl(px(17. * parents(page).count() as f32))
+        .pl(px(16. * parents(page).count() as f32))
         .w_full()
-        .min_h(px(29.))
+        .min_h(px(28.))
         .py_1()
         .items_center()
         .flex_row()
@@ -370,20 +370,6 @@ fn item(
     } else {
         line = line.child(view().w(px(29.)));
     }
-    let top_icon = parent(page).is_none().then_some(match page {
-        Appearance => Lucide::Palette,
-        Sdk => Lucide::CloudDownload,
-        Keymap => Lucide::SlidersHorizontal,
-        Editor => Lucide::FileCode,
-        Plugins => Lucide::Puzzle,
-        ArkUiX => Lucide::Smartphone,
-        Assistant => Lucide::Sparkles,
-        Git => Lucide::GitBranch,
-        Build => Lucide::Hammer,
-        Languages => Lucide::CodeXml,
-        Terminal => Lucide::SquareTerminal,
-        _ => Lucide::Wrench,
-    });
     line.child(
         button()
             .test_id(label(page))
@@ -402,9 +388,6 @@ fn item(
             .justify_start()
             .gap_1p5()
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .when_some(top_icon, |btn, icon| {
-                btn.child(lucide_icon(icon, 14., || color(theme().muted_foreground)))
-            })
             .child(
                 text(tr(label(page)))
                     .min_w(px(0.))
@@ -467,9 +450,9 @@ fn plugin_nodes(
         let title = SharedString::from(node.title.clone());
         let test_id = format!("plugin-settings-node-{}", node.plugin_id);
         let mut row = view()
-            .pl(px(17.))
+            .pl(px(16.))
             .w_full()
-            .h(px(29.))
+            .h(px(28.))
             .items_center()
             .flex_row()
             .bg(move || item_background(plugin_selected, false))
@@ -556,9 +539,9 @@ fn plugin_nodes(
                 let test_id = format!("plugin-settings-section-{}-{section}", node.plugin_id);
                 rows.push(
                     view()
-                        .pl(px(34.))
+                        .pl(px(32.))
                         .w_full()
-                        .h(px(27.))
+                        .h(px(28.))
                         .bg(move || item_background(selected, false))
                         .hover(|s| s.bg(move || item_background(selected, true)))
                         .child(
@@ -720,9 +703,9 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
 pub(super) fn heading() -> impl IntoElement {
     view()
         .w_full()
-        .h(px(46.))
+        .h(px(44.))
         .flex_shrink_0()
-        .px_5()
+        .px_4()
         .flex_row()
         .items_center()
         .justify_between()

@@ -532,10 +532,9 @@ fn shortcut_field(editor: Editor) -> impl IntoElement {
     let recording = crate::projects::local::<Recording>();
     let typing = signal(false);
     let pending = signal(None::<Keystroke>);
-    cleanup(move || {
-        recording.set(Recording(false));
-        pending.set(None);
-    });
+    // The pending chord belongs to this field and is already disposed at
+    // cleanup. Only the window's recording flag outlives it.
+    cleanup(move || recording.set(Recording(false)));
     view().flex_1().min_w(px(0.)).child(dynamic(move || {
         if typing.get() {
             return text_field()

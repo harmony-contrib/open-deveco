@@ -34,6 +34,53 @@ pub(crate) fn disclosure_label(
     move || format!("{} {}", crate::i18n::tr("source.expand")(), name.get()).into()
 }
 
+// Metadata can lowercase a directory name. Keep explicit project aliases.
+pub(crate) fn project_label(name: SharedString, root: &std::path::Path) -> SharedString {
+    if name.bytes().any(|c| c.is_ascii_uppercase()) {
+        return name;
+    }
+    match root.file_name().and_then(|s| s.to_str()) {
+        Some(dir) if dir.eq_ignore_ascii_case(&name) => dir.to_owned().into(),
+        _ => name,
+    }
+}
+
+fn project_initials(name: &str) -> String {
+    let mut chars = name.chars().filter(|c| c.is_alphanumeric());
+    let Some(first) = chars.next() else {
+        return name.chars().take(1).collect();
+    };
+    let second = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .nth(1)
+        .and_then(|part| part.chars().next())
+        .or_else(|| chars.clone().find(|c| c.is_uppercase()))
+        .or_else(|| chars.next().filter(|_| !first.is_ascii()));
+    std::iter::once(first)
+        .chain(second)
+        .flat_map(char::to_uppercase)
+        .take(2)
+        .collect()
+}
+
+pub(crate) fn project_badge(name: impl IntoReactive<SharedString>) -> View {
+    let name = name.into_reactive();
+    view()
+        .size(px(20.))
+        .rounded(px(4.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .bg(|| theme().color("project-badge").unwrap_or(theme().primary))
+        .child(
+            text(move || project_initials(&name.get()))
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().primary_foreground),
+        )
+}
+
 /// 欢迎页与工作区共用的应用图标，窄窗口下保持正方形。
 pub(crate) fn app_icon(size_px: f32) -> impl IntoElement {
     svg(ImageSrc::svg_markup(APP_ICON_SVG))
@@ -73,12 +120,19 @@ pub(crate) fn tool_title(
     icon: impl IntoReactive<Lucide>,
     label: impl IntoReactive<SharedString>,
 ) -> View {
+    title_row(label, Some(icon.into_reactive()))
+}
+
+pub(crate) fn title_row(
+    label: impl IntoReactive<SharedString>,
+    icon: Option<Reactive<Lucide>>,
+) -> View {
     view()
         .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_1p5()
-        .child(lucide_icon(icon, 15., || color(theme().muted_foreground)))
+        .child(icon.map(|icon| lucide_icon(icon, 15., || color(theme().muted_foreground))))
         .child(
             text(label)
                 .min_w(px(0.))
@@ -1766,7 +1820,8 @@ pub(crate) fn context_menu_action_with_shortcut(
     menu_item()
         .disabled(disabled)
         .on_select(on_select)
-        .h(px(26.0))
+        .min_h(px(26.0))
+        .py_1()
         .px_2()
         .flex_row()
         .items_center()
@@ -1883,7 +1938,8 @@ fn context_submenu_trigger(
     let trigger = view()
         .disabled(disabled)
         .disabled_style(|s| s.opacity(0.45))
-        .h(px(26.0))
+        .min_h(px(26.0))
+        .py_1()
         .px_2()
         .flex_row()
         .items_center()
@@ -2602,7 +2658,7 @@ pub(crate) fn confirm_delete(
     let confirm = element_ref();
     popup_tabs(vec![cancel, confirm]);
     nsh_core::element::after_render(move || cancel.focus());
-    let mut buttons = view().flex_row().justify_end().gap_2();
+    let mut buttons = view().flex_row().flex_wrap().justify_end().gap_2();
     for action in options.actions {
         buttons = if action.role == nsh_base::AlertDialogRole::Destructive {
             buttons.child(
@@ -2793,6 +2849,30 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    #[test]
+    fn badge_initials_handle_project_names_without_byte_slicing() {
+        let root = std::path::Path::new("MyApplication");
+        assert_eq!(
+            project_label("myapplication".into(), root).as_str(),
+            "MyApplication"
+        );
+        assert_eq!(project_label("Alias".into(), root).as_str(), "Alias");
+        assert_eq!(
+            project_label("Atlas".into(), std::path::Path::new("atlas")).as_str(),
+            "Atlas"
+        );
+        for (name, initials) in [
+            ("MyApplication", "MA"),
+            ("open-deveco", "OD"),
+            ("Atlas", "A"),
+            ("我的项目", "我的"),
+            ("ßeta", "SS"),
+            ("x", "X"),
+        ] {
+            assert_eq!(project_initials(name), initials);
+        }
+    }
 
     #[component]
     fn PopupFields() -> impl IntoElement {

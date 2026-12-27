@@ -171,6 +171,10 @@ mod tests {
         app.wait_for("id:keymap.filter")?;
         app.press_key("escape")?;
         app.wait_for("id:customize.font_size")?;
+        app.press_key("ctrl+alt+=")?;
+        app.wait_for("110%")?;
+        app.press_key("ctrl+alt+0")?;
+        app.wait_for("100%")?;
         Ok(())
     }
 }

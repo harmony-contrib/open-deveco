@@ -106,7 +106,7 @@ pub(crate) fn customize_menu() -> impl IntoElement {
         }))
 }
 
-pub(crate) fn lsp_status_control() -> impl IntoElement {
+pub(crate) fn lsp_status_control(width: Signal<Points>) -> impl IntoElement {
     let indexing = move || store::activity().is_some();
     let servers = [
         ("@arkts/language-server", "ArkTS / TS"),
@@ -122,7 +122,7 @@ pub(crate) fn lsp_status_control() -> impl IntoElement {
                 .focusable(true)
                 .cursor_pointer()
                 .h(px(22.))
-                .px_1p5()
+                .px_1()
                 .flex_row()
                 .items_center()
                 .gap_1()
@@ -137,17 +137,20 @@ pub(crate) fn lsp_status_control() -> impl IntoElement {
                         color(theme().muted_foreground)
                     }
                 }))
-                .child(
-                    text(move || {
-                        tr(if indexing() {
-                            "status.indexing"
-                        } else {
-                            "status_bar.lsp"
-                        })()
-                    })
-                    .text_size(px(11.5))
-                    .text_color(|| theme().muted_foreground),
-                ),
+                .child(when(
+                    move || width.get() >= px(700.),
+                    move || {
+                        text(move || {
+                            tr(if indexing() {
+                                "status.indexing"
+                            } else {
+                                "status_bar.lsp"
+                            })()
+                        })
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground)
+                    },
+                )),
         )
         .child(heading("status_bar.lsp"))
         .children(servers.into_iter().map(|(name, lang)| {
@@ -186,7 +189,7 @@ pub(crate) fn notification_bell() -> impl IntoElement {
         .cursor_pointer()
         .on_press(|| store::select_right_stripe_tab(RightPanelTab::Notifications))
         .h(px(22.))
-        .px_1p5()
+        .px_1()
         .relative()
         .flex_row()
         .items_center()
@@ -235,7 +238,7 @@ fn trigger(label: impl Fn() -> SharedString + 'static, id: &'static str) -> View
         .focusable(true)
         .cursor_pointer()
         .h(px(24.))
-        .px_1p5()
+        .px_1()
         .rounded(px(3.))
         .justify_center()
         .hover(|s| s.bg(|| theme().accent))
@@ -254,11 +257,7 @@ fn dropdown_trigger(
     trigger(label, id)
         .flex_row()
         .items_center()
-        .gap_1()
         .tooltip(hint_tooltip(tr(tip_key)))
-        .child(lucide_icon(Lucide::ChevronDown, 11., || {
-            color(theme().muted_foreground)
-        }))
 }
 fn heading(key: &'static str) -> impl IntoElement {
     text(tr(key))
@@ -283,7 +282,7 @@ pub(crate) fn column_selection_indicator() -> impl IntoElement {
         .tooltip(hint_tooltip(tr("menu.column_selection")))
         .cursor_pointer()
         .h(px(22.))
-        .px_1p5()
+        .px_1()
         .flex_row()
         .items_center()
         .gap_1()
@@ -319,7 +318,6 @@ pub(crate) fn controls() -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap_1()
                 .child(when(
                     || widget_visible(StatusWidget::Language),
                     || {

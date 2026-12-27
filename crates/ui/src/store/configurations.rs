@@ -387,11 +387,22 @@ pub(crate) struct ConfigSummary {
 }
 
 pub(crate) fn selected_module_label() -> SharedString {
-    state().with(|s| active(s).name.clone().into())
+    state().with(|s| match s.profiles.items.get(s.profiles.active) {
+        Some(profile) => profile.name.clone().into(),
+        None => nsh_core::t!("run_config.new").into(),
+    })
 }
 
 pub(crate) fn active_target() -> BuildTarget {
-    state().with(|s| active(s).target)
+    // With no configuration the device picker still lists HarmonyOS
+    // devices. Deployment stays disabled until a profile is selected.
+    state().with(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .map(|profile| profile.target)
+            .unwrap_or_default()
+    })
 }
 
 pub(crate) fn summaries() -> Vec<ConfigSummary> {
@@ -417,7 +428,9 @@ pub(crate) fn summaries() -> Vec<ConfigSummary> {
 
 pub(crate) fn summary() -> SharedString {
     state().with(|s| {
-        let c = active(s);
+        let Some(c) = s.profiles.items.get(s.profiles.active) else {
+            return nsh_core::t!("run_config.new").into();
+        };
         format!(
             "{} · {} · {} · {}",
             c.product_name,
@@ -800,12 +813,19 @@ pub(crate) fn sign_action() -> SharedString {
 }
 
 pub(crate) fn selected_variant(product: &str, target: &str) -> bool {
-    state().with(|s| active(s).product_name == product && active(s).target_name == target)
+    state().with(|s| {
+        s.profiles
+            .items
+            .get(s.profiles.active)
+            .is_some_and(|c| c.product_name == product && c.target_name == target)
+    })
 }
 
 pub(crate) fn variants() -> Vec<(String, String)> {
     state().with(|s| {
-        let c = active(s);
+        let Some(c) = s.profiles.items.get(s.profiles.active) else {
+            return vec![];
+        };
         let Some(module) = s.project.modules.iter().find(|m| m.name == c.module_name) else {
             return vec![];
         };

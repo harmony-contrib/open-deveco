@@ -206,14 +206,13 @@ fn settings_window_content() -> impl IntoElement {
             toolchain_conflict_banner,
         ))
         .child(crate::controls::viewport::horizontal(
-            // Allow the sidebar to shrink before introducing horizontal
-            // scrolling, including at 150% and 200% on the default window.
-            470.,
+            // Keep both panel minima and the separator reachable at high zoom.
+            190. + 1. + 380.,
             h_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
                     resizable_panel()
-                        .size(px(280.))
+                        .size(px(290.))
                         .size_range(px(190.)..px(440.))
                         .child(navigation::sidebar(query)),
                 )

@@ -51,12 +51,14 @@ pub(super) const SLOT_BREAKPOINT: usize = 6;
 const SLOTS: usize = 7;
 type Handle = ComponentRef<Editor>;
 
-pub(super) fn styles(annotated: bool) -> nsh_base::editor::EditorStyles {
+pub(super) use markers::Layout;
+
+pub(super) fn styles(annotated: bool, layout: Layout) -> nsh_base::editor::EditorStyles {
     let mut styles = nsh_base::editor::EditorStyles::default();
     let left = if annotated { ANNOTATE_WIDTH } else { 0. };
     let gutter: Style = StyleRefinement::default()
         .pl(px(left))
-        .pr(px(4. + ICON_COLUMN * SLOTS as f32))
+        .pr(px(4. + layout.width()))
         .into();
     styles.gutter = Some(gutter.into());
     styles
@@ -752,8 +754,8 @@ fn sticky(split: crate::store::GroupId, handle: Handle, state: Sticky) -> View {
     stack
 }
 
-pub(crate) fn overlay(
-    split: impl Into<crate::store::GroupId>,
+pub(super) fn overlay(
+    layout: Layout,
     handle: Handle,
     focused: Signal<bool>,
     syntax: Signal<(u32, u32)>,
@@ -761,7 +763,7 @@ pub(crate) fn overlay(
     markers: Memo<Vec<super::overview::RulerMarker>>,
     cursor: Signal<TextPosition>,
 ) -> impl IntoElement {
-    let split = split.into();
+    let split = layout.split;
     store::gutter::watch_markers(split);
     let viewport_state = signal(None::<Viewport>);
     // EditorApi reports scroll and visible rows via snapshot reads only.
@@ -837,7 +839,7 @@ pub(crate) fn overlay(
                     .child(dynamic(move || icon(mark.get(), split, handle)))
             },
         ))
-        .child(markers::layer(split, handle, focused, viewport_state, doc))
+        .child(markers::layer(layout, handle, viewport_state))
         .child(dynamic(move || {
             let Some(range) = bulb.get() else {
                 return view().into_element();

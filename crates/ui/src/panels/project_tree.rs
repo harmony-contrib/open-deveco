@@ -138,8 +138,7 @@ fn view_menu() -> impl IntoElement {
     let active = computed(store::active_left_tab);
     view().flex_1().min_w(px(0.)).child(dynamic(move || {
         let tab = active.get();
-        let title = crate::controls::tool_title(
-            move || tab.icon(),
+        let title = crate::controls::title_row(
             move || -> SharedString {
                 if tab == LeftToolTab::Project {
                     if let Some(title) = crate::plugins::project_view::view_title() {
@@ -151,6 +150,7 @@ fn view_menu() -> impl IntoElement {
                     tab.label()
                 }
             },
+            (tab != LeftToolTab::Project).then(|| tab.icon().into_reactive()),
         )
         .test_id("explorer.view")
         .h(px(28.))
@@ -1458,7 +1458,7 @@ impl Tree {
             }
         }
     }
-    fn bind(self, node: Node, anchor: ElementRef) {
+    fn bind(self, node: Node, anchor: ElementRef) -> Signal<bool> {
         let mounted_id = node.id.clone();
         self.mounted.with(|m| m.insert(mounted_id.clone(), anchor));
         cleanup(move || {
@@ -1554,6 +1554,7 @@ impl Tree {
                 );
             }
         });
+        focused
     }
 }
 
@@ -1648,7 +1649,8 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
     let plugin_click_id = snapshot.id.clone();
     let row_focus = element_ref();
     let expansion = move || expanded.map(|open| open.get());
-    tree.bind(snapshot.clone(), row_focus);
+    let focused = tree.bind(snapshot.clone(), row_focus);
+    let inactive_selection = move || selected() && !focused.get();
     let row_btn = view()
         .role(AccessibilityRole::TreeItem)
         .focusable(true)
@@ -1720,9 +1722,15 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         .items_center()
         .justify_start()
         .gap_1()
-        .rounded(move || theme().radius)
-        .bg(move || item_background(selected(), false))
-        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .rounded(px(4.))
+        .bg(move || {
+            if inactive_selection() {
+                theme().accent
+            } else {
+                item_background(selected(), false)
+            }
+        })
+        .hover(|s| s.bg(move || item_background(selected() && focused.get(), true)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             when(
@@ -1759,7 +1767,7 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                 })
                 .min_w(px(0.0))
                 .font_weight(if folder_header {
-                    FontWeight::MEDIUM
+                    FontWeight::SEMIBOLD
                 } else {
                     FontWeight::NORMAL
                 })
@@ -1768,7 +1776,9 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
                 .text_size(px(13.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || {
-                    if selected() {
+                    if inactive_selection() {
+                        theme().accent_foreground
+                    } else if selected() {
                         theme().sidebar_primary_foreground
                     } else if let Some(tint) = deco()
                         .and_then(|d| (!d.color.is_empty()).then_some(d.color))
