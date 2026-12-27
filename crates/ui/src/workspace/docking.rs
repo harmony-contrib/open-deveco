@@ -2395,10 +2395,7 @@ mod tests {
             // 3. Switch Demo Explorer to Mode::Float -> detached window opens; clicking Dock docks it back
             let windows_before = app.window_ids()?;
             app.press("Float Explorer")?;
-            app.wait_until("detached plugin tool window opens", timeout, |screen| {
-                let _ = screen;
-                dock::detached_plugin_tools().len() == 1
-            })?;
+            app.wait_for("id:detached-dock-plugin:demo.explorer")?;
             let windows_after = app.window_ids()?;
             assert!(windows_after.len() > windows_before.len());
             app.wait_for("Explorer Settings Tab")?;
@@ -2418,11 +2415,11 @@ mod tests {
             // 5. Split panes simultaneously display plugin editor banners & interactive SVG gutter markers
             app.wait_for("id:editor-banners >> id:editor-banner.plugin")?;
             app.wait_for("id:editor-banners.split >> id:editor-banner.plugin")?;
-            app.wait_for("id:workspace-editor >> id:gutter-plugin-1")?;
-            app.wait_for("id:split-editor >> id:gutter-plugin-1")?;
-            app.hover("id:workspace-editor >> id:gutter-plugin-1")?;
+            app.wait_for("id:editor-gutter >> id:gutter-plugin-1")?;
+            app.wait_for("id:editor-gutter.split >> id:gutter-plugin-1")?;
+            app.hover("id:editor-gutter >> id:gutter-plugin-1")?;
             app.wait_for("Self time: 42ms")?;
-            app.press("id:workspace-editor >> id:gutter-plugin-1")?;
+            app.press("id:editor-gutter >> id:gutter-plugin-1")?;
             app.wait_for("Hot Path Breakdown")?;
             app.press_key("escape")?;
             app.wait_for_gone("Hot Path Breakdown", timeout)?;
@@ -2433,8 +2430,8 @@ mod tests {
             app.wait_for_gone("id:plugin-docked-tool-demo.explorer", timeout)?;
             app.wait_for_gone("id:plugin-status-widget-demo.live_sync", timeout)?;
             app.wait_for_gone("id:editor-banner.plugin", timeout)?;
-            app.wait_for_gone("id:workspace-editor >> id:gutter-plugin-1", timeout)?;
-            app.wait_for_gone("id:split-editor >> id:gutter-plugin-1", timeout)?;
+            app.wait_for_gone("id:editor-gutter >> id:gutter-plugin-1", timeout)?;
+            app.wait_for_gone("id:editor-gutter.split >> id:gutter-plugin-1", timeout)?;
             Ok(())
         }
 

@@ -1307,20 +1307,20 @@ mod tests {
                 let mut app = Headless::start(config).unwrap();
 
                 // Both primary & split panes show SLOT_PLUGIN gutter icons & rich+virtual decorations
-                app.wait_for("id:workspace-editor >> id:gutter-plugin-1")?;
-                app.wait_for("id:split-editor >> id:gutter-plugin-1")?;
-                app.wait_for("id:workspace-editor >> id:gutter-plugin-2")?;
-                app.wait_for("id:split-editor >> id:gutter-plugin-2")?;
+                app.wait_for("id:editor-gutter >> id:gutter-plugin-1")?;
+                app.wait_for("id:editor-gutter.split >> id:gutter-plugin-1")?;
+                app.wait_for("id:editor-gutter >> id:gutter-plugin-2")?;
+                app.wait_for("id:editor-gutter.split >> id:gutter-plugin-2")?;
                 // SpanMark + VirtualMark = 2 decorations in BOTH panes simultaneously
                 app.wait_for("P=2 S=2")?;
 
                 // Hovering custom SVG gutter icon renders Markdown tooltip
-                app.hover("id:workspace-editor >> id:gutter-plugin-1")?;
+                app.hover("id:editor-gutter >> id:gutter-plugin-1")?;
                 app.wait_for("Hotspot: 120ms self time")?;
 
                 let popover_btn_style = app
                     .screen()
-                    .view_style("id:workspace-editor >> id:gutter-plugin-1")?
+                    .view_style("id:editor-gutter >> id:gutter-plugin-1")?
                     .map(|s| s.background_color);
                 if scheme == ColorScheme::Light {
                     light_gutter_bg = popover_btn_style;
@@ -1329,24 +1329,24 @@ mod tests {
                 }
 
                 // Clicking SVG gutter icon opens PanelV2 popover, Escape closes cleanly
-                app.press("id:workspace-editor >> id:gutter-plugin-1")?;
+                app.press("id:editor-gutter >> id:gutter-plugin-1")?;
                 app.wait_for("Flame Graph Breakdown")?;
                 app.press_key("escape")?;
                 app.wait_for_gone("Flame Graph Breakdown", Duration::from_secs(1))?;
 
                 // Clicking line 2 navigation gutter marker jumps cursor in split pane
-                app.press("id:split-editor >> id:gutter-plugin-2")?;
+                app.press("id:editor-gutter.split >> id:gutter-plugin-2")?;
                 app.wait_for("id:split-editor")?;
 
                 // Disabling plugin clears annotations & gutter markers in BOTH split panes
                 app.press("Revoke Overlay")?;
                 app.wait_for("P=0 S=0")?;
                 app.wait_for_gone(
-                    "id:workspace-editor >> id:gutter-plugin-1",
+                    "id:editor-gutter >> id:gutter-plugin-1",
                     Duration::from_secs(1),
                 )?;
                 app.wait_for_gone(
-                    "id:split-editor >> id:gutter-plugin-1",
+                    "id:editor-gutter.split >> id:gutter-plugin-1",
                     Duration::from_secs(1),
                 )?;
             }

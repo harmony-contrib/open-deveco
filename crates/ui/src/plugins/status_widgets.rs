@@ -437,6 +437,9 @@ fn render_widget_row(id: String) -> AnyElement {
             .test_id(&format!("plugin-status-widget-{}", id))
             .accessible(true)
             .focusable(has_popover || has_cmd)
+            .when(has_popover || has_cmd, |v| {
+                v.role(AccessibilityRole::Button)
+            })
             .h(px(20.))
             .px_1p5()
             .rounded(px(3.))
@@ -543,9 +546,19 @@ fn render_widget_row(id: String) -> AnyElement {
     }
 
     if let Some(cmd) = first.command() {
+        let plugin_owner = first.plugin_id.clone();
         let el = trigger_body();
         return el
-            .on_press(move || dispatch("statusBar", &Target::focused(), &cmd))
+            .on_press(move || {
+                let current = catalog();
+                if current
+                    .commands
+                    .iter()
+                    .any(|c| c.plugin_id == plugin_owner && c.id == cmd)
+                {
+                    dispatch("commandPalette", &Target::focused(), &cmd);
+                }
+            })
             .into_element();
     }
 
@@ -826,16 +839,16 @@ mod tests {
                 "tone": "warning",
                 "tooltip_markdown": "**Latency**: `18ms`",
                 "popover": {
-                    "panel_v2": {
-                        "version": 2,
-                        "title": "Cluster Health",
-                        "root": {
-                            "type": "column",
-                            "children": [
-                                {"type": "text", "text": "Cluster Health Details"}
-                            ]
-                        }
-                    }
+                    "panel_v2": PanelV2::new(
+                        "Cluster Health",
+                        WidgetNode::Column {
+                            id: "root".into(),
+                            children: vec![WidgetNode::Text {
+                                id: "msg".into(),
+                                text: "Cluster Health Details".into(),
+                            }],
+                        },
+                    )
                 }
             }),
         });

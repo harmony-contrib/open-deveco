@@ -823,6 +823,11 @@ pub(super) fn overlay(
         })
     });
     view()
+        .test_id(if split.is_primary() {
+            "editor-gutter"
+        } else {
+            "editor-gutter.split"
+        })
         .absolute()
         .inset_0()
         .overflow_hidden()

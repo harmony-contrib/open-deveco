@@ -1901,8 +1901,8 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_window_layout_persists_slot_mode_pin_and_retires_cleanly()
-    -> Result<(), String> {
+    fn plugin_tool_window_layout_persists_slot_mode_pin_and_retires_cleanly() -> Result<(), String>
+    {
         #[component]
         fn PluginDockPersistenceHarness() -> impl IntoElement {
             crate::projects::test_scope();

@@ -804,7 +804,9 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         },
     ))
     .child(dynamic(move || {
-        let Some((label, tone)) = entry.plugin_id().and_then(crate::plugins::dock_tools::badge)
+        let Some((label, tone)) = entry
+            .plugin_id()
+            .and_then(crate::plugins::dock_tools::badge)
         else {
             return Vec::new();
         };

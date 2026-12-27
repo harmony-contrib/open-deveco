@@ -926,21 +926,24 @@ pub(crate) fn slot(split: impl Into<crate::store::GroupId>) -> impl IntoElement 
             .flex_col()
             .flex_shrink_0();
         if let Some((path, _)) = active_conflict {
-            container =
-                container.child(disk_conflict_row(path, hidden, len == 1 && hidden > 0));
+            container = container.child(disk_conflict_row(path, hidden, len == 1 && hidden > 0));
         }
         container
-            .children(current.banners.into_iter().enumerate().map(
-                move |(index, banner)| {
-                    let slot_idx = index + usize::from(has_conflict);
-                    row(
-                        split,
-                        banner,
-                        hidden,
-                        len > 0 && slot_idx + 1 == len && hidden > 0,
-                    )
-                },
-            ))
+            .children(
+                current
+                    .banners
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(index, banner)| {
+                        let slot_idx = index + usize::from(has_conflict);
+                        row(
+                            split,
+                            banner,
+                            hidden,
+                            len > 0 && slot_idx + 1 == len && hidden > 0,
+                        )
+                    }),
+            )
             .into_element()
     })
 }
