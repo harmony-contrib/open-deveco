@@ -9,18 +9,6 @@ const FULL_WIDTH: f32 = 760.;
 const EXPANDED_MENU_RESERVE: f32 = 920.;
 const MENU_BUTTON_WIDTH: f32 = 30.;
 
-type Action = (Lucide, &'static str, fn());
-const LEADING_UTILITIES: [Action; 1] = [(
-    Lucide::FolderCog,
-    "signing.structure",
-    crate::windows::signing::open_structure,
-)];
-const TRAILING_UTILITIES: [Action; 1] = [(
-    Lucide::Search,
-    "workbench.everywhere",
-    crate::plugins::open_everywhere,
-)];
-
 pub(super) fn menu_bar_row() -> impl IntoElement {
     // Measure the content after NSH reserves the native window controls.
     let available = signal(0.);
@@ -195,15 +183,29 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                         .items_center()
                                         .child(variant_menu())
                                         .children(
-                                            LEADING_UTILITIES.map(|(icon, key, run)| {
-                                                toolbar_action(icon, key, run)
-                                            }),
+                                            super::toolbar_customize::active_items()
+                                                .into_iter()
+                                                .filter(|spec| spec.id == "signing.structure")
+                                                .map(|spec| {
+                                                    toolbar_action(
+                                                        spec.icon,
+                                                        spec.label_key,
+                                                        spec.run,
+                                                    )
+                                                }),
                                         )
                                         .child(account_menu())
                                         .children(
-                                            TRAILING_UTILITIES.map(|(icon, key, run)| {
-                                                toolbar_action(icon, key, run)
-                                            }),
+                                            super::toolbar_customize::active_items()
+                                                .into_iter()
+                                                .filter(|spec| spec.id != "signing.structure")
+                                                .map(|spec| {
+                                                    toolbar_action(
+                                                        spec.icon,
+                                                        spec.label_key,
+                                                        spec.run,
+                                                    )
+                                                }),
                                         )
                                         .child(super::toolbar_quick_add::toolbar_buttons())
                                         .child(settings_menu())
@@ -238,6 +240,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                     ))
             }),
         )
+        .child(super::toolbar_customize::dialog())
 }
 
 fn account_status_badge(
@@ -905,7 +908,7 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
-    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 8);
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 10);
     for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
         if idx > 0 {
             entries.push(menu_divider().into_element());
@@ -986,6 +989,21 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
         )
         .into_element(),
     );
+    let customize_id = if overflow_menu {
+        "toolbar.overflow.customize"
+    } else {
+        "toolbar.settings.customize"
+    };
+    entries.push(menu_divider().into_element());
+    entries.push(
+        command_menu_action(
+            Some(Lucide::SlidersHorizontal),
+            "toolbar.customize_action",
+            super::toolbar_customize::open_dialog,
+        )
+        .test_id(customize_id)
+        .into_element(),
+    );
     entries
 }
 
@@ -1057,11 +1075,17 @@ fn overflow(compact: Memo<bool>, plugins: Memo<bool>) -> impl IntoElement {
         ))
         .child(menu_divider())
         .children(
-            LEADING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
+            super::toolbar_customize::active_items()
+                .into_iter()
+                .filter(|spec| spec.id == "signing.structure")
+                .map(|spec| command_menu_action(Some(spec.icon), spec.label_key, spec.run)),
         )
         .child(account_overflow_submenu())
         .children(
-            TRAILING_UTILITIES.map(|(icon, key, run)| command_menu_action(Some(icon), key, run)),
+            super::toolbar_customize::active_items()
+                .into_iter()
+                .filter(|spec| spec.id != "signing.structure")
+                .map(|spec| command_menu_action(Some(spec.icon), spec.label_key, spec.run)),
         )
         .child(settings_overflow_submenu())
         .child(when(
