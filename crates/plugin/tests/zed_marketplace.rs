@@ -2,9 +2,9 @@
 //! GitHub URL normalization/installation, and in-place local dev extensions.
 use open_deveco_core::plugin::PluginService;
 use open_deveco_core::plugin::marketplace::{
-    ArchiveFormat, GITHUB_SOURCE_ID, LOCAL_DEV_SOURCE_ID, MarketplaceEntry, MarketplaceQuery,
-    MarketplaceRelease, MarketplaceSettings, MarketplaceSort, MarketplaceSourceKind,
-    MarketplaceTrustTier, ZED_OFFICIAL_REGISTRY_ID, ZedRegistrySource,
+    ArchiveFormat, GITHUB_SOURCE_ID, MarketplaceEntry, MarketplaceQuery, MarketplaceRelease,
+    MarketplaceSettings, MarketplaceSort, MarketplaceSourceKind, MarketplaceTrustTier,
+    ZED_OFFICIAL_REGISTRY_ID, ZedRegistrySource,
 };
 use open_deveco_plugin::PluginHost;
 use std::collections::BTreeMap;
@@ -269,9 +269,7 @@ fn zed_registry_queries_redirects_across_cdn_installs_tar_gz_and_persists_withou
     assert!(!future_entry.compatible);
     assert!(!future_entry.installable);
 
-    let fetched_icon = host
-        .marketplace_image(&toml_entry, usize::MAX, None)
-        .unwrap();
+    let fetched_icon = host.marketplace_icon(&toml_entry, None).unwrap();
     assert_eq!(fetched_icon, svg_icon);
 
     host.install_marketplace(&toml_entry, None).unwrap();
@@ -382,7 +380,73 @@ fn zed_registry_rejects_non_allowlisted_redirect_host() {
     host.refresh_marketplace(None).unwrap();
     let entry = host.marketplace(&MarketplaceQuery::default()).entries[0].clone();
     let err = host.install_marketplace(&entry, None).unwrap_err();
-    assert!(err.contains("Disallowed redirect target"));
+    assert!(
+        err.contains("Disallowed Zed registry download/icon host"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn zed_registry_rejects_foreign_catalog_download_and_icon_urls_and_github_rejects_s3_bucket() {
+    let api = MockHttpServer::start();
+    let index = serde_json::json!({
+        "data": [{
+            "id": "zed.foreign",
+            "name": "Foreign Host",
+            "version": "0.1.0",
+            "schema_version": 1,
+            "download_url": "https://evil-bucket.s3.amazonaws.com/foreign.tar.gz",
+            "icon_url": "https://evil.example.org/icon.png"
+        }]
+    });
+    api.set_route(
+        "/extensions?max_schema_version=1",
+        MockResponse::Json(serde_json::to_vec(&index).unwrap()),
+    );
+
+    let profile = tempfile::tempdir().unwrap();
+    let host = PluginHost::open(profile.path().into()).unwrap();
+    host.configure_marketplace(MarketplaceSettings {
+        zed_registries: vec![ZedRegistrySource {
+            id: ZED_OFFICIAL_REGISTRY_ID.into(),
+            api_url: format!("{}/extensions", api.base_url),
+            enabled: true,
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    host.refresh_marketplace(None).unwrap();
+    let entry = host.marketplace(&MarketplaceQuery::default()).entries[0].clone();
+    assert!(!entry.compatible);
+    assert!(!entry.installable);
+    assert!(entry.icon_url.is_none());
+    assert!(host.install_marketplace(&entry, None).is_err());
+
+    let mut tampered_icon = entry;
+    tampered_icon.icon_url = Some("https://evil.example.org/icon.png".into());
+    assert!(host.marketplace_icon(&tampered_icon, None).is_err());
+
+    for bad_gh_url in [
+        "https://my-bucket.s3.amazonaws.com/ext.tar.gz",
+        "https://storage.googleapis.com/my-bucket/ext.tar.gz",
+        "https://evil.example.com/owner/repo",
+        "http://github.com/owner/repo",
+    ] {
+        let gh_entry = MarketplaceEntry {
+            source: GITHUB_SOURCE_ID.into(),
+            source_kind: MarketplaceSourceKind::GitHubArchive,
+            trust_tier: MarketplaceTrustTier::GitHubArchive,
+            release: MarketplaceRelease {
+                url: bad_gh_url.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            host.install_marketplace(&gh_entry, None).is_err(),
+            "expected rejection for {bad_gh_url}"
+        );
+    }
 }
 
 #[test]
@@ -439,17 +503,7 @@ fn github_archive_and_local_dev_extensions_install_with_proper_trust_and_in_plac
     fs::create_dir_all(&release_dir).unwrap();
     fs::write(release_dir.join("dev_rust_ext.wasm"), &wasm).unwrap();
 
-    let dev_entry = MarketplaceEntry {
-        source: LOCAL_DEV_SOURCE_ID.into(),
-        source_kind: MarketplaceSourceKind::LocalDev,
-        trust_tier: MarketplaceTrustTier::LocalDev,
-        release: MarketplaceRelease {
-            url: dev_dir.path().to_string_lossy().into_owned(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    host.install_marketplace(&dev_entry, None).unwrap();
+    host.install_dev_extension(dev_dir.path(), false).unwrap();
     // Local dev installs keep market = None so dev_watch & live reload keep tracking dev_dir.
     assert!(host.marketplace_installation("dev.rust-ext").is_none());
     let catalog = host.catalog();

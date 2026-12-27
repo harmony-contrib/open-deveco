@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::Tracked;
 use super::fetch::{
     MAX_ARCHIVE_BYTES, MAX_ICON_BYTES, MAX_JSON_BYTES, RedirectPolicy, fetch_bytes,
-    is_loopback_host, parse_safe_uri,
+    is_loopback_host, parse_safe_uri, validate_target_url,
 };
 use super::provider::{FetchedCatalog, RegistryProvider};
 use crate::PluginHost;
@@ -84,6 +84,19 @@ pub(super) struct ZedRegistryProvider<'a> {
     pub source: &'a ZedRegistrySource,
 }
 
+fn registry_policy(api_url: &str) -> Result<RedirectPolicy, String> {
+    let uri = validate_zed_registry_url(api_url).map_err(|err| err.to_string())?;
+    let host = uri
+        .host()
+        .ok_or_else(|| "Zed registry URL missing host".to_owned())?
+        .to_owned();
+    let registry_is_loopback = uri.scheme_str() == Some("http") && is_loopback_host(&host);
+    Ok(RedirectPolicy::ZedRegistry {
+        registry_host: host,
+        registry_is_loopback,
+    })
+}
+
 impl RegistryProvider for ZedRegistryProvider<'_> {
     fn source_id(&self) -> &str {
         &self.source.id
@@ -95,18 +108,14 @@ impl RegistryProvider for ZedRegistryProvider<'_> {
         proxy: Option<&str>,
         deadline: Instant,
     ) -> Result<FetchedCatalog, String> {
-        let uri = validate_zed_registry_url(&self.source.api_url).map_err(|err| err.to_string())?;
-        let registry_host = uri
-            .host()
-            .ok_or_else(|| "Zed registry URL missing host".to_owned())?
-            .to_owned();
+        let policy = registry_policy(&self.source.api_url)?;
         let query_url = append_schema_query(&self.source.api_url);
         let bytes = fetch_bytes(
             &query_url,
             proxy,
             deadline,
             MAX_JSON_BYTES,
-            &RedirectPolicy::ZedRegistry { registry_host },
+            &policy,
             "application/json",
         )?;
         let parsed: ZedApiEnvelope =
@@ -117,7 +126,9 @@ impl RegistryProvider for ZedRegistryProvider<'_> {
         };
         let mut entries = Vec::new();
         for item in items {
-            if let Some(entry) = normalize_zed_item(&self.source.id, &self.source.api_url, item) {
+            if let Some(entry) =
+                normalize_zed_item(&self.source.id, &self.source.api_url, &policy, item)
+            {
                 entries.push(entry);
             }
         }
@@ -130,6 +141,9 @@ pub(super) fn validate_zed_registry_url(raw: &str) -> Result<http::Uri, Marketpl
     let host = uri.host().ok_or(MarketplaceSourceError::InvalidUrl)?;
     let loopback = uri.scheme_str() == Some("http") && is_loopback_host(host);
     if !loopback && uri.scheme_str() != Some("https") {
+        return Err(MarketplaceSourceError::InvalidUrl);
+    }
+    if !loopback && is_loopback_host(host) {
         return Err(MarketplaceSourceError::InvalidUrl);
     }
     if uri.path().is_empty() || uri.path() == "/" {
@@ -199,7 +213,6 @@ fn parse_published_timestamp(raw: Option<&serde_json::Value>) -> u64 {
     let Some(text) = val.as_str() else {
         return 0;
     };
-    // Parse leading "YYYY-MM-DDTHH:MM:SS" safely without external date crates.
     let bytes = text.as_bytes();
     if bytes.len() < 19
         || bytes[4] != b'-'
@@ -236,24 +249,35 @@ fn parse_published_timestamp(raw: Option<&serde_json::Value>) -> u64 {
 fn normalize_zed_item(
     source_id: &str,
     api_url: &str,
+    policy: &RedirectPolicy,
     item: ZedApiExtension,
 ) -> Option<MarketplaceEntry> {
     if !valid_id(&item.id) || item.name.trim().is_empty() || !valid_version_segment(&item.version) {
         return None;
     }
-    let compatible = item.schema_version <= 1;
     let publisher = if item.authors.is_empty() {
         "Zed Community".to_owned()
     } else {
         item.authors.join(", ")
     };
-    let download_url = item
+
+    // Strict host allowlist check on catalog-supplied `download_url` and `icon_url`.
+    let explicit_download = item
         .download_url
         .as_deref()
         .map(str::trim)
-        .filter(|u| !u.is_empty() && parse_safe_uri(u).is_ok())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| build_download_url(api_url, &item.id, &item.version));
+        .filter(|u| !u.is_empty());
+    let (download_url, download_allowed) = match explicit_download {
+        Some(url) => (url.to_owned(), validate_target_url(url, policy).is_ok()),
+        None => (build_download_url(api_url, &item.id, &item.version), true),
+    };
+    let icon_url = item
+        .icon_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| validate_target_url(u, policy).is_ok())
+        .map(ToOwned::to_owned);
+    let compatible = item.schema_version <= 1 && download_allowed;
     let category = category_from_provides(&item.provides);
     let released_at = parse_published_timestamp(item.published_at.as_ref());
 
@@ -281,8 +305,12 @@ fn normalize_zed_item(
         },
         compatible,
         installable: compatible,
-        icon_url: item.icon_url.filter(|u| parse_safe_uri(u).is_ok()),
-        repository_url: item.repository.filter(|u| parse_safe_uri(u).is_ok()),
+        icon_url,
+        repository_url: item.repository.filter(|u| {
+            parse_safe_uri(u)
+                .ok()
+                .is_some_and(|uri| uri.scheme_str() == Some("https"))
+        }),
         readme: item.readme,
         downloads: item.download_count,
         provides: item.provides,
@@ -296,17 +324,13 @@ pub(super) fn fetch_icon(
     icon_url: &str,
     proxy: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let reg_uri = validate_zed_registry_url(&registry.api_url).map_err(|err| err.to_string())?;
-    let registry_host = reg_uri
-        .host()
-        .ok_or_else(|| "Registry URL missing host".to_owned())?
-        .to_owned();
+    let policy = registry_policy(&registry.api_url)?;
     fetch_bytes(
         icon_url,
         proxy,
         Instant::now() + Duration::from_secs(15),
         MAX_ICON_BYTES,
-        &RedirectPolicy::ZedRegistry { registry_host },
+        &policy,
         "image/svg+xml, image/png, image/webp, */*;q=0.8",
     )
 }
@@ -340,22 +364,20 @@ pub(super) fn install(
     if !cached_match {
         return Err("Extension catalog changed. Refresh the marketplace.".into());
     }
+    let policy = registry_policy(&source.api_url)?;
+    // Always enforce URL policy even if caller constructed a tampered entry.
+    validate_target_url(&entry.release.url, &policy)?;
     if !entry.compatible || host.sources.reserved(&entry.release.id) {
-        return Err("Extension schema version or ID is not allowed".into());
+        return Err("Extension schema version, download URL, or ID is not allowed".into());
     }
 
-    let reg_uri = validate_zed_registry_url(&source.api_url).map_err(|err| err.to_string())?;
-    let registry_host = reg_uri
-        .host()
-        .ok_or_else(|| "Registry URL missing host".to_owned())?
-        .to_owned();
     let deadline = Instant::now() + Duration::from_secs(60);
     let archive_bytes = fetch_bytes(
         &entry.release.url,
         proxy,
         deadline,
         MAX_ARCHIVE_BYTES,
-        &RedirectPolicy::ZedRegistry { registry_host },
+        &policy,
         "application/gzip, application/x-gzip, application/zip, application/octet-stream",
     )?;
     let unpack_dir = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -415,4 +437,92 @@ pub(super) fn install(
         });
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_loopback_registry_rejects_foreign_and_loopback_catalog_urls() {
+        let policy = registry_policy("https://api.zed.dev/extensions").unwrap();
+        let entry_with_loopback_dl = ZedApiExtension {
+            id: "zed.evil".into(),
+            name: "Evil".into(),
+            version: "1.0.0".into(),
+            download_url: Some("http://127.0.0.1:8080/evil.tar.gz".into()),
+            icon_url: Some("http://127.0.0.1:8080/icon.png".into()),
+            ..Default::default()
+        };
+        let normalized = normalize_zed_item(
+            "zed.official",
+            "https://api.zed.dev/extensions",
+            &policy,
+            entry_with_loopback_dl,
+        )
+        .unwrap();
+        assert!(!normalized.compatible);
+        assert!(!normalized.installable);
+        assert!(normalized.icon_url.is_none());
+
+        let entry_with_foreign_dl = ZedApiExtension {
+            id: "zed.foreign".into(),
+            name: "Foreign".into(),
+            version: "1.0.0".into(),
+            download_url: Some("https://evil.example.org/p.tar.gz".into()),
+            icon_url: Some("https://evil.example.org/i.png".into()),
+            ..Default::default()
+        };
+        let foreign = normalize_zed_item(
+            "zed.official",
+            "https://api.zed.dev/extensions",
+            &policy,
+            entry_with_foreign_dl,
+        )
+        .unwrap();
+        assert!(!foreign.compatible);
+        assert!(!foreign.installable);
+        assert!(foreign.icon_url.is_none());
+
+        // Custom HTTPS registry allows same-origin and explicit Zed/GitHub CDNs, rejects arbitrary S3.
+        let custom_policy = registry_policy("https://mirror.example.org/extensions").unwrap();
+        let custom_cdn = ZedApiExtension {
+            id: "zed.good".into(),
+            name: "Good".into(),
+            version: "1.0.0".into(),
+            download_url: Some("https://mirror.example.org/files/zed-good.tar.gz".into()),
+            icon_url: Some("https://cdn.zed.dev/icons/good.svg".into()),
+            ..Default::default()
+        };
+        let ok = normalize_zed_item(
+            "custom",
+            "https://mirror.example.org/extensions",
+            &custom_policy,
+            custom_cdn,
+        )
+        .unwrap();
+        assert!(ok.installable);
+        assert_eq!(
+            ok.icon_url.as_deref(),
+            Some("https://cdn.zed.dev/icons/good.svg")
+        );
+
+        let s3_cdn = ZedApiExtension {
+            id: "zed.s3".into(),
+            name: "S3".into(),
+            version: "1.0.0".into(),
+            download_url: Some("https://evil-bucket.s3.amazonaws.com/p.tar.gz".into()),
+            icon_url: Some("https://evil-bucket.s3.amazonaws.com/i.png".into()),
+            ..Default::default()
+        };
+        let rejected_s3 = normalize_zed_item(
+            "custom",
+            "https://mirror.example.org/extensions",
+            &custom_policy,
+            s3_cdn,
+        )
+        .unwrap();
+        assert!(!rejected_s3.installable);
+        assert!(rejected_s3.icon_url.is_none());
+    }
 }

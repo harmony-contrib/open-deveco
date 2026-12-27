@@ -15,7 +15,8 @@ use crate::package::{Package, resolve_unpacked_root, unpack_archive};
 use crate::source::Import;
 
 /// Normalize a GitHub repo, `/tree/<ref>`, or release `.tar.gz`/`.zip` URL to an archive URL.
-pub(super) fn normalize_github_url(raw: &str) -> Result<String, String> {
+/// Returns `(normalized_url, is_loopback)`.
+pub(super) fn normalize_github_url(raw: &str) -> Result<(String, bool), String> {
     let uri = parse_safe_uri(raw)?;
     let host = uri
         .host()
@@ -24,6 +25,9 @@ pub(super) fn normalize_github_url(raw: &str) -> Result<String, String> {
     let loopback = uri.scheme_str() == Some("http") && is_loopback_host(&host);
     if !loopback && uri.scheme_str() != Some("https") {
         return Err("GitHub archive URL must use HTTPS".into());
+    }
+    if !loopback && is_loopback_host(&host) {
+        return Err("GitHub URL cannot use loopback host over HTTPS".into());
     }
     if !loopback && !is_allowed_github_host(&host) {
         return Err("URL must point to github.com or GitHub release storage".into());
@@ -42,7 +46,7 @@ pub(super) fn normalize_github_url(raw: &str) -> Result<String, String> {
         || trimmed_path.ends_with(".tgz")
         || trimmed_path.ends_with(".zip")
     {
-        return Ok(uri.to_string());
+        return Ok((uri.to_string(), loopback));
     }
 
     if host == "github.com" || host == "www.github.com" || loopback {
@@ -60,16 +64,18 @@ pub(super) fn normalize_github_url(raw: &str) -> Result<String, String> {
             if owner.is_empty() || repo.is_empty() {
                 return Err("Expected https://github.com/<owner>/<repo>".into());
             }
-            return Ok(format!(
-                "{scheme}://{canonical_host}/{owner}/{repo}/archive/HEAD.tar.gz"
+            return Ok((
+                format!("{scheme}://{canonical_host}/{owner}/{repo}/archive/HEAD.tar.gz"),
+                loopback,
             ));
         }
         if segments.len() >= 4 && segments[2] == "tree" {
             let owner = segments[0];
             let repo = segments[1].trim_end_matches(".git");
             let git_ref = segments[3..].join("/");
-            return Ok(format!(
-                "{scheme}://{canonical_host}/{owner}/{repo}/archive/{git_ref}.tar.gz"
+            return Ok((
+                format!("{scheme}://{canonical_host}/{owner}/{repo}/archive/{git_ref}.tar.gz"),
+                loopback,
             ));
         }
     }
@@ -85,14 +91,14 @@ pub(super) fn install_from_github(
     if host.market_settings().offline {
         return Err("Marketplace is offline".into());
     }
-    let url = normalize_github_url(raw_url)?;
+    let (url, allow_loopback) = normalize_github_url(raw_url)?;
     let deadline = Instant::now() + Duration::from_secs(60);
     let archive_bytes = fetch_bytes(
         &url,
         proxy,
         deadline,
         MAX_ARCHIVE_BYTES,
-        &RedirectPolicy::GitHubArchive,
+        &RedirectPolicy::GitHubArchive { allow_loopback },
         "application/gzip, application/x-gzip, application/zip, application/octet-stream",
     )?;
     let unpack_dir = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -152,24 +158,38 @@ mod tests {
     fn normalizes_github_repos_branches_and_archives() {
         assert_eq!(
             normalize_github_url("https://github.com/zed-extensions/toml").unwrap(),
-            "https://github.com/zed-extensions/toml/archive/HEAD.tar.gz"
+            (
+                "https://github.com/zed-extensions/toml/archive/HEAD.tar.gz".into(),
+                false
+            )
         );
         assert_eq!(
             normalize_github_url("https://github.com/zed-extensions/toml.git").unwrap(),
-            "https://github.com/zed-extensions/toml/archive/HEAD.tar.gz"
+            (
+                "https://github.com/zed-extensions/toml/archive/HEAD.tar.gz".into(),
+                false
+            )
         );
         assert_eq!(
             normalize_github_url("https://github.com/zed-extensions/toml/tree/release/v1").unwrap(),
-            "https://github.com/zed-extensions/toml/archive/release/v1.tar.gz"
+            (
+                "https://github.com/zed-extensions/toml/archive/release/v1.tar.gz".into(),
+                false
+            )
         );
         assert_eq!(
             normalize_github_url(
                 "https://github.com/owner/repo/releases/download/v1.0.0/ext.tar.gz"
             )
             .unwrap(),
-            "https://github.com/owner/repo/releases/download/v1.0.0/ext.tar.gz"
+            (
+                "https://github.com/owner/repo/releases/download/v1.0.0/ext.tar.gz".into(),
+                false
+            )
         );
         assert!(normalize_github_url("https://evil.example.com/owner/repo").is_err());
+        assert!(normalize_github_url("https://evil-bucket.s3.amazonaws.com/ext.tar.gz").is_err());
+        assert!(normalize_github_url("https://storage.googleapis.com/bucket/ext.tar.gz").is_err());
         assert!(normalize_github_url("http://github.com/owner/repo").is_err());
     }
 }

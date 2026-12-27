@@ -41,10 +41,7 @@ pub(crate) enum QuotaTier {
 impl QuotaTier {
     pub(crate) fn classify(relative: &str) -> Self {
         let lower = relative.to_ascii_lowercase();
-        let inner = lower
-            .split_once('/')
-            .map_or(lower.as_str(), |(_, rest)| rest);
-        if lower == "extension.wasm" || inner == "extension.wasm" {
+        if lower == "extension.wasm" {
             Self::ComponentWasm
         } else if lower.ends_with(".wasm") {
             Self::GrammarWasm
@@ -54,10 +51,8 @@ impl QuotaTier {
             || lower.ends_with(".ico")
         {
             Self::Icon
-        } else if ((lower.starts_with("themes/") || lower.starts_with("icon_themes/"))
-            && lower.ends_with(".json"))
-            || ((inner.starts_with("themes/") || inner.starts_with("icon_themes/"))
-                && inner.ends_with(".json"))
+        } else if (lower.starts_with("themes/") || lower.starts_with("icon_themes/"))
+            && lower.ends_with(".json")
         {
             Self::Theme
         } else {
@@ -260,13 +255,72 @@ fn sanitize_archive_rel_path(
     Ok(Some((trimmed.to_owned(), rel)))
 }
 
+fn common_wrapper_prefix<'a>(paths: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut candidate: Option<String> = None;
+    let mut count = 0usize;
+    for raw in paths {
+        count += 1;
+        if count > MAX_ARCHIVE_MEMBERS {
+            return None;
+        }
+        let stripped = raw.strip_prefix("./").unwrap_or(raw);
+        let trimmed = stripped.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "." || trimmed == "__MACOSX" {
+            continue;
+        }
+        let Some((top, _)) = trimmed.split_once('/') else {
+            match &candidate {
+                Some(existing) if existing == trimmed => continue,
+                None if raw.ends_with('/') => {
+                    candidate = Some(trimmed.to_owned());
+                    continue;
+                }
+                _ => return None,
+            }
+        };
+        if top == "__MACOSX" {
+            continue;
+        }
+        match &candidate {
+            Some(existing) if existing != top => return None,
+            None => candidate = Some(top.to_owned()),
+            _ => {}
+        }
+    }
+    candidate.map(|dir| format!("{dir}/"))
+}
+
+fn classify_for_archive(normalized: &str, wrapper_prefix: Option<&str>) -> QuotaTier {
+    let effective = wrapper_prefix
+        .and_then(|prefix| normalized.strip_prefix(prefix))
+        .unwrap_or(normalized);
+    QuotaTier::classify(effective)
+}
+
 /// Unpack a ZIP archive into `root` while strictly forbidding zip-slip, symlinks,
 /// encrypted members, and tiered quota exhaustion / zip bombs.
 pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Result<(), String> {
+    unpack_zip_inner(bytes, root, total_slack, false)
+}
+
+fn unpack_zip_inner(
+    bytes: Vec<u8>,
+    root: &Path,
+    total_slack: u64,
+    allow_single_wrapper: bool,
+) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     if zip.len() > MAX_ARCHIVE_MEMBERS {
         return Err("Too many package archive members".into());
     }
+    let wrapper_prefix = if allow_single_wrapper {
+        zip.file_names()
+            .collect::<Result<Vec<_>, _>>()
+            .ok()
+            .and_then(|names| common_wrapper_prefix(names.iter().map(|s| s.as_ref())))
+    } else {
+        None
+    };
     let mut quota = PackageQuota::new(PACKAGE_LIMIT + total_slack, 0);
     for i in 0..zip.len() {
         let mut item = zip.by_index(i).map_err(|e| e.to_string())?;
@@ -288,7 +342,7 @@ pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Resul
         if !item.is_file() {
             return Err("Package archive entry is not a regular file".into());
         }
-        let tier = QuotaTier::classify(&normalized);
+        let tier = classify_for_archive(&normalized, wrapper_prefix.as_deref());
         let allowed = quota.max_bytes_for(tier)?;
         if item.size() > allowed {
             return Err("Package resource size or count rejected".into());
@@ -304,9 +358,36 @@ pub(crate) fn unpack_zip(bytes: Vec<u8>, root: &Path, total_slack: u64) -> Resul
     Ok(())
 }
 
+fn detect_tar_wrapper_prefix(bytes: &[u8]) -> Option<String> {
+    let gz = flate2::read::GzDecoder::new(Cursor::new(bytes));
+    let mut archive = tar::Archive::new(gz);
+    let entries = archive.entries().ok()?;
+    let mut paths = Vec::new();
+    for next in entries {
+        if paths.len() >= MAX_ARCHIVE_MEMBERS {
+            return None;
+        }
+        let entry = next.ok()?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_pax_global_extensions() || entry_type.is_pax_local_extensions() {
+            continue;
+        }
+        let raw_path = entry.path().ok()?;
+        let raw_name = raw_path.to_str()?;
+        let owned = if entry_type.is_dir() && !raw_name.ends_with('/') {
+            format!("{raw_name}/")
+        } else {
+            raw_name.to_owned()
+        };
+        paths.push(owned);
+    }
+    common_wrapper_prefix(paths.iter().map(String::as_str))
+}
+
 /// Unpack a `.tar.gz` archive into `root` while strictly forbidding path traversal,
 /// symlinks, hardlinks, special files, and gzip/tar decompression bombs.
 pub(crate) fn unpack_tar_gz(bytes: &[u8], root: &Path, total_slack: u64) -> Result<(), String> {
+    let wrapper_prefix = detect_tar_wrapper_prefix(bytes);
     let gz = flate2::read::GzDecoder::new(Cursor::new(bytes));
     let mut archive = tar::Archive::new(gz);
     let mut quota = PackageQuota::new(PACKAGE_LIMIT + total_slack, 0);
@@ -342,7 +423,7 @@ pub(crate) fn unpack_tar_gz(bytes: &[u8], root: &Path, total_slack: u64) -> Resu
             continue;
         }
         let declared_size = entry.header().size().map_err(|e| e.to_string())?;
-        let tier = QuotaTier::classify(&normalized);
+        let tier = classify_for_archive(&normalized, wrapper_prefix.as_deref());
         let allowed = quota.max_bytes_for(tier)?;
         if declared_size > allowed {
             return Err("Package resource size or count rejected".into());
@@ -363,7 +444,7 @@ pub(crate) fn unpack_archive(bytes: Vec<u8>, root: &Path, total_slack: u64) -> R
     if bytes.starts_with(&[0x1f, 0x8b]) {
         unpack_tar_gz(&bytes, root, total_slack)
     } else if bytes.starts_with(b"PK") {
-        unpack_zip(bytes, root, total_slack)
+        unpack_zip_inner(bytes, root, total_slack, true)
     } else {
         Err("Unsupported package archive format (expected .tar.gz or .zip)".into())
     }
@@ -1246,5 +1327,20 @@ mod tests {
         });
         let root = tempfile::tempdir().unwrap();
         assert!(unpack_tar_gz(&gz_bomb, root.path(), 0).is_err());
+
+        // Strict root quota: nested <dir>/extension.wasm in a signed zip does NOT get ComponentWasm limit (16 MiB).
+        assert_eq!(
+            QuotaTier::classify("extension.wasm"),
+            QuotaTier::ComponentWasm
+        );
+        assert_eq!(
+            QuotaTier::classify("nested/extension.wasm"),
+            QuotaTier::GrammarWasm
+        );
+        assert_eq!(QuotaTier::classify("themes/dark.json"), QuotaTier::Theme);
+        assert_eq!(
+            QuotaTier::classify("nested/themes/dark.json"),
+            QuotaTier::TextResource
+        );
     }
 }

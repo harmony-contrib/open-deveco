@@ -2171,6 +2171,10 @@ marketplace:
   disabled_badge: "Отключено"
   enable_action: "Включить"
   disable_action: "Отключить"
+  dev_title: "Установить расширение разработки"
+  dev_hint: "Подключает выбранную папку расширения на месте без изменения исходных файлов."
+  dev_build_wasm: "Собрать Rust Wasm-компонент, если отсутствует (cargo build --target wasm32-wasip2 --release)"
+  dev_install: "Подключить"
 
 kit:
   title: "Помощник Kit"

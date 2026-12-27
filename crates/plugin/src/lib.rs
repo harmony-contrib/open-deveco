@@ -1338,6 +1338,16 @@ impl PluginService for PluginHost {
     ) -> Result<Vec<u8>, String> {
         self.market_image(entry, index, proxy)
     }
+    fn marketplace_icon(
+        &self,
+        entry: &MarketplaceEntry,
+        proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        self.market_icon(entry, proxy)
+    }
+    fn install_dev_extension(&self, dir: &Path, build_wasm: bool) -> Result<(), String> {
+        self.install_dev_dir(dir, build_wasm)
+    }
 
     fn available_updates(&self) -> Result<Vec<Release>, String> {
         self.sources.updates(&self.snapshot().index.records)

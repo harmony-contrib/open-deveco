@@ -2171,6 +2171,10 @@ marketplace:
   disabled_badge: "Disabled"
   enable_action: "Enable"
   disable_action: "Disable"
+  dev_title: "Install Dev Extension"
+  dev_hint: "Mounts the selected extension folder in-place without modifying your files."
+  dev_build_wasm: "Build Rust Wasm component if missing (cargo build --target wasm32-wasip2 --release)"
+  dev_install: "Mount Extension"
 
 kit:
   title: "Kit Assistant"

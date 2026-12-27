@@ -546,25 +546,6 @@ impl PluginHost {
         index: usize,
         proxy: Option<&str>,
     ) -> Result<Vec<u8>, String> {
-        if index == usize::MAX {
-            let icon_url = entry
-                .icon_url
-                .as_deref()
-                .ok_or_else(|| "Extension has no icon URL".to_owned())?;
-            let settings = self.market_settings();
-            if settings.offline {
-                return Err("Marketplace is offline".into());
-            }
-            if entry.source_kind == MarketplaceSourceKind::ZedRegistry {
-                let source = settings
-                    .zed_registries
-                    .into_iter()
-                    .find(|z| z.enabled && z.id == entry.source)
-                    .ok_or_else(|| "Unknown Zed extension registry".to_owned())?;
-                return zed_registry::fetch_icon(&source, icon_url, proxy);
-            }
-            return Err("Remote icon URLs require a Zed registry entry".into());
-        }
         let source = self.reviewed(entry)?;
         Client::new(&source, proxy, Instant::now() + Duration::from_secs(15))?.image(
             entry
@@ -573,6 +554,34 @@ impl PluginHost {
                 .get(index)
                 .ok_or("Invalid image index")?,
         )
+    }
+
+    pub(super) fn market_icon(
+        &self,
+        entry: &MarketplaceEntry,
+        proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let icon_url = entry
+            .icon_url
+            .as_deref()
+            .ok_or_else(|| "Extension has no icon URL".to_owned())?;
+        let settings = self.market_settings();
+        if settings.offline {
+            return Err("Marketplace is offline".into());
+        }
+        if entry.source_kind == MarketplaceSourceKind::ZedRegistry {
+            let source = settings
+                .zed_registries
+                .into_iter()
+                .find(|z| z.enabled && z.id == entry.source)
+                .ok_or_else(|| "Unknown Zed extension registry".to_owned())?;
+            return zed_registry::fetch_icon(&source, icon_url, proxy);
+        }
+        Err("Remote icon URLs require a Zed registry entry".into())
+    }
+
+    pub(super) fn install_dev_dir(&self, dir: &Path, build_wasm: bool) -> Result<(), String> {
+        dev::install_local_dev(self, dir, build_wasm, None)
     }
 
     pub(super) fn install_market(
@@ -588,10 +597,9 @@ impl PluginHost {
                 return github::install_from_github(self, &entry.release.url, proxy);
             }
             MarketplaceSourceKind::LocalDev => {
-                return dev::install_local_dev(
-                    self,
-                    &entry.release.url,
-                    entry.release.notes == dev::BUILD_WASM_NOTE,
+                return Err(
+                    "Use PluginService::install_dev_extension for local development directories"
+                        .into(),
                 );
             }
             MarketplaceSourceKind::OpenDevEcoSigned => {}

@@ -96,6 +96,19 @@ pub trait PluginService: Send + Sync {
     ) -> Result<Vec<u8>, String> {
         unavailable()
     }
+    /// Fetch the icon bytes declared on a marketplace catalog entry (`entry.icon_url`).
+    fn marketplace_icon(
+        &self,
+        _entry: &MarketplaceEntry,
+        _proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        unavailable()
+    }
+    /// Mount a local unpacked extension directory for development without altering user sources.
+    /// Runs `cargo build --target wasm32-wasip2 --release` only when `build_wasm` is explicitly true.
+    fn install_dev_extension(&self, _dir: &Path, _build_wasm: bool) -> Result<(), String> {
+        unavailable()
+    }
     /// Enabling explicitly authorizes the permissions displayed in PluginInfo
     /// for every project and clears per-project grants. Disabling revokes the
     /// global grant and every per-project grant; use `disable_in_workspace`

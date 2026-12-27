@@ -1,33 +1,38 @@
-//! Local development extension mounting (`Install Dev Extension`) with optional Rust Wasm check.
+//! Local development extension mounting (`Install Dev Extension`) with explicit Wasm build runner.
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::PluginHost;
 use crate::package::{Package, check_resource, read_bounded};
 
-pub(super) const BUILD_WASM_NOTE: &str = "build_wasm";
+pub(super) const DEV_BUILD_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 /// Install a local unpacked extension directory without copying over or mutating user sources.
 /// Keeps `record.market = None` and `record.source` pointing to the developer's folder so
 /// `dev_watch` and `reload()` reflect live edits automatically.
 pub(super) fn install_local_dev(
     host: &PluginHost,
-    raw_dir: &str,
+    dir: &Path,
     build_wasm: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
-    let trimmed = raw_dir.trim();
-    if trimmed.is_empty() {
+    if dir.as_os_str().is_empty() {
         return Err("Choose a local extension folder".into());
     }
-    let dir = Path::new(trimmed)
+    let dir = dir
         .canonicalize()
         .map_err(|err| format!("Dev extension folder error: {err}"))?;
     if !dir.is_dir() {
         return Err("Dev extension path is not a directory".into());
     }
     if build_wasm {
-        maybe_build_rust_wasm(&dir)?;
+        maybe_build_rust_wasm(&dir, DEV_BUILD_TIMEOUT, cancel)?;
     }
     let import = host.sources.local(&dir)?;
     let id = import.package.manifest.id.clone();
@@ -49,7 +54,11 @@ pub(super) fn install_local_dev(
     })
 }
 
-fn maybe_build_rust_wasm(dir: &Path) -> Result<(), String> {
+fn maybe_build_rust_wasm(
+    dir: &Path,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
     let manifest_path = check_resource(dir, "extension.toml")?;
     let raw = read_bounded(&manifest_path, 512 * 1024)?;
     let table: toml::map::Map<String, toml::Value> =
@@ -66,25 +75,122 @@ fn maybe_build_rust_wasm(dir: &Path) -> Result<(), String> {
     {
         return Ok(());
     }
-    let output = Command::new("cargo")
-        .args(["build", "--target", "wasm32-wasip2", "--release"])
-        .current_dir(dir)
-        .output()
-        .map_err(|err| format!("Failed to launch cargo for dev extension build: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail = stderr
-            .lines()
-            .rev()
-            .take(8)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(format!(
-            "Failed building wasm32-wasip2 extension component:\n{tail}"
-        ));
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "--target", "wasm32-wasip2", "--release"])
+        .current_dir(dir);
+    run_bounded_command(&mut cmd, timeout, cancel)
+}
+
+fn run_bounded_command(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Failed to launch dev extension build: {err}"))?;
+
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            return Err("Dev extension build cancelled".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stderr = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                if status.success() {
+                    return Ok(());
+                }
+                let tail = stderr
+                    .lines()
+                    .rev()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(format!(
+                    "Failed building wasm32-wasip2 extension component:\n{tail}"
+                ));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err("Dev extension build timed out".into());
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                return Err(format!("Dev extension build monitor error: {err}"));
+            }
+        }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_runner_enforces_cancellation_and_timeout() {
+        let cancel = AtomicBool::new(true);
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "timeout /T 5 >nul"]);
+            c
+        };
+        let err = run_bounded_command(&mut cmd, Duration::from_secs(5), Some(&cancel)).unwrap_err();
+        assert!(err.contains("cancelled"));
+
+        #[cfg(unix)]
+        let mut slow_cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        #[cfg(windows)]
+        let mut slow_cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "timeout /T 5 >nul"]);
+            c
+        };
+        let timeout_err =
+            run_bounded_command(&mut slow_cmd, Duration::from_millis(60), None).unwrap_err();
+        assert!(timeout_err.contains("timed out"));
+    }
 }

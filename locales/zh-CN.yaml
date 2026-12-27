@@ -2171,6 +2171,10 @@ marketplace:
   disabled_badge: "已禁用"
   enable_action: "启用"
   disable_action: "禁用"
+  dev_title: "加载本地开发扩展"
+  dev_hint: "原地挂载所选扩展目录，不会覆盖或修改源码文件。"
+  dev_build_wasm: "缺失扩展 Wasm 时执行编译（cargo build --target wasm32-wasip2 --release）"
+  dev_install: "加载扩展"
 
 kit:
   title: "Kit 助手"

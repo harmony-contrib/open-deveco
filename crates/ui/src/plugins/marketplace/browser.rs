@@ -93,9 +93,7 @@ fn extension_icon(entry: &MarketplaceEntry, size_px: f32) -> AnyElement {
         let cache_key = key.clone();
         spawn(async move {
             let decoded = blocking(move || {
-                let bytes = host
-                    .marketplace_image(&item, usize::MAX, Some(&proxy))
-                    .ok()?;
+                let bytes = host.marketplace_icon(&item, Some(&proxy)).ok()?;
                 decode_extension_icon(&cache_key, &bytes, dark_mode, pixel_size)
             })
             .await
@@ -396,18 +394,49 @@ fn notice(key: &'static str) -> impl IntoElement {
         .text_color(|| theme().destructive)
 }
 
-fn installed_ids_set() -> BTreeSet<String> {
+fn installed_versions_map() -> BTreeMap<String, String> {
     catalog()
         .plugins
         .iter()
-        .map(|plugin| plugin.id.clone())
+        .map(|plugin| (plugin.id.clone(), plugin.version.clone()))
         .collect()
+}
+
+fn dependency_version_matches(version: &str, requirement: &str) -> bool {
+    let req = requirement.trim();
+    if req.is_empty() || req == "*" {
+        return true;
+    }
+    let Ok(parsed_req) = semver::VersionReq::parse(req) else {
+        return version == req;
+    };
+    let Ok(parsed_ver) = semver::Version::parse(version.trim()) else {
+        return false;
+    };
+    parsed_req.matches(&parsed_ver)
+}
+
+fn find_dependency_candidate<'a>(
+    parent_source: &str,
+    dep: &MarketplaceDependency,
+    catalog_entries: &'a [MarketplaceEntry],
+) -> Option<&'a MarketplaceEntry> {
+    let eligible = |candidate: &&MarketplaceEntry| {
+        candidate.release.id == dep.id
+            && candidate.installable
+            && dependency_version_matches(&candidate.release.version, &dep.version)
+    };
+    catalog_entries
+        .iter()
+        .filter(|candidate| candidate.source == parent_source)
+        .find(eligible)
+        .or_else(|| catalog_entries.iter().find(eligible))
 }
 
 fn collect_dependency_install_plan(
     target: &MarketplaceEntry,
     catalog_entries: &[MarketplaceEntry],
-    installed: &BTreeSet<String>,
+    installed: &BTreeMap<String, String>,
 ) -> (Vec<MarketplaceEntry>, Vec<MarketplaceDependency>) {
     let mut plan = Vec::new();
     let mut unresolved = Vec::new();
@@ -428,7 +457,7 @@ fn collect_dependency_install_plan(
 fn collect_recursive(
     current: &MarketplaceEntry,
     catalog_entries: &[MarketplaceEntry],
-    installed: &BTreeSet<String>,
+    installed: &BTreeMap<String, String>,
     visiting: &mut BTreeSet<String>,
     planned: &mut BTreeSet<String>,
     plan: &mut Vec<MarketplaceEntry>,
@@ -438,13 +467,14 @@ fn collect_recursive(
         return;
     }
     for dep in &current.dependencies {
-        if installed.contains(&dep.id) || planned.contains(&dep.id) {
+        if installed
+            .get(&dep.id)
+            .is_some_and(|v| dependency_version_matches(v, &dep.version))
+            || planned.contains(&dep.id)
+        {
             continue;
         }
-        if let Some(found) = catalog_entries
-            .iter()
-            .find(|candidate| candidate.release.id == dep.id && candidate.installable)
-        {
+        if let Some(found) = find_dependency_candidate(&current.source, dep, catalog_entries) {
             collect_recursive(
                 found,
                 catalog_entries,
@@ -471,15 +501,19 @@ fn detail(
 ) -> AnyElement {
     let r = &item.release;
     let entry = Arc::new(item.clone());
-    let installed_ids = installed_ids_set();
+    let installed_versions = installed_versions_map();
     let missing_deps: Vec<_> = item
         .dependencies
         .iter()
-        .filter(|dep| !installed_ids.contains(&dep.id))
+        .filter(|dep| {
+            !installed_versions
+                .get(&dep.id)
+                .is_some_and(|v| dependency_version_matches(v, &dep.version))
+        })
         .cloned()
         .collect();
     let (dep_plan, unresolved_deps) =
-        collect_dependency_install_plan(item, all_entries, &installed_ids);
+        collect_dependency_install_plan(item, all_entries, &installed_versions);
     let confirm_deps = signal(false);
 
     let mut header = view()
@@ -670,7 +704,10 @@ fn detail(
     if !item.dependencies.is_empty() {
         body = body.child(heading(tr("marketplace.dependencies")));
         for dep in &item.dependencies {
-            let status_key = if installed_ids.contains(&dep.id) {
+            let satisfied = installed_versions
+                .get(&dep.id)
+                .is_some_and(|v| dependency_version_matches(v, &dep.version));
+            let status_key = if satisfied {
                 "marketplace.installed"
             } else {
                 "plugins.missing"
@@ -821,7 +858,7 @@ fn content(
         .into_element()
 }
 
-fn setup(github_open: Signal<bool>) -> AnyElement {
+fn setup(github_open: Signal<bool>, dev_dir: Signal<Option<PathBuf>>) -> AnyElement {
     let intro = view()
         .w_full()
         .flex_col()
@@ -856,7 +893,7 @@ fn setup(github_open: Signal<bool>) -> AnyElement {
                     secondary_icon_button(
                         Lucide::FolderPlus,
                         tr("marketplace.install_dev"),
-                        install_dev_extension,
+                        move || pick_dev_extension(dev_dir),
                     )
                     .test_id("market-setup-dev")
                     .disabled(busy),
@@ -906,7 +943,11 @@ fn setup(github_open: Signal<bool>) -> AnyElement {
         .into_element()
 }
 
-pub(super) fn browse(page: Signal<Page>, github_open: Signal<bool>) -> AnyElement {
+pub(super) fn browse(
+    page: Signal<Page>,
+    github_open: Signal<bool>,
+    dev_dir: Signal<Option<PathBuf>>,
+) -> AnyElement {
     let needs_source = computed(|| {
         let _ = catalog();
         let options = settings();
@@ -917,7 +958,10 @@ pub(super) fn browse(page: Signal<Page>, github_open: Signal<bool>) -> AnyElemen
         .w_full()
         .min_h(px(0.))
         .flex_col()
-        .child(when(move || needs_source.get(), move || setup(github_open)))
+        .child(when(
+            move || needs_source.get(),
+            move || setup(github_open, dev_dir),
+        ))
         .child(when(
             move || !needs_source.get(),
             move || search(page, false),
@@ -1229,13 +1273,11 @@ mod tests {
             }
         }
 
-        fn marketplace_image(
+        fn marketplace_icon(
             &self,
             _: &MarketplaceEntry,
-            index: usize,
             _: Option<&str>,
         ) -> Result<Vec<u8>, String> {
-            assert_eq!(index, usize::MAX);
             Ok(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#3b82f6"/></svg>"##.to_vec())
         }
 
@@ -1371,6 +1413,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(mock.installed.lock().unwrap().as_slice(), ["zed.rich"]);
+
+        assert!(dependency_version_matches("1.2.3", "^1.0"));
+        assert!(!dependency_version_matches("0.9.0", "^1.0"));
+        let dep_req = MarketplaceDependency {
+            id: "zed.helper".into(),
+            version: "^1.0".into(),
+        };
+        let wrong_ver = MarketplaceEntry {
+            source: ZED_OFFICIAL_REGISTRY_ID.into(),
+            installable: true,
+            release: MarketplaceRelease {
+                id: "zed.helper".into(),
+                version: "0.5.0".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let foreign_ok = MarketplaceEntry {
+            source: "community".into(),
+            installable: true,
+            release: MarketplaceRelease {
+                id: "zed.helper".into(),
+                version: "1.2.0".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let same_ok = MarketplaceEntry {
+            source: ZED_OFFICIAL_REGISTRY_ID.into(),
+            installable: true,
+            release: MarketplaceRelease {
+                id: "zed.helper".into(),
+                version: "1.1.0".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let candidates = [wrong_ver, foreign_ok, same_ok];
+        let picked =
+            find_dependency_candidate(ZED_OFFICIAL_REGISTRY_ID, &dep_req, &candidates).unwrap();
+        assert_eq!(picked.source, ZED_OFFICIAL_REGISTRY_ID);
+        assert_eq!(picked.release.version, "1.1.0");
 
         Ok(())
     }

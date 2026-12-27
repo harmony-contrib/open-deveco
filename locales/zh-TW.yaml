@@ -2171,6 +2171,10 @@ marketplace:
   disabled_badge: "已停用"
   enable_action: "啟用"
   disable_action: "停用"
+  dev_title: "載入本機開發擴充套件"
+  dev_hint: "原地掛載所選擴充套件目錄，不會覆寫或修改原始碼檔案。"
+  dev_build_wasm: "缺少擴充 Wasm 時執行編譯（cargo build --target wasm32-wasip2 --release）"
+  dev_install: "載入擴充套件"
 
 kit:
   title: "Kit 助理"
