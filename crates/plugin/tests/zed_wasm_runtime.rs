@@ -2046,3 +2046,422 @@ fn budget_limits_trap_recovery_uninstall_cleanup_and_native_isolation() {
     host.uninstall(&id).unwrap();
     assert!(!sandbox_dir.exists());
 }
+
+#[test]
+fn plugin_lsp_provider_resolves_merges_and_bridges_live_status() {
+    use open_deveco_core::{
+        PluginLspCompletion, PluginLspCompletionKind, PluginLspInstallationStatus,
+        PluginLspProvider, PluginLspSymbol, PluginLspSymbolKind, plugin::host::PluginUiEvent,
+    };
+
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let host = Arc::new(PluginHost::open(profile.path().to_path_buf()).unwrap());
+
+    let esc = api_version_custom(0, 8, 0);
+    let primary_wasm = wat::parse_str(format!(
+        r#"(component
+            (type $dl-t (enum "bzip2" "bzip2-tar" "gzip" "gzip-tar" "zip" "uncompressed"))
+            (import "downloaded-file-type" (type $dl-type (eq $dl-t)))
+            (type $ls-t (variant (case "none") (case "downloading") (case "checking-for-update") (case "failed" string)))
+            (import "language-server-installation-status" (type $ls-status (eq $ls-t)))
+            (import "worktree" (type $wt (sub resource)))
+            (import "download-file" (func $dl-file (param "url" string) (param "file-path" string) (param "file-type" $dl-type) (result (result (error string)))))
+            (import "make-file-executable" (func $chmod (param "filepath" string) (result (result (error string)))))
+            (import "set-language-server-installation-status" (func $set-status (param "language-server-name" string) (param "status" $ls-status)))
+
+            (type $env-vars (list (tuple string string)))
+            (import "zed:extension/process" (instance $proc
+                (type $ev-t (list (tuple string string)))
+                (type $c-t (record (field "command" string) (field "args" (list string)) (field "env" $ev-t)))
+                (export "command" (type $c (eq $c-t)))
+            ))
+            (alias export $proc "command" (type $cmd))
+            (type $range-t (record (field "start" u32) (field "end" u32)))
+            (export $range "range" (type $range-t))
+            (type $comp-kind-t (variant (case "text") (case "method") (case "function") (case "constructor") (case "field") (case "variable") (case "class") (case "interface") (case "module") (case "property") (case "unit") (case "value") (case "enum") (case "keyword") (case "snippet") (case "color") (case "file") (case "reference") (case "folder") (case "enum-member") (case "constant") (case "struct") (case "event") (case "operator") (case "type-parameter") (case "other" s32)))
+            (export $comp-kind "completion-kind" (type $comp-kind-t))
+            (type $comp-details-t (record (field "detail" (option string)) (field "description" (option string))))
+            (export $comp-details "completion-label-details" (type $comp-details-t))
+            (type $ins-fmt-t (variant (case "plain-text") (case "snippet") (case "other" s32)))
+            (export $ins-fmt "insert-text-format" (type $ins-fmt-t))
+            (type $completion-t (record (field "label" string) (field "label-details" (option $comp-details)) (field "detail" (option string)) (field "kind" (option $comp-kind)) (field "insert-text-format" (option $ins-fmt))))
+            (export $completion "completion" (type $completion-t))
+            (type $sym-kind-t (variant (case "file") (case "module") (case "namespace") (case "package") (case "class") (case "method") (case "property") (case "field") (case "constructor") (case "enum") (case "interface") (case "function") (case "variable") (case "constant") (case "string") (case "number") (case "boolean") (case "array") (case "object") (case "key") (case "null") (case "enum-member") (case "struct") (case "event") (case "operator") (case "type-parameter") (case "other" s32)))
+            (export $sym-kind "symbol-kind" (type $sym-kind-t))
+            (type $symbol-t (record (field "kind" $sym-kind) (field "name" string) (field "container-name" (option string))))
+            (export $symbol "symbol" (type $symbol-t))
+            (type $label-lit-t (record (field "text" string) (field "highlight-name" (option string))))
+            (export $label-lit "code-label-span-literal" (type $label-lit-t))
+            (type $label-span-t (variant (case "code-range" $range) (case "literal" $label-lit)))
+            (export $label-span "code-label-span" (type $label-span-t))
+            (type $code-label-t (record (field "code" string) (field "spans" (list $label-span)) (field "filter-range" $range)))
+            (export $code-label "code-label" (type $code-label-t))
+
+            {SHIM_MEM_WAT}
+            (core func $drop-wt (canon resource.drop $wt))
+            (core func $c-dl (canon lower (func $dl-file) (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (core func $c-chmod (canon lower (func $chmod) (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (core func $c-status (canon lower (func $set-status) (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+
+            (core module $m
+                (@custom "zed:api-version" "{esc}")
+                (import "mem" "memory" (memory 2))
+                (import "mem" "realloc" (func $realloc (param i32 i32 i32 i32) (result i32)))
+                (import "h" "drop_wt" (func $drop_wt (param i32)))
+                (import "h" "dl" (func $dl (param i32 i32 i32 i32 i32 i32)))
+                (import "h" "chmod" (func $chmod (param i32 i32 i32)))
+                (import "h" "status" (func $status (param i32 i32 i32 i32 i32)))
+                (export "realloc" (func $realloc))
+
+                (data (i32.const 100) "custom-lsp") ;; len 10
+                (data (i32.const 120) "https://example.invalid/custom-lsp.bin") ;; len 38
+                (data (i32.const 170) "bin/server") ;; len 10
+                (data (i32.const 190) "--stdio") ;; len 7
+                (data (i32.const 200) "LSP_ENV_KEY") ;; len 11
+                (data (i32.const 220) "lsp-env-val") ;; len 11
+                (data (i32.const 240) "{{\"base\":true,\"nested\":{{\"a\":1,\"keep\":1}}}}") ;; len 39
+                (data (i32.const 300) "{{\"settings\":{{\"base\":true,\"override\":1}}}}") ;; len 39
+                (data (i32.const 360) "{{\"type\":\"object\"}}") ;; len 17
+                (data (i32.const 400) "fn greet(x: u32)") ;; len 16
+                (data (i32.const 420) "fn ") ;; len 3
+                (data (i32.const 430) "keyword") ;; len 7
+                (data (i32.const 440) "greet") ;; len 5
+                (data (i32.const 450) "title") ;; len 5
+
+                (func (export "init"))
+                (func (export "ls_cmd") (param i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (call $status (i32.const 100) (i32.const 10) (i32.const 2) (i32.const 0) (i32.const 0))
+                    (call $status (i32.const 100) (i32.const 10) (i32.const 1) (i32.const 0) (i32.const 0))
+                    (call $dl (i32.const 120) (i32.const 38) (i32.const 170) (i32.const 10) (i32.const 5) (i32.const 600))
+                    (if (i32.ne (i32.load (i32.const 600)) (i32.const 0))
+                        (then
+                            (i32.store (i32.const 700) (i32.const 1))
+                            (i32.store (i32.const 704) (i32.load (i32.const 604)))
+                            (i32.store (i32.const 708) (i32.load (i32.const 608)))
+                            (return (i32.const 700))))
+                    (call $chmod (i32.const 170) (i32.const 10) (i32.const 600))
+                    (call $status (i32.const 100) (i32.const 10) (i32.const 0) (i32.const 0) (i32.const 0))
+                    ;; args[0] at 620, env[0] at 640
+                    (i32.store (i32.const 620) (i32.const 190))
+                    (i32.store (i32.const 624) (i32.const 7))
+                    (i32.store (i32.const 640) (i32.const 200))
+                    (i32.store (i32.const 644) (i32.const 11))
+                    (i32.store (i32.const 648) (i32.const 220))
+                    (i32.store (i32.const 652) (i32.const 11))
+                    (i32.store (i32.const 700) (i32.const 0))
+                    (i32.store (i32.const 704) (i32.const 170))
+                    (i32.store (i32.const 708) (i32.const 10))
+                    (i32.store (i32.const 712) (i32.const 620))
+                    (i32.store (i32.const 716) (i32.const 1))
+                    (i32.store (i32.const 720) (i32.const 640))
+                    (i32.store (i32.const 724) (i32.const 1))
+                    (i32.const 700))
+
+                (func (export "init_opts") (param i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (i32.store (i32.const 752) (i32.const 0))
+                    (i32.store (i32.const 756) (i32.const 1))
+                    (i32.store (i32.const 760) (i32.const 240))
+                    (i32.store (i32.const 764) (i32.const 39))
+                    (i32.const 752))
+
+                (func (export "ws_cfg") (param i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (i32.store (i32.const 780) (i32.const 0))
+                    (i32.store (i32.const 784) (i32.const 1))
+                    (i32.store (i32.const 788) (i32.const 300))
+                    (i32.store (i32.const 792) (i32.const 39))
+                    (i32.const 780))
+
+                (func (export "schema") (param i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (i32.store (i32.const 816) (i32.const 1))
+                    (i32.store (i32.const 820) (i32.const 360))
+                    (i32.store (i32.const 824) (i32.const 17))
+                    (i32.const 816))
+
+                (func (export "labels") (param i32 i32 i32 i32) (result i32)
+                    ;; Span 0 at 900 (24B): literal("fn ", Some("keyword"))
+                    (i32.store (i32.const 900) (i32.const 1))
+                    (i32.store (i32.const 904) (i32.const 420))
+                    (i32.store (i32.const 908) (i32.const 3))
+                    (i32.store (i32.const 912) (i32.const 1))
+                    (i32.store (i32.const 916) (i32.const 430))
+                    (i32.store (i32.const 920) (i32.const 7))
+                    ;; Span 1 at 924 (24B): literal("greet", Some("title"))
+                    (i32.store (i32.const 924) (i32.const 1))
+                    (i32.store (i32.const 928) (i32.const 440))
+                    (i32.store (i32.const 932) (i32.const 5))
+                    (i32.store (i32.const 936) (i32.const 1))
+                    (i32.store (i32.const 940) (i32.const 450))
+                    (i32.store (i32.const 944) (i32.const 5))
+                    ;; Span 2 at 948 (24B): code-range(8..16) -> "(x: u32)"
+                    (i32.store (i32.const 948) (i32.const 0))
+                    (i32.store (i32.const 952) (i32.const 8))
+                    (i32.store (i32.const 956) (i32.const 16))
+                    ;; option<CodeLabel> at 980
+                    (i32.store (i32.const 980) (i32.const 1))
+                    (i32.store (i32.const 984) (i32.const 400))
+                    (i32.store (i32.const 988) (i32.const 16))
+                    (i32.store (i32.const 992) (i32.const 900))
+                    (i32.store (i32.const 996) (i32.const 3))
+                    (i32.store (i32.const 1000) (i32.const 3))
+                    (i32.store (i32.const 1004) (i32.const 8))
+                    ;; Result at 1020
+                    (i32.store (i32.const 1020) (i32.const 0))
+                    (i32.store (i32.const 1024) (i32.const 980))
+                    (i32.store (i32.const 1028) (i32.const 1))
+                    (i32.const 1020))
+            )
+            (core instance $i (instantiate $m
+                (with "mem" (instance $mem))
+                (with "h" (instance
+                    (export "drop_wt" (func $drop-wt))
+                    (export "dl" (func $c-dl))
+                    (export "chmod" (func $c-chmod))
+                    (export "status" (func $c-status))))))
+            (func (export "init-extension") (canon lift (core func $i "init")))
+            (func (export "language-server-command") (param "language-server-id" string) (param "worktree" (borrow $wt))
+                (result (result $cmd (error string)))
+                (canon lift (core func $i "ls_cmd") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "language-server-initialization-options") (param "language-server-id" string) (param "worktree" (borrow $wt))
+                (result (result (option string) (error string)))
+                (canon lift (core func $i "init_opts") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "language-server-workspace-configuration") (param "language-server-id" string) (param "worktree" (borrow $wt))
+                (result (result (option string) (error string)))
+                (canon lift (core func $i "ws_cfg") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "language-server-initialization-options-schema") (param "language-server-id" string) (param "worktree" (borrow $wt))
+                (result (option string))
+                (canon lift (core func $i "schema") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "language-server-workspace-configuration-schema") (param "language-server-id" string) (param "worktree" (borrow $wt))
+                (result (option string))
+                (canon lift (core func $i "schema") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "labels-for-completions") (param "language-server-id" string) (param "completions" (list $completion))
+                (result (result (list (option $code-label)) (error string)))
+                (canon lift (core func $i "labels") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "labels-for-symbols") (param "language-server-id" string) (param "symbols" (list $symbol))
+                (result (result (list (option $code-label)) (error string)))
+                (canon lift (core func $i "labels") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc")))))"#
+    ))
+    .unwrap();
+
+    let extra_wasm = wat::parse_str(format!(
+        r#"(component
+            (import "worktree" (type $wt (sub resource)))
+            {SHIM_MEM_WAT}
+            (core func $drop-wt (canon resource.drop $wt))
+            (core module $m
+                (@custom "zed:api-version" "{esc}")
+                (import "mem" "memory" (memory 2))
+                (import "mem" "realloc" (func $realloc (param i32 i32 i32 i32) (result i32)))
+                (import "h" "drop_wt" (func $drop_wt (param i32)))
+                (export "realloc" (func $realloc))
+                (data (i32.const 100) "{{\"nested\":{{\"a\":2,\"extra\":true}}}}") ;; len 31
+                (data (i32.const 160) "{{\"settings\":{{\"override\":2,\"extra\":true}}}}") ;; len 40
+                (func (export "init"))
+                (func (export "add_init") (param i32 i32 i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (i32.store (i32.const 300) (i32.const 0))
+                    (i32.store (i32.const 304) (i32.const 1))
+                    (i32.store (i32.const 308) (i32.const 100))
+                    (i32.store (i32.const 312) (i32.const 31))
+                    (i32.const 300))
+                (func (export "add_ws") (param i32 i32 i32 i32) (param $wt i32) (result i32)
+                    (call $drop_wt (local.get $wt))
+                    (i32.store (i32.const 340) (i32.const 0))
+                    (i32.store (i32.const 344) (i32.const 1))
+                    (i32.store (i32.const 348) (i32.const 160))
+                    (i32.store (i32.const 352) (i32.const 40))
+                    (i32.const 340))
+            )
+            (core instance $i (instantiate $m (with "mem" (instance $mem)) (with "h" (instance (export "drop_wt" (func $drop-wt))))))
+            (func (export "init-extension") (canon lift (core func $i "init")))
+            (func (export "language-server-additional-initialization-options") (param "language-server-id" string) (param "target-language-server-id" string) (param "worktree" (borrow $wt))
+                (result (result (option string) (error string)))
+                (canon lift (core func $i "add_init") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc"))))
+            (func (export "language-server-additional-workspace-configuration") (param "language-server-id" string) (param "target-language-server-id" string) (param "worktree" (borrow $wt))
+                (result (result (option string) (error string)))
+                (canon lift (core func $i "add_ws") (memory (core memory $mem "memory")) (realloc (core func $mem "realloc")))))"#
+    ))
+    .unwrap();
+
+    let pkg_primary = tempfile::tempdir().unwrap();
+    fs::create_dir_all(pkg_primary.path()).unwrap();
+    fs::write(
+        pkg_primary.path().join("extension.toml"),
+        "id = \"zed.lsp-primary\"\nname = \"Primary LSP\"\nversion = \"0.1.0\"\nschema_version = 1\n\
+         [language_servers.custom-lsp]\nname = \"Custom LSP\"\nlanguages = [\"Alpha\", \"Beta\"]\n\
+         language_ids = { \"Alpha\" = \"alpha-wire\", \"Beta\" = \"beta-wire\" }\n\
+         code_action_kinds = [\"quickfix\"]\n",
+    )
+    .unwrap();
+    fs::write(pkg_primary.path().join("extension.wasm"), &primary_wasm).unwrap();
+    let id = host.install(pkg_primary.path()).unwrap();
+
+    let pkg_extra = tempfile::tempdir().unwrap();
+    write_zed_package(pkg_extra.path(), "zed.lsp-extra", &extra_wasm);
+    host.install(pkg_extra.path()).unwrap();
+
+    let provider: &dyn PluginLspProvider = host.as_ref();
+    let specs = provider.language_servers(&host.catalog());
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].server_name, "custom-lsp");
+    assert_eq!(specs[0].languages, vec!["Alpha", "Beta"]);
+    assert_eq!(specs[0].language_ids["Alpha"], "alpha-wire");
+    assert_eq!(
+        specs[0].code_action_kinds,
+        Some(vec!["quickfix".to_owned()])
+    );
+
+    // Fail-closed before host approval policy is granted.
+    let denied = provider.resolve_command(&id, "custom-lsp", workspace.path());
+    assert!(denied.is_err());
+
+    let http = Arc::new(MockHttpServer::default());
+    http.register(
+        "https://example.invalid/custom-lsp.bin",
+        b"#!/bin/sh\necho ok\n".to_vec(),
+        None,
+    );
+    let observed_statuses = Arc::new(Mutex::new(Vec::new()));
+    let status_sink = Arc::clone(&observed_statuses);
+    provider.subscribe_status(Arc::new(move |pid, srv, st| {
+        status_sink
+            .lock()
+            .unwrap()
+            .push((pid.to_owned(), srv.to_owned(), st.clone()));
+    }));
+
+    let callbacks = ZedHostCallbacks {
+        http,
+        approval: Some(Arc::new(|_| true)),
+        ..Default::default()
+    };
+    host.set_zed_host_callbacks(callbacks);
+    let _ = host.drain_ui_events();
+
+    let cmd = provider
+        .resolve_command(&id, "custom-lsp", workspace.path())
+        .unwrap();
+    assert!(Path::new(&cmd.command).is_file());
+    assert_eq!(cmd.args, vec!["--stdio"]);
+    assert_eq!(
+        cmd.env.get("LSP_ENV_KEY").map(String::as_str),
+        Some("lsp-env-val")
+    );
+
+    assert_eq!(
+        *observed_statuses.lock().unwrap(),
+        vec![
+            (
+                id.clone(),
+                "custom-lsp".into(),
+                PluginLspInstallationStatus::CheckingForUpdate
+            ),
+            (
+                id.clone(),
+                "custom-lsp".into(),
+                PluginLspInstallationStatus::Downloading
+            ),
+            (
+                id.clone(),
+                "custom-lsp".into(),
+                PluginLspInstallationStatus::None
+            ),
+        ]
+    );
+    let ui_events = host.drain_ui_events();
+    assert!(ui_events.iter().any(|ev| {
+        matches!(
+            ev,
+            PluginUiEvent::Task(t)
+                if t.plugin_id == id && t.active && t.message.contains("Checking custom-lsp")
+        )
+    }));
+    assert!(ui_events.iter().any(|ev| {
+        matches!(
+            ev,
+            PluginUiEvent::Task(t)
+                if t.plugin_id == id && t.active && t.message.contains("Downloading custom-lsp")
+        )
+    }));
+    assert!(
+        ui_events
+            .iter()
+            .any(|ev| { matches!(ev, PluginUiEvent::Task(t) if t.plugin_id == id && !t.active) })
+    );
+
+    let init_opts = provider
+        .initialization_options(&id, "custom-lsp", workspace.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        init_opts,
+        serde_json::json!({
+            "base": true,
+            "nested": { "a": 2, "keep": 1, "extra": true }
+        })
+    );
+    let ws_cfg = provider
+        .workspace_configuration(&id, "custom-lsp", workspace.path())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ws_cfg,
+        serde_json::json!({
+            "settings": { "base": true, "override": 2, "extra": true }
+        })
+    );
+    assert_eq!(
+        provider
+            .initialization_options_schema(&id, "custom-lsp", workspace.path())
+            .unwrap(),
+        Some(serde_json::json!({ "type": "object" }))
+    );
+    assert_eq!(
+        provider
+            .workspace_configuration_schema(&id, "custom-lsp", workspace.path())
+            .unwrap(),
+        Some(serde_json::json!({ "type": "object" }))
+    );
+
+    let comp_labels = provider
+        .labels_for_completions(
+            &id,
+            "custom-lsp",
+            &[PluginLspCompletion {
+                label: "greet".into(),
+                label_details: None,
+                detail: Some("(x: u32)".into()),
+                kind: Some(PluginLspCompletionKind::Function),
+                insert_text_format: None,
+            }],
+        )
+        .unwrap();
+    let label = comp_labels[0].as_ref().unwrap();
+    assert_eq!(label.text(), "fn greet(x: u32)");
+    assert_eq!(label.filter_text().as_deref(), Some("greet"));
+    assert_eq!(
+        label.rendered_spans(),
+        vec![
+            ("fn ".to_owned(), Some("keyword".to_owned())),
+            ("greet".to_owned(), Some("title".to_owned())),
+            ("(x: u32)".to_owned(), None),
+        ]
+    );
+
+    let sym_labels = provider
+        .labels_for_symbols(
+            &id,
+            "custom-lsp",
+            &[PluginLspSymbol {
+                kind: PluginLspSymbolKind::Function,
+                name: "greet".into(),
+                container_name: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(sym_labels[0].as_ref().unwrap().text(), "fn greet(x: u32)");
+}

@@ -599,6 +599,58 @@ fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && has_executable_permission(&meta))
 }
 
+/// Safely resolve a command returned by a Zed or plugin LSP resolver to an
+/// existing executable file on disk without shell invocation.
+pub(crate) fn resolve_command_binary(workdir: &Path, raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 2048 || raw.contains('\0') || raw.chars().any(char::is_control)
+    {
+        return Err("Invalid plugin LSP executable path".into());
+    }
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() {
+        if is_executable_file(raw_path) {
+            return Ok(raw.to_owned());
+        }
+        return Err(format!(
+            "Resolved LSP executable '{raw}' does not exist or is not executable"
+        ));
+    }
+    // Check inside the per-extension workdir for bare names or relative paths.
+    let normalized = raw.replace('\\', "/");
+    if let Ok(parts) = normalize_sandbox_rel(&normalized, false) {
+        let candidate = parts
+            .iter()
+            .fold(workdir.to_path_buf(), |p, seg| p.join(seg));
+        if candidate.exists() {
+            let canonical_workdir = fs::canonicalize(workdir)
+                .map_err(|e| format!("Failed resolving extension sandbox: {e}"))?;
+            let canonical_candidate = fs::canonicalize(&candidate)
+                .map_err(|e| format!("Failed resolving LSP executable '{raw}': {e}"))?;
+            if !canonical_candidate.starts_with(&canonical_workdir) {
+                return Err(format!(
+                    "Resolved relative LSP executable '{raw}' escapes extension sandbox"
+                ));
+            }
+            if is_executable_file(&canonical_candidate) {
+                return candidate
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "Non-UTF-8 LSP executable path".into());
+            }
+        }
+    } else if raw.contains(['/', '\\']) {
+        return Err(format!("Unsafe relative LSP executable path '{raw}'"));
+    }
+    if !raw.contains(['/', '\\'])
+        && let Some(resolved) = which_in_path(raw)
+    {
+        return Ok(resolved);
+    }
+    Err(format!(
+        "Resolved LSP executable '{raw}' was not found in extension workdir or PATH"
+    ))
+}
+
 /// Filter sensitive credential/secret variables before returning `shell-env`.
 pub(crate) fn sanitized_shell_env(custom: &[(String, String)]) -> Vec<(String, String)> {
     const SAFE_HOST_VARS: &[&str] = &[

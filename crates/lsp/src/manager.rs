@@ -512,7 +512,11 @@ impl LspManager {
                 Some(old.content.as_str())
             }
         });
+        let fresh_open = previous.is_none();
         servers.send(self, path, &docs[path], previous);
+        drop(docs);
+        drop(servers);
+        self.warmup_plugin_servers(path, language, content, fresh_open);
     }
 
     pub(super) fn remove_document(&self, path: &Path) {

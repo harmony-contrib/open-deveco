@@ -60,6 +60,100 @@ fn defer_analysis_pending(focused: bool, pending: bool) {
 }
 
 #[derive(Default, Clone)]
+struct WorkspaceSymbolLabels(Vec<Option<open_deveco_core::CodeLabel>>);
+
+#[derive(Default, Clone)]
+struct DocumentOutlineLabels {
+    path: Option<PathBuf>,
+    entries: Vec<((u32, usize, String), open_deveco_core::CodeLabel)>,
+}
+
+fn set_workspace_symbol_labels(labels: Vec<Option<open_deveco_core::CodeLabel>>) {
+    if nsh_core::element::try_os().is_some() {
+        crate::projects::local::<WorkspaceSymbolLabels>().set(WorkspaceSymbolLabels(labels));
+    }
+}
+
+fn set_document_outline_labels(
+    path: Option<PathBuf>,
+    entries: Vec<((u32, usize, String), open_deveco_core::CodeLabel)>,
+) {
+    if nsh_core::element::try_os().is_some() {
+        crate::projects::local::<DocumentOutlineLabels>()
+            .set(DocumentOutlineLabels { path, entries });
+    }
+}
+
+pub(crate) fn workspace_symbol_code_label(index: usize) -> Option<open_deveco_core::CodeLabel> {
+    nsh_core::element::try_os()?;
+    crate::projects::local::<WorkspaceSymbolLabels>().with(|labels| labels.0.get(index)?.clone())
+}
+
+pub(crate) fn document_symbol_code_label(
+    symbol: &OutlineSymbol,
+) -> Option<open_deveco_core::CodeLabel> {
+    nsh_core::element::try_os()?;
+    let active_path = pane_path(focused_group());
+    crate::projects::local::<DocumentOutlineLabels>().with(|labels| {
+        if labels.path.as_ref() != active_path.as_ref() {
+            return None;
+        }
+        labels
+            .entries
+            .iter()
+            .find(|((line, depth, name), _)| {
+                *line == symbol.line && *depth == symbol.depth && name == &symbol.name
+            })
+            .map(|(_, label)| label.clone())
+    })
+}
+
+pub(crate) fn code_label_highlight_role(highlight_name: &str) -> Option<&'static str> {
+    let base = highlight_name.split('.').next().unwrap_or(highlight_name);
+    match base {
+        "keyword" => Some("syntax-keyword"),
+        "type" | "constructor" | "namespace" | "module" | "enum" | "struct" | "interface" => {
+            Some("syntax-type")
+        }
+        "function" | "method" | "title" | "macro" => Some("syntax-title"),
+        "string" | "character" => Some("syntax-string"),
+        "number" | "float" | "boolean" | "constant" => Some("syntax-number"),
+        "attribute" | "property" | "field" | "label" | "tag" => Some("syntax-attribute"),
+        "comment" => Some("syntax-comment"),
+        "operator" | "punctuation" => Some("syntax-operator"),
+        _ => None,
+    }
+}
+
+pub(crate) fn code_label_highlight_color(
+    highlight_name: Option<&str>,
+    selected: bool,
+    fallback: AdaptiveColor,
+) -> AdaptiveColor {
+    if selected {
+        return fallback;
+    }
+    let Some(name) = highlight_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    if let Some(role_key) = code_label_highlight_role(name) {
+        return crate::theme::role(role_key);
+    }
+    let candidate = format!("syntax-{name}");
+    nsh_core::element::try_os()
+        .and_then(|_| tokens().color(&candidate))
+        .unwrap_or(fallback)
+}
+
+#[cfg(test)]
+pub(crate) fn seed_document_symbol_code_labels(
+    path: PathBuf,
+    entries: Vec<((u32, usize, String), open_deveco_core::CodeLabel)>,
+) {
+    set_document_outline_labels(Some(path), entries);
+}
+
+#[derive(Default, Clone)]
 struct Hints(std::collections::HashMap<GroupId, Vec<InlayHint>>);
 pub(crate) fn inlay_hints(split: impl Into<GroupId>) -> Vec<InlayHint> {
     let split = split.into();
@@ -526,10 +620,10 @@ pub fn format_active_file() {
     );
 }
 
-pub fn request_completions_async(
+pub(crate) fn request_completions_labeled_async(
     line: u32,
     column: u32,
-    present: impl FnOnce(Vec<CompletionItem>) + 'static,
+    present: impl FnOnce(Vec<(CompletionItem, Option<open_deveco_core::CodeLabel>)>) + 'static,
 ) {
     let Some((path, text)) = active_file_snapshot() else {
         present(Vec::new());
@@ -540,7 +634,7 @@ pub fn request_completions_async(
         &path,
         &text,
         move |lsp, path, text| {
-            lsp.complete(
+            lsp.complete_labeled(
                 path,
                 &super::format::display(text.to_owned().into()),
                 TextPosition { line, column },
@@ -790,47 +884,74 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
                 return Err(CoreError::ProcessFailed("superseded folding".into()));
             }
             let outline = if symbols {
-                match lsp.document_symbols(path, text) {
-                    Ok(items) if native && items.is_empty() => {
-                        services.project.extract_outline(path, text)
-                    }
+                match lsp.document_symbols_labeled(path, text) {
+                    Ok(items) if native && items.is_empty() => services
+                        .project
+                        .extract_outline(path, text)
+                        .map(|list| list.into_iter().map(|s| (s, None)).collect()),
                     Err(error) if native => {
                         log::warn!("LSP document symbols: {error}");
-                        services.project.extract_outline(path, text)
+                        services
+                            .project
+                            .extract_outline(path, text)
+                            .map(|list| list.into_iter().map(|s| (s, None)).collect())
                     }
                     reply => reply,
                 }
             } else {
-                services.project.extract_outline(path, text)
+                services
+                    .project
+                    .extract_outline(path, text)
+                    .map(|list| list.into_iter().map(|s| (s, None)).collect())
             };
-            Ok((diagnostics, ranges, outline))
+            Ok((path.to_path_buf(), diagnostics, ranges, outline))
         },
         |result| {
             set_analysis_pending(true, false);
             match result {
-                Ok((diagnostics, ranges, symbols)) => state().update(|s| {
-                    match diagnostics {
-                        Ok(items) => s.diagnostics = items,
-                        Err(err) => push_log(
-                            s,
-                            format!("[lsp] {}: {err}", nsh_core::t!("activity.diagnostics")),
+                Ok((analyzed_path, diagnostics, ranges, symbols)) => {
+                    let outline_labels = match &symbols {
+                        Ok(pairs) => Some(
+                            pairs
+                                .iter()
+                                .filter_map(|(sym, label)| {
+                                    label.as_ref().map(|l| {
+                                        ((sym.line, sym.depth, sym.name.clone()), l.clone())
+                                    })
+                                })
+                                .collect::<Vec<_>>(),
                         ),
+                        Err(_) => None,
+                    };
+                    if let Some(entries) = outline_labels {
+                        set_document_outline_labels(Some(analyzed_path), entries);
                     }
-                    match ranges {
-                        Ok(items) => s.folding_ranges = items,
-                        Err(err) => push_log(
-                            s,
-                            format!("[lsp] {}: {err}", nsh_core::t!("activity.folding")),
-                        ),
-                    }
-                    match symbols {
-                        Ok(items) => s.outline = items,
-                        Err(err) => push_log(
-                            s,
-                            format!("[lsp] {}: {err}", nsh_core::t!("activity.outline")),
-                        ),
-                    }
-                }),
+                    state().update(|s| {
+                        match diagnostics {
+                            Ok(items) => s.diagnostics = items,
+                            Err(err) => push_log(
+                                s,
+                                format!("[lsp] {}: {err}", nsh_core::t!("activity.diagnostics")),
+                            ),
+                        }
+                        match ranges {
+                            Ok(items) => s.folding_ranges = items,
+                            Err(err) => push_log(
+                                s,
+                                format!("[lsp] {}: {err}", nsh_core::t!("activity.folding")),
+                            ),
+                        }
+                        match symbols {
+                            Ok(pairs) => {
+                                s.outline = pairs.into_iter().map(|(sym, _)| sym).collect()
+                            }
+                            Err(err) => push_log(
+                                s,
+                                format!("[lsp] {}: {err}", nsh_core::t!("activity.outline")),
+                            ),
+                        }
+                    });
+                }
                 Err(err) => log::warn!("Document analysis failed: {err}"),
             }
         },
@@ -2070,6 +2191,7 @@ pub(crate) fn seed_workspace_symbol_fixture(
         s.active_file_index = None;
         s.workspace_symbol_query.clear();
         s.workspace_symbol_results.clear();
+        set_workspace_symbol_labels(Vec::new());
         s.workspace_symbol_status = WorkspaceSymbolStatus::Idle;
         s.show_workspace_symbol_modal = false;
     });
@@ -2134,6 +2256,7 @@ pub(super) fn update_plugin_inventory() {
 }
 
 pub fn open_workspace_symbol_modal() {
+    set_workspace_symbol_labels(Vec::new());
     state().update(|s| {
         s.show_workspace_symbol_modal = true;
         s.workspace_symbol_results.clear();
@@ -2169,6 +2292,7 @@ pub fn set_workspace_symbol_query(query: String) {
     state().update(|s| {
         if s.workspace_symbol_query != query {
             s.workspace_symbol_results.clear();
+            set_workspace_symbol_labels(Vec::new());
         }
         s.workspace_symbol_query = query.clone();
         s.workspace_symbol_status = WorkspaceSymbolStatus::Loading;
@@ -2179,14 +2303,14 @@ pub fn set_workspace_symbol_query(query: String) {
         move |_, _| {
             let symbols = services
                 .lsp
-                .workspace_symbols(&worker_query)
+                .workspace_symbols_labeled(&worker_query)
                 .map_err(|e| e.to_string())?;
             // A provider may implement only substring matching. Its full inventory
             // lets Search Everywhere match initials without changing Go to Symbol.
             if fuzzy && symbols.is_empty() && !worker_query.is_empty() {
                 services
                     .lsp
-                    .workspace_symbols("")
+                    .workspace_symbols_labeled("")
                     .map_err(|e| e.to_string())
             } else {
                 Ok(symbols)
@@ -2196,6 +2320,8 @@ pub fn set_workspace_symbol_query(query: String) {
             if app_services().plugins.catalog().generation != generation {
                 return;
             }
+            let mut matched = false;
+            let mut pending_labels: Option<Vec<Option<open_deveco_core::CodeLabel>>> = None;
             state().update(|s| {
                 if s.screen != AppScreen::Workspace
                     || !(s.show_workspace_symbol_modal || crate::plugins::everywhere_open())
@@ -2204,13 +2330,17 @@ pub fn set_workspace_symbol_query(query: String) {
                 {
                     return;
                 }
+                matched = true;
                 match result {
-                    Ok(items) => {
+                    Ok(pairs) => {
+                        let (items, labels): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
                         s.workspace_symbol_results = items;
+                        pending_labels = Some(labels);
                         s.workspace_symbol_status = WorkspaceSymbolStatus::Ready;
                     }
                     Err(error) => {
                         s.workspace_symbol_results.clear();
+                        pending_labels = Some(Vec::new());
                         let detail = normalize_symbol_error(&error);
                         let message = if detail.is_empty() {
                             nsh_core::t!("modals.workspace_symbol_failed_unknown")
@@ -2225,6 +2355,9 @@ pub fn set_workspace_symbol_query(query: String) {
                     }
                 }
             });
+            if matched && let Some(labels) = pending_labels {
+                set_workspace_symbol_labels(labels);
+            }
         },
     );
 }
@@ -2507,6 +2640,7 @@ impl PluginUndo {
         s.reference_workspace.clear();
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
+        set_workspace_symbol_labels(Vec::new());
         s.workspace_symbol_status = WorkspaceSymbolStatus::Idle;
         s.code_actions.clear();
         s.binding_edit = None;

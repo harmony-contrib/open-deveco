@@ -9,6 +9,10 @@ license.workspace = true
 name = "open-deveco"
 path = "src/main.rs"
 
+[[test]]
+name = "plugin_lsp_e2e"
+harness = false
+
 [dependencies]
 log.workspace = true
 notify.workspace = true
@@ -42,6 +46,7 @@ semver.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wat.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile.workspace = true

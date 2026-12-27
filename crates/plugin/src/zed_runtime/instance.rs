@@ -299,6 +299,14 @@ impl ZedExtensionInstance {
         &self.workdir
     }
 
+    /// Whether the compiled component exports the named root guest function.
+    pub fn has_export(&self, name: &str) -> bool {
+        self.component
+            .component_type()
+            .get_export(&self.engine, name)
+            .is_some()
+    }
+
     /// Replace host callbacks dynamically (takes effect immediately before the next call).
     pub fn set_callbacks(&self, callbacks: ZedHostCallbacks) {
         *self.callbacks.write().unwrap_or_else(|e| e.into_inner()) = callbacks;

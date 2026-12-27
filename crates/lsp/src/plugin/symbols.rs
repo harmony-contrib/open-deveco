@@ -2,29 +2,43 @@
 use std::path::Path;
 
 use open_deveco_core::{
-    CoreError, CoreResult, OutlineSymbol, TextPosition, TextRange, WorkspaceSymbol,
+    CodeLabel, CoreError, CoreResult, OutlineSymbol, PluginLspSymbol, TextPosition, TextRange,
+    WorkspaceSymbol,
 };
 use serde_json::{Value, json};
 
-use super::{Document, LspManager, jsonrpc};
+use super::{
+    Document, DocumentBackend, LspManager, apply_outline_code_labels,
+    completion_kind_to_plugin_symbol, jsonrpc,
+};
 
 const MAX_SYMBOLS: usize = 4096;
 const MAX_DEPTH: usize = 32;
 
+pub(crate) type LabeledOutlineSymbols = Vec<(OutlineSymbol, Option<CodeLabel>)>;
+
+pub(crate) struct LabeledDocumentSymbols {
+    pub(crate) outline: LabeledOutlineSymbols,
+    pub(crate) index: Vec<WorkspaceSymbol>,
+}
+
 impl Document<'_> {
     pub(crate) fn read_symbols(&self) -> CoreResult<Symbols> {
-        let lang = self.language()?;
-        if !lang.queries.outline.is_empty()
-            && !lang.providers.iter().any(|kind| kind == "documentSymbol")
-            && let Some(syntax) = &self.manager.plugins.syntax
-        {
-            self.check_generation()?;
-            let tree = syntax.structure(&format!("plugin:{}", lang.id), self.path, self.text)?;
-            self.check_generation()?;
-            return Ok(Symbols {
-                outline: tree.outline,
-                index: tree.symbols,
-            });
+        if let DocumentBackend::LanguageExtension { .. } = &self.backend {
+            let lang = self.language()?;
+            if !lang.queries.outline.is_empty()
+                && !lang.providers.iter().any(|kind| kind == "documentSymbol")
+                && let Some(syntax) = &self.manager.plugins.syntax
+            {
+                self.check_generation()?;
+                let tree =
+                    syntax.structure(&format!("plugin:{}", lang.id), self.path, self.text)?;
+                self.check_generation()?;
+                return Ok(Symbols {
+                    outline: tree.outline,
+                    index: tree.symbols,
+                });
+            }
         }
         self.query(
             "documentSymbol",
@@ -33,6 +47,22 @@ impl Document<'_> {
             |data| Symbols::decode(self.path, self.text, data),
             |client| Symbols::decode(self.path, self.text, &client.document_symbols(self.path)?),
         )
+    }
+
+    pub(crate) fn read_symbols_with_labels(&self) -> CoreResult<LabeledDocumentSymbols> {
+        let symbols = self.read_symbols()?;
+        let outline = match &self.backend {
+            DocumentBackend::PluginServer { server, .. } => {
+                apply_outline_code_labels(&server.spec, server.provider.as_ref(), symbols.outline)
+            }
+            DocumentBackend::LanguageExtension { .. } => {
+                symbols.outline.into_iter().map(|s| (s, None)).collect()
+            }
+        };
+        Ok(LabeledDocumentSymbols {
+            outline,
+            index: symbols.index,
+        })
     }
 }
 
@@ -66,7 +96,7 @@ impl LspManager {
             return Ok(vec![]);
         };
         let doc = self.provider_document(&path, &content, catalog.clone(), index)?;
-        let Some(server) = &doc.server else {
+        let Some(server) = doc.extension_server() else {
             return Ok(vec![]);
         };
         let client = if language.methods.is_empty() {
@@ -95,6 +125,85 @@ impl LspManager {
                 && matches(&item.file)
         });
         Ok(items)
+    }
+
+    pub(crate) fn plugin_server_workspace_symbols(
+        &self,
+        registry: &crate::registry::Registry,
+        spec_idx: usize,
+        query: &str,
+    ) -> CoreResult<Vec<(WorkspaceSymbol, Option<CodeLabel>)>> {
+        let Some(spec) = registry.servers.get(spec_idx) else {
+            return Ok(Vec::new());
+        };
+        let Some(root) = self.workspace_root_snapshot() else {
+            return Ok(Vec::new());
+        };
+        let key = super::DynamicServerKey {
+            plugin_id: spec.plugin_id.clone(),
+            server_name: spec.server_name.clone(),
+            workspace_root: root.clone(),
+        };
+        let server = self
+            .plugins
+            .dynamic_servers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|srv| srv.generation == registry.catalog.generation)
+            .cloned();
+        let Some(server) = server else {
+            return Ok(Vec::new());
+        };
+        let client = server.ensure_client()?;
+        if !client.supports_workspace_symbols {
+            return Ok(Vec::new());
+        }
+        let mut items = client.workspace_symbols(query)?;
+        items.truncate(MAX_SYMBOLS);
+        let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+        let canonical_root = root.canonicalize().ok();
+        items.retain(|item| {
+            docs.contains_key(&item.file)
+                || item.file.starts_with(&root)
+                || canonical_root
+                    .as_ref()
+                    .is_some_and(|c| item.file.canonicalize().is_ok_and(|p| p.starts_with(c)))
+        });
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let descriptors: Vec<PluginLspSymbol> = items
+            .iter()
+            .map(|sym| PluginLspSymbol {
+                kind: completion_kind_to_plugin_symbol(sym.kind),
+                name: sym.name.clone(),
+                container_name: sym.container.clone(),
+            })
+            .collect();
+        let mut labels = match server.provider.labels_for_symbols(
+            &spec.plugin_id,
+            &spec.server_name,
+            &descriptors,
+        ) {
+            Ok(labels) => labels,
+            Err(err) => {
+                log::debug!(
+                    "labels_for_symbols (workspace) failed for {}/{}: {err}",
+                    spec.plugin_id,
+                    spec.server_name
+                );
+                return Ok(items.into_iter().map(|s| (s, None)).collect());
+            }
+        };
+        if labels.len() < items.len() {
+            labels.resize(items.len(), None);
+        }
+        Ok(items
+            .into_iter()
+            .zip(labels)
+            .map(|(sym, opt)| (sym, opt.filter(|l| !l.text().is_empty())))
+            .collect())
     }
 
     /// Symbol search never has to invoke or wait for Wasm providers.

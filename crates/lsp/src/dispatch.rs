@@ -94,6 +94,15 @@ impl Dispatch<'_> {
                     )?;
                     extension(&document)
                 }
+                Source::PluginServer(spec_idx) => {
+                    let document = self.manager.plugin_server_document(
+                        self.path,
+                        self.text,
+                        &self.registry,
+                        spec_idx,
+                    )?;
+                    extension(&document)
+                }
             };
             self.current()?;
             match result {
@@ -116,7 +125,10 @@ impl Dispatch<'_> {
                     if method == Method::CodeAction && matches!(err, CoreError::InvalidInput(_)) {
                         return Err(err);
                     }
-                    if matches!(binding.source, Source::Extension(_)) {
+                    if matches!(
+                        binding.source,
+                        Source::Extension(_) | Source::PluginServer(_)
+                    ) {
                         // Never replace a rejected guest edit with another edit.
                         if matches!(method, Method::Rename | Method::CodeAction | Method::Format) {
                             return Err(err);
