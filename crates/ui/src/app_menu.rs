@@ -410,6 +410,11 @@ fn view_menu() -> Item {
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
+    items.push(action_if(
+        store::git::selected().is_some(),
+        "vcs.open",
+        plugins::vcs::graph::toggle,
+    ));
     items.push(Item::separator());
     for tab in [
         RightPanelTab::Notifications,
