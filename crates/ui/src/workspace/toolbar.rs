@@ -904,7 +904,7 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
-    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 4);
+    let mut entries = Vec::with_capacity(SETTINGS_MENU_ITEMS.len() * 2 + 6);
     for (idx, spec) in SETTINGS_MENU_ITEMS.iter().enumerate() {
         if idx > 0 {
             entries.push(menu_divider().into_element());
@@ -952,6 +952,21 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
             Some(Lucide::Keyboard),
             tr("workbench.keymap"),
             crate::workbench::keymap_quick_menu_entries(keymap_prefix),
+        )
+        .into_element(),
+    );
+    let (view_mode_id, view_mode_prefix) = if overflow_menu {
+        ("toolbar.overflow.view_mode", "toolbar.overflow.view_mode")
+    } else {
+        ("toolbar.settings.view_mode", "toolbar.settings.view_mode")
+    };
+    entries.push(menu_divider().into_element());
+    entries.push(
+        crate::controls::context_submenu_with_id(
+            view_mode_id,
+            Some(Lucide::Eye),
+            tr("stripe.view_mode"),
+            crate::app_menu::view_mode_quick_menu_entries(view_mode_prefix),
         )
         .into_element(),
     );
@@ -3882,6 +3897,85 @@ mod tests {
         app.wait_for("id:toolbar.settings.keymap.open")?;
         app.press("id:toolbar.settings.keymap.open")?;
         app.wait_for("text:page=Keymap")?;
+        Ok(())
+    }
+
+    #[test]
+    fn settings_gear_menu_syncs_view_mode_with_system_menu() -> Result<(), String> {
+        #[component]
+        fn GearViewModeHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(settings_menu())
+                .child(text(|| {
+                    format!(
+                        "presentation={} distraction={}",
+                        store::presentation_mode_active(),
+                        store::distraction_free()
+                    )
+                }))
+                .child(text(|| {
+                    format!(
+                        "toolbar={} bars={} status={}",
+                        store::toolbar_visible(),
+                        store::tool_window_bars_visible(),
+                        store::status_bar_visible()
+                    )
+                }))
+                .child(
+                    nsh_base::button()
+                        .test_id("system-toggle-presentation")
+                        .on_press(store::toggle_presentation_mode)
+                        .child(text("System Presentation")),
+                )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<GearViewModeHarness>(),
+        ))
+        .unwrap();
+        let gone = std::time::Duration::from_secs(2);
+        app.wait_for("id:menu.settings")?;
+        app.wait_for("text:presentation=false distraction=false")?;
+
+        // Open gear menu and cancel with Escape -> unchanged.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.view_mode")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:toolbar.settings.view_mode", gone)?;
+        app.wait_for("text:presentation=false distraction=false")?;
+
+        // Toggle Distraction Free Mode on and back off -> restores layout.
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.view_mode")?;
+        app.press("id:toolbar.settings.view_mode")?;
+        app.wait_for("id:toolbar.settings.view_mode.distraction_free")?;
+        app.press("id:toolbar.settings.view_mode.distraction_free")?;
+        app.wait_for("text:presentation=false distraction=true")?;
+
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.view_mode")?;
+        app.press("id:toolbar.settings.view_mode")?;
+        app.wait_for("id:toolbar.settings.view_mode.distraction_free")?;
+        app.press("id:toolbar.settings.view_mode.distraction_free")?;
+        app.wait_for("text:presentation=false distraction=false")?;
+
+        // Toggle Presentation Mode via system menu path -> gear menu reflects active state.
+        app.press("id:system-toggle-presentation")?;
+        app.wait_for("text:presentation=true distraction=false")?;
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.view_mode")?;
+        app.press("id:toolbar.settings.view_mode")?;
+        app.wait_for("id:toolbar.settings.view_mode.presentation_mode")?;
+        app.press("id:toolbar.settings.view_mode.presentation_mode")?;
+        app.wait_for("text:presentation=false distraction=false")?;
         Ok(())
     }
 }

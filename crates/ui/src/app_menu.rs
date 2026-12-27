@@ -9,7 +9,7 @@ use nsh_core::{
 
 use crate::store::configurations as profiles;
 use crate::{
-    i18n::tr_string,
+    i18n::{tr, tr_string},
     plugins,
     store::{self, AppScreen, BottomTab, LeftToolTab, RightPanelTab, SplitDirection},
 };
@@ -24,6 +24,73 @@ pub(crate) fn distraction_free() -> bool {
 }
 fn toggle_distraction_free() {
     store::toggle_distraction_free();
+}
+
+pub(crate) fn view_mode_quick_menu_entries(prefix: &'static str) -> Vec<AnyElement> {
+    let presentation_id = format!("{prefix}.presentation_mode");
+    let distraction_id = format!("{prefix}.distraction_free");
+    let toolbar_id = format!("{prefix}.toolbar");
+    let bars_id = format!("{prefix}.tool_window_bars");
+    let status_id = format!("{prefix}.status_bar");
+    vec![
+        crate::controls::icon_menu_check_action_with_shortcut(
+            store::presentation_mode_active,
+            || {
+                if store::presentation_mode_active() {
+                    tr("menu.exit_presentation_mode")()
+                } else {
+                    tr("menu.presentation_mode")()
+                }
+            },
+            "",
+            store::toggle_presentation_mode,
+        )
+        .test_id(&presentation_id)
+        .into_element(),
+        crate::controls::icon_menu_check_action_with_shortcut(
+            distraction_free,
+            || {
+                if distraction_free() {
+                    tr("menu.exit_distraction_free")()
+                } else {
+                    tr("menu.distraction_free")()
+                }
+            },
+            "",
+            toggle_distraction_free,
+        )
+        .disabled(store::presentation_mode_active)
+        .test_id(&distraction_id)
+        .into_element(),
+        crate::controls::menu_divider().into_element(),
+        crate::controls::icon_menu_check_action_with_shortcut(
+            store::toolbar_visible,
+            tr("menu.toolbar"),
+            "",
+            store::toggle_toolbar,
+        )
+        .disabled(store::distraction_free_layout)
+        .test_id(&toolbar_id)
+        .into_element(),
+        crate::controls::icon_menu_check_action_with_shortcut(
+            store::tool_window_bars_visible,
+            tr("menu.tool_window_bars"),
+            "",
+            store::toggle_tool_window_bars,
+        )
+        .disabled(store::distraction_free_layout)
+        .test_id(&bars_id)
+        .into_element(),
+        crate::controls::icon_menu_check_action_with_shortcut(
+            store::status_bar_visible,
+            tr("menu.status_bar"),
+            "",
+            store::toggle_status_bar,
+        )
+        .disabled(store::distraction_free_layout)
+        .test_id(&status_id)
+        .into_element(),
+    ]
 }
 
 fn presentation_mode_item() -> Item {
