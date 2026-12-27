@@ -49,7 +49,6 @@ use watcher::WorkspaceWatcher;
 static PREFERENCES_REVISION: AtomicUsize = AtomicUsize::new(0);
 
 /// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
-#[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
     git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
@@ -57,6 +56,15 @@ pub struct ProjectManager {
     watcher: WorkspaceWatcher,
     history: history::Tracker,
     sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    plugins: std::sync::RwLock<Option<std::sync::Arc<dyn open_deveco_core::plugin::PluginService>>>,
+}
+
+impl std::fmt::Debug for ProjectManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectManager")
+            .field("project_directory", &self.project_directory)
+            .finish_non_exhaustive()
+    }
 }
 
 // This local history stores only socket addresses, never device serial
@@ -101,7 +109,37 @@ impl ProjectManager {
             watcher: WorkspaceWatcher::new(),
             history: Default::default(),
             sdk_cancels: Default::default(),
+            plugins: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Attach the plugin host service used to enforce bounded `vcs.preCommit` hooks.
+    pub fn attach_plugins(
+        &self,
+        plugins: std::sync::Arc<dyn open_deveco_core::plugin::PluginService>,
+    ) {
+        *self.plugins.write().unwrap_or_else(|e| e.into_inner()) = Some(plugins);
+    }
+
+    fn enforce_vcs_pre_commit(
+        &self,
+        workspace_root: &Path,
+        operation: &open_deveco_core::plugin::vcs::Operation,
+        confirmation: Option<&open_deveco_core::plugin::vcs::Preview>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<()> {
+        let Some(preview) = confirmation else {
+            return Ok(());
+        };
+        let Some(plugins) = self
+            .plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Ok(());
+        };
+        enforce_vcs_pre_commit_with_service(&plugins, workspace_root, operation, preview, cancel)
     }
 
     /// Use a local project directory as the starting point for the host's folder browser.
@@ -147,6 +185,65 @@ impl ProjectManager {
     pub fn db_path(&self) -> &Path {
         self.db.db_path()
     }
+}
+
+fn enforce_vcs_pre_commit_with_service(
+    plugins: &std::sync::Arc<dyn open_deveco_core::plugin::PluginService>,
+    workspace_root: &Path,
+    operation: &open_deveco_core::plugin::vcs::Operation,
+    preview: &open_deveco_core::plugin::vcs::Preview,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> CoreResult<()> {
+    use open_deveco_core::plugin::vcs::{Operation, Workflow};
+    let (message, amend, explicit_only) = match operation {
+        Operation::Commit { message } => (message.clone(), false, None),
+        Operation::CommitFile { path, message } => (message.clone(), false, Some(path.clone())),
+        Operation::Amend { message } => (message.clone(), true, None),
+        Operation::Workflow(Workflow::Commit {
+            message,
+            only,
+            options,
+        }) => (message.clone(), options.amend, only.clone()),
+        _ => return Ok(()),
+    };
+    let mut files: Vec<String> = Vec::new();
+    if let Some(only) = explicit_only {
+        files.push(only);
+    } else if let Some(patch) = &preview.patch {
+        for line in patch.lines() {
+            if let Some(path) = line
+                .strip_prefix("+++ b/")
+                .or_else(|| line.strip_prefix("+++ "))
+                .map(str::trim)
+                .filter(|p| {
+                    !p.is_empty()
+                        && *p != "/dev/null"
+                        && open_deveco_core::plugin::vcs::valid_path(p)
+                })
+            {
+                let owned = path.to_owned();
+                if !files.contains(&owned) {
+                    files.push(owned);
+                }
+            }
+        }
+    }
+    let input = open_deveco_core::plugin::VcsPreCommitInput {
+        workspace_root: workspace_root.to_string_lossy().into_owned(),
+        message,
+        files,
+        amend,
+    };
+    let outcome = open_deveco_core::plugin::invoke_vcs_pre_commit(plugins, &input, cancel);
+    if !outcome.allowed {
+        let reason = outcome
+            .reason
+            .unwrap_or_else(|| "Rejected by vcs.preCommit hook".into());
+        return Err(CoreError::InvalidInput(format!(
+            "vcs.preCommit blocked commit: {reason}"
+        )));
+    }
+    Ok(())
 }
 
 impl ProjectService for ProjectManager {
@@ -1738,6 +1835,12 @@ impl ProjectService for ProjectManager {
         workspace_root: &Path,
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
+        self.enforce_vcs_pre_commit(
+            workspace_root,
+            &request.operation,
+            request.confirmation.as_ref(),
+            None,
+        )?;
         self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
@@ -1758,6 +1861,24 @@ impl ProjectService for ProjectManager {
         plan: &open_deveco_core::git_sync::Plan,
         task: &open_deveco_core::TaskContext,
     ) -> CoreResult<open_deveco_core::git_sync::Outcome> {
+        if let Some(plugins) = self
+            .plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            for step in &plan.steps {
+                if let Some(preview) = &step.preview {
+                    enforce_vcs_pre_commit_with_service(
+                        &plugins,
+                        &step.root,
+                        &plan.operation,
+                        preview,
+                        Some(task.flag()),
+                    )?;
+                }
+            }
+        }
         self.with_git_task(Some(task), || git::vcs::sync::apply(plan, task))
     }
 
@@ -1768,6 +1889,12 @@ impl ProjectService for ProjectManager {
         task: &open_deveco_core::TaskContext,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
         task.check()?;
+        self.enforce_vcs_pre_commit(
+            workspace_root,
+            &request.operation,
+            request.confirmation.as_ref(),
+            Some(task.flag()),
+        )?;
         self.with_git_task(Some(task), || git::vcs::execute(workspace_root, request))
     }
 
@@ -3366,5 +3493,118 @@ mod configuration_tests {
         assert!(!file.exists());
         saved.active = 2;
         assert!(reopened.save_run_configurations(root, &saved).is_err());
+    }
+
+    #[test]
+    fn vcs_pre_commit_hook_blocks_invalid_git_commit_and_preserves_head() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_IDE_EVENTS, PluginInfo, PluginService, Request, Response, vcs,
+        };
+        use std::process::Command;
+
+        struct HookPlugin {
+            catalog: Catalog,
+            allow: std::sync::atomic::AtomicBool,
+        }
+        impl PluginService for HookPlugin {
+            fn catalog(&self) -> std::sync::Arc<Catalog> {
+                std::sync::Arc::new(self.catalog.clone())
+            }
+            fn invoke(&self, request: Request) -> Result<Response, String> {
+                if request.data["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("BLOCK"))
+                    && !self.allow.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Ok(Response {
+                        data: serde_json::json!({
+                            "allow": false,
+                            "reason": "Missing ticket ID in commit message"
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Ok(Response {
+                    data: serde_json::json!({"allow": true}),
+                    ..Default::default()
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out);
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "dev@example.com"]);
+        run_git(&["config", "user.name", "Dev"]);
+        std::fs::write(root.join("Index.ets"), "let a = 1;\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "initial"]);
+        let initial_head = run_git(&["rev-parse", "HEAD"]);
+
+        std::fs::write(root.join("Index.ets"), "let a = 2;\n").unwrap();
+        run_git(&["add", "Index.ets"]);
+
+        let db = root.join(".project-test.db");
+        let manager = ProjectManager::with_db_path(db);
+        let plugin = std::sync::Arc::new(HookPlugin {
+            catalog: Catalog {
+                generation: 1,
+                plugins: vec![PluginInfo {
+                    id: "compliance".into(),
+                    enabled: true,
+                    permissions: vec!["extension.ide.events".into()],
+                    ..Default::default()
+                }],
+                extensions: vec![Extension {
+                    id: "compliance.preCommit".into(),
+                    plugin_id: "compliance".into(),
+                    point: POINT_IDE_EVENTS.into(),
+                    version: 1,
+                    executable: true,
+                    config: serde_json::json!({"events": ["vcs.preCommit"]}),
+                }],
+                ..Default::default()
+            },
+            allow: std::sync::atomic::AtomicBool::new(false),
+        });
+        manager.attach_plugins(plugin.clone());
+
+        let preview_req = vcs::Request {
+            provider: String::new(),
+            generation: 0,
+            operation: vcs::Operation::Commit {
+                message: "BLOCK bad commit".into(),
+            },
+            git: None,
+            confirmation: None,
+        };
+        let vcs::Response::Preview(preview) = manager.git_vcs(root, &preview_req).unwrap() else {
+            panic!("expected commit preview");
+        };
+        let confirmed_req = vcs::Request {
+            confirmation: Some(preview),
+            ..preview_req
+        };
+        let err = manager.git_vcs(root, &confirmed_req).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Missing ticket ID in commit message")
+        );
+        assert_eq!(run_git(&["rev-parse", "HEAD"]), initial_head);
+
+        plugin
+            .allow
+            .store(true, std::sync::atomic::Ordering::Release);
+        manager.git_vcs(root, &confirmed_req).unwrap();
+        assert_ne!(run_git(&["rev-parse", "HEAD"]), initial_head);
     }
 }

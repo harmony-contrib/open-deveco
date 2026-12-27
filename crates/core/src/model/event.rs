@@ -37,6 +37,7 @@ pub struct PreviewSnapshot {
     pub components: std::collections::BTreeMap<String, PreviewComponentSummary>,
     pub rich_previewer_path: Option<PathBuf>,
     pub notes: String,
+    pub plugin_extensions: Vec<crate::plugin::PluginPreviewInspection>,
 }
 
 impl PreviewSnapshot {
@@ -110,6 +111,8 @@ pub struct ProfileReport {
     pub energy: Vec<crate::energy::EnergySample>,
     pub timeline: Vec<crate::ProfilePoint>,
     pub summary: String,
+    #[serde(default)]
+    pub plugin_analyses: Vec<crate::plugin::PluginProfilerAnalysis>,
 }
 
 /// 跨模块日志记录等级（默认 `Error`，支持运行期设置切换）。

@@ -283,6 +283,10 @@ pub(super) fn deploy(debug: bool) {
             configurations::active_bundle(s),
         )
     });
+    if config.kind == open_deveco_core::RunConfigurationKind::Plugin {
+        super::build::trigger_plugin_execution(&config, debug);
+        return;
+    }
     if let BuildTarget::ArkUiX(target) = config.target {
         super::arkui_x::run(req, config, target, debug);
         return;

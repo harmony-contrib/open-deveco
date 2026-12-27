@@ -166,8 +166,14 @@ fn tree(panel: Panel) -> impl IntoElement {
 }
 
 pub(super) fn pane(panel: Panel) -> impl IntoElement {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
     let viewport = panel.views[panel.index];
     let filter = Filter::new();
+    let plugin_extensions = signal(Vec::<open_deveco_core::plugin::PluginPreviewInspection>::new());
+    let plugin_seq = Arc::new(AtomicU64::new(0));
     let cursor = computed(|| {
         (
             store::active_file_snapshot().map(|(path, _)| path),
@@ -202,6 +208,39 @@ pub(super) fn pane(panel: Panel) -> impl IntoElement {
             viewport.selected.set(index);
         }
     });
+    let seq_for_effect = plugin_seq.clone();
+    effect(move || {
+        let index = viewport.selected.get().unwrap_or(0);
+        let selected_preview_node = viewport.components.with(|nodes| {
+            nodes.get(index).map(|node| open_deveco_core::PreviewNode {
+                kind: node.widget_type.clone(),
+                label: node.text.clone(),
+                depth: node.depth,
+                props: node.attributes.clone(),
+            })
+        });
+        let snapshot = panel.snapshot.with(|snap| snap.clone());
+        let seq = seq_for_effect.fetch_add(1, Ordering::AcqRel) + 1;
+        let (Some(snap), Some(selected_node)) = (snapshot, selected_preview_node) else {
+            plugin_extensions.set(Vec::new());
+            return;
+        };
+        let preview = app_services().preview;
+        if preview.plugin_preview_extensions().is_empty() {
+            plugin_extensions.set(Vec::new());
+            return;
+        }
+        let seq_done = seq_for_effect.clone();
+        spawn(async move {
+            let items =
+                blocking(move || preview.inspect_with_plugins(&snap, Some(&selected_node))).await;
+            if seq_done.load(Ordering::Acquire) == seq
+                && let Ok(list) = items
+            {
+                plugin_extensions.set(list);
+            }
+        });
+    });
     v_resizable()
         .size_full()
         .min_h(px(0.))
@@ -234,11 +273,169 @@ pub(super) fn pane(panel: Panel) -> impl IntoElement {
                                     if node.rect.is_some() && !filter.searching() {
                                         list = list.child(filter.box_model(&node));
                                     }
-                                    list = list.child(filter.groups(node.attributes));
+                                    list = list.child(filter.groups(node.attributes.clone()));
+                                    let extensions = plugin_extensions.get();
+                                    let mut plugin_rows = Vec::new();
+                                    for ext in extensions {
+                                        if !ext.summary.is_empty()
+                                            && filter.matches(&ext.title, &ext.summary)
+                                        {
+                                            plugin_rows.push(
+                                                crate::panels::inspector::inspector_kv_row(
+                                                    ext.title.clone(),
+                                                    ext.summary,
+                                                    true,
+                                                )
+                                                .into_element(),
+                                            );
+                                        }
+                                        for (k, v) in ext.properties {
+                                            if filter.matches(&k, &v) {
+                                                plugin_rows.push(
+                                                    crate::panels::inspector::inspector_kv_row(
+                                                        k, v, true,
+                                                    )
+                                                    .into_element(),
+                                                );
+                                            }
+                                        }
+                                        for diag in ext.diagnostics {
+                                            let key =
+                                                format!("{} ({})", diag.component, diag.severity);
+                                            if filter.matches(&key, &diag.message) {
+                                                plugin_rows.push(
+                                                    crate::panels::inspector::inspector_kv_row(
+                                                        key,
+                                                        diag.message,
+                                                        true,
+                                                    )
+                                                    .into_element(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if !plugin_rows.is_empty() {
+                                        list = list.child(
+                                            text(tr("panels.preview_plugin_extensions"))
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(|| theme().ring),
+                                        );
+                                        for row in plugin_rows {
+                                            list = list.child(row);
+                                        }
+                                    }
                                 }
                                 list.into_element()
                             })),
                     ),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::plugin::{PluginPreviewInspection, PreviewExtensionSpec};
+    use open_deveco_core::{CoreResult, PreviewService};
+    use std::sync::Arc;
+
+    struct Restore(open_deveco_core::AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::services::set_app_services(self.0.clone());
+        }
+    }
+
+    struct MockPreviewSvc;
+    impl PreviewService for MockPreviewSvc {
+        fn name(&self) -> &'static str {
+            "mock-preview"
+        }
+        fn state(&self) -> PreviewState {
+            PreviewState::Stopped
+        }
+        fn start_preview(&self, _: &std::path::Path) -> CoreResult<()> {
+            Ok(())
+        }
+        fn stop_preview(&self) -> CoreResult<()> {
+            Ok(())
+        }
+        fn render_snapshot(
+            &self,
+            _: &std::path::Path,
+            _: Option<&str>,
+            _: &ToolchainSettings,
+        ) -> CoreResult<PreviewSnapshot> {
+            unreachable!()
+        }
+        fn plugin_preview_extensions(&self) -> Vec<PreviewExtensionSpec> {
+            vec![PreviewExtensionSpec {
+                id: "prev.a11y".into(),
+                plugin_id: "prev".into(),
+                title: "A11y Audit".into(),
+                ..Default::default()
+            }]
+        }
+        fn inspect_with_plugins(
+            &self,
+            _: &PreviewSnapshot,
+            _: Option<&PreviewNode>,
+        ) -> Vec<PluginPreviewInspection> {
+            vec![PluginPreviewInspection {
+                extension_id: "prev.a11y".into(),
+                plugin_id: "prev".into(),
+                title: "A11y Audit".into(),
+                summary: "1 node checked".into(),
+                properties: vec![
+                    ("a11yRole".into(), "button".into()),
+                    ("contrastRatio".into(), "7.2".into()),
+                ],
+                diagnostics: vec![],
+            }]
+        }
+    }
+
+    #[test]
+    fn preview_plugin_extensions_render_off_thread_and_honor_filter() -> Result<(), String> {
+        let prev = app_services();
+        let _restore = Restore(prev.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            preview: Arc::new(MockPreviewSvc),
+            ..crate::services::test_services()
+        });
+
+        #[component]
+        fn InspectHarness() -> impl IntoElement {
+            let panel = Panel::new();
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+                panel.snapshot.set(Some(PreviewSnapshot {
+                    component_name: "Index".into(),
+                    ..Default::default()
+                }));
+                install(
+                    panel.views[0],
+                    vec![UiInspectorNode {
+                        id: "btn_1".into(),
+                        widget_type: "Button".into(),
+                        text: "Go".into(),
+                        ..Default::default()
+                    }],
+                );
+                panel.views[0].selected.set(Some(0));
+            });
+            view().size_full().child(pane(panel))
+        }
+
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<InspectHarness>());
+        cfg.viewport = Size::new(px(640.), px(640.));
+        let mut app = nsh_testing::Headless::start(cfg).unwrap();
+        app.wait_for("a11yRole")?;
+        app.wait_for("contrastRatio")?;
+        app.type_text("id:inspector.attribute-search", "contrastRatio")?;
+        app.wait_for("contrastRatio")?;
+        app.wait_for_gone("a11yRole", Duration::from_secs(1))
+    }
 }

@@ -1179,4 +1179,50 @@ mod quality_tests {
         assert!(quality_has_profiler(Rule::Freeze));
         assert!(!quality_has_profiler(Rule::Debuggable));
     }
+
+    #[test]
+    fn profiler_renders_plugin_analyzer_findings_and_lane() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Points, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PluginAnalysisHarness() -> impl IntoElement {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            state().update(|s| {
+                s.kind = Some(Kind::Frame);
+                s.report = Some(Arc::new(open_deveco_core::ProfileReport {
+                    kind: Some(Kind::Frame),
+                    duration_ms: 42,
+                    plugin_analyses: vec![open_deveco_core::plugin::PluginProfilerAnalysis {
+                        analyzer_id: "jank.ext".into(),
+                        plugin_id: "jank".into(),
+                        title: "Jank Analyzer".into(),
+                        lane_name: "Custom Frame Lane".into(),
+                        summary: "1 frame exceeded budget".into(),
+                        points: Vec::new(),
+                        findings: vec![open_deveco_core::plugin::PluginProfilerFinding {
+                            severity: "warning".into(),
+                            title: "Slow build()".into(),
+                            detail: "28.4ms > 16.6ms".into(),
+                            symbol: None,
+                            duration_ms: Some(28.4),
+                        }],
+                    }],
+                    ..Default::default()
+                }));
+            });
+            super::super::profiler_body()
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(960.0), Points(640.0)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<PluginAnalysisHarness>())
+        })
+        .unwrap();
+        app.wait_for("id:profiler.plugin-analyses")?;
+        app.wait_for("Custom Frame Lane · 1 frame exceeded budget")?;
+        app.wait_for("[warning] Slow build(): 28.4ms > 16.6ms")?;
+        Ok(())
+    }
 }

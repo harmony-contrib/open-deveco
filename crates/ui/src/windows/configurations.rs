@@ -296,6 +296,27 @@ fn sidebar() -> impl IntoElement {
     let expanded = signal(true);
     let hot = signal(false);
     let rows = computed(profiles::grouped_rows);
+    let runnable_candidates = signal(Vec::<(String, String, String, std::path::PathBuf)>::new());
+    let runnable_seq = signal(0u64);
+    effect(move || {
+        if !profiles::is_open() {
+            return;
+        }
+        let next = runnable_seq.get_untracked().wrapping_add(1);
+        runnable_seq.set(next);
+        let Some((path, language, text)) = profiles::active_file_runnable_input() else {
+            runnable_candidates.set(Vec::new());
+            return;
+        };
+        spawn(async move {
+            if let Ok(found) =
+                blocking(move || profiles::resolve_runnable_candidates(path, language, text)).await
+                && runnable_seq.get_untracked() == next
+            {
+                runnable_candidates.set(found);
+            }
+        });
+    });
     view()
         .w(relative(0.285))
         .min_w(px(136.))
@@ -341,7 +362,32 @@ fn sidebar() -> impl IntoElement {
                                 menu_action(tr(kind.label_key()), move || profiles::add_kind(kind))
                                     .test_id(&format!("run-config-add-{kind:?}"))
                             },
-                        )),
+                        ))
+                        .children(profiles::plugin_run_types().into_iter().map(|spec| {
+                            let spec_id = spec.id.clone();
+                            menu_action(spec.title, move || profiles::add_plugin_kind(&spec_id))
+                                .test_id(&format!("run-config-add-plugin.{}", spec.id))
+                        }))
+                        .child(dynamic(move || {
+                            runnable_candidates
+                                .get()
+                                .into_iter()
+                                .map(|(label, kind, name, path)| {
+                                    menu_action(label, move || {
+                                        if profiles::match_and_add_runnable(
+                                            &kind,
+                                            &name,
+                                            Some(&path),
+                                        )
+                                        .is_some()
+                                        {
+                                            profiles::open();
+                                        }
+                                    })
+                                    .into_element()
+                                })
+                                .collect::<Vec<_>>()
+                        })),
                 )
                 .child(
                     icon_button(
@@ -472,6 +518,9 @@ fn sidebar() -> impl IntoElement {
                                         }
                                         open_deveco_core::RunConfigurationKind::HvigorTask => {
                                             Lucide::Hammer
+                                        }
+                                        open_deveco_core::RunConfigurationKind::Plugin => {
+                                            Lucide::Puzzle
                                         }
                                     },
                                     15.,
@@ -1721,6 +1770,139 @@ mod tests {
         assert_eq!(
             summary,
             vec![("Gamma", false), ("Zeta", true), ("Zeta (2)", false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_run_configuration_creates_validates_and_matches_runnable_in_headless()
+    -> Result<(), String> {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_RUN_CONFIGURATION_TYPE, PluginInfo, PluginService, Request,
+            Response,
+        };
+        struct MockPlugins(Catalog);
+        impl PluginService for MockPlugins {
+            fn catalog(&self) -> std::sync::Arc<Catalog> {
+                std::sync::Arc::new(self.0.clone())
+            }
+            fn invoke(&self, _request: Request) -> Result<Response, String> {
+                Ok(Response {
+                    data: serde_json::json!({
+                        "valid": true,
+                        "errors": [],
+                        "logs": ["ran plugin task"],
+                        "summary": "Verified 1 target",
+                        "exit_code": 0
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let (_guard, saved) = install_memory_project();
+        let current = crate::services::app_services();
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: std::sync::Arc::new(MockPlugins(Catalog {
+                generation: 1,
+                plugins: vec![PluginInfo {
+                    id: "custom.runner".into(),
+                    enabled: true,
+                    permissions: vec!["extension.run.configurationType".into()],
+                    ..Default::default()
+                }],
+                extensions: vec![Extension {
+                    id: "custom.runner.ark".into(),
+                    plugin_id: "custom.runner".into(),
+                    point: POINT_RUN_CONFIGURATION_TYPE.into(),
+                    version: 1,
+                    executable: true,
+                    config: serde_json::json!({
+                        "type_id": "ark-custom",
+                        "title": "Custom Ark Script",
+                        "runnable_kinds": ["custom.script"],
+                        "fields": [
+                            { "key": "script", "label": "Script Path", "kind": "path", "required": true, "default": "scripts/run.ets" }
+                        ]
+                    }),
+                }],
+                ..Default::default()
+            })),
+            ..current
+        });
+
+        #[component]
+        fn PluginConfigHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                let project = open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root: std::env::temp_dir().join("open-deveco-test-plugin-cfg"),
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![open_deveco_core::ModuleInfo {
+                        name: "entry".into(),
+                        kind: open_deveco_core::ModuleKind::Entry,
+                        root: std::env::temp_dir()
+                            .join("open-deveco-test-plugin-cfg")
+                            .join("entry"),
+                        targets: vec![open_deveco_core::ModuleTargetInfo {
+                            name: "default".into(),
+                            apply_to_products: vec!["default".into()],
+                        }],
+                        abilities: vec!["EntryAbility".into()],
+                        device_types: vec![],
+                    }],
+                    products: vec![open_deveco_core::ProductInfo {
+                        name: "default".into(),
+                        ..Default::default()
+                    }],
+                    build_modes: vec!["debug".into(), "release".into()],
+                };
+                profiles::seed_profiles_for_test(
+                    project,
+                    open_deveco_core::RunConfigurations {
+                        items: vec![open_deveco_core::RunConfiguration::default()],
+                        active: 0,
+                    },
+                );
+                profiles::open();
+            });
+            view().size_full().child(when(profiles::is_open, content))
+        }
+
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<PluginConfigHarness>());
+        cfg.viewport = Size::new(px(960.), px(720.));
+        let mut app = Headless::start(cfg).unwrap();
+
+        app.wait_for("Add Configuration")?;
+        app.press("Add Configuration")?;
+        app.wait_for("id:run-config-add-plugin.custom.runner.ark")?;
+        app.press("id:run-config-add-plugin.custom.runner.ark")?;
+        app.wait_for("id:run-config-plugin-field.script")?;
+        app.clear("id:run-config-plugin-field.script")?;
+        app.press("id:apply-profile")?;
+        app.wait_for("id:run-config-error")?;
+        app.type_text("id:run-config-plugin-field.script", "scripts/custom.ets")?;
+        app.press("id:run-config-plugin-validate")?;
+        app.wait_for("Verified 1 target")?;
+        app.clear("id:run-config-plugin-field.script")?;
+        app.wait_for_gone("Verified 1 target", Duration::from_secs(1))?;
+        app.type_text("id:run-config-plugin-field.script", "scripts/custom.ets")?;
+        app.press("id:ok-profile")?;
+        app.wait_for_gone("id:run-config-plugin-field.script", Duration::from_secs(1))?;
+
+        let persisted = saved.lock().unwrap();
+        let last = persisted.last().expect("saved profiles");
+        let plugin_cfg = last
+            .items
+            .iter()
+            .find(|c| c.kind == open_deveco_core::RunConfigurationKind::Plugin)
+            .expect("persisted plugin config");
+        assert_eq!(plugin_cfg.plugin_type, "custom.runner.ark");
+        assert_eq!(
+            plugin_cfg.plugin_fields.get("script").map(String::as_str),
+            Some("scripts/custom.ets")
         );
         Ok(())
     }

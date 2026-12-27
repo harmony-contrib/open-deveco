@@ -24,7 +24,7 @@ mod ui_record;
 mod view_debugging;
 
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use open_deveco_core::arkui_x::{ArkUiXRun, ArkUiXTarget, ArkUiXToolchainSettings};
 use open_deveco_core::{
@@ -37,13 +37,20 @@ pub use terminal::PtyTerminalManager;
 use hilog::HiLogStream;
 
 /// 设备与 HiLog 管理器。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DeviceManager {
     toolchain: RwLock<ToolchainSettings>,
     hilog: HiLogStream,
     launches: launch::Launches,
     emulators: emulator::Manager,
     recordings: ui_record::Recordings,
+    plugins: RwLock<Option<Arc<dyn open_deveco_core::plugin::PluginService>>>,
+}
+
+impl std::fmt::Debug for DeviceManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceManager").finish_non_exhaustive()
+    }
 }
 
 impl DeviceManager {
@@ -54,7 +61,13 @@ impl DeviceManager {
             launches: launch::Launches::default(),
             emulators: emulator::Manager::default(),
             recordings: ui_record::Recordings::default(),
+            plugins: RwLock::new(None),
         }
+    }
+
+    /// Attach plugin host service for `device.inspectorAction` inspection extensions.
+    pub fn attach_plugins(&self, plugins: Arc<dyn open_deveco_core::plugin::PluginService>) {
+        *self.plugins.write().unwrap_or_else(|e| e.into_inner()) = Some(plugins);
     }
 
     fn current_toolchain(&self) -> ToolchainSettings {
@@ -637,7 +650,25 @@ impl DeviceService for DeviceManager {
         quality::faults(&raw)
     }
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
-        inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
+        let mut snapshot = inspector::capture_ui_inspector(&self.current_toolchain(), device_id)?;
+        if let Some(plugins) = self
+            .plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            for action in open_deveco_core::plugin::device_inspector_actions(&plugins.catalog()) {
+                if action.requires_selected_node {
+                    continue;
+                }
+                if let Ok(decoration) = open_deveco_core::plugin::run_device_inspector_action(
+                    &plugins, &action.id, device_id, &snapshot, None,
+                ) {
+                    snapshot.plugin_decorations.push(decoration);
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     fn read_fault_log_full(&self, device_id: &str, file_name: &str) -> CoreResult<String> {
@@ -646,6 +677,43 @@ impl DeviceService for DeviceManager {
 
     fn pull_fault_logs(&self, device_id: &str, limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         inspector::pull_fault_logs(&self.current_toolchain(), device_id, limit)
+    }
+
+    fn plugin_inspector_actions(&self) -> Vec<open_deveco_core::plugin::DeviceInspectorActionSpec> {
+        let Some(plugins) = self
+            .plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Vec::new();
+        };
+        open_deveco_core::plugin::device_inspector_actions(&plugins.catalog())
+    }
+
+    fn run_plugin_inspector_action(
+        &self,
+        action_id: &str,
+        device_id: &str,
+        snapshot: &UiInspectorSnapshot,
+        selected_node: Option<&UiInspectorNode>,
+    ) -> CoreResult<open_deveco_core::plugin::PluginDeviceDecoration> {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(open_deveco_core::CoreError::NotImplemented(
+                "plugin host not attached",
+            ))?;
+        open_deveco_core::plugin::run_device_inspector_action(
+            &plugins,
+            action_id,
+            device_id,
+            snapshot,
+            selected_node,
+        )
+        .map_err(open_deveco_core::CoreError::InvalidInput)
     }
 }
 
@@ -995,5 +1063,70 @@ esac
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_inspector_actions_execute_and_respect_permissions() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_DEVICE_INSPECTOR_ACTION, PluginInfo, PluginService, Request,
+            Response,
+        };
+        struct InspectorPlugins(Catalog);
+        impl PluginService for InspectorPlugins {
+            fn catalog(&self) -> std::sync::Arc<Catalog> {
+                std::sync::Arc::new(self.0.clone())
+            }
+            fn invoke(&self, request: Request) -> Result<Response, String> {
+                assert_eq!(request.command, "dev.inspect.highlight");
+                Ok(Response {
+                    data: serde_json::json!({
+                        "summary": "Node uses 4K image",
+                        "status_badge": "Audit",
+                        "highlights": ["hero_img"],
+                        "attributes": [["plugin.imageAudit", "oversized"]]
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let dm = DeviceManager::new();
+        dm.attach_plugins(std::sync::Arc::new(InspectorPlugins(Catalog {
+            generation: 1,
+            plugins: vec![PluginInfo {
+                id: "dev.inspect".into(),
+                enabled: true,
+                permissions: vec!["extension.device.inspectorAction".into()],
+                ..Default::default()
+            }],
+            extensions: vec![Extension {
+                id: "dev.inspect.highlight".into(),
+                plugin_id: "dev.inspect".into(),
+                point: POINT_DEVICE_INSPECTOR_ACTION.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"title": "Audit Image", "widget_types": ["Image"]}),
+            }],
+            ..Default::default()
+        })));
+        let actions = dm.plugin_inspector_actions();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].title, "Audit Image");
+        let node = UiInspectorNode {
+            id: "hero_img".into(),
+            widget_type: "Image".into(),
+            ..Default::default()
+        };
+        let snap = UiInspectorSnapshot {
+            nodes: vec![node.clone()],
+            ..Default::default()
+        };
+        let dec = dm
+            .run_plugin_inspector_action("dev.inspect.highlight", "dev-1", &snap, Some(&node))
+            .unwrap();
+        assert_eq!(dec.highlights, vec!["hero_img"]);
+        assert_eq!(
+            dec.attributes,
+            vec![("plugin.imageAudit".into(), "oversized".into())]
+        );
     }
 }

@@ -4,6 +4,84 @@ use super::*;
 use crate::plugins::EditorTarget;
 use nsh_base::editor::{EditorEdit, EditorPosition, EditorRange, EditorSelection};
 
+pub(in crate::store) fn has_will_save_hooks(catalog: &open_deveco_core::plugin::Catalog) -> bool {
+    catalog.extensions.iter().any(|ext| {
+        ext.executable
+            && ext.version == 1
+            && catalog
+                .plugins
+                .iter()
+                .any(|p| p.id == ext.plugin_id && p.enabled)
+            && ((ext.point == open_deveco_core::plugin::POINT_IDE_EVENTS
+                && catalog.has_permission(&ext.plugin_id, "extension.ide.events")
+                && ext
+                    .config
+                    .get("events")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|list| {
+                        list.iter().any(|e| {
+                            e.as_str() == Some(open_deveco_core::plugin::EVENT_DOCUMENT_WILL_SAVE)
+                        })
+                    }))
+                || (ext.point == open_deveco_core::plugin::EVENT_DOCUMENT_WILL_SAVE
+                    && catalog.has_permission(
+                        &ext.plugin_id,
+                        &format!(
+                            "extension.{}",
+                            open_deveco_core::plugin::EVENT_DOCUMENT_WILL_SAVE
+                        ),
+                    )))
+    })
+}
+
+pub(in crate::store) fn enforce_sync_will_save(
+    path: &Path,
+    project_root: &Path,
+    text: &str,
+    reason: &str,
+) -> Result<Option<String>, String> {
+    let services = app_services();
+    if !has_will_save_hooks(&services.plugins.catalog()) {
+        return Ok(None);
+    }
+    let rel_path =
+        open_deveco_core::path::to_posix_rel_path(project_root, path).unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_owned()
+        });
+    let language = LanguageId::builtin(path)
+        .map(|id| format!("{id:?}").to_ascii_lowercase())
+        .or_else(|| {
+            services
+                .plugins
+                .catalog()
+                .language_for_path(path)
+                .map(|lang| lang.id.clone())
+        })
+        .unwrap_or_default();
+    let outcome = open_deveco_core::plugin::invoke_document_will_save(
+        &services.plugins,
+        open_deveco_core::plugin::WillSaveInput {
+            path: rel_path,
+            language,
+            text: text.to_owned(),
+            reason: reason.to_owned(),
+        },
+        None,
+    );
+    for warning in &outcome.warnings {
+        log::warn!("document.willSave warning: {warning}");
+    }
+    if !outcome.allowed {
+        return Err(outcome
+            .reason
+            .unwrap_or_else(|| "Save blocked by document.willSave hook".into()));
+    }
+    Ok(outcome.modified.then_some(outcome.text))
+}
+
 pub(crate) fn save() {
     let svg = state().with_untracked(|s| {
         s.active_file_index
@@ -13,22 +91,33 @@ pub(crate) fn save() {
                     == Some(open_deveco_core::MediaKind::Svg)
             })
     });
+    let has_hooks = has_will_save_hooks(&app_services().plugins.catalog());
+    let unlocked = !super::super::format::locked(super::super::focused_group())
+        && crate::plugins::source_open();
     if svg {
-        // SVG buffers are edited as source text but have no LSP save actions.
-        super::super::editor::write_active_file();
+        if has_hooks && unlocked {
+            run(SaveActions::default(), true);
+        } else {
+            // SVG buffers are edited as source text without LSP save actions.
+            super::super::editor::write_active_file();
+        }
         return;
     }
-    let actions = state().with_untracked(|s| {
+    let save_plan = state().with_untracked(|s| {
         let file = s.files.get(s.active_file_index?)?;
-        file.dirty
-            .then(|| s.preferences.actions_for(&s.project.root))
+        if open_deveco_core::MediaKind::from_path(&file.full_path)
+            == Some(open_deveco_core::MediaKind::Raster)
+        {
+            return None;
+        }
+        Some((file.dirty, s.preferences.actions_for(&s.project.root)))
     });
-    if let Some(a) = actions
-        && (a.reformat || a.optimize_imports || a.cleanup)
-        && !super::super::format::locked(super::super::focused_group())
-        && crate::plugins::source_open()
+    if let Some((dirty, a)) = save_plan
+        && ((dirty && (a.reformat || a.optimize_imports || a.cleanup)) || has_hooks)
+        && unlocked
     {
-        run(a, true);
+        let actions = if dirty { a } else { SaveActions::default() };
+        run(actions, true);
     } else {
         super::super::editor::write_active_file();
     }
@@ -156,10 +245,16 @@ fn run(actions: SaveActions, save: bool) {
     run_with(actions, save, None);
 }
 
+enum SaveWorkerResult {
+    Ready(String, Option<CoreError>),
+    Vetoed(String),
+}
+
 fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
+    let project_root = current_project_root();
     let git = if actions.changed_lines_only {
         super::super::git::locate(&path)
     } else {
@@ -168,7 +263,7 @@ fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) 
     let target = EditorTarget::active();
     let Some(index) = target.index() else { return };
     let revision = Revision {
-        root: current_project_root(),
+        root: project_root.clone(),
         index,
         path: path.clone(),
         text: text.clone(),
@@ -189,13 +284,24 @@ fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) 
     lane.schedule(
         move |plugins, _| {
             if plugins.catalog().generation != generation {
+                if save
+                    && (has_will_save_hooks(&plugins.catalog())
+                        || has_will_save_hooks(&services.plugins.catalog()))
+                {
+                    return Ok(SaveWorkerResult::Vetoed(
+                        "Save aborted: plugin catalog changed; retry Save".into(),
+                    ));
+                }
                 return Err("registry changed".into());
             }
             let path = path.as_path();
             let content = text.as_str();
             let lsp = &*services.lsp;
-            Ok((|| -> CoreResult<(String, Option<CoreError>)> {
+            let res = (|| -> CoreResult<(String, Option<CoreError>)> {
                 let Some(request) = request else {
+                    if !actions.reformat && !actions.optimize_imports && !actions.cleanup {
+                        return Ok((content.to_owned(), None));
+                    }
                     return transform(
                         actions,
                         content,
@@ -322,7 +428,55 @@ fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) 
                     }
                 }
                 Ok((next, None))
-            })())
+            })();
+            let (mut next, skipped, lsp_err) = match res {
+                Ok((next, skipped)) => (next, skipped, None),
+                Err(err) => (content.to_owned(), None, Some(err)),
+            };
+            if save {
+                let rel_path = open_deveco_core::path::to_posix_rel_path(&project_root, path)
+                    .unwrap_or_else(|| {
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default()
+                            .to_owned()
+                    });
+                let language = LanguageId::builtin(path)
+                    .map(|id| format!("{id:?}").to_ascii_lowercase())
+                    .or_else(|| {
+                        services
+                            .plugins
+                            .catalog()
+                            .language_for_path(path)
+                            .map(|lang| lang.id.clone())
+                    })
+                    .unwrap_or_default();
+                let outcome = open_deveco_core::plugin::invoke_document_will_save(
+                    &services.plugins,
+                    open_deveco_core::plugin::WillSaveInput {
+                        path: rel_path,
+                        language,
+                        text: next.clone(),
+                        reason: "manual".into(),
+                    },
+                    None,
+                );
+                for warning in &outcome.warnings {
+                    log::warn!("document.willSave warning: {warning}");
+                }
+                if !outcome.allowed {
+                    let reason = outcome
+                        .reason
+                        .unwrap_or_else(|| "Save blocked by document.willSave hook".into());
+                    return Ok(SaveWorkerResult::Vetoed(reason));
+                }
+                if outcome.modified {
+                    next = outcome.text;
+                }
+            } else if let Some(err) = lsp_err {
+                return Err(err.to_string());
+            }
+            Ok(SaveWorkerResult::Ready(next, skipped.or(lsp_err)))
         },
         move |result| {
             let Some(unchanged) = state().with_untracked(|s| revision.unchanged(s, save)) else {
@@ -334,25 +488,43 @@ fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) 
                 ..
             } = revision;
             let mounted = target.index() == Some(index);
+            let current_catalog = app_services().plugins.catalog();
+            let catalog_changed = current_catalog.generation != generation;
             if !unchanged
-                || app_services().plugins.catalog().generation != generation
+                || catalog_changed
                 || (mounted && (!target.visible() || target.locked()))
                 || (!save && (!mounted || target != EditorTarget::active()))
             {
                 if save {
-                    super::super::editor::write_file(index, Some(before));
+                    if has_will_save_hooks(&current_catalog) || catalog_changed {
+                        let reason =
+                            "Save aborted: document or plugin catalog changed during document.willSave; retry Save"
+                                .to_owned();
+                        log::warn!("{reason}");
+                        set_status_custom(reason);
+                    } else {
+                        super::super::editor::write_file_verified(index, Some(before));
+                    }
                 }
                 return;
             }
-            let result = result
-                .unwrap_or_else(|message| Err(CoreError::ProcessFailed(message)))
-                .map(|(new, skipped)| {
+            let hooks_active = has_will_save_hooks(&current_catalog);
+            let failed_result = result.is_err();
+            let ready = match result {
+                Ok(SaveWorkerResult::Vetoed(reason)) => {
+                    log::warn!("Save blocked by document.willSave: {reason}");
+                    set_status_custom(reason);
+                    return;
+                }
+                Ok(SaveWorkerResult::Ready(new, skipped)) => {
                     if let Some(error) = skipped {
                         format_problem(&source, &error);
                     }
-                    new
-                });
-            let status = match result {
+                    Ok(new)
+                }
+                Err(message) => Err(CoreError::ProcessFailed(message)),
+            };
+            let status = match ready {
                 Ok(new) if new != before.as_str() => {
                     if apply(target, index, before, new) {
                         Some("vision.optimized")
@@ -372,7 +544,10 @@ fn run_with(actions: SaveActions, save: bool, request: Option<ReformatRequest>) 
                 }
             };
             if save {
-                super::super::editor::write_file(index, None);
+                if failed_result && hooks_active {
+                    return;
+                }
+                super::super::editor::write_file_verified(index, None);
                 if status.is_none() && !is_tab_dirty(index) {
                     set_status_custom(nsh_core::t!("vision.skipped").to_string());
                 }
@@ -533,5 +708,116 @@ mod tests {
             .unwrap(),
             ("unmodified".into(), None)
         );
+    }
+
+    #[test]
+    fn detects_will_save_hooks_from_ide_events_and_direct_points() {
+        use open_deveco_core::plugin::{Catalog, Extension, POINT_IDE_EVENTS, PluginInfo};
+        let empty = Catalog::default();
+        assert!(!has_will_save_hooks(&empty));
+
+        let ide_event_cat = Catalog {
+            generation: 1,
+            plugins: vec![PluginInfo {
+                id: "fmt".into(),
+                enabled: true,
+                permissions: vec!["extension.ide.events".into()],
+                ..Default::default()
+            }],
+            extensions: vec![Extension {
+                id: "fmt.willSave".into(),
+                plugin_id: "fmt".into(),
+                point: POINT_IDE_EVENTS.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"events": ["document.willSave"]}),
+            }],
+            ..Default::default()
+        };
+        assert!(has_will_save_hooks(&ide_event_cat));
+    }
+
+    #[test]
+    fn sync_will_save_blocks_veto_and_applies_edits() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_IDE_EVENTS, PluginInfo, PluginService, Request, Response,
+        };
+        use std::sync::Arc;
+        struct Restore(open_deveco_core::AppServices);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+        struct HookPlugins {
+            catalog: Catalog,
+            allow: std::sync::atomic::AtomicBool,
+        }
+        impl PluginService for HookPlugins {
+            fn catalog(&self) -> Arc<Catalog> {
+                Arc::new(self.catalog.clone())
+            }
+            fn invoke(&self, _req: Request) -> Result<Response, String> {
+                if !self.allow.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(Response {
+                        data: serde_json::json!({
+                            "allow": false,
+                            "reason": "Disallowed literal in compare/close save"
+                        }),
+                        ..Default::default()
+                    });
+                }
+                Ok(Response {
+                    data: serde_json::json!({
+                        "allow": true,
+                        "updated_text": "const safe = 1;\n"
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let catalog = Catalog {
+            generation: 1,
+            plugins: vec![PluginInfo {
+                id: "guard".into(),
+                enabled: true,
+                permissions: vec![
+                    "extension.ide.events".into(),
+                    "editor.read-document".into(),
+                    "editor.edit-document".into(),
+                ],
+                ..Default::default()
+            }],
+            extensions: vec![Extension {
+                id: "guard.willSave".into(),
+                plugin_id: "guard".into(),
+                point: POINT_IDE_EVENTS.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({ "events": ["document.willSave"] }),
+            }],
+            ..Default::default()
+        };
+        let plugins = Arc::new(HookPlugins {
+            catalog,
+            allow: std::sync::atomic::AtomicBool::new(false),
+        });
+        let prev = crate::services::app_services();
+        let _restore = Restore(prev.clone());
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            plugins: plugins.clone(),
+            ..prev
+        });
+
+        let root = std::path::Path::new("/tmp/proj");
+        let file = std::path::Path::new("/tmp/proj/entry/Index.ets");
+        let vetoed = enforce_sync_will_save(file, root, "let unsafe = 1;\n", "manual").unwrap_err();
+        assert!(vetoed.contains("Disallowed literal"));
+
+        plugins
+            .allow
+            .store(true, std::sync::atomic::Ordering::Release);
+        let edited = enforce_sync_will_save(file, root, "let safe = 1;\n", "manual").unwrap();
+        assert_eq!(edited.as_deref(), Some("const safe = 1;\n"));
     }
 }

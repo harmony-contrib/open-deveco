@@ -42,6 +42,8 @@ pub(crate) enum ValidationField {
     EnvironmentKey(usize),
     Port,
     HvigorBinxo,
+    PluginType,
+    PluginField,
 }
 
 impl ValidationField {
@@ -52,7 +54,9 @@ impl ValidationField {
             | Self::BuildFlags
             | Self::InstallFlags
             | Self::LaunchFlags
-            | Self::EnvironmentKey(_) => Some(0),
+            | Self::EnvironmentKey(_)
+            | Self::PluginType
+            | Self::PluginField => Some(0),
             Self::Port => Some(1),
             Self::HvigorBinxo => Some(3),
         }
@@ -543,9 +547,21 @@ pub(crate) fn try_run_config(index: usize) -> Result<(), String> {
 
 pub(crate) fn can_debug_config(index: usize) -> bool {
     state().with(|s| {
-        s.profiles.items.get(index).is_some_and(|cfg| {
-            super::debug_sessions::can_launch() && super::arkui_x::target_allows_debug(cfg.target)
-        })
+        let Some(cfg) = s.profiles.items.get(index) else {
+            return false;
+        };
+        if !super::debug_sessions::can_launch() {
+            return false;
+        }
+        if cfg.kind == open_deveco_core::RunConfigurationKind::Plugin {
+            let catalog = app_services().plugins.catalog();
+            return open_deveco_core::plugin::find_run_configuration_type(
+                &catalog,
+                &cfg.plugin_type,
+            )
+            .is_some_and(|spec| spec.supports_debug);
+        }
+        super::arkui_x::target_allows_debug(cfg.target)
     })
 }
 
@@ -1021,7 +1037,195 @@ pub(crate) fn grouped_rows() -> (usize, Vec<EditorRowSummary>) {
     })
 }
 
+pub(crate) fn plugin_run_types() -> Vec<open_deveco_core::plugin::PluginRunConfigurationType> {
+    open_deveco_core::plugin::run_configuration_types(&app_services().plugins.catalog())
+}
+
+pub(crate) fn draft_plugin_run_type() -> Option<open_deveco_core::plugin::PluginRunConfigurationType>
+{
+    let type_id = draft().config.plugin_type;
+    let catalog = app_services().plugins.catalog();
+    open_deveco_core::plugin::find_run_configuration_type(&catalog, &type_id)
+}
+
+pub(crate) fn set_plugin_type(type_id: &str) {
+    let catalog = app_services().plugins.catalog();
+    let spec = open_deveco_core::plugin::find_run_configuration_type(&catalog, type_id);
+    edit(|e, _| {
+        let Some(row) = e.rows.get_mut(e.selected) else {
+            return;
+        };
+        row.config.kind = open_deveco_core::RunConfigurationKind::Plugin;
+        row.config.plugin_type = type_id.to_owned();
+        if let Some(spec) = spec.as_ref() {
+            for field in &spec.fields {
+                row.config
+                    .plugin_fields
+                    .entry(field.key.clone())
+                    .or_insert_with(|| field.default_value.clone());
+            }
+            if row.config.before_launch.is_empty() && !spec.default_before_launch.is_empty() {
+                row.config.before_launch =
+                    spec.default_before_launch.iter().map(Into::into).collect();
+            }
+        }
+    });
+}
+
+pub(crate) fn set_plugin_field(key: &str, value: String) {
+    let owned_key = key.to_owned();
+    edit(|e, _| {
+        if let Some(row) = e.rows.get_mut(e.selected) {
+            row.config.plugin_fields.insert(owned_key.clone(), value);
+        }
+    });
+}
+
+pub(crate) fn validate_plugin_config(
+    cfg: &open_deveco_core::RunConfiguration,
+    root: &std::path::Path,
+) -> Result<String, String> {
+    let out = open_deveco_core::plugin::validate_plugin_run_configuration(
+        &app_services().plugins,
+        cfg,
+        root,
+    )?;
+    if !out.valid {
+        return Err(if out.errors.is_empty() {
+            nsh_core::t!("run_config.invalid_plugin").to_string()
+        } else {
+            out.errors.join("; ")
+        });
+    }
+    Ok(if out.summary.trim().is_empty() {
+        nsh_core::t!("run_config.plugin_valid").to_string()
+    } else {
+        out.summary
+    })
+}
+
+pub(crate) fn add_plugin_kind(type_id: &str) {
+    let catalog = app_services().plugins.catalog();
+    let Some(spec) = open_deveco_core::plugin::find_run_configuration_type(&catalog, type_id)
+    else {
+        return;
+    };
+    edit(|e, p| {
+        let initial = defaults(p);
+        let template = &initial.items[initial.active];
+        let mut cfg = open_deveco_core::plugin::build_plugin_run_configuration(
+            &spec,
+            spec.title.clone(),
+            template.module_name.clone(),
+            template.product_name.clone(),
+        );
+        cfg.target_name.clone_from(&template.target_name);
+        let base = spec.title.clone();
+        let mut n = 2;
+        while e.rows.iter().any(|d| d.config.name == cfg.name) {
+            cfg.name = format!("{base} ({n})");
+            n += 1;
+        }
+        e.selected = e.rows.len();
+        e.rows.push(cfg.into());
+    });
+}
+
+/// Capture active editor input needed to discover runnable candidates off the UI thread.
+pub(crate) fn active_file_runnable_input() -> Option<(std::path::PathBuf, String, String)> {
+    let (path, content) = super::active_file_snapshot()?;
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    let language = catalog
+        .language_for_path(&path)
+        .map(|l| format!("plugin:{}", l.id))
+        .or_else(|| services.syntax.language_for_path(&path).map(str::to_owned))?;
+    let text = super::format::display(content).to_string();
+    Some((path, language, text))
+}
+
+/// Inspect pre-captured active editor text (`tasks.scm` / `runnables.scm`) on a worker
+/// thread and map runnables against registered `run.configurationType` entries.
+pub(crate) fn resolve_runnable_candidates(
+    path: std::path::PathBuf,
+    language: String,
+    text: String,
+) -> Vec<(String, String, String, std::path::PathBuf)> {
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    let Ok(tree) = services.syntax.structure(&language, &path, &text) else {
+        return Vec::new();
+    };
+    let types = open_deveco_core::plugin::run_configuration_types(&catalog);
+    let mut out = Vec::new();
+    for runnable in tree.runnables.into_iter().take(16) {
+        if let Some(spec) = types
+            .iter()
+            .find(|spec| spec.matches_runnable(&runnable.kind))
+        {
+            let name = if runnable.name.trim().is_empty() {
+                spec.title.clone()
+            } else {
+                runnable.name.clone()
+            };
+            out.push((
+                format!("{} · {name}", spec.title),
+                runnable.kind,
+                name,
+                path.clone(),
+            ));
+        }
+    }
+    out
+}
+
+/// Automatically match a `tasks.scm`/`runnables.scm` runnable kind against active
+/// `run.configurationType` contributions, persisting and activating it without restart.
+pub(crate) fn match_and_add_runnable(
+    runnable_kind: &str,
+    runnable_name: &str,
+    file_path: Option<&std::path::Path>,
+) -> Option<usize> {
+    let catalog = app_services().plugins.catalog();
+    let (module_name, product_name) = state().with_untracked(|s| {
+        let cur = active(s);
+        (cur.module_name.clone(), cur.product_name.clone())
+    });
+    let mut cfg = open_deveco_core::plugin::match_runnable_configuration(
+        &catalog,
+        runnable_kind,
+        runnable_name,
+        file_path,
+        &module_name,
+        &product_name,
+    )?;
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    if let Some(existing) = profiles.items.iter().position(|c| {
+        c.kind == open_deveco_core::RunConfigurationKind::Plugin
+            && c.plugin_type == cfg.plugin_type
+            && c.plugin_fields.get("_runnable_kind") == cfg.plugin_fields.get("_runnable_kind")
+            && c.plugin_fields.get("_runnable_name") == cfg.plugin_fields.get("_runnable_name")
+    }) {
+        profiles.active = existing;
+        persist(profiles);
+        return Some(existing);
+    }
+    let base = cfg.name.clone();
+    let mut n = 2;
+    while profiles.items.iter().any(|c| c.name == cfg.name) {
+        cfg.name = format!("{base} ({n})");
+        n += 1;
+    }
+    let index = profiles.items.len();
+    profiles.items.push(cfg);
+    profiles.active = index;
+    if persist(profiles) { Some(index) } else { None }
+}
+
 pub(crate) fn add_kind(kind: open_deveco_core::RunConfigurationKind) {
+    let first_plugin = (kind == open_deveco_core::RunConfigurationKind::Plugin)
+        .then(plugin_run_types)
+        .and_then(|mut list| list.drain(..).next());
     edit(|e, p| {
         let initial = defaults(p);
         let mut row: Draft = initial.items[initial.active].clone().into();
@@ -1036,6 +1240,24 @@ pub(crate) fn add_kind(kind: open_deveco_core::RunConfigurationKind) {
             open_deveco_core::RunConfigurationKind::HvigorTask => {
                 row.config.hvigor_task = "assembleApp".into();
                 "Hvigor Task".into()
+            }
+            open_deveco_core::RunConfigurationKind::Plugin => {
+                if let Some(spec) = first_plugin.as_ref() {
+                    row.config.plugin_type.clone_from(&spec.id);
+                    for field in &spec.fields {
+                        row.config
+                            .plugin_fields
+                            .insert(field.key.clone(), field.default_value.clone());
+                    }
+                    if row.config.before_launch.is_empty() && !spec.default_before_launch.is_empty()
+                    {
+                        row.config.before_launch =
+                            spec.default_before_launch.iter().map(Into::into).collect();
+                    }
+                    spec.title.clone()
+                } else {
+                    "Plugin Task".into()
+                }
             }
         };
         row.config.name = base.clone();
@@ -1304,6 +1526,26 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, Valid
                     key: "run_config.invalid_port",
                 })?;
         }
+        if c.kind == open_deveco_core::RunConfigurationKind::Plugin {
+            if c.plugin_type.trim().is_empty() {
+                return Err(ValidationError {
+                    row: i,
+                    field: ValidationField::PluginType,
+                    key: "run_config.invalid_plugin",
+                });
+            }
+            let catalog = app_services().plugins.catalog();
+            if let Some(spec) =
+                open_deveco_core::plugin::find_run_configuration_type(&catalog, &c.plugin_type)
+                && !spec.validate_fields(&c.plugin_fields).is_empty()
+            {
+                return Err(ValidationError {
+                    row: i,
+                    field: ValidationField::PluginField,
+                    key: "run_config.invalid_plugin",
+                });
+            }
+        }
         items.push(c);
     }
     Ok(RunConfigurations {
@@ -1360,6 +1602,8 @@ pub(crate) fn apply(finish: bool) -> bool {
                             row.config.lldb_port = saved.lldb_port;
                             row.config.ability_name.clone_from(&saved.ability_name);
                             row.config.deploy_modules.clone_from(&saved.deploy_modules);
+                            row.config.plugin_type.clone_from(&saved.plugin_type);
+                            row.config.plugin_fields.clone_from(&saved.plugin_fields);
                             row.saved_environment.clone_from(&saved.environment);
                         }
                     }
@@ -2481,5 +2725,89 @@ mod tests {
         .unwrap();
         app.wait_for("Verify Row Pin Actions")?;
         app.press("Verify Row Pin Actions")
+    }
+
+    #[test]
+    fn match_and_add_runnable_creates_and_deduplicates_plugin_config() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_RUN_CONFIGURATION_TYPE, PluginInfo, PluginService,
+        };
+        struct RunnablePlugins(Catalog);
+        impl PluginService for RunnablePlugins {
+            fn catalog(&self) -> std::sync::Arc<Catalog> {
+                std::sync::Arc::new(self.0.clone())
+            }
+        }
+        #[component]
+        fn Harness() -> impl IntoElement {
+            untracked(|| {
+                let prev = app_services();
+                let cat = Catalog {
+                    generation: 1,
+                    plugins: vec![PluginInfo {
+                        id: "cj.tools".into(),
+                        enabled: true,
+                        permissions: vec!["extension.run.configurationType".into()],
+                        ..Default::default()
+                    }],
+                    extensions: vec![Extension {
+                        id: "cj.tools.run".into(),
+                        plugin_id: "cj.tools".into(),
+                        point: POINT_RUN_CONFIGURATION_TYPE.into(),
+                        version: 1,
+                        executable: true,
+                        config: serde_json::json!({
+                            "title": "Cangjie Script",
+                            "runnable_kinds": ["cj.run"]
+                        }),
+                    }],
+                    ..Default::default()
+                };
+                crate::services::set_app_services(open_deveco_core::AppServices {
+                    plugins: std::sync::Arc::new(RunnablePlugins(cat)),
+                    ..prev
+                });
+                seed_profiles_for_test(
+                    ProjectInfo {
+                        arkui_x: None,
+                        name: "Demo".into(),
+                        root: std::path::PathBuf::from("demo"),
+                        bundle_name: None,
+                        modules: Vec::new(),
+                        products: Vec::new(),
+                        build_modes: Vec::new(),
+                    },
+                    RunConfigurations {
+                        items: vec![RunConfiguration::default()],
+                        active: 0,
+                    },
+                );
+            });
+            crate::controls::button()
+                .on_press(|| {
+                    let first = match_and_add_runnable(
+                        "cj.run",
+                        "Run Main",
+                        Some(std::path::Path::new("src/main.cj")),
+                    )
+                    .expect("runnable matched");
+                    let second = match_and_add_runnable(
+                        "cj.run",
+                        "Run Main",
+                        Some(std::path::Path::new("src/main.cj")),
+                    )
+                    .expect("runnable deduplicated");
+                    assert_eq!(first, second);
+                    assert_eq!(active_name(), "Run Main");
+                    assert!(!can_debug_config(first));
+                })
+                .child(text("Verify Runnable Match"))
+        }
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<Harness>(),
+        ))
+        .unwrap();
+        app.wait_for("Verify Runnable Match").unwrap();
+        app.press("Verify Runnable Match").unwrap();
     }
 }

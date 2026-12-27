@@ -41,6 +41,7 @@ pub struct ArkProfilerService {
     state: Mutex<ProfilerRuntimeState>,
     sources: Option<capture::Sources>,
     analyzing: std::sync::atomic::AtomicBool,
+    plugins: Option<Arc<dyn open_deveco_core::plugin::PluginService>>,
 }
 impl std::fmt::Debug for ArkProfilerService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,6 +63,28 @@ impl ArkProfilerService {
         Self {
             sources: Some(capture::Sources { device, dap }),
             ..Self::default()
+        }
+    }
+
+    /// Attach plugin host service to execute `profiler.analyzer` plugins on reports.
+    pub fn with_plugins(
+        mut self,
+        plugins: Arc<dyn open_deveco_core::plugin::PluginService>,
+    ) -> Self {
+        self.plugins = Some(plugins);
+        self
+    }
+
+    fn enrich_report_with_plugins(&self, report: &mut ProfileReport) {
+        let Some(plugins) = &self.plugins else {
+            return;
+        };
+        let extra = open_deveco_core::plugin::run_profiler_analyzers(plugins, report);
+        for analysis in extra {
+            report
+                .plugin_analyses
+                .retain(|existing| existing.analyzer_id != analysis.analyzer_id);
+            report.plugin_analyses.push(analysis);
         }
     }
 
@@ -301,14 +324,18 @@ impl ProfilerService for ArkProfilerService {
             ));
         }
         if let Some(active) = state.active.take() {
-            state.latest_report = Some(active.finish()?);
+            let mut report = active.finish()?;
+            self.enrich_report_with_plugins(&mut report);
+            state.latest_report = Some(report);
         } else if let Some(monitor) = state.monitor.as_ref() {
             if !device_id.is_empty() && device_id != monitor.id {
                 return Err(CoreError::InvalidInput(
                     "Recording belongs to another device".into(),
                 ));
             }
-            state.latest_report = Some(state.monitor.take().unwrap().finish()?);
+            let mut report = state.monitor.take().unwrap().finish()?;
+            self.enrich_report_with_plugins(&mut report);
+            state.latest_report = Some(report);
         }
         Ok(())
     }
@@ -357,7 +384,9 @@ impl ProfilerService for ArkProfilerService {
             .monitor
             .take()
             .ok_or_else(|| CoreError::InvalidInput("No active monitor".into()))?;
-        monitor.finish()
+        let mut report = monitor.finish()?;
+        self.enrich_report_with_plugins(&mut report);
+        Ok(report)
     }
     fn export_profile(&self, report: &ProfileReport, path: &Path) -> CoreResult<()> {
         archive::export(report, path)
@@ -390,7 +419,9 @@ impl ProfilerService for ArkProfilerService {
     }
 
     fn parse_cpuprofile(&self, raw_json: &str) -> CoreResult<ProfileReport> {
-        parse_cpuprofile_json(raw_json)
+        let mut report = parse_cpuprofile_json(raw_json)?;
+        self.enrich_report_with_plugins(&mut report);
+        Ok(report)
     }
     fn symbolicate_cloud_fault(
         &self,
@@ -411,6 +442,21 @@ impl ProfilerService for ArkProfilerService {
         options: &open_deveco_core::FaultLogOptions,
     ) -> CoreResult<open_deveco_core::SymbolicatedFaultLog> {
         faultlog::symbolicate(raw, root, tc, options)
+    }
+
+    fn plugin_profiler_analyzers(&self) -> Vec<open_deveco_core::plugin::ProfilerAnalyzerSpec> {
+        let Some(plugins) = &self.plugins else {
+            return Vec::new();
+        };
+        open_deveco_core::plugin::profiler_analyzers(&plugins.catalog())
+    }
+
+    fn analyze_with_plugins(
+        &self,
+        report: &mut ProfileReport,
+    ) -> CoreResult<Vec<open_deveco_core::plugin::PluginProfilerAnalysis>> {
+        self.enrich_report_with_plugins(report);
+        Ok(report.plugin_analyses.clone())
     }
 }
 
@@ -612,5 +658,56 @@ Error name:TypeError
         assert_eq!(report.hotspots.len(), 1);
         assert_eq!(report.hotspots[0].symbol, "render");
         assert!((report.hotspots[0].self_ms - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cpuprofile_runs_attached_plugin_profiler_analyzers() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_PROFILER_ANALYZER, PluginInfo, PluginService, Request,
+            Response,
+        };
+        struct ProfPlugins(Catalog);
+        impl PluginService for ProfPlugins {
+            fn catalog(&self) -> Arc<Catalog> {
+                Arc::new(self.0.clone())
+            }
+            fn invoke(&self, _request: Request) -> Result<Response, String> {
+                Ok(Response {
+                    data: serde_json::json!({
+                        "summary": "Found hotspot render()",
+                        "points": [{"elapsed_ms": 15, "label": "render", "value": 15.0}],
+                        "findings": [{"severity": "warning", "title": "Hot build", "detail": "render took 15ms"}]
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let profiler = ArkProfilerService::new().with_plugins(Arc::new(ProfPlugins(Catalog {
+            generation: 1,
+            plugins: vec![PluginInfo {
+                id: "prof.plug".into(),
+                enabled: true,
+                permissions: vec!["extension.profiler.analyzer".into()],
+                ..Default::default()
+            }],
+            extensions: vec![Extension {
+                id: "prof.plug.cpu".into(),
+                plugin_id: "prof.plug".into(),
+                point: POINT_PROFILER_ANALYZER.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"title": "Hotspot Lint", "lane_title": "Plugin Lane"}),
+            }],
+            ..Default::default()
+        })));
+        let raw = r#"{
+          "nodes": [{ "id": 1, "callFrame": { "functionName": "render", "url": "Index.ets" } }],
+          "samples": [1],
+          "timeDeltas": [15000]
+        }"#;
+        let report = profiler.parse_cpuprofile(raw).expect("parse cpuprofile");
+        assert_eq!(report.plugin_analyses.len(), 1);
+        assert_eq!(report.plugin_analyses[0].lane_name, "Plugin Lane");
+        assert_eq!(report.plugin_analyses[0].findings[0].title, "Hot build");
     }
 }

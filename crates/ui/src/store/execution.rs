@@ -43,6 +43,9 @@ impl Cancellation {
     pub(super) fn flag(&self) -> &AtomicBool {
         &self.flag
     }
+    pub(super) fn shared_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
     pub(super) fn requested(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }

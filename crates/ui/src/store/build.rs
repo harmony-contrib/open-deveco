@@ -323,7 +323,322 @@ pub fn trigger_run() {
         }
         open_deveco_core::RunConfigurationKind::App
         | open_deveco_core::RunConfigurationKind::Native => super::debug::deploy(false),
+        open_deveco_core::RunConfigurationKind::Plugin => trigger_plugin_execution(&active, false),
     }
+}
+
+fn execute_before_launch_steps(
+    services: &open_deveco_core::AppServices,
+    root: &std::path::Path,
+    cfg: &open_deveco_core::RunConfiguration,
+    all_configs: &[open_deveco_core::RunConfiguration],
+    cancel: &execution::Cancellation,
+    depth: usize,
+) -> Result<Vec<String>, String> {
+    if depth > 4 {
+        return Err("Before-Launch configuration nesting depth exceeded".into());
+    }
+    let mut logs = Vec::new();
+    let toolchain = current_toolchain();
+    let base_req = open_deveco_core::BuildRequest {
+        workspace_root: root.to_owned(),
+        module_name: cfg.module_name.clone(),
+        product_name: cfg.product_name.clone(),
+        target_name: cfg.target_name.clone(),
+        build_mode: cfg.build_mode.clone(),
+        target: Some(cfg.target),
+        sign: cfg.sign,
+        extra_args: cfg.extra_args.clone(),
+        environment: cfg.environment.clone(),
+        toolchain: toolchain.clone(),
+        ..Default::default()
+    };
+    for step in &cfg.before_launch {
+        if cancel.requested() {
+            return Err("Before-Launch cancelled".into());
+        }
+        match step {
+            open_deveco_core::BeforeLaunchStep::SyncProject => {
+                let rep = services
+                    .build
+                    .run_sync_for(&base_req)
+                    .map_err(|e| e.to_string())?;
+                logs.extend(rep.logs);
+                if !rep.success {
+                    return Err("Before-Launch sync failed".into());
+                }
+            }
+            open_deveco_core::BeforeLaunchStep::CleanBuild => {
+                let mut req = base_req.clone();
+                req.task = BuildTask::Clean;
+                let rep = services.build.run_build(&req).map_err(|e| e.to_string())?;
+                logs.extend(rep.logs);
+                if !rep.success {
+                    return Err("Before-Launch clean failed".into());
+                }
+            }
+            open_deveco_core::BeforeLaunchStep::Build => {
+                let mut req = base_req.clone();
+                req.task = BuildTask::Build;
+                let rep = services.build.run_build(&req).map_err(|e| e.to_string())?;
+                logs.extend(rep.logs);
+                if !rep.success {
+                    return Err("Before-Launch build failed".into());
+                }
+            }
+            open_deveco_core::BeforeLaunchStep::HvigorTask { name, module } => {
+                let task = open_deveco_core::HvigorTask {
+                    name: name.clone(),
+                    group: "plugin".into(),
+                    description: String::new(),
+                    module: module
+                        .as_ref()
+                        .map(|m| (m.clone(), cfg.target_name.clone())),
+                };
+                let rep = services
+                    .build
+                    .run_hvigor_task(&base_req, &task)
+                    .map_err(|e| e.to_string())?;
+                logs.extend(rep.logs);
+                if !rep.success {
+                    return Err(format!("Before-Launch Hvigor task '{name}' failed"));
+                }
+            }
+            open_deveco_core::BeforeLaunchStep::RunConfiguration { name } => {
+                let target = all_configs
+                    .iter()
+                    .find(|c| c.name == *name && c.name != cfg.name)
+                    .cloned()
+                    .ok_or_else(|| format!("Before-Launch configuration '{name}' not found"))?;
+                logs.extend(execute_before_launch_steps(
+                    services,
+                    root,
+                    &target,
+                    all_configs,
+                    cancel,
+                    depth + 1,
+                )?);
+                if target.kind == open_deveco_core::RunConfigurationKind::Plugin {
+                    let out = open_deveco_core::plugin::execute_plugin_run_configuration(
+                        &services.plugins,
+                        &target,
+                        root,
+                        false,
+                        Some(cancel.flag()),
+                    )?;
+                    logs.extend(out.logs);
+                }
+            }
+            open_deveco_core::BeforeLaunchStep::ExternalTool { command } => {
+                logs.extend(execute_external_tool_step(
+                    services,
+                    root,
+                    command,
+                    cancel.shared_flag(),
+                )?);
+            }
+        }
+    }
+    Ok(logs)
+}
+
+fn execute_external_tool_step(
+    services: &open_deveco_core::AppServices,
+    root: &std::path::Path,
+    command: &str,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Vec<String>, String> {
+    let cmd = command.trim();
+    if cmd.is_empty() {
+        return Err("Before-Launch external tool command is empty".into());
+    }
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Before-Launch external tool cancelled".into());
+    }
+    let prefix = open_deveco_core::model::developer_tools::ExternalTool::PREFIX;
+    let action = services
+        .plugin_tools
+        .actions(root)
+        .into_iter()
+        .find(|action| action.id.starts_with(prefix) && (action.id == cmd || action.title == cmd))
+        .ok_or_else(|| {
+            format!(
+                "Unapproved Before-Launch external tool '{cmd}': configure and approve it under External Tools"
+            )
+        })?;
+    let request = open_deveco_core::plugin::ToolRequest {
+        id: action.id,
+        operation: open_deveco_core::plugin::TestRequest::Run,
+        generation: action.generation,
+        workspace: root.to_owned(),
+        breakpoints: Vec::new(),
+        cancelled,
+    };
+    match services.plugin_tools.run(request)? {
+        open_deveco_core::plugin::ToolResult::External {
+            stdout,
+            stderr,
+            success,
+            status,
+        } => {
+            let mut logs = vec![format!("[external-tool] {cmd}")];
+            logs.extend(
+                stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .filter(|l| !l.trim().is_empty())
+                    .take(128)
+                    .map(str::to_owned),
+            );
+            if !success {
+                return Err(format!("External tool '{cmd}' failed ({status})"));
+            }
+            Ok(logs)
+        }
+        open_deveco_core::plugin::ToolResult::Output(text) => Ok(text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(128)
+            .map(str::to_owned)
+            .collect()),
+        _ => Err(format!("Unexpected result from external tool '{cmd}'")),
+    }
+}
+
+pub(super) fn trigger_plugin_execution(active: &open_deveco_core::RunConfiguration, debug: bool) {
+    if build_busy() || run_output::conflicting_busy() {
+        return;
+    }
+    let services = app_services();
+    if debug {
+        let catalog = services.plugins.catalog();
+        let supports_debug =
+            open_deveco_core::plugin::find_run_configuration_type(&catalog, &active.plugin_type)
+                .is_some_and(|spec| spec.supports_debug);
+        if !supports_debug {
+            let reason = format!(
+                "Run configuration '{}' ({}) does not support Debug mode",
+                active.name, active.plugin_type
+            );
+            state().update(|s| {
+                s.status_message = StatusText::Custom(reason.clone().into());
+                push_log(s, format!("[plugin] {reason}"));
+                run_output::rejected(s, active, &reason);
+            });
+            return;
+        }
+    }
+    let root = current_project_root();
+    let all_configs = state().with_untracked(|s| s.profiles.items.clone());
+    let cfg = active.clone();
+    let (job, tx) = execution::Job::channel(if debug {
+        Activity::Debug
+    } else {
+        Activity::Run
+    });
+    let cancel = job.token();
+    let mut output_tx = None;
+    state().update(|s| {
+        s.job = Some(job);
+        build_output::begin(s, None, cfg.activate_output);
+        s.status_message = StatusText::Custom(format!("[plugin] {}…", cfg.name).into());
+        push_log(
+            s,
+            format!(
+                "[plugin] {} '{}' ({})",
+                if debug { "Debugging" } else { "Running" },
+                cfg.name,
+                cfg.plugin_type
+            ),
+        );
+        let channel = run_output::begin(
+            &cfg.name,
+            &cfg.module_name,
+            &cfg.plugin_type,
+            cfg.activate_output,
+            debug,
+        );
+        output_tx = Some(channel);
+    });
+    std::thread::spawn(move || {
+        let mut collected_logs = Vec::new();
+        let outcome = execute_before_launch_steps(&services, &root, &cfg, &all_configs, &cancel, 0)
+            .and_then(|before_logs| {
+                collected_logs.extend(before_logs);
+                open_deveco_core::plugin::execute_plugin_run_configuration(
+                    &services.plugins,
+                    &cfg,
+                    &root,
+                    debug,
+                    Some(cancel.flag()),
+                )
+            });
+        let plugin_summary = outcome
+            .as_ref()
+            .map(|o| o.summary.clone())
+            .unwrap_or_default();
+        let report = match outcome {
+            Ok(out) => {
+                collected_logs.extend(out.logs);
+                if !out.summary.is_empty() {
+                    collected_logs.push(out.summary);
+                }
+                if let Some(sender) = output_tx {
+                    for line in &collected_logs {
+                        let _ =
+                            sender.send(run_output::Event::Message(String::new(), line.clone()));
+                    }
+                    let _ = sender.send(run_output::Event::Launched("plugin".into(), None));
+                }
+                Ok(BuildReport {
+                    success: true,
+                    logs: collected_logs,
+                    ..Default::default()
+                })
+            }
+            Err(err) => {
+                if let Some(sender) = output_tx {
+                    for line in &collected_logs {
+                        let _ =
+                            sender.send(run_output::Event::Message(String::new(), line.clone()));
+                    }
+                    let _ = sender.send(run_output::Event::Message(
+                        String::new(),
+                        format!("[error] {err}"),
+                    ));
+                }
+                Err(err)
+            }
+        };
+        let deploy_note = match &report {
+            Ok(_) => Some(Ok(plugin_summary)),
+            Err(err) => Some(Err(err.clone())),
+        };
+        let request = open_deveco_core::BuildRequest {
+            workspace_root: root,
+            module_name: cfg.module_name.clone(),
+            product_name: cfg.product_name,
+            target_name: cfg.target_name,
+            build_mode: cfg.build_mode,
+            target: Some(cfg.target),
+            ..Default::default()
+        };
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Run {
+                request,
+                additional: Vec::new(),
+                launch_pid: None,
+                profile: cfg.name,
+                device_id: String::new(),
+                bundle_name: cfg.module_name,
+                ability_name: cfg.plugin_type,
+            },
+            report,
+            deploy_note,
+            started_hilog: false,
+            debug_session: None,
+        });
+    });
 }
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
@@ -1625,5 +1940,80 @@ mod sync_after_create_tests {
         app.wait_until("sync and cmake", Duration::from_secs(3), |_| {
             sync.syncs.load(Ordering::SeqCst) >= 1 && cpp.refreshes.load(Ordering::SeqCst) >= 1
         })
+    }
+
+    #[test]
+    fn external_tool_before_launch_requires_approved_tool_and_routes_via_tool_service() {
+        use open_deveco_core::plugin::{
+            TestRequest, ToolAction, ToolRequest, ToolResult, ToolService,
+        };
+        struct MockToolHost {
+            ran: std::sync::Mutex<Vec<ToolRequest>>,
+            succeed: std::sync::atomic::AtomicBool,
+        }
+        impl ToolService for MockToolHost {
+            fn actions(&self, _workspace: &std::path::Path) -> Vec<ToolAction> {
+                vec![ToolAction {
+                    id: format!(
+                        "{}LintCheck",
+                        open_deveco_core::model::developer_tools::ExternalTool::PREFIX
+                    ),
+                    title: "LintCheck".into(),
+                    point: "run.task".into(),
+                    generation: 7,
+                    debugger: false,
+                    test_cases: false,
+                    test_coverage: false,
+                    coverage_only: false,
+                    test_debug: None,
+                    discovery_events: Vec::new(),
+                }]
+            }
+            fn run(&self, request: ToolRequest) -> Result<ToolResult, String> {
+                self.ran.lock().unwrap().push(request);
+                Ok(ToolResult::External {
+                    stdout: "lint ok\n".into(),
+                    stderr: String::new(),
+                    success: self.succeed.load(Ordering::Acquire),
+                    status: "exit status: 0".into(),
+                })
+            }
+        }
+        let host = Arc::new(MockToolHost {
+            ran: std::sync::Mutex::new(Vec::new()),
+            succeed: std::sync::atomic::AtomicBool::new(true),
+        });
+        let services = AppServices {
+            plugin_tools: host.clone(),
+            ..crate::services::test_services()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        // Unapproved raw commands must fail closed without invoking host ToolService.
+        let empty_err =
+            execute_external_tool_step(&services, dir.path(), "   ", cancel.clone()).unwrap_err();
+        assert!(empty_err.contains("empty"));
+        let raw_err = execute_external_tool_step(&services, dir.path(), "rm -rf /", cancel.clone())
+            .unwrap_err();
+        assert!(raw_err.contains("Unapproved Before-Launch external tool"));
+        assert!(host.ran.lock().unwrap().is_empty());
+
+        // Approved host ExternalTool action executes cleanly via ToolService.
+        let logs =
+            execute_external_tool_step(&services, dir.path(), "LintCheck", cancel.clone()).unwrap();
+        assert_eq!(logs, vec!["[external-tool] LintCheck", "lint ok"]);
+        let calls = host.ran.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].operation, TestRequest::Run);
+        assert_eq!(calls[0].generation, 7);
+        assert_eq!(calls[0].workspace, dir.path());
+        drop(calls);
+
+        host.succeed.store(false, Ordering::Release);
+        let fail_err =
+            execute_external_tool_step(&services, dir.path(), "ide.external:LintCheck", cancel)
+                .unwrap_err();
+        assert!(fail_err.contains("failed"));
     }
 }

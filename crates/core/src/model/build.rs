@@ -123,6 +123,7 @@ pub enum RunConfigurationKind {
     Compound,
     Attach,
     HvigorTask,
+    Plugin,
 }
 
 impl RunConfigurationKind {
@@ -145,6 +146,7 @@ impl RunConfigurationKind {
             Self::Compound => "run_config.kind_compound",
             Self::Attach => "run_config.kind_attach",
             Self::HvigorTask => "run_config.kind_hvigor",
+            Self::Plugin => "run_config.kind_plugin",
         }
     }
 }
@@ -252,6 +254,10 @@ pub struct RunConfiguration {
     pub binxo: bool,
     pub ability_name: String,
     pub launch_args: Vec<String>,
+    /// Contribution ID of the registered `run.configurationType` when `kind == Plugin`.
+    pub plugin_type: String,
+    /// Dynamic typed form field values owned by a plugin `run.configurationType`.
+    pub plugin_fields: std::collections::BTreeMap<String, String>,
 }
 
 impl RunConfiguration {
@@ -317,6 +323,8 @@ impl Default for RunConfiguration {
             binxo: false,
             ability_name: "EntryAbility".into(),
             launch_args: Vec::new(),
+            plugin_type: String::new(),
+            plugin_fields: std::collections::BTreeMap::new(),
         }
     }
 }

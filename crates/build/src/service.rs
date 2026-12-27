@@ -13,6 +13,43 @@ use crate::runner::{
 use crate::{BuildRunner, arkdown, hvigor, parser, signing};
 
 impl BuildRunner {
+    pub(super) fn check_build_before(&self, req: &BuildRequest, operation: &str) -> CoreResult<()> {
+        let Some(plugins) = &self.plugins else {
+            return Ok(());
+        };
+        let input = open_deveco_core::plugin::BuildBeforeInput {
+            operation: operation.to_owned(),
+            module_name: req.module_name.clone(),
+            product_name: req.product_name.clone(),
+            target_name: req.target_name.clone(),
+            build_mode: req.build_mode.as_str().to_owned(),
+            target: req.target.unwrap_or_default().as_str().to_owned(),
+            workspace_root: req.workspace_root.to_string_lossy().into_owned(),
+        };
+        let outcome = open_deveco_core::plugin::invoke_build_before(
+            plugins,
+            &input,
+            Some(self.cancel_flag.as_ref()),
+        );
+        for warning in &outcome.warnings {
+            if let Ok(mut out) = self.stream_output.lock() {
+                out.push(format!("[build.before warning] {warning}"));
+            }
+        }
+        if !outcome.allowed {
+            let reason = outcome
+                .reason
+                .unwrap_or_else(|| "Blocked by build.before plugin".into());
+            if let Ok(mut out) = self.stream_output.lock() {
+                out.push(format!("[build.before] {reason}"));
+            }
+            return Err(CoreError::InvalidInput(format!(
+                "build.before blocked build: {reason}"
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn execute(
         &self,
         root: &Path,
@@ -156,6 +193,7 @@ impl BuildService for BuildRunner {
     }
 
     fn run_hvigor_task(&self, req: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
+        self.check_build_before(req, "task")?;
         hvigor::run(self, req, task)
     }
 
@@ -257,6 +295,7 @@ impl BuildService for BuildRunner {
 
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
+        self.check_build_before(req, "sync")?;
         if let Some(BuildTarget::ArkUiX(target)) = req.target {
             return crate::arkui_x::sync(self, req, target);
         }
@@ -403,6 +442,13 @@ impl BuildService for BuildRunner {
 
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
+        let op = match req.task {
+            open_deveco_core::BuildTask::HotReload => "hot-reload",
+            open_deveco_core::BuildTask::Rebuild => "rebuild",
+            open_deveco_core::BuildTask::Clean => "clean",
+            open_deveco_core::BuildTask::Build => "build",
+        };
+        self.check_build_before(req, op)?;
         if let Some(BuildTarget::ArkUiX(target)) = req.target {
             return crate::arkui_x::run(self, req, target);
         }

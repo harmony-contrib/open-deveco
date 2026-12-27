@@ -481,7 +481,7 @@ pub(crate) fn resolve_disk_conflict_overwrite(path: &Path) {
         }
         return;
     }
-    let ok = write_file_inner(idx, Some(memory_text.clone()), true);
+    let ok = write_file_inner(idx, Some(memory_text.clone()), true, true);
     if ok {
         if let Some(d) = disk_sync() {
             d.update(|d| {
@@ -2864,13 +2864,71 @@ pub(super) fn write_active_file() {
 /// A user can keep typing while optional save actions run. In that case
 /// persist the revision they saved and keep subsequent edits dirty.
 pub(super) fn write_file(idx: usize, requested: Option<SharedString>) {
-    let _ = write_file_inner(idx, requested, false);
+    let _ = write_file_inner(idx, requested, false, true);
 }
 
-fn write_file_inner(idx: usize, requested: Option<SharedString>, force: bool) -> bool {
+pub(super) fn write_file_verified(idx: usize, requested: Option<SharedString>) {
+    let _ = write_file_inner(idx, requested, false, false);
+}
+
+fn write_file_inner(
+    idx: usize,
+    requested: Option<SharedString>,
+    force: bool,
+    enforce_will_save: bool,
+) -> bool {
     if !force && prepare_save_conflict(idx, requested.as_ref()).is_some() {
         return false;
     }
+    let mut request_snapshot = requested.clone();
+    if enforce_will_save {
+        let hook_input = state().with_untracked(|s| {
+            let file = s.files.get(idx)?;
+            if analysis::is_package(&file.full_path)
+                || super::tree_view::readonly(s, &file.full_path)
+                || open_deveco_core::MediaKind::from_path(&file.full_path)
+                    == Some(open_deveco_core::MediaKind::Raster)
+            {
+                return None;
+            }
+            let content = file.content.as_ref()?;
+            let snapshot = request_snapshot.clone().unwrap_or_else(|| content.clone());
+            Some((file.full_path.clone(), s.project.root.clone(), snapshot))
+        });
+        if let Some((path, root, snapshot)) = hook_input {
+            match super::lsp::save::enforce_sync_will_save(
+                &path,
+                &root,
+                snapshot.as_str(),
+                "manual",
+            ) {
+                Ok(Some(transformed)) => {
+                    let next: SharedString = transformed.into();
+                    request_snapshot = Some(next.clone());
+                    if requested.is_none() {
+                        state().update(|s| {
+                            if let Some(file) = s.files.get_mut(idx)
+                                && file.full_path == path
+                                && file.content.as_ref() == Some(&snapshot)
+                            {
+                                file.content = Some(next.clone());
+                            }
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    log::warn!("Save blocked by document.willSave: {reason}");
+                    state().update(|s| {
+                        s.status_message = StatusText::Custom(reason.clone().into());
+                        push_log(s, format!("[document.willSave] {reason}"));
+                    });
+                    return false;
+                }
+            }
+        }
+    }
+    let requested = request_snapshot;
     let mut profile = false;
     let mut written = None;
     let services = app_services();
@@ -3440,9 +3498,14 @@ pub(crate) fn save_compare_path(path: &Path, text: &str) -> Result<(), String> {
     if !compare_path_editable(path) {
         return Err(nsh_core::t!("compare.read_only").to_string());
     }
+    let root = state().with_untracked(|s| s.project.root.clone());
+    let final_text = match super::lsp::save::enforce_sync_will_save(path, &root, text, "manual")? {
+        Some(updated) => updated,
+        None => text.to_owned(),
+    };
     services
         .project
-        .write_compare_file(path, text)
+        .write_compare_file(path, &final_text)
         .map_err(|error| error.to_string())?;
     crate::plugins::saved(path);
     super::todo::refresh_file(path);

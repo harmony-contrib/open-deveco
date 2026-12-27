@@ -804,15 +804,20 @@ pub(crate) fn send() {
         });
         return;
     }
-    let local = if active
-        || attachments.iter().any(|item| {
-            matches!(
-                item.source,
-                mentions::Source::File(_) | mentions::Source::Folder(_)
-            )
-        }) {
+    let has_plugin_tools = active
+        && app_services()
+            .ai
+            .is_some_and(|svc| svc.plugin_ai_tools().iter().any(|t| t.executable));
+    let has_path_attachments = attachments.iter().any(|item| {
+        matches!(
+            item.source,
+            mentions::Source::File(_) | mentions::Source::Folder(_)
+        )
+    });
+    let local = if active || has_path_attachments {
         match agent::connect() {
             Ok(local) => Some(local),
+            Err(_) if active && has_plugin_tools && !has_path_attachments => None,
             Err(e) => {
                 error(e);
                 return;
@@ -872,6 +877,7 @@ pub(crate) fn send() {
         history::save();
     }
     let services = app_services();
+    let workspace_root = state().with_untracked(|s| s.project.root.clone());
     let live_buffers = mentions::capture_live_buffers(&attachments);
     let hidden_tools = crate::store::mcp::hidden_tools();
     let too_large = nsh_core::t!("agent.too_large");
@@ -885,12 +891,16 @@ pub(crate) fn send() {
             provider: service,
             local,
             external,
+            workspace_root: Some(workspace_root),
             tx,
             cancel,
             denied,
             cancelled: cancelled.clone(),
         };
         if !has_attachments {
+            if let Some(ai_svc) = services.ai.as_ref() {
+                enrich_with_plugin_context(ai_svc.as_ref(), &mut req);
+            }
             let result = if runner.cancel.load(Ordering::Acquire) {
                 Err(unavailable)
             } else {
@@ -920,6 +930,9 @@ pub(crate) fn send() {
                         mentions::ResolveFailure::cancelled(cancelled),
                     ));
                 } else if runner.tx.send(agent::Event::Ready).is_ok() {
+                    if let Some(ai_svc) = services.ai.as_ref() {
+                        enrich_with_plugin_context(ai_svc.as_ref(), &mut req);
+                    }
                     let result = runner.run(&req, active).map_err(|e| e.to_string());
                     let _ = runner.tx.send(agent::Event::Done(result));
                 }
@@ -951,31 +964,66 @@ pub(crate) fn dismiss_inline() {
     }
 }
 
+fn enrich_with_plugin_context(ai_svc: &dyn open_deveco_core::ai::AiService, req: &mut AiRequest) {
+    let input = open_deveco_core::plugin::AiContextProviderInput {
+        prompt: req.prompt.clone(),
+        task: format!("{:?}", req.task),
+        file_path: (!req.context.file_name.is_empty()).then(|| req.context.file_name.clone()),
+        code: (!req.context.code.is_empty()).then(|| req.context.code.clone()),
+        query: Some(req.prompt.clone()),
+    };
+    if let Ok(snippets) = ai_svc.plugin_context_snippets(&input)
+        && !snippets.is_empty()
+    {
+        let mut block = String::new();
+        for s in snippets {
+            if !block.is_empty() {
+                block.push_str("\n\n");
+            }
+            block.push_str(&format!("[{}: {}]\n{}", s.source, s.title, s.content));
+        }
+        if !req.context.knowledge.is_empty() {
+            req.context.knowledge.push_str("\n\n");
+        }
+        req.context.knowledge.push_str(&block);
+    }
+}
+
 pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) {
     if target != EditorTarget::active() || target.locked() || !chat().with_untracked(|s| s.inline) {
         return;
     }
-    let Some(service) = app_services().ai else {
-        return;
+    let services = app_services();
+    let ai_service = services.ai;
+    let has_plugin_inline =
+        !open_deveco_core::plugin::ai_inline_completion_providers(&services.plugins.catalog())
+            .is_empty();
+    let (settings, provider) = match &ai_service {
+        Some(svc) => {
+            let settings = svc.settings();
+            let provider = if settings.enabled {
+                svc.provider().ok()
+            } else {
+                None
+            };
+            (settings, provider)
+        }
+        None => (open_deveco_core::ai::AiSettings::default(), None),
     };
-    let Ok(provider) = service.provider() else {
-        return;
-    };
-    let settings = service.settings();
-    if !settings.enabled {
+    if provider.is_none() && !has_plugin_inline {
         return;
     }
     let include_imports = settings.completion_imports;
-    let service = provider;
     let Some((revision, api)) = target.api() else {
         return;
     };
     let Some(file) = target.index().and_then(plugin_file) else {
         return;
     };
-    if !matches!(file.language, LanguageId::ArkTs | LanguageId::TypeScript)
-        || !crate::plugins::source_open()
-    {
+    if !matches!(file.language, LanguageId::ArkTs | LanguageId::TypeScript) && !has_plugin_inline {
+        return;
+    }
+    if !crate::plugins::source_open() {
         return;
     }
     let source = api.value();
@@ -989,18 +1037,44 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     let start = prefix.ceil_char_boundary(prefix.len().saturating_sub(8192));
     let imports = (include_imports && source.len() <= 256 * 1024).then(|| {
         (
-            app_services().lsp,
+            services.lsp.clone(),
             file.full_path.clone(),
             source.to_string(),
         )
     });
+    let catalog = services.plugins.catalog();
+    let lang_str = match file.language {
+        LanguageId::ArkTs => "arkts".to_owned(),
+        LanguageId::TypeScript => "typescript".to_owned(),
+        LanguageId::Cangjie => "cangjie".to_owned(),
+        LanguageId::Rust => "rust".to_owned(),
+        LanguageId::Cpp => "cpp".to_owned(),
+        _ => catalog
+            .language_for_path(&file.full_path)
+            .map(|l| l.id.clone())
+            .or_else(|| {
+                services
+                    .syntax
+                    .language_for_path(&file.full_path)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "plaintext".to_owned()),
+    };
+    let plugin_input = open_deveco_core::plugin::AiInlineCompletionInput {
+        file_path: file.full_path.to_string_lossy().into_owned(),
+        language: lang_str,
+        prefix: prefix[start..].to_owned(),
+        suffix: source[offset..source.floor_char_boundary((offset + 4096).min(source.len()))]
+            .to_owned(),
+        line: req.position.line,
+        column: req.position.column,
+    };
     let mut request = AiRequest {
         task: Task::Complete,
         context: AiContext {
             file_name: file.display_name.to_string(),
-            code: prefix[start..].to_owned(),
-            suffix: source[offset..source.floor_char_boundary((offset + 4096).min(source.len()))]
-                .to_owned(),
+            code: plugin_input.prefix.clone(),
+            suffix: plugin_input.suffix.clone(),
             ..Default::default()
         },
         ..Default::default()
@@ -1018,8 +1092,28 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
     });
     let id = req.id;
     let worker = cancel.clone();
+    let plugins = services.plugins;
     spawn(async move {
         let answer = blocking(move || {
+            if has_plugin_inline {
+                let plugin_reply = match &ai_service {
+                    Some(svc) => svc.plugin_inline_completion(&plugin_input),
+                    None => open_deveco_core::plugin::invoke_ai_inline_completion(
+                        &plugins,
+                        &plugin_input,
+                        Some(&worker),
+                    )
+                    .map_err(open_deveco_core::CoreError::ProcessFailed),
+                };
+                if let Ok(Some(plugin_out)) = plugin_reply
+                    && !plugin_out.completion.trim().is_empty()
+                {
+                    return Ok(plugin_out.completion);
+                }
+            }
+            let Some(service) = provider else {
+                return Ok(String::new());
+            };
             if let Some((lsp, path, source)) = imports {
                 request
                     .context
@@ -1044,7 +1138,8 @@ pub(crate) fn inline(target: EditorTarget, req: &EditorInlineCompletionRequest) 
             && chat().with_untracked(|c| c.inline)
         {
             match answer {
-                Ok(Ok(text)) => api.present_inline_completion(id, text),
+                Ok(Ok(text)) if !text.is_empty() => api.present_inline_completion(id, text),
+                Ok(Ok(_)) => api.hide_inline_completion(),
                 Ok(Err(e)) => error(e),
                 Err(e) => error(e),
             }

@@ -14,6 +14,7 @@ pub struct BuildRunner {
     pub(super) signing_dir: Option<PathBuf>,
     pub(super) stream_output: Arc<Mutex<Vec<String>>>,
     pub(super) cancel_flag: Arc<AtomicBool>,
+    pub(super) plugins: Option<Arc<dyn open_deveco_core::plugin::PluginService>>,
 }
 
 impl std::fmt::Debug for BuildRunner {
@@ -25,6 +26,14 @@ impl std::fmt::Debug for BuildRunner {
 impl BuildRunner {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_plugins(
+        mut self,
+        plugins: Arc<dyn open_deveco_core::plugin::PluginService>,
+    ) -> Self {
+        self.plugins = Some(plugins);
+        self
     }
 
     pub(super) fn resolve_arkdown(

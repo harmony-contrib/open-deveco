@@ -91,6 +91,7 @@ pub struct ArkPreviewService {
     dap: Option<Arc<dyn DapService>>,
     in_process_only: bool,
     runtime: Mutex<PreviewRuntimeState>,
+    plugins: Option<Arc<dyn open_deveco_core::plugin::PluginService>>,
 }
 
 /// 向后兼容旧占位类型名。
@@ -190,6 +191,14 @@ impl ArkPreviewService {
             dap: Some(dap),
             ..Default::default()
         }
+    }
+
+    pub fn with_plugins(
+        mut self,
+        plugins: Arc<dyn open_deveco_core::plugin::PluginService>,
+    ) -> Self {
+        self.plugins = Some(plugins);
+        self
     }
 
     pub fn new() -> Self {
@@ -560,7 +569,7 @@ impl PreviewService for ArkPreviewService {
             ),
         };
 
-        let snapshot = PreviewSnapshot {
+        let mut snapshot = PreviewSnapshot {
             targets,
             entry_file: entry_file.to_path_buf(),
             component_name: parsed.component_name,
@@ -569,12 +578,36 @@ impl PreviewService for ArkPreviewService {
             components,
             rich_previewer_path,
             notes,
+            plugin_extensions: Vec::new(),
         };
+        if let Some(plugins) = &self.plugins {
+            snapshot.plugin_extensions = open_deveco_core::plugin::run_preview_inspector_extensions(
+                plugins, &snapshot, None,
+            );
+        }
 
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.sdk = toolchain.clone();
         rt.last_snapshot = Some(snapshot.clone());
         Ok(snapshot)
+    }
+
+    fn plugin_preview_extensions(&self) -> Vec<open_deveco_core::plugin::PreviewExtensionSpec> {
+        let Some(plugins) = &self.plugins else {
+            return Vec::new();
+        };
+        open_deveco_core::plugin::preview_inspector_extensions(&plugins.catalog())
+    }
+
+    fn inspect_with_plugins(
+        &self,
+        snapshot: &PreviewSnapshot,
+        selected: Option<&open_deveco_core::PreviewNode>,
+    ) -> Vec<open_deveco_core::plugin::PluginPreviewInspection> {
+        let Some(plugins) = &self.plugins else {
+            return Vec::new();
+        };
+        open_deveco_core::plugin::run_preview_inspector_extensions(plugins, snapshot, selected)
     }
 }
 
@@ -1058,5 +1091,71 @@ struct BadgeCard {
         assert_eq!(name_b, "BadgeCard");
         assert_eq!(vars_b, &[("count".to_owned(), "42".to_owned())]);
         assert_eq!(nodes_b[0].kind, "Row");
+    }
+
+    #[test]
+    fn render_snapshot_populates_preview_inspector_extensions() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_PREVIEW_INSPECTOR_EXTENSION, PluginInfo, PluginService,
+            Request, Response,
+        };
+        struct PrevPlugins(Catalog);
+        impl PluginService for PrevPlugins {
+            fn catalog(&self) -> Arc<Catalog> {
+                Arc::new(self.0.clone())
+            }
+            fn invoke(&self, _request: Request) -> Result<Response, String> {
+                Ok(Response {
+                    data: serde_json::json!({
+                        "summary": "Verified Column props",
+                        "properties": [["plugin.token", "primarySurface"]],
+                        "diagnostics": []
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let preview =
+            ArkPreviewService::in_process().with_plugins(Arc::new(PrevPlugins(Catalog {
+                generation: 1,
+                plugins: vec![PluginInfo {
+                    id: "prev.plug".into(),
+                    enabled: true,
+                    permissions: vec!["extension.preview.inspectorExtension".into()],
+                    ..Default::default()
+                }],
+                extensions: vec![Extension {
+                    id: "prev.plug.tokens".into(),
+                    plugin_id: "prev.plug".into(),
+                    point: POINT_PREVIEW_INSPECTOR_EXTENSION.into(),
+                    version: 1,
+                    executable: true,
+                    config: serde_json::json!({"title": "Design Tokens"}),
+                }],
+                ..Default::default()
+            })));
+        let src = r#"
+@Entry
+@Component
+struct Demo {
+  build() {
+    Column() {
+      Text('Hi')
+    }
+  }
+}
+"#;
+        let snap = preview
+            .render_snapshot(
+                Path::new("Demo.ets"),
+                Some(src),
+                &ToolchainSettings::default(),
+            )
+            .unwrap();
+        assert_eq!(snap.plugin_extensions.len(), 1);
+        assert_eq!(
+            snap.plugin_extensions[0].properties,
+            vec![("plugin.token".into(), "primarySurface".into())]
+        );
     }
 }

@@ -419,6 +419,8 @@ pub struct UiInspectorSnapshot {
     pub screen_width: u32,
     pub screen_height: u32,
     pub captured_at_ms: u64,
+    #[serde(default)]
+    pub plugin_decorations: Vec<crate::plugin::PluginDeviceDecoration>,
 }
 
 /// 设备侧 FaultLog 崩溃/冻屏日志摘要。

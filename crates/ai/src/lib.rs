@@ -381,6 +381,54 @@ impl AiService for Assistant {
             .run_slash_command(plugin_id, &spec, args, workspace_root)
             .map_err(failed)
     }
+    fn plugin_inline_completion(
+        &self,
+        request: &open_deveco_core::plugin::AiInlineCompletionInput,
+    ) -> CoreResult<Option<open_deveco_core::plugin::AiInlineCompletionOutput>> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Ok(None);
+        };
+        open_deveco_core::plugin::invoke_ai_inline_completion(&bridge.plugins, request, None)
+            .map_err(failed)
+    }
+    fn plugin_context_snippets(
+        &self,
+        request: &open_deveco_core::plugin::AiContextProviderInput,
+    ) -> CoreResult<Vec<open_deveco_core::plugin::AiContextSnippet>> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Ok(Vec::new());
+        };
+        Ok(open_deveco_core::plugin::collect_ai_context(
+            &bridge.plugins,
+            request,
+            None,
+        ))
+    }
+    fn plugin_ai_tools(&self) -> Vec<open_deveco_core::plugin::AiToolSpec> {
+        let Some(bridge) = self.plugin_bridge_opt() else {
+            return Vec::new();
+        };
+        open_deveco_core::plugin::ai_tools(&bridge.plugins.catalog())
+    }
+    fn run_plugin_ai_tool(
+        &self,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        workspace_root: Option<&Path>,
+    ) -> CoreResult<open_deveco_core::plugin::AiToolOutput> {
+        let bridge = self
+            .plugin_bridge_opt()
+            .ok_or_else(|| invalid("Plugin assistant bridge unavailable"))?;
+        let root_str = workspace_root.map(|p| p.to_string_lossy().into_owned());
+        open_deveco_core::plugin::invoke_ai_tool(
+            &bridge.plugins,
+            tool_name,
+            arguments,
+            root_str.as_deref(),
+            None,
+        )
+        .map_err(failed)
+    }
     fn plugin_indexed_docs_providers(&self) -> Vec<PluginIndexedDocsProviderSpec> {
         let Some(bridge) = self.plugin_bridge_opt() else {
             return Vec::new();

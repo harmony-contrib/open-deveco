@@ -331,4 +331,68 @@ echo "Build outputs (0):" >&2"#,
         assert!(runner.run_build(&req).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn build_before_hook_vetoes_build_and_sync_before_invoking_tools() {
+        use open_deveco_core::plugin::{
+            Catalog, Extension, POINT_IDE_EVENTS, PluginInfo, PluginService, Request, Response,
+        };
+        struct VetoPlugins(Catalog);
+        impl PluginService for VetoPlugins {
+            fn catalog(&self) -> std::sync::Arc<Catalog> {
+                std::sync::Arc::new(self.0.clone())
+            }
+            fn invoke(&self, _request: Request) -> Result<Response, String> {
+                Ok(Response {
+                    data: serde_json::json!({
+                        "allow": false,
+                        "reason": "Pre-build policy check failed"
+                    }),
+                    ..Default::default()
+                })
+            }
+        }
+        let catalog = Catalog {
+            generation: 1,
+            plugins: vec![PluginInfo {
+                id: "guard".into(),
+                enabled: true,
+                permissions: vec!["extension.ide.events".into()],
+                ..Default::default()
+            }],
+            extensions: vec![Extension {
+                id: "guard.build".into(),
+                plugin_id: "guard".into(),
+                point: POINT_IDE_EVENTS.into(),
+                version: 1,
+                executable: true,
+                config: serde_json::json!({"events": ["build.before"]}),
+            }],
+            ..Default::default()
+        };
+        let runner = BuildRunner::new().with_plugins(std::sync::Arc::new(VetoPlugins(catalog)));
+        let root = super::tests::temp_workspace("veto");
+        let req = BuildRequest {
+            workspace_root: root.clone(),
+            module_name: "entry".into(),
+            toolchain: ToolchainSettings {
+                arkdown_path: Some(root.join("missing-arkdown").display().to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let build_err = runner.run_build(&req).unwrap_err();
+        assert!(
+            build_err
+                .to_string()
+                .contains("Pre-build policy check failed")
+        );
+        let sync_err = runner.run_sync_for(&req).unwrap_err();
+        assert!(
+            sync_err
+                .to_string()
+                .contains("Pre-build policy check failed")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }
