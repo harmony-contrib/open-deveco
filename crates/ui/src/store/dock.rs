@@ -2229,6 +2229,9 @@ pub(crate) fn collapse_unpinned_tools() {
 }
 
 pub(crate) fn maximize_availability_for(tool: Option<Tool>) -> MaximizeAvailability {
+    if nsh_core::prelude::try_global::<()>().is_some() && super::distraction_free_layout() {
+        return MaximizeAvailability::Inactive;
+    }
     let Some(tool) = tool else {
         return MaximizeAvailability::Inactive;
     };
@@ -2245,7 +2248,8 @@ pub(crate) fn maximize_availability_in(contextual: Option<Tool>) -> MaximizeAvai
 
 pub(crate) fn is_tool_maximized(tool: Tool) -> bool {
     state().with(|s| {
-        s.tool_visible(tool)
+        !s.is_distraction_free_layout()
+            && s.tool_visible(tool)
             && s.dock.placement(tool).mode.is_docked()
             && edge_maximized(s) == Some(DockEdge::from_slot(s.dock.slot(tool)))
     })
@@ -2258,7 +2262,7 @@ pub(crate) fn tool_maximized_in(contextual: Option<Tool>) -> bool {
 pub(crate) fn toggle_maximize_tool(tool: Tool) {
     let mut toggled = false;
     state().update(|s| {
-        if !s.dock.placement(tool).mode.is_docked() {
+        if s.is_distraction_free_layout() || !s.dock.placement(tool).mode.is_docked() {
             return;
         }
         let tool_edge = DockEdge::from_slot(s.dock.slot(tool));
@@ -3437,15 +3441,29 @@ mod tests {
             }
             bookmarks.set_mode(Mode::Dock);
 
-            // Distraction-free layout disables active maximize cleanly without losing placements.
+            // Distraction-free layout disables all maximize entry points cleanly without losing placements.
             set_active_tool(Some(project));
             crate::store::toggle_distraction_free();
             assert!(!can_maximize_active_tool());
             assert!(!is_active_tool_maximized());
+            assert!(!is_tool_maximized(project));
+            assert_eq!(
+                maximize_availability_for(Some(project)),
+                MaximizeAvailability::Inactive
+            );
+            assert_eq!(
+                maximize_availability_in(Some(project)),
+                MaximizeAvailability::Inactive
+            );
+            let df_menu = menu_state();
+            assert_eq!(df_menu.maximize, MaximizeAvailability::Inactive);
+            assert!(!df_menu.maximized);
             toggle_maximize_active_tool();
+            toggle_maximize_tool(project);
             assert_eq!(maximized_edge(), None);
             crate::store::toggle_distraction_free();
             assert!(can_maximize_active_tool());
+            assert_eq!(menu_state().maximize, MaximizeAvailability::Enabled);
             assert_eq!(size(Slot::LeftTop), Some(294.));
             assert!((split(Slot::LeftTop) - 0.39).abs() < 0.001);
 

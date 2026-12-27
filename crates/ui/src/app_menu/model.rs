@@ -5425,12 +5425,16 @@ mod tests {
             let n = max_item(true);
             assert_eq!(c.label, n.label);
             assert_eq!(c.detail, n.detail);
+            assert_eq!(c.disabled, n.disabled);
+            assert_eq!(c.disabled, c.run.is_none());
+            assert_eq!(n.disabled, n.run.is_none());
             assert_eq!(
                 c.label,
                 crate::workbench::action_label("window.maximize_tool")
             );
             format!(
-                "MaxMenu:{}:{}:{}",
+                "MaxMenu:{}:{}:{}:{}",
+                c.disabled,
                 c.label,
                 c.detail.as_deref().unwrap_or(""),
                 c.shortcut.as_deref().unwrap_or("")
@@ -5445,6 +5449,13 @@ mod tests {
                 move || {
                     project.set_mode(Mode::Dock);
                     store::dock::set_active_tool(Some(project));
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Toggle Distraction Free",
+                move || {
+                    crate::store::toggle_distraction_free();
                     probe.update(|v| *v += 1);
                 },
             ))
@@ -5494,28 +5505,42 @@ mod tests {
         let mut app = Headless::start(config).expect("maximize tool window menu");
 
         // Wait for the initial frame before dispatching button clicks.
-        app.wait_for("MaxMenu:Maximize Tool Window:Requires an active tool window:ctrl+alt+m")?;
+        app.wait_for(
+            "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+        )?;
 
         // Docked active project -> Maximize / Restore labels across all 4 locales.
         app.press("Focus Project")?;
         for (button, expected) in [
-            ("Lang En", "MaxMenu:Maximize Tool Window::ctrl+alt+m"),
-            ("Lang ZhCn", "MaxMenu:最大化工具窗口::ctrl+alt+m"),
-            ("Lang ZhTw", "MaxMenu:最大化工具視窗::ctrl+alt+m"),
-            ("Lang Ru", "MaxMenu:Развернуть окно инструмента::ctrl+alt+m"),
+            ("Lang En", "MaxMenu:false:Maximize Tool Window::ctrl+alt+m"),
+            ("Lang ZhCn", "MaxMenu:false:最大化工具窗口::ctrl+alt+m"),
+            ("Lang ZhTw", "MaxMenu:false:最大化工具視窗::ctrl+alt+m"),
+            (
+                "Lang Ru",
+                "MaxMenu:false:Развернуть окно инструмента::ctrl+alt+m",
+            ),
         ] {
             app.press(button)?;
             app.wait_for(expected)?;
         }
 
+        // Distraction Free mode keeps active tool recorded internally while disabling menu items.
+        app.press("Toggle Distraction Free")?;
+        app.press("Lang En")?;
+        app.wait_for(
+            "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+        )?;
+        app.press("Toggle Distraction Free")?;
+        app.wait_for("MaxMenu:false:Maximize Tool Window::ctrl+alt+m")?;
+
         app.press("Maximize Active")?;
         for (button, expected) in [
-            ("Lang En", "MaxMenu:Restore Tool Window::ctrl+alt+m"),
-            ("Lang ZhCn", "MaxMenu:恢复工具窗口::ctrl+alt+m"),
-            ("Lang ZhTw", "MaxMenu:還原工具視窗::ctrl+alt+m"),
+            ("Lang En", "MaxMenu:false:Restore Tool Window::ctrl+alt+m"),
+            ("Lang ZhCn", "MaxMenu:false:恢复工具窗口::ctrl+alt+m"),
+            ("Lang ZhTw", "MaxMenu:false:還原工具視窗::ctrl+alt+m"),
             (
                 "Lang Ru",
-                "MaxMenu:Восстановить окно инструмента::ctrl+alt+m",
+                "MaxMenu:false:Восстановить окно инструмента::ctrl+alt+m",
             ),
         ] {
             app.press(button)?;
@@ -5527,19 +5552,19 @@ mod tests {
         for (button, expected) in [
             (
                 "Lang En",
-                "MaxMenu:Maximize Tool Window:Dock the tool window to maximize it:ctrl+alt+m",
+                "MaxMenu:true:Maximize Tool Window:Dock the tool window to maximize it:ctrl+alt+m",
             ),
             (
                 "Lang ZhCn",
-                "MaxMenu:最大化工具窗口:请先停靠工具窗口再最大化:ctrl+alt+m",
+                "MaxMenu:true:最大化工具窗口:请先停靠工具窗口再最大化:ctrl+alt+m",
             ),
             (
                 "Lang ZhTw",
-                "MaxMenu:最大化工具視窗:請先停靠工具視窗再最大化:ctrl+alt+m",
+                "MaxMenu:true:最大化工具視窗:請先停靠工具視窗再最大化:ctrl+alt+m",
             ),
             (
                 "Lang Ru",
-                "MaxMenu:Развернуть окно инструмента:Закрепите окно инструментов, чтобы развернуть его:ctrl+alt+m",
+                "MaxMenu:true:Развернуть окно инструмента:Закрепите окно инструментов, чтобы развернуть его:ctrl+alt+m",
             ),
         ] {
             app.press(button)?;
@@ -5551,19 +5576,19 @@ mod tests {
         for (button, expected) in [
             (
                 "Lang En",
-                "MaxMenu:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+                "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
             ),
             (
                 "Lang ZhCn",
-                "MaxMenu:最大化工具窗口:需要活动工具窗口:ctrl+alt+m",
+                "MaxMenu:true:最大化工具窗口:需要活动工具窗口:ctrl+alt+m",
             ),
             (
                 "Lang ZhTw",
-                "MaxMenu:最大化工具視窗:需要使用中工具視窗:ctrl+alt+m",
+                "MaxMenu:true:最大化工具視窗:需要使用中工具視窗:ctrl+alt+m",
             ),
             (
                 "Lang Ru",
-                "MaxMenu:Развернуть окно инструмента:Требуется активное окно инструментов:ctrl+alt+m",
+                "MaxMenu:true:Развернуть окно инструмента:Требуется активное окно инструментов:ctrl+alt+m",
             ),
         ] {
             app.press(button)?;
