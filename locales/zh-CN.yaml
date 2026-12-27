@@ -271,6 +271,7 @@ dock:
   dock: "停靠"
   float: "浮动"
   pinned: "停靠固定"
+  unpinned: "临时停靠（取消固定）"
   window: "窗口"
 
 tabs:

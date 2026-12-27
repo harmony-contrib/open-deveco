@@ -508,8 +508,9 @@ fn filtered_scope_deps(scope: OhpmDepScope) -> Vec<(String, String)> {
     }
 }
 
-const TOOL_MODES: [(Mode, &str); 3] = [
-    (Mode::Dock, "dock.dock"),
+const TOOL_MODES: [(Mode, &str); 4] = [
+    (Mode::Dock, "dock.pinned"),
+    (Mode::DockUnpinned, "dock.unpinned"),
     (Mode::Float, "dock.float"),
     (Mode::Window, "dock.window"),
 ];
@@ -544,7 +545,7 @@ fn dismiss() {
     } else if tools::visible() {
         tools::escape();
     } else {
-        let docked = Tool::Ohpm.mode() == Mode::Dock;
+        let docked = Tool::Ohpm.mode().is_docked();
         store::set_ohpm_window_open(false);
         if docked {
             focus_editor();
@@ -566,7 +567,7 @@ fn dock_button() -> impl IntoElement {
     icon_button(
         Lucide::PanelBottom,
         tr("ohpm_index.dock"),
-        move || Tool::Ohpm.mode() == Mode::Dock,
+        move || Tool::Ohpm.mode().is_docked(),
         store::dock_ohpm_index,
     )
     .test_id("ohpm.dock")

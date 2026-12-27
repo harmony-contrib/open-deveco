@@ -72,8 +72,16 @@ pub enum DockSlot {
 pub enum DockMode {
     #[default]
     Dock,
+    DockUnpinned,
     Float,
     Window,
+}
+
+impl DockMode {
+    /// True when the tool occupies a workspace dock region (pinned or unpinned).
+    pub fn is_docked(self) -> bool {
+        matches!(self, Self::Dock | Self::DockUnpinned)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
