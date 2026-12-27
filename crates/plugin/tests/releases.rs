@@ -282,6 +282,7 @@ fn invalid_source_entries_are_isolated_and_host_state_stays_available() {
         sources: vec![community.clone()],
         automatic: true,
         offline: true,
+        ..Default::default()
     })
     .unwrap();
     drop(base);

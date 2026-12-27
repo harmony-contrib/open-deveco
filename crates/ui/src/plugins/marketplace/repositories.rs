@@ -141,6 +141,85 @@ pub(super) fn add_form() -> impl IntoElement {
 }
 
 pub(super) fn editor(page: Signal<Page>) -> AnyElement {
+    let zed_list = dynamic(move || {
+        let registries = settings().zed_registries;
+        if registries.is_empty() {
+            return vec![
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(|| theme().border)
+                    .child(note(SharedString::from(ZED_OFFICIAL_REGISTRY_URL)))
+                    .child(
+                        secondary_button(tr("marketplace.connect_zed"), connect_official_zed)
+                            .test_id("market-repo-connect-zed")
+                            .disabled(busy),
+                    )
+                    .into_element(),
+            ];
+        }
+        registries
+            .into_iter()
+            .map(move |reg| {
+                let id = reg.id.clone();
+                let enabled = reg.enabled;
+                let badge_key = if enabled {
+                    "marketplace.enabled_badge"
+                } else {
+                    "marketplace.disabled_badge"
+                };
+                let btn_key = if enabled {
+                    "marketplace.disable_action"
+                } else {
+                    "marketplace.enable_action"
+                };
+                let test_id = format!("market-zed-toggle-{id}");
+                view()
+                    .w_full()
+                    .min_w(px(0.))
+                    .flex_col()
+                    .gap_1()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(heading(SharedString::from(reg.id.clone())))
+                            .child(crate::controls::badge_pill(tr(badge_key), move || {
+                                if enabled {
+                                    crate::theme::success()
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }))
+                            .child(view().flex_1())
+                            .child(
+                                secondary_button(tr(btn_key), move || {
+                                    let mut options = settings();
+                                    if let Some(entry) =
+                                        options.zed_registries.iter_mut().find(|z| z.id == id)
+                                    {
+                                        entry.enabled = !enabled;
+                                        configure(options);
+                                    }
+                                })
+                                .test_id(&test_id)
+                                .disabled(busy),
+                            ),
+                    )
+                    .child(note(SharedString::from(reg.api_url)))
+                    .into_element()
+            })
+            .collect::<Vec<_>>()
+    });
     let list = dynamic(move || {
         let sources = settings().sources;
         sources
@@ -233,6 +312,9 @@ pub(super) fn editor(page: Signal<Page>) -> AnyElement {
                         configure(s)
                     },
                 ))
+                .child(heading(tr("marketplace.zed_registries")))
+                .child(zed_list)
+                .child(heading(tr("market_setup.source")))
                 .child(list)
                 .child(add_form()),
         )

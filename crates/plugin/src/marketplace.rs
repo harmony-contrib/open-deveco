@@ -1,15 +1,20 @@
-//! Signed, opt-in marketplace repositories. No network or package I/O while
-//! holding the catalog read lock. The registry commits changes as one index.
+//! Multi-source marketplace repositories (Open-DevEco signed, Zed registry, GitHub, and Local Dev).
+//! No network or package I/O while holding the catalog read lock.
+mod dev;
+mod fetch;
+mod github;
+mod provider;
 mod transport;
+mod zed_registry;
 
 use crate::{
     PluginHost,
-    api::{HOST_API_VERSION, marketplace::*},
+    api::marketplace::*,
     package::{Package, valid_id},
     registry::{Record, Registry},
     source::{Import, Pin, hex},
 };
-use semver::{Version, VersionReq};
+use provider::{RegistryProvider, compatible_version as compatible, newer_semver as newer};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -84,6 +89,12 @@ pub(super) struct Previous {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Tracked {
     pub source: MarketplaceSource,
+    #[serde(default)]
+    pub kind: MarketplaceSourceKind,
+    #[serde(default)]
+    pub trust_tier: MarketplaceTrustTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub yanked: bool,
     pub previous: Option<Previous>,
 }
@@ -99,9 +110,17 @@ impl Record {
 
     fn installation(&self) -> Option<MarketplaceInstall> {
         let tracked = self.market.as_ref()?;
+        let version = self
+            .pin
+            .as_ref()
+            .map(Pin::version)
+            .or(tracked.version.as_deref())?
+            .to_owned();
         Some(MarketplaceInstall {
             source: tracked.source.id.clone(),
-            version: self.pin.as_ref()?.version().into(),
+            source_kind: tracked.kind,
+            trust_tier: tracked.trust_tier,
+            version,
             yanked: tracked.yanked,
             rollback: self
                 .previous()
@@ -168,31 +187,13 @@ impl Verified {
 #[derive(Default)]
 pub(super) struct Cache {
     repositories: Vec<Verified>,
+    zed_registries: Vec<zed_registry::ZedCatalog>,
     issues: Vec<String>,
-}
-
-fn compatible(row: &MarketplaceRelease) -> bool {
-    let matches = |range: &str, host: &str| {
-        VersionReq::parse(range)
-            .is_ok_and(|r| r.matches(&Version::parse(host).expect("host version")))
-    };
-    matches(&row.api_version, HOST_API_VERSION)
-        && row
-            .ide_version
-            .as_deref()
-            .is_none_or(|v| matches(v, env!("CARGO_PKG_VERSION")))
-}
-
-fn newer(next: &str, old: &str) -> bool {
-    match (Version::parse(next), Version::parse(old)) {
-        (Ok(a), Ok(b)) => a.cmp_precedence(&b).is_gt(),
-        _ => false,
-    }
 }
 
 fn candidate(rows: &[MarketplaceRelease]) -> &MarketplaceRelease {
     rows.iter()
-        .find(|r| !r.yanked && compatible(r))
+        .find(|r| !r.yanked && compatible(&r.api_version, r.ide_version.as_deref()))
         .unwrap_or(&rows[0])
 }
 
@@ -230,12 +231,24 @@ impl PluginHost {
         {
             return Err(MarketplaceSourceError::Full.to_string());
         }
+        if options.zed_registries.len() > zed_registry::ZED_SOURCE_LIMIT {
+            return Err(MarketplaceSourceError::Full.to_string());
+        }
         let mut ids = BTreeSet::new();
         for src in &options.sources {
             transport::validate(src).map_err(|err| err.to_string())?;
             if (src.id == OFFICIAL && Some(src) != builtin.as_ref()) || !ids.insert(&src.id) {
                 return Err(MarketplaceSourceError::DuplicateId.to_string());
             }
+        }
+        for zed in &options.zed_registries {
+            if !valid_id(&zed.id) {
+                return Err(MarketplaceSourceError::InvalidId.to_string());
+            }
+            if zed.id == OFFICIAL || !ids.insert(&zed.id) {
+                return Err(MarketplaceSourceError::DuplicateId.to_string());
+            }
+            zed_registry::validate_zed_registry_url(&zed.api_url).map_err(|err| err.to_string())?;
         }
         options.sources.retain(|s| s.id != OFFICIAL);
         self.update(|state| {
@@ -266,6 +279,25 @@ impl PluginHost {
             match load() {
                 Ok(index) => cache.repositories.push(index),
                 Err(err) => cache.issues.push(format!("{} · {err}", source.id)),
+            }
+        }
+        for zed in options.zed_registries.iter().filter(|z| z.enabled) {
+            let provider = zed_registry::ZedRegistryProvider { source: zed };
+            match provider.fetch_catalog(&start, proxy, deadline) {
+                Ok(fetched) => {
+                    let entries = fetched
+                        .entries
+                        .into_iter()
+                        .map(|entry| (entry.release.id.clone(), entry))
+                        .collect();
+                    cache.zed_registries.push(zed_registry::ZedCatalog {
+                        source: zed.clone(),
+                        entries,
+                    });
+                }
+                Err(err) => cache
+                    .issues
+                    .push(format!("{} · {err}", provider.source_id())),
             }
         }
         if cache
@@ -310,24 +342,35 @@ impl PluginHost {
             .clone();
         let state = self.snapshot();
         let mut result = MarketplaceCatalog {
-            available: !cache.repositories.is_empty() && !state.index.marketplace.settings.offline,
+            available: (!cache.repositories.is_empty() || !cache.zed_registries.is_empty())
+                && !state.index.marketplace.settings.offline,
             issues: cache.issues.clone(),
             ..Default::default()
         };
         let text = query.text.trim().to_lowercase();
         let mut categories = BTreeSet::new();
+        let has_duplicate_id =
+            |source_id: &str, pkg_id: &str| {
+                cache.repositories.iter().any(|other| {
+                    other.source.id != source_id && other.packages.contains_key(pkg_id)
+                }) || cache
+                    .zed_registries
+                    .iter()
+                    .any(|other| other.source.id != source_id && other.entries.contains_key(pkg_id))
+            };
+
         for repo in &cache.repositories {
             for (id, rows) in &repo.packages {
                 let r = candidate(rows);
-                let supported = compatible(r);
+                let supported = compatible(&r.api_version, r.ide_version.as_deref());
                 let existing = state.index.records.get(id);
                 let remote = existing.and_then(|p| p.market.as_ref());
-                let pinned = remote.is_some_and(|m| m.source == repo.source);
+                let pinned = remote.is_some_and(|m| {
+                    m.kind == MarketplaceSourceKind::OpenDevEcoSigned && m.source == repo.source
+                });
                 let conflicting_source = remote.filter(|_| !pinned).map(|m| m.source.id.clone());
-                let conflict = conflicting_source.is_some()
-                    || cache.repositories.iter().any(|other| {
-                        other.source.id != repo.source.id && other.packages.contains_key(id)
-                    });
+                let conflict =
+                    conflicting_source.is_some() || has_duplicate_id(&repo.source.id, id);
                 let allowed = existing.is_none_or(|p| {
                     pinned
                         && p.pin
@@ -358,6 +401,9 @@ impl PluginHost {
                 categories.insert(r.category.clone());
                 if (!query.source.is_empty() && query.source != repo.source.id)
                     || (!query.category.is_empty() && query.category != r.category)
+                    || query
+                        .kind
+                        .is_some_and(|kind| kind != MarketplaceSourceKind::OpenDevEcoSigned)
                     || (query.compatible_only && !supported)
                     || ![id, &r.name, &r.publisher, &r.description, &r.category]
                         .iter()
@@ -367,6 +413,9 @@ impl PluginHost {
                 }
                 result.entries.push(MarketplaceEntry {
                     source: repo.source.id.clone(),
+                    source_kind: MarketplaceSourceKind::OpenDevEcoSigned,
+                    trust_tier: MarketplaceTrustTier::OfficialSigned,
+                    archive_format: ArchiveFormat::Zip,
                     release: r.clone(),
                     history: rows.clone(),
                     compatible: supported,
@@ -374,9 +423,79 @@ impl PluginHost {
                     installable,
                     installed: installed.map(|p| p.version.clone()),
                     conflicting_source,
+                    ..Default::default()
                 });
             }
         }
+
+        for zed in &cache.zed_registries {
+            for (id, cached_entry) in &zed.entries {
+                let r = &cached_entry.release;
+                let supported = cached_entry.compatible;
+                let existing = state.index.records.get(id);
+                let remote = existing.and_then(|p| p.market.as_ref());
+                let pinned = remote.is_some_and(|m| {
+                    m.kind == MarketplaceSourceKind::ZedRegistry && m.source.id == zed.source.id
+                });
+                let conflicting_source = remote.filter(|_| !pinned).map(|m| m.source.id.clone());
+                let conflict = conflicting_source.is_some() || has_duplicate_id(&zed.source.id, id);
+                let installed = if pinned {
+                    state.catalog.plugins.iter().find(|p| p.id == *id)
+                } else {
+                    None
+                };
+                let installed_version = if pinned {
+                    remote
+                        .and_then(|m| m.version.as_deref())
+                        .or_else(|| installed.map(|p| p.version.as_str()))
+                } else {
+                    None
+                };
+                let allowed = existing.is_none_or(|_| {
+                    pinned && installed_version.is_some_and(|ver| newer(&r.version, ver))
+                });
+                let installable = result.available
+                    && !self.sources.reserved(id)
+                    && !state.builtins.contains_key(id)
+                    && allowed
+                    && supported;
+                if installable && let Some(old_ver) = installed_version {
+                    result.updates.push(UpdateAvailable {
+                        source: zed.source.id.clone(),
+                        id: id.clone(),
+                        version: r.version.clone(),
+                        installed: old_ver.to_owned(),
+                        needs_approval: false,
+                    });
+                }
+                categories.insert(r.category.clone());
+                let text_match = [id, &r.name, &r.publisher, &r.description, &r.category]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&text))
+                    || cached_entry
+                        .provides
+                        .iter()
+                        .any(|p| p.to_lowercase().contains(&text));
+                if (!query.source.is_empty() && query.source != zed.source.id)
+                    || (!query.category.is_empty() && query.category != r.category)
+                    || query
+                        .kind
+                        .is_some_and(|kind| kind != MarketplaceSourceKind::ZedRegistry)
+                    || (query.compatible_only && !supported)
+                    || !text_match
+                {
+                    continue;
+                }
+                let mut entry = cached_entry.clone();
+                entry.compatible = supported;
+                entry.conflict = conflict;
+                entry.installable = installable;
+                entry.installed = installed_version.map(ToOwned::to_owned);
+                entry.conflicting_source = conflicting_source;
+                result.entries.push(entry);
+            }
+        }
+
         result.categories = categories.into_iter().collect();
         match query.sort {
             MarketplaceSort::Name => result
@@ -388,6 +507,9 @@ impl PluginHost {
             MarketplaceSort::Updated => result
                 .entries
                 .sort_by_key(|e| std::cmp::Reverse(e.release.released_at)),
+            MarketplaceSort::Downloads => result
+                .entries
+                .sort_by_key(|e| std::cmp::Reverse(e.downloads.unwrap_or(0))),
         }
         result
     }
@@ -434,14 +556,60 @@ impl PluginHost {
         )
     }
 
+    pub(super) fn market_icon(
+        &self,
+        entry: &MarketplaceEntry,
+        proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let icon_url = entry
+            .icon_url
+            .as_deref()
+            .ok_or_else(|| "Extension has no icon URL".to_owned())?;
+        let settings = self.market_settings();
+        if settings.offline {
+            return Err("Marketplace is offline".into());
+        }
+        if entry.source_kind == MarketplaceSourceKind::ZedRegistry {
+            let source = settings
+                .zed_registries
+                .into_iter()
+                .find(|z| z.enabled && z.id == entry.source)
+                .ok_or_else(|| "Unknown Zed extension registry".to_owned())?;
+            return zed_registry::fetch_icon(&source, icon_url, proxy);
+        }
+        Err("Remote icon URLs require a Zed registry entry".into())
+    }
+
+    pub(super) fn install_dev_dir(&self, dir: &Path, build_wasm: bool) -> Result<(), String> {
+        dev::install_local_dev(self, dir, build_wasm)
+    }
+
     pub(super) fn install_market(
         &self,
         entry: &MarketplaceEntry,
         proxy: Option<&str>,
     ) -> Result<(), String> {
+        match entry.source_kind {
+            MarketplaceSourceKind::ZedRegistry => {
+                return zed_registry::install(self, entry, proxy);
+            }
+            MarketplaceSourceKind::GitHubArchive => {
+                return github::install_from_github(self, &entry.release.url, proxy);
+            }
+            MarketplaceSourceKind::LocalDev => {
+                return Err(
+                    "Use PluginService::install_dev_extension for local development directories"
+                        .into(),
+                );
+            }
+            MarketplaceSourceKind::OpenDevEcoSigned => {}
+        }
         let source = self.reviewed(entry)?;
         let row = &entry.release;
-        if row.yanked || !compatible(row) || self.sources.reserved(&row.id) {
+        if row.yanked
+            || !compatible(&row.api_version, row.ide_version.as_deref())
+            || self.sources.reserved(&row.id)
+        {
             return Err("Release is unavailable, reserved or incompatible".into());
         }
         let client = Client::new(&source, proxy, Instant::now() + Duration::from_secs(45))?;
@@ -484,6 +652,9 @@ impl PluginHost {
             self.import(state, import, replace)?;
             state.index.records.get_mut(id).unwrap().market = Some(Tracked {
                 source,
+                kind: MarketplaceSourceKind::OpenDevEcoSigned,
+                trust_tier: MarketplaceTrustTier::OfficialSigned,
+                version: Some(row.version.clone()),
                 yanked: false,
                 previous,
             });
@@ -514,6 +685,7 @@ impl PluginHost {
             }
             old.pin.check_key(&origin.public_key)?;
             old.pin.verify(&package)?;
+            let rollback_version = old.pin.version().to_owned();
             let import = Import {
                 source: origin.index_url.clone().into(),
                 package,
@@ -522,6 +694,9 @@ impl PluginHost {
             self.import(state, import, Some(id))?;
             state.index.records.get_mut(id).unwrap().market = Some(Tracked {
                 source: origin,
+                kind: MarketplaceSourceKind::OpenDevEcoSigned,
+                trust_tier: MarketplaceTrustTier::OfficialSigned,
+                version: Some(rollback_version),
                 yanked: false,
                 previous: None,
             });

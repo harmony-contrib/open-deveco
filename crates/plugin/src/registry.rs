@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use open_deveco_core::plugin::marketplace::{MarketplaceSourceKind, ZedRegistrySource};
 use open_deveco_core::plugin::{Catalog, IconTheme, PluginInfo, Theme};
 use serde::{Deserialize, Serialize};
 
@@ -79,7 +80,9 @@ impl Index {
     pub(super) fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("registry.json");
         if !path.try_exists().map_err(|e| e.to_string())? {
-            return Ok(Self::default());
+            let mut index = Self::default();
+            index.marketplace.settings.zed_registries = vec![ZedRegistrySource::official()];
+            return Ok(index);
         }
         serde_json::from_slice(&read_bounded(&path, 4 << 20)?)
             .map_err(|e| format!("registry.json: {e}"))
@@ -176,7 +179,9 @@ impl Registry {
                     if package.digest != record.digest || package.manifest.id != *id {
                         return Err("Package fingerprint mismatch".into());
                     }
-                    if let Some(market) = &record.market {
+                    if let Some(market) = &record.market
+                        && market.kind == MarketplaceSourceKind::OpenDevEcoSigned
+                    {
                         let pin = record.pin.as_ref().ok_or("Missing marketplace signature")?;
                         pin.check_key(&market.source.public_key)?;
                     }

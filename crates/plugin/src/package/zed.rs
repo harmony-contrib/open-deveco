@@ -46,7 +46,7 @@ pub(super) fn has_zed_wasm_import(bytes: &[u8]) -> bool {
 }
 
 /// Check optional `relative` path without following any symlinks; returns `Ok(None)` if absent.
-fn check_optional_file(base: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+pub(super) fn check_optional_file(base: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
     let mut path = base.to_path_buf();
     for segment in relative.split('/') {
         path.push(segment);
@@ -857,14 +857,20 @@ pub(super) fn read_zed_package(
         files.insert(PathBuf::from(snippet_path), bytes);
     }
 
-    // 6. Optional Wasm component (`extension.wasm`)
+    // 6. Optional Wasm component (`extension.wasm` or built `target/wasm32-wasip2/release/<crate>.wasm`)
     if let Some(wasm_bytes) = optional_wasm {
         if !(wasm_bytes.starts_with(CORE_WASM_HEADER)
             || wasm_bytes.starts_with(COMPONENT_WASM_HEADER))
         {
             return Err("extension.wasm: expected a WebAssembly module or component".into());
         }
-        let checked = load("extension.wasm", QuotaTier::ComponentWasm)?;
+        let checked = if check_optional_file(base, "extension.wasm")?.is_some() {
+            load("extension.wasm", QuotaTier::ComponentWasm)?
+        } else if wasm_bytes.len() as u64 <= COMPONENT_LIMIT {
+            wasm_bytes
+        } else {
+            return Err("extension.wasm exceeds size limit".into());
+        };
         files.insert(PathBuf::from("extension.wasm"), checked);
         manifest.component = Some("extension.wasm".into());
     }
@@ -888,12 +894,47 @@ pub(super) fn read_zed_package(
     })
 }
 
-/// Read an `extension.wasm` file if it exists inside `base` without following symlinks.
-pub(super) fn read_optional_extension_wasm(base: &Path) -> Result<Option<Arc<[u8]>>, String> {
-    let Some(path) = check_optional_file(base, "extension.wasm")? else {
+/// Read an `extension.wasm` binary if present inside `base`, or locate a built
+/// Rust component artifact at `target/wasm32-wasip2/release/<crate>.wasm` without symlinks.
+pub(super) fn read_optional_extension_wasm(
+    base: &Path,
+    table: Option<&toml::map::Map<String, toml::Value>>,
+) -> Result<Option<Arc<[u8]>>, String> {
+    if let Some(path) = check_optional_file(base, "extension.wasm")? {
+        let bytes = super::read_bounded(&path, COMPONENT_LIMIT)?;
+        return Ok(Some(bytes.into()));
+    }
+    let has_rust_lib = table
+        .and_then(|t| t.get("lib"))
+        .and_then(toml::Value::as_table)
+        .is_some();
+    if !has_rust_lib {
+        return Ok(None);
+    }
+    let Some(cargo_path) = check_optional_file(base, "Cargo.toml")? else {
         return Ok(None);
     };
-    let bytes = super::read_bounded(&path, COMPONENT_LIMIT)?;
+    let cargo_raw = super::read_bounded(&cargo_path, RESOURCE_LIMIT)?;
+    let Ok(cargo_toml) = toml::from_slice::<toml::map::Map<String, toml::Value>>(&cargo_raw) else {
+        return Ok(None);
+    };
+    let Some(pkg_name) = cargo_toml
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .and_then(|pkg| pkg.get("name"))
+        .and_then(toml::Value::as_str)
+    else {
+        return Ok(None);
+    };
+    let lib_stem = pkg_name.trim().replace('-', "_");
+    if !valid_id(&lib_stem) {
+        return Ok(None);
+    }
+    let rel = format!("target/wasm32-wasip2/release/{lib_stem}.wasm");
+    let Some(target_path) = check_optional_file(base, &rel)? else {
+        return Ok(None);
+    };
+    let bytes = super::read_bounded(&target_path, COMPONENT_LIMIT)?;
     Ok(Some(bytes.into()))
 }
 
@@ -906,7 +947,7 @@ pub(super) fn read_manifest_file(directory: &Path) -> Result<super::PluginManife
     match detect_dir_format(
         directory,
         &table,
-        read_optional_extension_wasm(directory)?.as_deref(),
+        read_optional_extension_wasm(directory, Some(&table))?.as_deref(),
     )? {
         PackageFormat::OpenDevEco => {
             toml::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))

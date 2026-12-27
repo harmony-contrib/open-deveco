@@ -2,6 +2,7 @@
 //! credentials from an index or follows a redirect to another host.
 use super::*;
 use ring::signature::{ED25519, UnparsedPublicKey};
+use semver::{Version, VersionReq};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::time::{Duration, Instant};
