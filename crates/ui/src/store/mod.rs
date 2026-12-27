@@ -44,12 +44,13 @@ mod groups;
 mod presentation;
 mod presentation_mode;
 pub(crate) use presentation_mode::{
-    bind_workspace_window, distraction_free, distraction_free_layout, effective_interface,
-    effective_zoom_percent, exit_presentation_mode, exit_zen_mode, exit_zen_mode_for_navigation,
-    presentation_assistant_enabled, presentation_mode_active, set_presentation_zoom,
-    status_bar_visible, toggle_distraction_free, toggle_presentation_assistant,
-    toggle_presentation_mode, toggle_status_bar, toggle_tool_window_bars, toggle_toolbar,
-    toggle_zen_mode, tool_window_bars_visible, toolbar_visible, zen_mode_active,
+    bind_workspace_window, compact_mode, distraction_free, distraction_free_layout,
+    effective_interface, effective_zoom_percent, exit_presentation_mode, exit_zen_mode,
+    exit_zen_mode_for_navigation, presentation_assistant_enabled, presentation_mode_active,
+    set_presentation_zoom, status_bar_visible, toggle_compact_mode, toggle_distraction_free,
+    toggle_presentation_assistant, toggle_presentation_mode, toggle_status_bar,
+    toggle_tool_window_bars, toggle_toolbar, toggle_zen_mode, tool_window_bars_visible,
+    toolbar_visible, zen_mode_active,
 };
 #[cfg(test)]
 pub(crate) use presentation_mode::{status_bar_preference, toolbar_preference};

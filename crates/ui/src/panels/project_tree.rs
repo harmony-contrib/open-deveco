@@ -42,7 +42,7 @@ pub fn left_explorer_panel() -> View {
         .bg(move || theme().sidebar)
         .child(super::on_header_double_click(
             view()
-                .h(px(40.0))
+                .h(move || px(crate::theme::display::dock_header_height()))
                 .on_layout(move |b: &Bounds<Points>| roomy.set(b.size.width >= px(286.)))
                 .flex_shrink_0()
                 .px_2()
@@ -153,7 +153,7 @@ fn view_menu() -> impl IntoElement {
             (tab != LeftToolTab::Project).then(|| tab.icon().into_reactive()),
         )
         .test_id("explorer.view")
-        .h(px(28.))
+        .h(move || px(crate::theme::display::explorer_view_button_height()))
         .px_1();
         if tab != LeftToolTab::Project {
             return title.into_element();
@@ -1333,8 +1333,15 @@ fn project_tree_body(locate: Signal<u64>, nodes: Memo<Vec<Node>>) -> impl IntoEl
             dynamic(move || row.get().map(|node| untracked(|| project_row(node, tree))))
         },
     )
-    .keys(move || nodes.with(|rows| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>()))
-    .estimated_item_size(px(20.))
+    .keys(move || {
+        let row_h = crate::theme::display::tree_row_height() as u32;
+        nodes.with(|rows| {
+            rows.iter()
+                .map(|row| SharedString::from(format!("{}:{row_h}", row.id)))
+                .collect::<Vec<_>>()
+        })
+    })
+    .estimated_item_size(move || px(crate::theme::display::tree_row_height()))
     .element_ref(&list_ref)
     .test_id("project-tree-scroll")
     .flex_1()
@@ -1715,7 +1722,7 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         .style_when(move || tree_ops::cut(&cut_id), |s| s.opacity(0.55))
         .w_full()
         .min_w(px(0.0))
-        .h(px(20.0))
+        .h(move || px(crate::theme::display::tree_row_height()))
         .pl(indent)
         .pr_2()
         .flex_row()
@@ -1956,7 +1963,13 @@ fn project_row(snapshot: Node, tree: Tree) -> impl IntoElement {
         ))
         .child(
             view()
-                .h(move || px(if renaming() { 0. } else { 20. }))
+                .h(move || {
+                    px(if renaming() {
+                        0.
+                    } else {
+                        crate::theme::display::tree_row_height()
+                    })
+                })
                 .overflow_hidden()
                 .child(menu),
         )

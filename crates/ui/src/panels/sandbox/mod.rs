@@ -821,17 +821,23 @@ pub(crate) fn panel() -> impl IntoElement {
         .flex_col()
         .bg(|| theme().card)
         .child(
-            super::on_header_double_click(row().h(px(40.)).w_full().px_2().bg(|| theme().sidebar))
-                .child(tool_title(Lucide::Database, tr("sandbox.title")).flex_1())
-                .child(when(busy, || {
-                    text(tr("sandbox.loading")).text_size(px(12.))
-                }))
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+            super::on_header_double_click(
+                row()
+                    .h(move || px(crate::theme::display::dock_header_height()))
+                    .w_full()
+                    .px_2()
+                    .bg(|| theme().sidebar),
+            )
+            .child(tool_title(Lucide::Database, tr("sandbox.title")).flex_1())
+            .child(when(busy, || {
+                text(tr("sandbox.loading")).text_size(px(12.))
+            }))
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(targets())
         .child(when(

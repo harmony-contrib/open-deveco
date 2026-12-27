@@ -98,9 +98,9 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
     };
     crate::controls::viewport::title_bar(34.)
         .h(move || {
-            nsh_core::element::desktop::title_bar()
-                .top
-                .max(px(if toolbar_visible.get() { 40. } else { 34. }))
+            nsh_core::element::desktop::title_bar().top.max(px(
+                crate::theme::display::toolbar_height(toolbar_visible.get()),
+            ))
         })
         .bg(|| theme().sidebar)
         .bg_linear_to_r()
@@ -124,10 +124,16 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                         })
                         .flex_1()
                         .min_w(px(0.))
-                        .px_1()
+                        .px(move || {
+                            px(if crate::theme::display::compact_mode() {
+                                2.
+                            } else {
+                                4.
+                            })
+                        })
                         .flex_row()
                         .items_center()
-                        .gap_1()
+                        .gap(move || px(crate::theme::display::toolbar_gap()))
                         .child(system_menu())
                         .child(
                             view()
@@ -135,7 +141,7 @@ pub(super) fn menu_bar_row() -> impl IntoElement {
                                 .flex_shrink_0()
                                 .flex_row()
                                 .items_center()
-                                .gap_2()
+                                .gap(move || px(crate::theme::display::toolbar_group_gap()))
                                 .child(project_menu(project_width))
                                 .child(when(
                                     move || !compact.get(),
@@ -1271,7 +1277,11 @@ fn run_toolbar(spare: Memo<f32>) -> impl IntoElement {
             )
             .disabled(store::cancelling)
         }))
-        .child(view().w(px(12.)).flex_shrink_0())
+        .child(
+            view()
+                .w(move || px(crate::theme::display::toolbar_divider_gap()))
+                .flex_shrink_0(),
+        )
         .child(module_config_menu(move || {
             px((84. + spare.get() * 0.16).clamp(84., 174.))
         }))

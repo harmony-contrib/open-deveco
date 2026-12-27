@@ -61,7 +61,7 @@ fn header() -> View {
             .w_full()
             .flex_wrap()
             .px_2()
-            .min_h(px(40.))
+            .min_h(move || px(crate::theme::display::dock_header_height()))
             .border_b_1()
             .border_color(|| theme().border),
     )

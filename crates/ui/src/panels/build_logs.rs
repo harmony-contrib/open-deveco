@@ -265,7 +265,7 @@ fn tab(
     view()
         .flex_row()
         .items_center()
-        .h(px(39.))
+        .h(move || px(crate::theme::display::dock_tab_height()))
         .px_1()
         .border_b(px(2.))
         .border_color(move || {

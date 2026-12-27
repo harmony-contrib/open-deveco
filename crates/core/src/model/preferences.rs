@@ -180,6 +180,9 @@ pub struct IdePreferences {
     /// Show the Presentation Assistant action/shortcut HUD overlay.
     #[serde(default)]
     pub presentation_assistant: bool,
+    /// Use tighter spacing for toolbars, tabs, tool window rails, headers and status bar.
+    #[serde(default)]
+    pub compact_mode: bool,
     pub breadcrumbs: BreadcrumbPosition,
     pub breadcrumb_members: bool,
     pub maintenance: crate::MaintenanceSettings,
@@ -246,6 +249,7 @@ impl Default for IdePreferences {
             toolbar: true,
             tool_window_bars: true,
             presentation_assistant: false,
+            compact_mode: false,
             breadcrumbs: BreadcrumbPosition::Top,
             breadcrumb_members: true,
             maintenance: Default::default(),
@@ -431,9 +435,11 @@ mod interface_tests {
         assert_eq!(prefs.font_size, 19);
         assert!(prefs.spell_enabled);
         assert!(!prefs.presentation_assistant);
+        assert!(!prefs.compact_mode);
         prefs.spell_enabled = false;
         prefs.interface.red_green = true;
         prefs.presentation_assistant = true;
+        prefs.compact_mode = true;
         prefs.interface.font_family = "Arial".into();
         let json = serde_json::to_string(&prefs).unwrap();
         assert_eq!(
@@ -541,5 +547,17 @@ mod interface_tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: IdePreferences = serde_json::from_str(&json).unwrap();
         assert!(!restored.toolbar);
+    }
+
+    #[test]
+    fn compact_mode_defaults_false_and_round_trips() {
+        let old: IdePreferences = serde_json::from_str("{}").unwrap();
+        assert!(!old.compact_mode);
+        let mut prefs = IdePreferences::default();
+        assert!(!prefs.compact_mode);
+        prefs.compact_mode = true;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: IdePreferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.compact_mode);
     }
 }

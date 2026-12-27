@@ -154,7 +154,7 @@ pub(crate) fn panel() -> View {
             super::on_header_double_click(
                 view()
                     .w_full()
-                    .h(px(40.))
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .flex_row()
                     .items_center()
                     .px_2()

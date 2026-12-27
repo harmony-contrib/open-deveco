@@ -439,7 +439,7 @@ pub(super) fn files_panel() -> impl IntoElement {
             crate::panels::on_header_double_click(
                 row()
                     .w_full()
-                    .h(px(40.))
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .flex_shrink_0()
                     .px_2()
                     .bg(|| theme().sidebar)

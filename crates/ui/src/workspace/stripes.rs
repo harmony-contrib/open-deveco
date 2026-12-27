@@ -350,7 +350,7 @@ fn result_row(entry: Entry, index: usize, selected: Signal<usize>, popup: Choose
         .element_ref(&row)
         .test_id(&format!("stripe.row.{key}"))
         .w_full()
-        .h(px(22.))
+        .h(move || px(crate::theme::display::stripe_more_row_height()))
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -603,8 +603,8 @@ fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl Int
                 .focusable(true)
                 .label(tr("stripe.more_tools"))
                 .cursor_pointer()
-                .w(px(30.))
-                .h(px(40.))
+                .w(move || px(crate::theme::display::stripe_button_width()))
+                .h(move || px(crate::theme::display::stripe_row_height()))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
@@ -612,21 +612,25 @@ fn more_tools(max_chooser_height: impl Fn() -> f32 + Copy + 'static) -> impl Int
                 .tooltip(hint_tooltip(tr("stripe.more_tools")))
                 .child(
                     view()
-                        .w(px(30.))
-                        .h(px(30.))
-                        .rounded(px(6.))
+                        .w(move || px(crate::theme::display::stripe_inner_size()))
+                        .h(move || px(crate::theme::display::stripe_inner_size()))
+                        .rounded(move || px(crate::theme::display::stripe_inner_radius()))
                         .items_center()
                         .justify_center()
                         .style_when(move || shown.get(), |s| s.bg(|| theme().sidebar_primary))
                         .hover(|s| s.bg(|| theme().accent))
                         .active(|s| s.opacity(0.84))
-                        .child(lucide_icon(Lucide::Ellipsis, 18., move || {
-                            color(if shown.get() {
-                                theme().sidebar_primary_foreground
-                            } else {
-                                theme().muted_foreground
-                            })
-                        })),
+                        .child(crate::controls::reactive_lucide_icon(
+                            Lucide::Ellipsis,
+                            move || crate::theme::display::stripe_icon_size() - 1.,
+                            move || {
+                                color(if shown.get() {
+                                    theme().sidebar_primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                })
+                            },
+                        )),
                 ),
         )
         .child(when(
@@ -663,16 +667,16 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
             .selected(active)
             .on_press(move || entry.toggle())
             .cursor_pointer()
-            .w(px(30.))
-            .h(px(38.))
-            .min_h(px(27.))
+            .w(move || px(crate::theme::display::stripe_button_width()))
+            .h(move || px(crate::theme::display::stripe_button_height()))
+            .min_h(move || px(crate::theme::display::stripe_button_min_height()))
             .items_center()
             .justify_center()
             .child(
                 view()
-                    .w(px(30.))
-                    .h(px(30.))
-                    .rounded(px(6.))
+                    .w(move || px(crate::theme::display::stripe_inner_size()))
+                    .h(move || px(crate::theme::display::stripe_inner_size()))
+                    .rounded(move || px(crate::theme::display::stripe_inner_radius()))
                     .items_center()
                     .justify_center()
                     .bg(move || {
@@ -735,7 +739,7 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
         .element_ref(&row_ref)
         .test_id(&format!("stripe.tool.{}", entry.key()))
         .w_full()
-        .h(px(40.))
+        .h(move || px(crate::theme::display::stripe_row_height()))
         .flex_shrink_0()
         .relative()
         .items_center()
@@ -801,8 +805,8 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .test_id("stripe.notifications.unread")
                 .pointer_events(PointerEvents::None)
                 .absolute()
-                .top(px(5.))
-                .right(px(4.))
+                .top(move || px(crate::theme::display::stripe_badge_dot_inset().0))
+                .right(move || px(crate::theme::display::stripe_badge_dot_inset().1))
                 .w(px(7.))
                 .h(px(7.))
                 .rounded_full()
@@ -822,8 +826,8 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .test_id(&format!("stripe.badge.{}", entry.key()))
                 .pointer_events(PointerEvents::None)
                 .absolute()
-                .top(px(5.))
-                .right(px(4.))
+                .top(move || px(crate::theme::display::stripe_badge_dot_inset().0))
+                .right(move || px(crate::theme::display::stripe_badge_dot_inset().1))
                 .w(px(7.))
                 .h(px(7.))
                 .rounded_full()
@@ -834,8 +838,8 @@ fn icon(entry: Entry, dock_focus: Option<Signal<bool>>) -> View {
                 .test_id(&format!("stripe.badge.{}", entry.key()))
                 .pointer_events(PointerEvents::None)
                 .absolute()
-                .top(px(2.))
-                .right(px(2.))
+                .top(move || px(crate::theme::display::stripe_badge_pill_inset()))
+                .right(move || px(crate::theme::display::stripe_badge_pill_inset()))
                 .px_1()
                 .min_w(px(14.))
                 .h(px(13.))
@@ -1027,7 +1031,7 @@ pub(super) fn stripe(left: bool, focus: [Signal<bool>; 6]) -> impl IntoElement {
     let max_chooser_height =
         move || (rail_height.get().unwrap_or(740.0) - 96.0).clamp(140.0, 398.0);
     let rail = view()
-        .w(px(40.))
+        .w(move || px(crate::theme::display::stripe_rail_width()))
         .h_full()
         .min_h(px(0.))
         .overflow_hidden()

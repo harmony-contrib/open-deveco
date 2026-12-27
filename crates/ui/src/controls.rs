@@ -184,6 +184,21 @@ pub fn lucide_icon(
         .text_color(tint)
 }
 
+pub(crate) fn reactive_lucide_icon(
+    icon: impl IntoReactive<Lucide>,
+    size_px: impl Fn() -> f32 + Copy + 'static,
+    tint: impl Fn() -> Hsla + Copy + 'static,
+) -> impl IntoElement {
+    let icon = icon.into_reactive();
+    let loading = icon.clone().map(|glyph| glyph == Lucide::LoaderCircle);
+    svg(icon.map(Lucide::source))
+        .style_when(loading, |s| s.animate_spin())
+        .w(move || px(size_px()))
+        .h(move || px(size_px()))
+        .flex_shrink_0()
+        .text_color(tint)
+}
+
 pub(crate) fn spinner_icon(
     size: f32,
     tint: impl Fn() -> Hsla + Copy + 'static,
@@ -564,16 +579,16 @@ pub fn stripe_button(
         .selected(active)
         .on_press(on_press)
         .cursor_pointer()
-        .w(px(30.))
-        .h(px(38.))
-        .min_h(px(27.))
+        .w(move || px(crate::theme::display::stripe_button_width()))
+        .h(move || px(crate::theme::display::stripe_button_height()))
+        .min_h(move || px(crate::theme::display::stripe_button_min_height()))
         .items_center()
         .justify_center()
         .child(
             view()
-                .w(px(30.))
-                .h(px(30.))
-                .rounded(px(6.))
+                .w(move || px(crate::theme::display::stripe_inner_size()))
+                .h(move || px(crate::theme::display::stripe_inner_size()))
+                .rounded(move || px(crate::theme::display::stripe_inner_radius()))
                 .items_center()
                 .justify_center()
                 .bg(move || {
@@ -596,15 +611,19 @@ pub fn stripe_button(
                         }
                     })
                 })
-                .child(lucide_icon(icon, 19., move || {
-                    color(if highlighted() {
-                        theme().primary_foreground
-                    } else if active() {
-                        theme().sidebar_primary_foreground
-                    } else {
-                        theme().muted_foreground
-                    })
-                })),
+                .child(reactive_lucide_icon(
+                    icon,
+                    crate::theme::display::stripe_icon_size,
+                    move || {
+                        color(if highlighted() {
+                            theme().primary_foreground
+                        } else if active() {
+                            theme().sidebar_primary_foreground
+                        } else {
+                            theme().muted_foreground
+                        })
+                    },
+                )),
         )
 }
 

@@ -157,6 +157,168 @@ fn customize(palette: &mut Tokens, prefs: &InterfacePreferences) {
     }
 }
 
+fn scaled_floor(base: f32) -> f32 {
+    let scale = font_scale_for(store::effective_interface().font_size);
+    if scale <= 1.0 {
+        base
+    } else {
+        ((base + 2.0) * scale).ceil()
+    }
+}
+
+/// Whether workspace chrome uses DevEco Compact Mode density.
+pub(crate) fn compact_mode() -> bool {
+    store::compact_mode()
+}
+
+/// Main window toolbar height in workspace coordinates.
+pub(crate) fn toolbar_height(visible: bool) -> f32 {
+    if visible {
+        if compact_mode() { 34.0 } else { 40.0 }
+    } else {
+        34.0
+    }
+}
+
+/// Horizontal gap between items inside the main toolbar.
+pub(crate) fn toolbar_gap() -> f32 {
+    if compact_mode() { 2.0 } else { 4.0 }
+}
+
+/// Horizontal gap between primary toolbar clusters.
+pub(crate) fn toolbar_group_gap() -> f32 {
+    if compact_mode() { 4.0 } else { 8.0 }
+}
+
+/// Spacer width separating toolbar build/run clusters.
+pub(crate) fn toolbar_divider_gap() -> f32 {
+    if compact_mode() { 8.0 } else { 12.0 }
+}
+
+/// Outer width of left and right tool-window icon rails.
+pub(crate) fn stripe_rail_width() -> f32 {
+    if compact_mode() { 32.0 } else { 40.0 }
+}
+
+/// Outer height of each tool-window stripe icon cell.
+pub(crate) fn stripe_row_height() -> f32 {
+    if compact_mode() { 32.0 } else { 40.0 }
+}
+
+pub(crate) fn stripe_button_width() -> f32 {
+    if compact_mode() { 26.0 } else { 30.0 }
+}
+
+pub(crate) fn stripe_button_height() -> f32 {
+    if compact_mode() { 30.0 } else { 38.0 }
+}
+
+pub(crate) fn stripe_button_min_height() -> f32 {
+    if compact_mode() { 24.0 } else { 27.0 }
+}
+
+pub(crate) fn stripe_inner_size() -> f32 {
+    if compact_mode() { 24.0 } else { 30.0 }
+}
+
+pub(crate) fn stripe_inner_radius() -> f32 {
+    if compact_mode() { 5.0 } else { 6.0 }
+}
+
+pub(crate) fn stripe_icon_size() -> f32 {
+    if compact_mode() { 16.0 } else { 19.0 }
+}
+
+pub(crate) fn stripe_badge_dot_inset() -> (f32, f32) {
+    if compact_mode() {
+        (3.0, 3.0)
+    } else {
+        (5.0, 4.0)
+    }
+}
+
+pub(crate) fn stripe_badge_pill_inset() -> f32 {
+    if compact_mode() { 1.0 } else { 2.0 }
+}
+
+pub(crate) fn stripe_more_row_height() -> f32 {
+    scaled_floor(if compact_mode() { 20.0 } else { 22.0 })
+}
+
+/// Editor tab strip height.
+pub(crate) fn editor_tab_bar_height() -> f32 {
+    scaled_floor(if compact_mode() { 32.0 } else { 40.0 })
+}
+
+/// Individual editor tab height fitting cleanly above the 1px strip border.
+pub(crate) fn editor_tab_height() -> f32 {
+    editor_tab_bar_height() - 1.0
+}
+
+pub(crate) fn editor_tab_padding_left() -> f32 {
+    if compact_mode() { 6.0 } else { 10.0 }
+}
+
+pub(crate) fn editor_tab_padding_right() -> f32 {
+    if compact_mode() { 4.0 } else { 6.0 }
+}
+
+pub(crate) fn editor_tab_gap() -> f32 {
+    if compact_mode() { 4.0 } else { 6.0 }
+}
+
+/// Docked tool-window header height.
+pub(crate) fn dock_header_height() -> f32 {
+    scaled_floor(if compact_mode() { 32.0 } else { 40.0 })
+}
+
+/// Docked header tab height fitting cleanly above a 1px header bottom border.
+pub(crate) fn dock_tab_height() -> f32 {
+    dock_header_height() - 1.0
+}
+
+/// Project explorer view switcher bar height inside the left panel header.
+pub(crate) fn explorer_view_button_height() -> f32 {
+    scaled_floor(if compact_mode() { 24.0 } else { 28.0 })
+}
+
+/// Project tree row height (scales above compact floor if UI font > 14pt).
+pub(crate) fn tree_row_height() -> f32 {
+    scaled_floor(if compact_mode() { 18.0 } else { 20.0 })
+}
+
+/// Workspace status bar height and item heights.
+pub(crate) fn status_bar_height() -> f32 {
+    scaled_floor(if compact_mode() { 26.0 } else { 32.0 })
+}
+
+pub(crate) fn status_item_height() -> f32 {
+    scaled_floor(if compact_mode() { 20.0 } else { 24.0 })
+}
+
+pub(crate) fn status_indicator_height() -> f32 {
+    scaled_floor(if compact_mode() { 19.0 } else { 22.0 })
+}
+
+pub(crate) fn status_bar_padding_x(narrow: bool) -> f32 {
+    if narrow {
+        4.0
+    } else if compact_mode() {
+        6.0
+    } else {
+        10.0
+    }
+}
+
+/// Editor breadcrumbs bar and segment heights.
+pub(crate) fn breadcrumbs_height() -> f32 {
+    scaled_floor(if compact_mode() { 22.0 } else { 27.0 })
+}
+
+pub(crate) fn breadcrumb_segment_height() -> f32 {
+    scaled_floor(if compact_mode() { 19.0 } else { 23.0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

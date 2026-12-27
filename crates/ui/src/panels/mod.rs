@@ -237,7 +237,7 @@ pub(crate) fn tool_header() -> View {
             .test_id("tool-header")
             .w_full()
             .min_w(px(0.))
-            .min_h(px(40.))
+            .min_h(move || px(crate::theme::display::dock_header_height()))
             .flex_shrink_0()
             .px_2p5()
             .flex_row()

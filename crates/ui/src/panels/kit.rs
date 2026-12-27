@@ -744,7 +744,12 @@ pub(crate) fn panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::on_header_double_click(
-                view().h(px(36.)).w_full().px_2().flex_row().items_center(),
+                view()
+                    .h(move || px(crate::theme::display::dock_header_height()))
+                    .w_full()
+                    .px_2()
+                    .flex_row()
+                    .items_center(),
             )
             .child(tool_title(Lucide::Puzzle, tr("kit.title")).flex_1())
             .child(undo_button())

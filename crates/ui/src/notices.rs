@@ -578,8 +578,9 @@ pub(crate) fn timeline() -> impl IntoElement {
         .child(
             crate::panels::on_header_double_click(
                 view()
+                    .test_id("notices.tool-header")
                     .w_full()
-                    .h(px(40.))
+                    .h(move || px(crate::theme::display::dock_header_height()))
                     .px_3()
                     .flex_row()
                     .items_center()

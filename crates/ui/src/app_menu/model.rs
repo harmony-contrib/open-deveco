@@ -4457,4 +4457,152 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn CompactModeMenuHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let appearance_item = move |is_native: bool, expected: &str| {
+            let items = if is_native { native() } else { custom() };
+            let view_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.view"))
+                .expect("View menu");
+            let appearance = view_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("menu.appearance"))
+                .expect("Appearance submenu");
+            appearance
+                .children
+                .into_iter()
+                .find(|item| item.label == expected)
+        };
+
+        assert!((crate::workbench::action("appearance.compact_mode").enabled)());
+        assert_eq!(
+            crate::workbench::shortcut("appearance.compact_mode").as_deref(),
+            None
+        );
+        assert!(!store::compact_mode());
+
+        // Present in View -> Appearance, checkable, and completely independent from Presentation/Zen Modes.
+        let initial = appearance_item(false, "Compact Mode").expect("Compact Mode menu item");
+        assert_eq!(initial.checked, Some(false));
+        assert_eq!(initial.shortcut, None);
+        assert!(!initial.disabled);
+        (initial.run.as_ref().expect("toggle compact mode"))();
+        assert!(store::compact_mode());
+        assert!(store::preferences().compact_mode);
+        assert!(!store::presentation_mode_active());
+        assert!(!store::zen_mode_active());
+        assert!(!store::distraction_free());
+
+        let checked =
+            appearance_item(false, "Compact Mode").expect("Checked Compact Mode menu item");
+        assert_eq!(checked.checked, Some(true));
+        let native_checked =
+            appearance_item(true, "Compact Mode").expect("Native Checked Compact Mode menu item");
+        assert_eq!(native_checked.checked, Some(true));
+
+        // User-assigned keymap override appears cleanly on the Appearance menu item.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("appearance.compact_mode".into(), "ctrl+alt+c".into());
+        crate::workbench::apply_keymap(keymap);
+        let with_override =
+            appearance_item(false, "Compact Mode").expect("Overridden Compact Mode menu item");
+        assert_eq!(with_override.shortcut.as_deref(), Some("ctrl+alt+c"));
+
+        (appearance_item(false, "Compact Mode")
+            .expect("Checked Compact Mode menu item")
+            .run
+            .as_ref()
+            .expect("disable compact mode"))();
+        assert!(!store::compact_mode());
+        assert!(!store::preferences().compact_mode);
+
+        let summary = move || {
+            let menu_label = nsh_core::t!("menu.compact_mode");
+            let action_label = nsh_core::t!("appearance.compact_mode");
+            let custom_item = appearance_item(false, &menu_label).expect("custom item");
+            let native_item = appearance_item(true, &menu_label).expect("native item");
+            assert_eq!(custom_item.label, native_item.label);
+            assert_eq!(custom_item.checked, Some(store::compact_mode()));
+            format!(
+                "CompactMenu:{}:{}:{action_label}",
+                custom_item.label,
+                store::compact_mode()
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button("Toggle Compact", || {
+                store::toggle_compact_mode();
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn compact_mode_appearance_menu_syncs_check_shortcut_and_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<CompactModeMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("compact mode appearance menu");
+        app.wait_for("CompactMenu:Compact Mode:false:Toggle Compact Mode")?;
+        for (button, off_expected, on_expected) in [
+            (
+                "Lang ZhCn",
+                "CompactMenu:紧凑模式:false:切换紧凑模式",
+                "CompactMenu:紧凑模式:true:切换紧凑模式",
+            ),
+            (
+                "Lang ZhTw",
+                "CompactMenu:緊湊模式:false:切換緊湊模式",
+                "CompactMenu:緊湊模式:true:切換緊湊模式",
+            ),
+            (
+                "Lang Ru",
+                "CompactMenu:Компактный режим:false:Переключить компактный режим",
+                "CompactMenu:Компактный режим:true:Переключить компактный режим",
+            ),
+            (
+                "Lang En",
+                "CompactMenu:Compact Mode:false:Toggle Compact Mode",
+                "CompactMenu:Compact Mode:true:Toggle Compact Mode",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(off_expected)?;
+            app.press("Toggle Compact")?;
+            app.wait_for(on_expected)?;
+            app.press("Toggle Compact")?;
+            app.wait_for(off_expected)?;
+        }
+        Ok(())
+    }
 }

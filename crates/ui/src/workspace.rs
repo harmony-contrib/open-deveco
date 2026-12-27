@@ -3048,7 +3048,7 @@ fn status_bar() -> impl IntoElement {
     let width = signal(px(0.));
     view()
         .test_id("workspace-footer")
-        .h(px(32.))
+        .h(move || px(crate::theme::display::status_bar_height()))
         .w_full()
         .flex_shrink_0()
         .child(
@@ -3064,10 +3064,10 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
     let compact = move || width.get() < px(700.);
     let spacing = move || px(if compact() { 0. } else { 4. });
     view()
-        .h(px(32.0))
+        .h(move || px(crate::theme::display::status_bar_height()))
         .flex_shrink_0()
         .min_w(move || width.get())
-        .px(move || px(if compact() { 4. } else { 10. }))
+        .px(move || px(crate::theme::display::status_bar_padding_x(compact())))
         .flex_row()
         .items_center()
         .justify_between()
@@ -6124,6 +6124,7 @@ mod tests {
         initial: open_deveco_core::IdePreferences,
         saved: Vec<(bool, open_deveco_core::BreadcrumbPosition)>,
         saved_toolbar: Vec<bool>,
+        saved_compact: Vec<bool>,
         run_configs: Option<open_deveco_core::RunConfigurations>,
     }
 
@@ -6246,6 +6247,7 @@ mod tests {
             guard.initial = prefs.clone();
             guard.saved.push((prefs.status_bar, prefs.breadcrumbs));
             guard.saved_toolbar.push(prefs.toolbar);
+            guard.saved_compact.push(prefs.compact_mode);
             Ok(())
         }
         fn detect_toolchain_settings(
@@ -6970,6 +6972,366 @@ mod tests {
         persist_app.wait_for("id:workspace-toolbar")?;
         persist_app.wait_for("tb-visible=true")?;
         assert_eq!(persisted.inner.lock().unwrap().saved_toolbar, vec![true]);
+        Ok(())
+    }
+
+    static COMPACT_CTX: std::sync::Mutex<Option<(u64, crate::Appearance, SharedStatusBarPrefs)>> =
+        std::sync::Mutex::new(None);
+
+    #[component]
+    fn CompactModeWorkspaceHarness() -> impl IntoElement {
+        let (window_id, appearance, prefs) = COMPACT_CTX.lock().unwrap().clone().unwrap();
+        let mut services = crate::services::test_services();
+        services.project = std::sync::Arc::new(StatusBarPrefProject {
+            base: services.project.clone(),
+            prefs,
+        });
+        crate::projects::mount_test_panel(
+            window_id,
+            "compact-workspace",
+            std::path::PathBuf::from(format!("/samples/Atlas-{window_id}")),
+            services,
+            appearance,
+            || {
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+                crate::workbench::apply_keymap(Default::default());
+                crate::workbench::bind(false);
+                store::seed_sample_workspace_tree();
+                crate::editor::compare::reset_workspace();
+                crate::editor::compare::compare_value_with_clipboard(
+                    "A".into(),
+                    "const a = 2;\n".into(),
+                );
+                crate::editor::compare::source(false);
+                store::set_ui_language(LanguageOption::En);
+                store::toggle_bottom_panel();
+                store::select_right_stripe_tab(RightPanelTab::Notifications);
+                let probe = |key: &'static str, value: fn() -> String| {
+                    text(move || format!("{key}={}", value()))
+                };
+                view()
+                    .relative()
+                    .size_full()
+                    .flex_col()
+                    .child(crate::theme::display::attach())
+                    .child(
+                        view()
+                            .flex_1()
+                            .w_full()
+                            .min_h(px(0.))
+                            .child(workspace_shell()),
+                    )
+                    .child(
+                        view()
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_0p5()
+                            .child(probe("cm-pref", || store::compact_mode().to_string()))
+                            .child(probe("saved-cm", || {
+                                store::preferences().compact_mode.to_string()
+                            }))
+                            .child(probe("ui-font", || {
+                                store::preferences().interface.font_size.to_string()
+                            }))
+                            .child(probe("zoom", || crate::theme::display::zoom().to_string()))
+                            .child(probe("ed-font", || {
+                                format!("{:.1}", store::pane_editor_font_size(store::GroupId(0)))
+                            }))
+                            .child(probe("df-mode", || store::distraction_free().to_string()))
+                            .child(probe("pm-mode", || {
+                                store::presentation_mode_active().to_string()
+                            }))
+                            .child(probe("zm-mode", || store::zen_mode_active().to_string()))
+                            .child(probe("tab-id", || {
+                                format!(
+                                    "editor-tab-{}",
+                                    store::active_file_index().unwrap_or_default()
+                                )
+                            }))
+                            .child(
+                                crate::controls::secondary_button("Font18", || {
+                                    store::quick_preference(|p| p.interface.font_size = 18);
+                                })
+                                .test_id("cm.bump_font"),
+                            )
+                            .child(
+                                crate::controls::secondary_button("Font14", || {
+                                    store::quick_preference(|p| p.interface.font_size = 14);
+                                })
+                                .test_id("cm.reset_font"),
+                            ),
+                    )
+                    .child(crate::plugins::plugin_window())
+            },
+        )
+    }
+
+    #[test]
+    fn compact_mode_tightens_workspace_chrome_preserves_typography_and_persists()
+    -> Result<(), String> {
+        let timeout = Duration::from_secs(2);
+        for (idx, appearance) in [crate::Appearance::Light, crate::Appearance::Dark]
+            .into_iter()
+            .enumerate()
+        {
+            let shared = SharedStatusBarPrefs::default();
+            *COMPACT_CTX.lock().unwrap() = Some((4080 + idx as u64, appearance, shared.clone()));
+            let mut config =
+                EngineConfig::new(nsh_testing::windowed_root::<CompactModeWorkspaceHarness>());
+            config.environment.os = Os::Linux;
+            config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            config.viewport = Size::new(px(1500.), px(900.));
+            let mut app = Headless::start(config).expect("compact workspace");
+
+            app.wait_for("id:workspace-toolbar")?;
+            app.wait_for("id:workspace-left")?;
+            app.wait_for("id:workspace-dock")?;
+            app.wait_for("id:workspace-footer")?;
+            app.wait_for("id:workspace-path")?;
+            app.wait_for("id:editor-tabs")?;
+            app.wait_for("id:explorer.view")?;
+            app.wait_for("id:tool-header")?;
+            app.wait_for("id:project-node:entry")?;
+            app.wait_for("cm-pref=false")?;
+            app.wait_for("ui-font=14")?;
+            app.wait_for("zoom=100")?;
+            app.wait_for("ed-font=14.0")?;
+
+            let active_tab_id = (0..8)
+                .map(|i| format!("id:editor-tab-{i}"))
+                .find(|sel| matches!(app.screen().layout(sel), Ok(Some(_))))
+                .ok_or_else(|| "missing active editor tab".to_string())?;
+            let compare_tab_id = (1..=32)
+                .map(|i| format!("id:compare-tab-{i}"))
+                .find(|sel| matches!(app.screen().layout(sel), Ok(Some(_))))
+                .ok_or_else(|| "missing compare tab".to_string())?;
+            app.wait_for("id:notices.tool-header")?;
+
+            let measure = |app: &Headless, sel: &str| -> Result<Bounds<Points>, String> {
+                let layout = app
+                    .screen()
+                    .layout(sel)?
+                    .ok_or_else(|| format!("missing {sel}"))?;
+                assert!(!layout.clipped, "{sel} clipped in {appearance:?}");
+                Ok(layout.bounds)
+            };
+
+            // Standard density baseline measurements across all 6 surfaces.
+            let std_left = measure(&app, "id:workspace-left")?;
+            let std_stripe_l = measure(&app, "id:stripe.left")?;
+            let std_stripe_r = measure(&app, "id:stripe.right")?;
+            let std_term = measure(&app, "id:stripe.tool.tabs.terminal")?;
+            let std_prob = measure(&app, "id:stripe.tool.tabs.problems")?;
+            let std_tabs = measure(&app, "id:editor-tabs")?;
+            let std_tab = measure(&app, &active_tab_id)?;
+            let std_cmp_tab = measure(&app, &compare_tab_id)?;
+            let std_explorer = measure(&app, "id:explorer.view")?;
+            let std_dock_hdr = measure(&app, "id:tool-header")?;
+            let std_notices_hdr = measure(&app, "id:notices.tool-header")?;
+            let std_crumbs = measure(&app, "id:workspace-path")?;
+            let std_footer = measure(&app, "id:workspace-footer")?;
+            let std_pos = measure(&app, "id:status-position")?;
+            let std_row = measure(&app, "id:project-node:entry")?;
+
+            assert_eq!(std_left.origin.y, px(40.));
+            assert_eq!(std_stripe_l.size.width, px(40.));
+            assert_eq!(std_stripe_r.size.width, px(40.));
+            assert_eq!(std_prob.origin.y - std_term.origin.y, px(40.));
+            assert_eq!(std_tabs.size.height, px(40.));
+            assert_eq!(std_tab.size.height, px(39.));
+            assert_eq!(std_cmp_tab.size.height, px(37.));
+            assert_eq!(std_explorer.size.height, px(28.));
+            assert_eq!(std_dock_hdr.size.height, px(40.));
+            assert_eq!(std_notices_hdr.size.height, px(40.));
+            assert_eq!(std_crumbs.size.height, px(27.));
+            assert_eq!(std_footer.size.height, px(32.));
+            assert_eq!(std_pos.size.height, px(24.));
+            assert_eq!(std_row.size.height, px(20.));
+
+            // Escape inside View -> Appearance cancels cleanly without toggling.
+            app.wait_for("Main Menu")?;
+            app.press("Main Menu")?;
+            app.press("View")?;
+            app.press("Appearance")?;
+            app.wait_for("Compact Mode")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("Compact Mode", timeout)?;
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("View", timeout)?;
+            app.wait_for("cm-pref=false")?;
+
+            // Enable Compact Mode via View -> Appearance -> Compact Mode.
+            presentation_menu(&mut app, "Compact Mode")?;
+            app.wait_for("cm-pref=true")?;
+            app.wait_for("saved-cm=true")?;
+            app.wait_for("df-mode=false")?;
+            app.wait_for("pm-mode=false")?;
+            app.wait_for("zm-mode=false")?;
+            app.wait_for("ui-font=14")?;
+            app.wait_for("zoom=100")?;
+            app.wait_for("ed-font=14.0")?;
+
+            let cmp_left = measure(&app, "id:workspace-left")?;
+            let cmp_stripe_l = measure(&app, "id:stripe.left")?;
+            let cmp_stripe_r = measure(&app, "id:stripe.right")?;
+            let cmp_term = measure(&app, "id:stripe.tool.tabs.terminal")?;
+            let cmp_prob = measure(&app, "id:stripe.tool.tabs.problems")?;
+            let cmp_tabs = measure(&app, "id:editor-tabs")?;
+            let cmp_tab = measure(&app, &active_tab_id)?;
+            let cmp_cmp_tab = measure(&app, &compare_tab_id)?;
+            let cmp_explorer = measure(&app, "id:explorer.view")?;
+            let cmp_dock_hdr = measure(&app, "id:tool-header")?;
+            let cmp_notices_hdr = measure(&app, "id:notices.tool-header")?;
+            let cmp_crumbs = measure(&app, "id:workspace-path")?;
+            let cmp_footer = measure(&app, "id:workspace-footer")?;
+            let cmp_pos = measure(&app, "id:status-position")?;
+            let cmp_row = measure(&app, "id:project-node:entry")?;
+
+            assert_eq!(cmp_left.origin.y, px(34.));
+            assert_eq!(cmp_stripe_l.size.width, px(32.));
+            assert_eq!(cmp_stripe_r.size.width, px(32.));
+            assert_eq!(cmp_prob.origin.y - cmp_term.origin.y, px(32.));
+            assert_eq!(cmp_tabs.size.height, px(32.));
+            assert_eq!(cmp_tab.size.height, px(31.));
+            assert_eq!(cmp_cmp_tab.size.height, px(29.));
+            assert!(
+                cmp_tab.size.width < std_tab.size.width,
+                "expected tighter compact tab width {} < {}",
+                cmp_tab.size.width.0,
+                std_tab.size.width.0
+            );
+            assert_eq!(cmp_explorer.size.height, px(24.));
+            assert_eq!(cmp_dock_hdr.size.height, px(32.));
+            assert_eq!(cmp_notices_hdr.size.height, px(32.));
+            assert_eq!(cmp_crumbs.size.height, px(22.));
+            assert_eq!(cmp_footer.size.height, px(26.));
+            assert_eq!(cmp_pos.size.height, px(20.));
+            assert_eq!(cmp_row.size.height, px(18.));
+
+            // Popover & tree selection remain aligned and interactive in Compact Mode.
+            app.press("id:stripe.more")?;
+            app.wait_for("id:stripe.row.tabs.search")?;
+            let search_row = measure(&app, "id:stripe.row.tabs.search")?;
+            assert_eq!(search_row.size.height, px(20.));
+            app.press_key("escape")?;
+            app.wait_for_gone("id:stripe.row.tabs.search", timeout)?;
+
+            // Increasing UI font size above 14pt keeps compact chrome text unclipped.
+            app.press("id:cm.bump_font")?;
+            app.wait_for("ui-font=18")?;
+            assert!(measure(&app, "id:project-node:entry")?.size.height > px(18.));
+            assert!(measure(&app, &active_tab_id)?.size.height > px(32.));
+            assert!(measure(&app, &compare_tab_id)?.size.height > px(30.));
+            assert!(measure(&app, "id:notices.tool-header")?.size.height > px(32.));
+            assert!(measure(&app, "id:workspace-path")?.size.height > px(22.));
+            assert!(measure(&app, "id:workspace-footer")?.size.height > px(26.));
+            app.press("id:cm.reset_font")?;
+            app.wait_for("ui-font=14")?;
+
+            // Find Action Escape preserves Compact Mode; Enter toggles back to Standard Mode.
+            app.press("Main Menu")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Compact Mode")?;
+            app.wait_for("id:workbench.result-0 >> Toggle Compact Mode")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for("cm-pref=true")?;
+
+            app.press("Main Menu")?;
+            app.press("Help")?;
+            app.press("Find Action…")?;
+            app.wait_for("id:workbench.query")?;
+            app.type_text("id:workbench.query", "Compact Mode")?;
+            app.wait_for("id:workbench.result-0 >> Toggle Compact Mode")?;
+            app.press_key("enter")?;
+            app.wait_for_gone("id:workbench.query", timeout)?;
+            app.wait_for("cm-pref=false")?;
+            app.wait_for("saved-cm=false")?;
+            assert_eq!(measure(&app, "id:workspace-left")?.origin.y, px(40.));
+            assert_eq!(measure(&app, "id:stripe.left")?.size.width, px(40.));
+            assert_eq!(measure(&app, "id:editor-tabs")?.size.height, px(40.));
+            assert_eq!(measure(&app, &compare_tab_id)?.size.height, px(37.));
+            assert_eq!(
+                measure(&app, "id:notices.tool-header")?.size.height,
+                px(40.)
+            );
+            assert_eq!(measure(&app, "id:workspace-footer")?.size.height, px(32.));
+            assert_eq!(measure(&app, "id:project-node:entry")?.size.height, px(20.));
+            assert_eq!(
+                shared.inner.lock().unwrap().saved_compact,
+                vec![true, true, true, false]
+            );
+        }
+
+        // Persisted `compact_mode: true` restores immediately and stays active across project switches.
+        let persisted = SharedStatusBarPrefs::default();
+        persisted.inner.lock().unwrap().initial.compact_mode = true;
+        for (proj_id, ap) in [
+            (4088, crate::Appearance::Dark),
+            (4089, crate::Appearance::Light),
+        ] {
+            *COMPACT_CTX.lock().unwrap() = Some((proj_id, ap, persisted.clone()));
+            let mut persist_cfg =
+                EngineConfig::new(nsh_testing::windowed_root::<CompactModeWorkspaceHarness>());
+            persist_cfg.environment.os = Os::Linux;
+            persist_cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+            persist_cfg.viewport = Size::new(px(1400.), px(900.));
+            let mut persist_app =
+                Headless::start(persist_cfg).expect("persisted compact workspace");
+            persist_app.wait_for("cm-pref=true")?;
+            persist_app.wait_for("saved-cm=true")?;
+            persist_app.wait_for("id:workspace-left")?;
+            persist_app.wait_for("id:workspace-footer")?;
+            assert_eq!(
+                persist_app
+                    .screen()
+                    .layout("id:workspace-left")?
+                    .unwrap()
+                    .bounds
+                    .origin
+                    .y,
+                px(34.)
+            );
+            assert_eq!(
+                persist_app
+                    .screen()
+                    .layout("id:stripe.left")?
+                    .unwrap()
+                    .bounds
+                    .size
+                    .width,
+                px(32.)
+            );
+            assert_eq!(
+                persist_app
+                    .screen()
+                    .layout("id:editor-tabs")?
+                    .unwrap()
+                    .bounds
+                    .size
+                    .height,
+                px(32.)
+            );
+            assert_eq!(
+                persist_app
+                    .screen()
+                    .layout("id:workspace-footer")?
+                    .unwrap()
+                    .bounds
+                    .size
+                    .height,
+                px(26.)
+            );
+        }
         Ok(())
     }
 }

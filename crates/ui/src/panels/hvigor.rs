@@ -702,14 +702,19 @@ pub(crate) fn panel() -> View {
         .flex_col()
         .bg(|| theme().sidebar)
         .child(
-            super::on_header_double_click(row().h(px(40.)).flex_shrink_0().px_2())
-                .child(tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
+            super::on_header_double_click(
+                row()
+                    .h(move || px(crate::theme::display::dock_header_height()))
+                    .flex_shrink_0()
+                    .px_2(),
+            )
+            .child(tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
+            .child(icon_button(
+                Lucide::Minus,
+                tr("explorer.hide_right_panel"),
+                || false,
+                store::toggle_right_panel,
+            )),
         )
         .child(
             row()
