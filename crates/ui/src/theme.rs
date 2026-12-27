@@ -5,7 +5,8 @@ pub(crate) mod interface;
 mod palette;
 mod preferences;
 pub(crate) use controls::{
-    choose_icon_theme, combo, editor_scheme, icon_theme_row, preference, selector,
+    choose_icon_theme, combo, editor_scheme, icon_theme_row, preference, quick_menu_entries,
+    selector,
 };
 #[cfg(test)]
 use nsh_base::theme_overrides;

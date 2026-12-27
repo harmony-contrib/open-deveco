@@ -2,8 +2,8 @@
 use super::preferences as prefs;
 use crate::{
     controls::{
-        icon_menu, icon_menu_action, icon_menu_radio_action, lucide_icon, menu_divider,
-        option_checkbox, popup_menu,
+        icon_menu, icon_menu_action, icon_menu_check_action_with_shortcut, icon_menu_radio_action,
+        lucide_icon, menu_divider, option_checkbox, popup_menu,
     },
     i18n::tr,
     icons::Lucide,
@@ -183,6 +183,92 @@ fn themes(settings: bool) -> impl IntoElement {
         move || prefs::import(settings),
     ))
 }
+pub(crate) fn quick_menu_entries(prefix: &'static str) -> Vec<AnyElement> {
+    let selected = computed(|| selected_mode(false));
+    let mut items = Vec::new();
+    for (mode, suffix) in [
+        (ThemeMode::Light, "light"),
+        (ThemeMode::Dark, "dark"),
+        (ThemeMode::HighContrast, "contrast"),
+    ] {
+        let active = move || selected.get() == Some(mode);
+        let id = format!("{prefix}.{suffix}");
+        items.push(
+            icon_menu_radio_action(active, tr(mode_key(mode)), move || choose_mode(false, mode))
+                .test_id(&id)
+                .into_element(),
+        );
+    }
+    let plugin_themes = plugins::catalog().themes.clone();
+    if !plugin_themes.is_empty() {
+        items.push(menu_divider().into_element());
+        for theme_item in plugin_themes {
+            let theme_id = theme_item.id.clone();
+            let active_id = theme_id.clone();
+            let select_id = theme_id.clone();
+            let name = SharedString::from(theme_item.name);
+            let test_id = format!("{prefix}.plugin.{theme_id}");
+            items.push(
+                icon_menu_radio_action(
+                    move || {
+                        selected.get().is_none()
+                            && plugins::catalog().active_theme.as_deref()
+                                == Some(active_id.as_str())
+                    },
+                    name,
+                    move || {
+                        prefs::choose(
+                            false,
+                            super::select_external(current(false), None),
+                            Some(select_id.clone()),
+                        );
+                    },
+                )
+                .test_id(&test_id)
+                .into_element(),
+            );
+        }
+    }
+    let sync_id = format!("{prefix}.sync");
+    let import_id = format!("{prefix}.import");
+    items.push(menu_divider().into_element());
+    items.push(
+        icon_menu_check_action_with_shortcut(
+            || current(false).mode == ThemeMode::System,
+            tr("appearance.sync"),
+            "",
+            || {
+                let enabled = current(false).mode != ThemeMode::System;
+                adjust(false, |prefs| {
+                    prefs.mode = if enabled {
+                        ThemeMode::System
+                    } else if !nsh_core::element::dark() {
+                        ThemeMode::Light
+                    } else if prefs.contrast_at_night {
+                        ThemeMode::HighContrast
+                    } else {
+                        ThemeMode::Dark
+                    };
+                });
+            },
+        )
+        .test_id(&sync_id)
+        .into_element(),
+    );
+    items.push(menu_divider().into_element());
+    items.push(
+        icon_menu_action(
+            Some(Lucide::FolderOpen),
+            tr("appearance.import"),
+            None,
+            || prefs::import(false),
+        )
+        .test_id(&import_id)
+        .into_element(),
+    );
+    items
+}
+
 pub(crate) fn editor_scheme(settings: bool) -> impl IntoElement {
     scheme(settings, false)
 }
