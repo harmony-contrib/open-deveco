@@ -278,7 +278,7 @@ pub(crate) fn bind_workspace_window(window: nsh_core::element::desktop::WindowRe
         if was && !is_fullscreen {
             untracked(|| {
                 if zen_mode_active() {
-                    finish_zen_mode(false);
+                    finish_zen_mode(false, true);
                 }
             });
         }
@@ -333,14 +333,16 @@ pub(crate) fn enter_zen_mode() {
     }
 }
 
-fn finish_zen_mode(restore_window: bool) {
+fn finish_zen_mode(restore_window: bool, restore_focus: bool) {
     if !zen_mode_active() {
         return;
     }
     let mut prior = None;
     state().update(|s| prior = s.end_zen_mode());
     dock::set_active_tool(None);
-    focus_editor();
+    if restore_focus {
+        focus_editor();
+    }
     if restore_window
         && let Some(Some(prev)) = prior
         && prev != WindowMode::FullScreen
@@ -351,7 +353,11 @@ fn finish_zen_mode(restore_window: bool) {
 }
 
 pub(crate) fn exit_zen_mode() {
-    finish_zen_mode(true);
+    finish_zen_mode(true, true);
+}
+
+pub(crate) fn exit_zen_mode_for_navigation() {
+    finish_zen_mode(true, false);
 }
 
 pub(crate) fn toggle_zen_mode() {

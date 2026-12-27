@@ -61,6 +61,7 @@ fn transient_escape_ui() -> bool {
         || crate::editor::find::is_open()
         || store::source::visible()
         || store::source::reference::form().with(|f| f.visible)
+        || crate::controls::any_overlay_open()
 }
 
 pub fn workspace_shell() -> impl IntoElement {
@@ -3649,8 +3650,15 @@ mod tests {
                     .size_full()
                     .flex_col()
                     .child(crate::theme::display::attach())
-                    .child(workspace_shell())
+                    .child(
+                        when(
+                            || store::current_screen() == store::AppScreen::Workspace,
+                            workspace_shell,
+                        )
+                        .otherwise(|| text("screen=Welcome")),
+                    )
                     .child(crate::plugins::plugin_window())
+                    .child(crate::controls::floating_context_menu_layer())
                     .child(
                         view()
                             .absolute()
@@ -3692,6 +3700,21 @@ mod tests {
                                     store::toggle_distraction_free();
                                 })
                                 .test_id("zen-toggle-df"),
+                            )
+                            .child(
+                                crate::controls::popup(Placement::Bottom)
+                                    .trigger(
+                                        crate::controls::secondary_button("Zen Popover", || {})
+                                            .test_id("zen-popover-trigger"),
+                                    )
+                                    .child(text("ZenPopoverBody")),
+                            )
+                            .child(
+                                crate::controls::secondary_button(
+                                    "Back Welcome",
+                                    store::back_to_welcome,
+                                )
+                                .test_id("zen-back-welcome"),
                             ),
                     )
             })
@@ -3756,6 +3779,21 @@ mod tests {
         app.wait_for("id:find.query")?;
         app.press_key("escape")?;
         app.wait_for_gone("id:find.query", Duration::from_secs(1))?;
+        app.wait_for("zen=true")?;
+
+        // Opening the top-level View menu while in Zen Mode and pressing Escape dismisses the menu
+        // first without leaving Zen Mode.
+        app.press("View")?;
+        app.wait_for("Appearance")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Appearance", Duration::from_secs(1))?;
+        app.wait_for("zen=true")?;
+
+        // Opening a tracked Popover while in Zen Mode and pressing Escape closes the popover first.
+        app.press("id:zen-popover-trigger")?;
+        app.wait_for("ZenPopoverBody")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("ZenPopoverBody", Duration::from_secs(1))?;
         app.wait_for("zen=true")?;
 
         // Next Escape exits Zen Mode and restores Normal window, tool windows, toolbar/menu, and focus.
@@ -3869,6 +3907,15 @@ mod tests {
         app.wait_for("id:workspace-left")?;
         app.wait_for("id:workspace-dock")?;
         app.wait_for("id:workspace-toolbar")?;
+
+        // Leaving a project back to Welcome while in Zen Mode cleanly exits Zen Mode & FullScreen.
+        app.press_key("ctrl+alt+shift+z")?;
+        app.wait_for("zen=true")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::FullScreen)?;
+        app.press("id:zen-back-welcome")?;
+        app.wait_for("screen=Welcome")?;
+        wait_window_mode(&mut app, "zen", nsh_core::desktop::WindowMode::Normal)?;
+        app.wait_for("zen=false")?;
         Ok(())
     }
 

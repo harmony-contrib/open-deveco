@@ -17,9 +17,88 @@ pub(crate) mod viewport;
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crate::icons::{APP_ICON_SVG, Lucide};
+
+#[derive(Clone, Default)]
+struct OpenOverlays(usize);
+
+fn set_overlay_counted(host: Signal<OpenOverlays>, counted: &Cell<bool>, open: bool) {
+    if open == counted.get() {
+        return;
+    }
+    counted.set(open);
+    host.update(|state| {
+        if open {
+            state.0 = state.0.saturating_add(1);
+        } else {
+            state.0 = state.0.saturating_sub(1);
+        }
+    });
+}
+
+fn overlay_tracker() -> (Signal<OpenOverlays>, Rc<Cell<bool>>) {
+    let host = crate::projects::local::<OpenOverlays>();
+    let counted = Rc::new(Cell::new(false));
+    let cleanup_counted = counted.clone();
+    cleanup(move || set_overlay_counted(host, &cleanup_counted, false));
+    (host, counted)
+}
+
+fn track_menu(element: nsh_base::MenuElement) -> nsh_base::MenuElement {
+    let (host, counted) = overlay_tracker();
+    let change_counted = counted.clone();
+    let open_counted = counted.clone();
+    let close_counted = counted;
+    element
+        .on_open_change(move |event: &nsh_base::MenuEvent| {
+            if let nsh_base::MenuEvent::OpenChange(open, _) = event {
+                set_overlay_counted(host, &change_counted, *open);
+            }
+        })
+        .on_open(move || set_overlay_counted(host, &open_counted, true))
+        .on_close(move || set_overlay_counted(host, &close_counted, false))
+}
+
+fn track_context_menu(element: nsh_base::ContextMenuElement) -> nsh_base::ContextMenuElement {
+    let (host, counted) = overlay_tracker();
+    let change_counted = counted.clone();
+    let open_counted = counted.clone();
+    let close_counted = counted;
+    element
+        .on_open_change(move |event: &nsh_base::ContextMenuEvents| {
+            if let nsh_base::ContextMenuEvents::OpenChange(open, _) = event {
+                set_overlay_counted(host, &change_counted, *open);
+            }
+        })
+        .on_open(move || set_overlay_counted(host, &open_counted, true))
+        .on_close(move || set_overlay_counted(host, &close_counted, false))
+}
+
+fn track_popover(element: nsh_base::PopoverElement) -> nsh_base::PopoverElement {
+    let (host, counted) = overlay_tracker();
+    let change_counted = counted.clone();
+    let open_counted = counted.clone();
+    let close_counted = counted;
+    element
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(open, _) = event {
+                set_overlay_counted(host, &change_counted, *open);
+            }
+        })
+        .on_open(move || set_overlay_counted(host, &open_counted, true))
+        .on_close(move || set_overlay_counted(host, &close_counted, false))
+}
+
+/// Whether any menu, context menu, or popover overlay is currently open in this workspace.
+pub(crate) fn any_overlay_open() -> bool {
+    crate::projects::local::<OpenOverlays>().with(|state| state.0 > 0)
+        || floating_menu_state().with(|state| state.current.is_some())
+}
 
 /// NSH buttons own keyboard activation but leave the visible focus style to the IDE.
 pub(crate) fn button() -> ButtonElement {
@@ -1192,7 +1271,7 @@ pub(crate) fn config_menu_with_state(
     if let Some(id) = test_id {
         trigger = trigger.test_id(id);
     }
-    let mut m = menu()
+    let mut m = track_menu(menu())
         .offset(px(4.0))
         .popup_style(|s| {
             s.p_1()
@@ -1230,7 +1309,7 @@ pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 
 pub(crate) fn popup_menu() -> nsh_base::MenuElement {
-    menu().offset(px(3.)).popup_style(|s| {
+    track_menu(menu()).offset(px(3.)).popup_style(|s| {
         s.p_1()
             .min_w(px(196.))
             .rounded(|| theme().radius)
@@ -1289,7 +1368,7 @@ pub(crate) fn top_menu_with_state(
     disabled: bool,
 ) -> impl IntoElement {
     let label = label.into_reactive();
-    let mut m = menu()
+    let mut m = track_menu(menu())
         .offset(px(4.0))
         .popup_style(|s| {
             s.p_1()
@@ -1778,7 +1857,7 @@ pub fn with_context_menu(
     trigger: impl IntoElement,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
-    context_menu()
+    track_context_menu(context_menu())
         .offset(px(2.0))
         .popup_style(|s| {
             s.p_1()
@@ -2773,7 +2852,7 @@ pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
 }
 
 pub(crate) fn popup(placement: Placement) -> nsh_base::PopoverElement {
-    nsh_base::popover()
+    track_popover(nsh_base::popover())
         .placement(placement)
         .margin(px(6.))
         .offset(px(4.))
