@@ -269,6 +269,7 @@ pub(crate) fn builtin_tools() -> impl Iterator<Item = Tool> {
                 B::CodeScanner,
                 B::Problems,
                 B::Git,
+                B::Services,
             ]
             .into_iter()
             .map(Tool::Bottom),
