@@ -60,7 +60,11 @@ struct PanelState {
 struct FocusState {
     pending: Option<Selection>,
     return_to: Option<ElementRef>,
+    focused: Option<Selection>,
 }
+
+#[derive(Clone, Default)]
+struct PanelFocused(bool);
 
 fn state() -> Signal<PanelState> {
     crate::projects::local::<PanelState>()
@@ -68,6 +72,38 @@ fn state() -> Signal<PanelState> {
 
 fn focus_state() -> Signal<FocusState> {
     crate::projects::local::<FocusState>()
+}
+
+fn panel_focused() -> Signal<PanelFocused> {
+    crate::projects::local::<PanelFocused>()
+}
+
+fn preview_cache() -> Signal<PreviewCache> {
+    crate::projects::local::<PreviewCache>()
+}
+
+fn description_draft() -> Signal<DescriptionDraft> {
+    crate::projects::local::<DescriptionDraft>()
+}
+
+fn set_selected(next: Selection) {
+    if state().with_untracked(|s| s.selected != next) {
+        state().update(|s| s.selected = next);
+    }
+}
+
+fn set_focused_target(target: Selection) {
+    focus_state().update(|f| f.focused = Some(target));
+}
+
+fn clear_focused_target(target: &Selection) {
+    if focus_state().with_untracked(|f| f.focused.as_ref() == Some(target)) {
+        focus_state().update(|f| {
+            if f.focused.as_ref() == Some(target) {
+                f.focused = None;
+            }
+        });
+    }
 }
 
 fn default_list_label() -> String {
@@ -247,14 +283,16 @@ fn submit_dialog(input_ref: ElementRef) {
 
 fn bind_tree_shortcuts(
     anchor: ElementRef,
-    focused: Signal<bool>,
+    target: Selection,
     rename_list_name: Option<String>,
     activate: impl Fn() + 'static,
     activate_on_key: bool,
 ) {
     let activate = stored(activate);
     effect(move || {
-        if !focused.get() || state().with(|s| s.dialog.is_some()) {
+        let is_focused = focus_state().with(|f| f.focused.as_ref() == Some(&target))
+            && state().with(|s| s.dialog.is_none());
+        if !is_focused {
             return;
         }
         let opts = KeyOptions {
@@ -375,16 +413,12 @@ pub(crate) fn request_focus() {
 }
 
 fn select_bookmark(bookmark: Bookmark) {
-    state().update(|s| {
-        s.selected = Selection::Bookmark(bookmark.path.clone(), bookmark.line);
-    });
+    set_selected(Selection::Bookmark(bookmark.path.clone(), bookmark.line));
     store::open_diagnostic_location(bookmark.path, bookmark.line, bookmark.column);
 }
 
 fn select_breakpoint(point: SourceBreakpoint) {
-    state().update(|s| {
-        s.selected = Selection::Breakpoint(point.file.clone(), point.line);
-    });
+    set_selected(Selection::Breakpoint(point.file.clone(), point.line));
     store::open_diagnostic_location(point.file, point.line, point.column.unwrap_or(1));
 }
 
@@ -500,18 +534,17 @@ fn bookmark_row(
         })
     };
     let anchor = element_ref();
-    let focused = signal(false);
-    anchor.on_focus_in(move || focused.set(true));
-    anchor.on_focus_out(move || focused.set(false));
-    bind_pending_focus(
-        anchor,
-        Selection::Bookmark(bookmark.path.clone(), bookmark.line),
-    );
+    let row_target = Selection::Bookmark(bookmark.path.clone(), bookmark.line);
+    let focus_in_target = row_target.clone();
+    let focus_out_target = row_target.clone();
+    anchor.on_focus_in(move || set_focused_target(focus_in_target.clone()));
+    anchor.on_focus_out(move || clear_focused_target(&focus_out_target));
+    bind_pending_focus(anchor, row_target.clone());
 
     let activate_bookmark = bookmark.clone();
     bind_tree_shortcuts(
         anchor,
-        focused,
+        row_target,
         (!list_name.is_empty()).then_some(list_name.clone()),
         move || select_bookmark(activate_bookmark.clone()),
         true,
@@ -526,11 +559,7 @@ fn bookmark_row(
         rows,
         anchor,
         selected,
-        move || {
-            state().update(|s| {
-                s.selected = Selection::Bookmark(focus_path.clone(), focus_line);
-            });
-        },
+        move || set_selected(Selection::Bookmark(focus_path.clone(), focus_line)),
         move || select_bookmark(press_bookmark.clone()),
     )
     .when(mnemonic.is_some(), |row| {
@@ -650,18 +679,17 @@ fn breakpoint_row(
         })
     };
     let anchor = element_ref();
-    let focused = signal(false);
-    anchor.on_focus_in(move || focused.set(true));
-    anchor.on_focus_out(move || focused.set(false));
-    bind_pending_focus(
-        anchor,
-        Selection::Breakpoint(point.file.clone(), point.line),
-    );
+    let row_target = Selection::Breakpoint(point.file.clone(), point.line);
+    let focus_in_target = row_target.clone();
+    let focus_out_target = row_target.clone();
+    anchor.on_focus_in(move || set_focused_target(focus_in_target.clone()));
+    anchor.on_focus_out(move || clear_focused_target(&focus_out_target));
+    bind_pending_focus(anchor, row_target.clone());
 
     let activate_point = point.clone();
     bind_tree_shortcuts(
         anchor,
-        focused,
+        row_target,
         None,
         move || select_breakpoint(activate_point.clone()),
         true,
@@ -676,11 +704,7 @@ fn breakpoint_row(
         rows,
         anchor,
         selected,
-        move || {
-            state().update(|s| {
-                s.selected = Selection::Breakpoint(focus_file.clone(), focus_line);
-            });
-        },
+        move || set_selected(Selection::Breakpoint(focus_file.clone(), focus_line)),
         move || select_breakpoint(press_point.clone()),
     )
     .child(
@@ -875,11 +899,13 @@ fn bookmark_list_header(spec: ListHeaderSpec, rows: Rows) -> impl IntoElement {
         has_custom_lists,
     } = spec;
     let anchor = element_ref();
-    let focused = signal(false);
-    anchor.on_focus_in(move || focused.set(true));
-    anchor.on_focus_out(move || focused.set(false));
+    let list_target = Selection::List(key.clone());
+    let focus_in_target = list_target.clone();
+    let focus_out_target = list_target.clone();
+    anchor.on_focus_in(move || set_focused_target(focus_in_target.clone()));
+    anchor.on_focus_out(move || clear_focused_target(&focus_out_target));
 
-    bind_pending_focus(anchor, Selection::List(key.clone()));
+    bind_pending_focus(anchor, list_target.clone());
 
     let key_for_selected = key.clone();
     let selected = computed(move || {
@@ -894,7 +920,7 @@ fn bookmark_list_header(spec: ListHeaderSpec, rows: Rows) -> impl IntoElement {
     let key_for_toggle = key.clone();
 
     let rename_key = (!key.is_empty()).then_some(key.clone());
-    bind_tree_shortcuts(anchor, focused, rename_key, || {}, false);
+    bind_tree_shortcuts(anchor, list_target, rename_key, || {}, false);
 
     let button_row = group_header_button(
         GroupHeaderSpec {
@@ -908,11 +934,9 @@ fn bookmark_list_header(spec: ListHeaderSpec, rows: Rows) -> impl IntoElement {
         },
         rows,
         anchor,
+        move || set_selected(Selection::List(key_for_focus.clone())),
         move || {
-            state().update(|s| s.selected = Selection::List(key_for_focus.clone()));
-        },
-        move || {
-            state().update(|s| s.selected = Selection::List(key_for_toggle.clone()));
+            set_selected(Selection::List(key_for_toggle.clone()));
             store::navigation::toggle_bookmark_list_collapsed(&key_for_toggle);
         },
     );
@@ -1060,11 +1084,10 @@ fn list_entries(rows: Rows) -> impl IntoElement {
         }
 
         let bp_anchor = element_ref();
-        let bp_focused = signal(false);
-        bp_anchor.on_focus_in(move || bp_focused.set(true));
-        bp_anchor.on_focus_out(move || bp_focused.set(false));
+        bp_anchor.on_focus_in(|| set_focused_target(Selection::BreakpointsGroup));
+        bp_anchor.on_focus_out(|| clear_focused_target(&Selection::BreakpointsGroup));
         bind_pending_focus(bp_anchor, Selection::BreakpointsGroup);
-        bind_tree_shortcuts(bp_anchor, bp_focused, None, || {}, false);
+        bind_tree_shortcuts(bp_anchor, Selection::BreakpointsGroup, None, || {}, false);
         let bp_selected =
             computed(|| state().with(|s| matches!(s.selected, Selection::BreakpointsGroup)));
         body = body.child(group_header_button(
@@ -1079,11 +1102,9 @@ fn list_entries(rows: Rows) -> impl IntoElement {
             },
             rows,
             bp_anchor,
+            || set_selected(Selection::BreakpointsGroup),
             || {
-                state().update(|s| s.selected = Selection::BreakpointsGroup);
-            },
-            || {
-                state().update(|s| s.selected = Selection::BreakpointsGroup);
+                set_selected(Selection::BreakpointsGroup);
                 store::navigation::toggle_breakpoints_collapsed();
             },
         ));
@@ -1155,9 +1176,18 @@ struct DescriptionDraft {
     text: String,
 }
 
-fn bookmark_list_selector(path: PathBuf, line: u32, current_list: String) -> impl IntoElement {
-    let project = store::project_name();
-    let current_label = list_display_name(&current_list, &project);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreviewTarget {
+    Empty,
+    Bookmark(PathBuf, u32),
+    Breakpoint(PathBuf, u32),
+}
+
+fn bookmark_list_selector(
+    path: PathBuf,
+    line: u32,
+    active: Memo<Option<Bookmark>>,
+) -> impl IntoElement {
     let selector_ref = element_ref();
     let trigger = select_trigger()
         .element_ref(&selector_ref)
@@ -1168,18 +1198,31 @@ fn bookmark_list_selector(path: PathBuf, line: u32, current_list: String) -> imp
         .label(tr("navigation.bookmark_list_label"))
         .tooltip(hint_tooltip(tr("navigation.move_bookmark_to_list")))
         .child(
-            text(current_label)
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(12.))
-                .text_color(|| theme().foreground),
+            text(move || {
+                let project = store::project_name();
+                let current_list = active.with(|item| {
+                    item.as_ref()
+                        .map(|bookmark| bookmark.list.trim().to_owned())
+                        .unwrap_or_default()
+                });
+                list_display_name(&current_list, &project)
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(12.))
+            .text_color(|| theme().foreground),
         )
         .child(lucide_icon(Lucide::ChevronDown, 12., || {
             color(theme().muted_foreground)
         }));
     popup_menu().trigger(trigger).child(dynamic(move || {
         let project = store::project_name();
+        let current_list = active.with(|item| {
+            item.as_ref()
+                .map(|bookmark| bookmark.list.trim().to_owned())
+                .unwrap_or_default()
+        });
         let groups = store::navigation::bookmark_groups();
         let mut items: Vec<AnyElement> = Vec::new();
         for (group_index, (key, _)) in groups.into_iter().enumerate() {
@@ -1214,55 +1257,176 @@ fn bookmark_list_selector(path: PathBuf, line: u32, current_list: String) -> imp
     }))
 }
 
-fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
-    let cache = signal(PreviewCache::default());
-    dynamic(move || {
+fn preview_snippet(owner: Owner, path: PathBuf, line: u32) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .flex_col()
+        .gap_1()
+        .child(
+            text(tr("navigation.preview_title"))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(dynamic(move || {
+                    let buffer = store::source_text_for_path(&path);
+                    let cache = preview_cache();
+                    if buffer.is_none() && cache.with_untracked(|c| c.path.as_ref() != Some(&path))
+                    {
+                        cache.set(PreviewCache {
+                            path: Some(path.clone()),
+                            result: None,
+                        });
+                        let project = crate::services::app_services().project;
+                        let file = path.clone();
+                        owner.run(|| {
+                            spawn(async move {
+                                let request = file.clone();
+                                let result = blocking(move || project.read_project_file(&request))
+                                    .await
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|result| {
+                                        result
+                                            .map(SharedString::from)
+                                            .map_err(|error| error.to_string())
+                                    });
+                                preview_cache().update(|c| {
+                                    if c.path.as_ref() == Some(&file) {
+                                        c.result = Some(result);
+                                    }
+                                });
+                            });
+                        });
+                    }
+                    let content = if !store::format::is_text(&path) {
+                        Ok(None)
+                    } else if let Some(text) = buffer {
+                        Ok(Some(text))
+                    } else {
+                        match cache.with(|c| {
+                            (c.path.as_ref() == Some(&path))
+                                .then(|| c.result.clone())
+                                .flatten()
+                        }) {
+                            Some(result) => result.map(|text| Some(text.to_string())),
+                            None => Err(String::new()),
+                        }
+                    };
+                    match content {
+                        Ok(Some(text)) => {
+                            let (lines, target) = code::excerpt(text.as_str(), line, 4);
+                            code::snippet("bookmarks.preview", &lines, target, &path, 12)
+                                .into_element()
+                        }
+                        Ok(None) => text(tr("navigation.preview_unavailable"))
+                            .test_id("bookmarks.preview-unavailable")
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground)
+                            .into_element(),
+                        Err(message) if message.is_empty() => {
+                            text(tr("navigation.preview_loading"))
+                                .test_id("bookmarks.preview-loading")
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground)
+                                .into_element()
+                        }
+                        Err(message) => text(message)
+                            .test_id("bookmarks.preview-error")
+                            .text_size(px(11.5))
+                            .text_color(|| theme().destructive)
+                            .into_element(),
+                    }
+                })),
+        )
+}
+
+fn preview(owner: Owner) -> impl IntoElement {
+    let target = computed(move || {
         let selection = state().with(|s| s.selected.clone());
         let bookmarks = store::navigation::bookmarks_all();
         let points = store::all_breakpoints();
-        let Some(resolved) = resolve(&selection, &bookmarks, &points) else {
-            return view()
-                .test_id("bookmarks.preview-empty")
+        match resolve(&selection, &bookmarks, &points) {
+            Some(Resolved::Bookmark(bookmark)) => {
+                PreviewTarget::Bookmark(bookmark.path, bookmark.line)
+            }
+            Some(Resolved::Breakpoint(point)) => PreviewTarget::Breakpoint(point.file, point.line),
+            None => PreviewTarget::Empty,
+        }
+    });
+    dynamic(move || match target.get() {
+        PreviewTarget::Empty => view()
+            .test_id("bookmarks.preview-empty")
+            .w_full()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .child(
+                text(tr("navigation.preview_empty"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .into_element(),
+        PreviewTarget::Bookmark(path, line) => {
+            let lookup_path = path.clone();
+            let active = computed(move || {
+                store::navigation::bookmarks_all()
+                    .into_iter()
+                    .find(|item| item.same_location(&lookup_path, line))
+            });
+            let draft_path = path.clone();
+            effect(move || {
+                let desc = active.with(|item| {
+                    item.as_ref()
+                        .map(|bookmark| bookmark.description.clone())
+                        .unwrap_or_default()
+                });
+                let key = (draft_path.clone(), line);
+                if description_draft().with_untracked(|current| current.key.as_ref() != Some(&key))
+                {
+                    description_draft().set(DescriptionDraft {
+                        key: Some(key),
+                        text: desc,
+                    });
+                }
+            });
+            let name = file_name(&path);
+            let remove_path = path.clone();
+            let header = view()
                 .w_full()
-                .h_full()
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .p_3()
+                .gap_1p5()
                 .child(
-                    text(tr("navigation.preview_empty"))
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
+                    text(move || {
+                        let column = active.with(|item| item.as_ref().map_or(1, |b| b.column));
+                        format!("{name}:{line}:{column}")
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
                 )
-                .into_element();
-        };
-        let (path, line, column, bookmark) = match &resolved {
-            Resolved::Bookmark(bookmark) => (
-                bookmark.path.clone(),
-                bookmark.line,
-                bookmark.column,
-                Some(bookmark.clone()),
-            ),
-            Resolved::Breakpoint(point) => (
-                point.file.clone(),
-                point.line,
-                point.column.unwrap_or(1),
-                None,
-            ),
-        };
-        let name = file_name(&path);
-        let mut header = view().w_full().flex_row().items_center().gap_1p5().child(
-            text(format!("{name}:{line}:{column}"))
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(12.))
-                .text_color(|| theme().foreground),
-        );
-        if let Some(bookmark) = &bookmark {
-            if let Some(mnemonic) = bookmark.mnemonic {
-                header = header.child(
-                    text(mnemonic.to_string())
+                .child(when(
+                    move || active.with(|item| item.as_ref().and_then(|b| b.mnemonic).is_some()),
+                    move || {
+                        text(move || {
+                            active.with(|item| {
+                                item.as_ref()
+                                    .and_then(|b| b.mnemonic)
+                                    .map(|key| key.to_string())
+                                    .unwrap_or_default()
+                            })
+                        })
                         .px_1()
                         .py_0p5()
                         .rounded(px(3.))
@@ -1270,63 +1434,38 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                         .font_family("monospace")
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(10.5))
-                        .text_color(|| theme().sidebar_primary_foreground),
+                        .text_color(|| theme().sidebar_primary_foreground)
+                    },
+                ))
+                .child(
+                    icon_button(
+                        Lucide::X,
+                        tr("navigation.remove_bookmark"),
+                        || false,
+                        move || {
+                            store::navigation::remove_bookmark(&remove_path, line);
+                        },
+                    )
+                    .test_id("bookmarks.remove"),
                 );
-            }
-            let remove_path = bookmark.path.clone();
-            let remove_line = bookmark.line;
-            header = header.child(
-                icon_button(
-                    Lucide::X,
-                    tr("navigation.remove_bookmark"),
-                    || false,
-                    move || {
-                        store::navigation::remove_bookmark(&remove_path, remove_line);
-                    },
+            let submit_key = (path.clone(), line);
+            let blur_key = (path.clone(), line);
+            view()
+                .w_full()
+                .h_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .child(header)
+                .child(
+                    text(path.display().to_string())
+                        .w_full()
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(|| theme().muted_foreground),
                 )
-                .test_id("bookmarks.remove"),
-            );
-        } else {
-            let jump_path = path.clone();
-            header = header.child(
-                icon_button(
-                    Lucide::ExternalLink,
-                    tr("navigation.preview_reveal"),
-                    || false,
-                    move || {
-                        store::open_diagnostic_location(jump_path.clone(), line, column);
-                    },
-                )
-                .test_id("bookmarks.reveal"),
-            );
-        }
-        let mut body = view()
-            .w_full()
-            .h_full()
-            .min_w(px(0.))
-            .min_h(px(0.))
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .child(header)
-            .child(
-                text(path.display().to_string())
-                    .w_full()
-                    .truncate()
-                    .text_size(px(10.5))
-                    .text_color(|| theme().muted_foreground),
-            );
-        if let Some(bookmark) = &bookmark {
-            let key = (bookmark.path.clone(), bookmark.line);
-            if draft.with_untracked(|current| current.key.as_ref() != Some(&key)) {
-                draft.set(DescriptionDraft {
-                    key: Some(key.clone()),
-                    text: bookmark.description.clone(),
-                });
-            }
-            let submit_key = key.clone();
-            let blur_key = key;
-            body = body
                 .child(
                     view()
                         .w_full()
@@ -1338,11 +1477,7 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                                 .text_size(px(11.))
                                 .text_color(|| theme().muted_foreground),
                         )
-                        .child(bookmark_list_selector(
-                            bookmark.path.clone(),
-                            bookmark.line,
-                            bookmark.list.trim().to_owned(),
-                        )),
+                        .child(bookmark_list_selector(path.clone(), line, active)),
                 )
                 .child(
                     view()
@@ -1358,10 +1493,13 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                             text_field()
                                 .test_id("bookmarks.description")
                                 .w_full()
-                                .value(move || draft.with(|current| current.text.clone()))
+                                .value(move || {
+                                    description_draft().with(|current| current.text.clone())
+                                })
                                 .placeholder(tr_string("navigation.description_placeholder"))
                                 .on_change(move |value: &str| {
-                                    draft.update(|current| current.text = value.to_owned());
+                                    description_draft()
+                                        .update(|current| current.text = value.to_owned());
                                 })
                                 .on_submit(move |value: &str| {
                                     store::navigation::set_bookmark_description(
@@ -1371,8 +1509,8 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                                     );
                                 })
                                 .on_blur(move || {
-                                    let value =
-                                        draft.with_untracked(|current| current.text.clone());
+                                    let value = description_draft()
+                                        .with_untracked(|current| current.text.clone());
                                     store::navigation::set_bookmark_description(
                                         &blur_key.0,
                                         blur_key.1,
@@ -1380,93 +1518,91 @@ fn preview(owner: Owner, draft: Signal<DescriptionDraft>) -> impl IntoElement {
                                     );
                                 }),
                         ),
+                )
+                .child(preview_snippet(owner, path, line))
+                .into_element()
+        }
+        PreviewTarget::Breakpoint(path, line) => {
+            let lookup_path = path.clone();
+            let active = computed(move || {
+                store::all_breakpoints()
+                    .into_iter()
+                    .find(|point| point.file == lookup_path && point.line == line)
+            });
+            let detail = computed(move || {
+                active.with(|item| {
+                    item.as_ref().and_then(|point| {
+                        point
+                            .condition
+                            .as_ref()
+                            .map(|condition| format!("condition: {condition}"))
+                            .or_else(|| point.log_message.clone())
+                    })
+                })
+            });
+            let name = file_name(&path);
+            let jump_path = path.clone();
+            let header = view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    text(move || {
+                        let column =
+                            active.with(|item| item.as_ref().and_then(|p| p.column).unwrap_or(1));
+                        format!("{name}:{line}:{column}")
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ExternalLink,
+                        tr("navigation.preview_reveal"),
+                        || false,
+                        move || {
+                            let column = active.with_untracked(|item| {
+                                item.as_ref().and_then(|p| p.column).unwrap_or(1)
+                            });
+                            store::open_diagnostic_location(jump_path.clone(), line, column);
+                        },
+                    )
+                    .test_id("bookmarks.reveal"),
                 );
-        } else if let Resolved::Breakpoint(point) = &resolved {
-            let detail = point
-                .condition
-                .as_ref()
-                .map(|condition| format!("condition: {condition}"))
-                .or_else(|| point.log_message.clone());
-            if let Some(detail) = detail {
-                body = body.child(
-                    text(detail)
+            view()
+                .w_full()
+                .h_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .child(header)
+                .child(
+                    text(path.display().to_string())
                         .w_full()
-                        .font_family("monospace")
-                        .text_size(px(11.))
+                        .truncate()
+                        .text_size(px(10.5))
                         .text_color(|| theme().muted_foreground),
-                );
-            }
+                )
+                .child(when(
+                    move || detail.get().is_some(),
+                    move || {
+                        text(move || detail.get().unwrap_or_default())
+                            .w_full()
+                            .font_family("monospace")
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .child(preview_snippet(owner, path, line))
+                .into_element()
         }
-        body = body.child(
-            text(tr("navigation.preview_title"))
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().muted_foreground),
-        );
-        let buffer = store::source_text_for_path(&path);
-        if buffer.is_none() && cache.with_untracked(|c| c.path.as_ref() != Some(&path)) {
-            cache.set(PreviewCache {
-                path: Some(path.clone()),
-                result: None,
-            });
-            let project = crate::services::app_services().project;
-            let file = path.clone();
-            owner.run(|| {
-                spawn(async move {
-                    let request = file.clone();
-                    let result = blocking(move || project.read_project_file(&request))
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| {
-                            result
-                                .map(SharedString::from)
-                                .map_err(|error| error.to_string())
-                        });
-                    cache.update(|c| {
-                        if c.path.as_ref() == Some(&file) {
-                            c.result = Some(result);
-                        }
-                    });
-                });
-            });
-        }
-        let content = if !store::format::is_text(&path) {
-            Ok(None)
-        } else if let Some(text) = buffer {
-            Ok(Some(text))
-        } else {
-            match cache.with(|c| {
-                (c.path.as_ref() == Some(&path))
-                    .then(|| c.result.clone())
-                    .flatten()
-            }) {
-                Some(result) => result.map(|text| Some(text.to_string())),
-                None => Err(String::new()),
-            }
-        };
-        let preview = match content {
-            Ok(Some(text)) => {
-                let (lines, target) = code::excerpt(text.as_str(), line, 4);
-                code::snippet("bookmarks.preview", &lines, target, &path, 12).into_element()
-            }
-            Ok(None) => text(tr("navigation.preview_unavailable"))
-                .test_id("bookmarks.preview-unavailable")
-                .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground)
-                .into_element(),
-            Err(message) if message.is_empty() => text(tr("navigation.preview_loading"))
-                .test_id("bookmarks.preview-loading")
-                .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground)
-                .into_element(),
-            Err(message) => text(message)
-                .test_id("bookmarks.preview-error")
-                .text_size(px(11.5))
-                .text_color(|| theme().destructive)
-                .into_element(),
-        };
-        body.child(scroll().flex_1().w_full().min_h(px(0.)).child(preview))
-            .into_element()
     })
 }
 
@@ -1749,13 +1885,14 @@ fn list_dialog_modal() -> impl IntoElement {
 
 pub(crate) fn panel() -> View {
     let owner = Owner::current();
-    let draft = signal(DescriptionDraft::default());
     let rows = Rows::new();
     let panel_ref = element_ref();
-    let panel_focused = signal(false);
-    panel_ref.on_focus_in(move || panel_focused.set(true));
-    panel_ref.on_focus_out(move || panel_focused.set(false));
-    nsh_core::element::cleanup(move || panel_focused.set(false));
+    panel_ref.on_focus_in(|| panel_focused().set(PanelFocused(true)));
+    panel_ref.on_focus_out(|| panel_focused().set(PanelFocused(false)));
+    nsh_core::element::cleanup(|| {
+        panel_focused().set(PanelFocused(false));
+        focus_state().update(|f| f.focused = None);
+    });
     let dialog_kind = computed(|| {
         state().with(|s| {
             s.dialog.as_ref().map(|dialog| match dialog {
@@ -1776,7 +1913,7 @@ pub(crate) fn panel() -> View {
         }
     });
     effect(move || {
-        if panel_focused.get() && dialog_kind.get().is_none() {
+        if panel_focused().with(|f| f.0) && dialog_kind.get().is_none() {
             on_key_with(
                 "escape",
                 KeyOptions {
@@ -1840,7 +1977,7 @@ pub(crate) fn panel() -> View {
                                 .h_full()
                                 .min_w(px(0.))
                                 .bg(|| theme().background)
-                                .child(preview(owner, draft)),
+                                .child(preview(owner)),
                         ),
                     ),
             ),
@@ -2159,6 +2296,47 @@ mod tests {
         app.wait_for("id:bookmarks.empty")?;
         app.wait_for("id:bookmarks.preview-empty")?;
         assert!(app.screen().selected("id:bookmarks.list-0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn toggling_focused_panel_and_moving_via_preview_dropdown_leaves_no_disposed_signal_panics()
+    -> Result<(), String> {
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<NamedListsHarness>());
+        config.viewport = nsh_engine::Size::new(px(860.), px(620.));
+        config.environment.os = nsh_core::platform::Os::Linux;
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:bookmarks.panel")?;
+        app.wait_for("id:bookmarks.item-0")?;
+        app.press("id:bookmarks.item-0")?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for_gone("id:bookmarks.panel", TIMEOUT)?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for("id:bookmarks.panel")?;
+
+        app.press("id:bookmarks.create_list")?;
+        app.wait_for("id:bookmarks.list-dialog")?;
+        app.type_text("id:bookmarks.list-name", "Stable")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:bookmarks.list-dialog", TIMEOUT)?;
+        app.wait_for("id:bookmarks.list-1")?;
+
+        // Focusing Stable then focusing item-0 keeps preview dropdown stable without rebuilding popup_menu.
+        app.press("id:bookmarks.item-0")?;
+        app.wait_for("id:bookmarks.bookmark-list")?;
+        app.press("id:bookmarks.bookmark-list")?;
+        app.wait_for("id:bookmarks.bookmark-list-item-1")?;
+        app.press("id:bookmarks.bookmark-list-item-1")?;
+        app.wait_for("Groups [(\"\", []), (\"Stable\", [(3, 1, \"Entry point\", Some('1'))])]")?;
+
+        // Unmounting panel while dropdown/tree row had focus must never panic on disposed owner signals.
+        app.press("id:bookmarks.list-1")?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for_gone("id:bookmarks.panel", TIMEOUT)?;
+        app.press("id:bookmarks.toggle-host")?;
+        app.wait_for("id:bookmarks.panel")?;
         Ok(())
     }
 }
