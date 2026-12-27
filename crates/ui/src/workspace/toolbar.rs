@@ -868,6 +868,7 @@ fn account_overflow_submenu() -> impl IntoElement {
 enum SettingsAction {
     RunAnything,
     Preferences,
+    Plugins,
 }
 
 struct SettingsMenuSpec {
@@ -893,6 +894,13 @@ const SETTINGS_MENU_ITEMS: &[SettingsMenuSpec] = &[
         overflow_id: "toolbar.overflow.settings",
         action: SettingsAction::Preferences,
     },
+    SettingsMenuSpec {
+        icon: Some(Lucide::Blocks),
+        label_key: "plugins.title",
+        dropdown_id: "toolbar.settings.plugins",
+        overflow_id: "toolbar.overflow.plugins",
+        action: SettingsAction::Plugins,
+    },
 ];
 
 fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
@@ -911,6 +919,7 @@ fn settings_menu_entries(overflow_menu: bool) -> Vec<AnyElement> {
             command_menu_action(spec.icon, spec.label_key, move || match action {
                 SettingsAction::RunAnything => crate::modals::run_anything::open_after_menu(),
                 SettingsAction::Preferences => store::open_preferences(),
+                SettingsAction::Plugins => store::open_plugin_settings(),
             })
             .test_id(item_id)
             .into_element(),
@@ -3478,6 +3487,48 @@ mod tests {
             app.press_key("escape")?;
             app.wait_for_gone("id:run-anything-modal", gone)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn settings_gear_menu_opens_plugins_page_preserving_drafts() -> Result<(), String> {
+        #[component]
+        fn GearPluginsHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::projects::test_scope();
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                crate::plugins::initialize();
+            });
+            view()
+                .size_full()
+                .flex_col()
+                .child(settings_menu())
+                .child(text(|| format!("page={:?}", store::settings_page())))
+                .child(text(|| format!("dirty={}", store::settings_changed())))
+                .child(
+                    nsh_base::button()
+                        .test_id("edit-draft")
+                        .on_press(|| {
+                            store::open_preferences();
+                            store::edit_pref(|p| p.interface.red_green = !p.interface.red_green);
+                        })
+                        .child(text("Edit Draft")),
+                )
+        }
+
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<GearPluginsHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:menu.settings")?;
+        app.press("id:edit-draft")?;
+        app.wait_for("text:dirty=true")?;
+        app.press("id:menu.settings")?;
+        app.wait_for("id:toolbar.settings.plugins")?;
+        app.press("id:toolbar.settings.plugins")?;
+        app.wait_for("text:page=Plugins")?;
+        app.wait_for("text:dirty=true")?;
         Ok(())
     }
 }
