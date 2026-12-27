@@ -3166,4 +3166,456 @@ mod tests {
         app.wait_for("id:side-win-a >> text:winA side=true proj=true bm=true")?;
         Ok(())
     }
+
+    #[component]
+    fn HideAllHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::projects::test_focus_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        crate::workbench::bind(false);
+        crate::store::seed_plugin_editor();
+        store::set_ui_language(LanguageOption::En);
+
+        let project = dock::Tool::Left(LeftToolTab::Project);
+        let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+        let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+        let run = dock::Tool::Bottom(BottomTab::Run);
+        #[cfg(feature = "terminal")]
+        let terminal = {
+            crate::store::terminal::reset();
+            crate::store::terminal::new_session();
+            dock::Tool::Bottom(BottomTab::Terminal)
+        };
+
+        project.set_mode(Mode::Dock);
+        bookmarks.set_mode(Mode::Dock);
+        previewer.set_mode(Mode::Dock);
+        run.set_mode(Mode::Dock);
+        run.move_to(Slot::BottomRight);
+        #[cfg(feature = "terminal")]
+        terminal.set_mode(Mode::Dock);
+        dock::resize(Slot::LeftTop, 316.);
+        dock::resize(Slot::BottomLeft, 232.);
+        dock::set_split(Slot::LeftTop, 0.61);
+
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    #[cfg(feature = "terminal")]
+                    let sessions = crate::store::terminal::tabs().len();
+                    #[cfg(not(feature = "terminal"))]
+                    let sessions = 1usize;
+                    #[cfg(feature = "terminal")]
+                    let term_vis = terminal.visible();
+                    #[cfg(not(feature = "terminal"))]
+                    let term_vis = true;
+                    format!(
+                        "active={} visible={} restore={} proj={} bm={} preview={} run={} term={} lw={} bh={} split={:.2} df={} sess={} content={}",
+                        dock::active_tool().map_or("none", |t| t.key()),
+                        dock::has_visible_tools(),
+                        dock::can_restore_all_tools(),
+                        project.visible(),
+                        bookmarks.visible(),
+                        previewer.visible(),
+                        run.visible(),
+                        term_vis,
+                        dock::size(Slot::LeftTop).unwrap_or(0.),
+                        dock::size(Slot::BottomLeft).unwrap_or(0.),
+                        dock::split(Slot::LeftTop),
+                        store::distraction_free_layout(),
+                        sessions,
+                        store::active_content().replace('\n', "|"),
+                    )
+                })
+                .test_id("hide-all-state"),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        crate::controls::secondary_button("Focus Bookmarks", move || {
+                            dock::set_active_tool(Some(bookmarks));
+                            crate::panels::bookmarks::request_focus();
+                        })
+                        .test_id("hide-all-focus-bookmarks"),
+                    )
+                    .child(
+                        crate::controls::popup(Placement::Bottom)
+                            .trigger(
+                                crate::controls::secondary_button("All Popover", || {})
+                                    .test_id("hide-all-open-popover"),
+                            )
+                            .child(text("HideAllPopoverBody").p_2()),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Dark", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                        })
+                        .test_id("hide-all-theme-dark"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Theme Light", || {
+                            nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                        })
+                        .test_id("hide-all-theme-light"),
+                    )
+                    .child(
+                        crate::controls::secondary_button("Float Previewer", || {
+                            dock::Tool::Right(RightPanelTab::Previewer).set_mode(Mode::Float);
+                        })
+                        .test_id("hide-all-float-previewer"),
+                    ),
+            )
+            .child(workspace_shell())
+            .child(crate::plugins::plugin_window())
+    }
+
+    #[test]
+    fn hide_all_windows_collapses_restores_layout_keeps_sessions_and_routes_shortcuts()
+    -> Result<(), String> {
+        static LIVE_TERMINAL_OPENED: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        static LIVE_TERMINAL_CLOSED: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        struct LiveTerminalService;
+
+        impl open_deveco_core::TerminalService for LiveTerminalService {
+            fn name(&self) -> &'static str {
+                "live-noop-pty"
+            }
+
+            fn open_session(
+                &self,
+                _: &std::path::Path,
+                _: Option<&std::path::Path>,
+                _: u16,
+                _: u16,
+            ) -> open_deveco_core::CoreResult<u64> {
+                LIVE_TERMINAL_OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(1)
+            }
+
+            fn write_input(&self, _: u64, _: &[u8]) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+
+            fn resize_session(&self, _: u64, _: u16, _: u16) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+
+            fn drain_output(&self, _: u64) -> open_deveco_core::CoreResult<Option<Vec<u8>>> {
+                Ok(Some(Vec::new()))
+            }
+
+            fn close_session(&self, _: u64) -> open_deveco_core::CoreResult<()> {
+                LIVE_TERMINAL_CLOSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let original = crate::services::app_services();
+        let _restore = RestoreAppServices(original.clone());
+        LIVE_TERMINAL_OPENED.store(0, std::sync::atomic::Ordering::SeqCst);
+        LIVE_TERMINAL_CLOSED.store(0, std::sync::atomic::Ordering::SeqCst);
+        crate::services::set_app_services(open_deveco_core::AppServices {
+            terminal: std::sync::Arc::new(LiveTerminalService),
+            ..original
+        });
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HideAllHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(860.));
+        let mut app = Headless::start(config).expect("hide all harness");
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("id:workspace-toolbar")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        #[cfg(feature = "terminal")]
+        app.wait_for("id:terminal-dock")?;
+        app.wait_for(
+            "text:/visible=true restore=false proj=true bm=true preview=true run=true term=true lw=316 bh=232 split=0\\.61 df=false sess=1/",
+        )?;
+        assert_eq!(
+            LIVE_TERMINAL_CLOSED.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        #[cfg(feature = "terminal")]
+        app.wait_until("terminal PTY opened", Duration::from_secs(2), |_| {
+            LIVE_TERMINAL_OPENED.load(std::sync::atomic::Ordering::SeqCst) >= 1
+        })?;
+
+        // Focus Bookmarks, then trigger Hide All Windows from Main Menu -> Window -> Active Tool Window.
+        app.press("id:hide-all-focus-bookmarks")?;
+        app.wait_for("text:/active=tabs\\.bookmarks/")?;
+        app.press("Main Menu")?;
+        app.wait_for("Window")?;
+        app.press("Window")?;
+        app.wait_for("Active Tool Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Hide All Windows")?;
+        app.press("Hide All Windows")?;
+
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for("id:workspace-toolbar")?;
+        app.wait_for("id:workspace-footer")?;
+        app.wait_for(
+            "text:/active=none visible=false restore=true proj=false bm=false preview=false run=false term=false.*df=false sess=1/",
+        )?;
+        assert_eq!(
+            LIVE_TERMINAL_CLOSED.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        app.press_key("k")?;
+        app.wait_for("text:/content=.*k/")?;
+
+        // Main Menu -> Window -> Active Tool Window now shows Restore Windows; clicking restores exact layout.
+        app.press("Main Menu")?;
+        app.wait_for("Window")?;
+        app.press("Window")?;
+        app.wait_for("Active Tool Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Restore Windows")?;
+        app.press("Restore Windows")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for(
+            "text:/visible=true restore=false proj=true bm=true preview=true run=true term=true lw=316 bh=232 split=0\\.61 df=false sess=1/",
+        )?;
+        assert_eq!(
+            LIVE_TERMINAL_CLOSED.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        // Open overlay popover blocks mod+shift+f12; Escape dismisses popover first,
+        // then mod+shift+f12 hides all under Dark theme and returns focus to editor.
+        app.press("id:hide-all-open-popover")?;
+        app.wait_for("HideAllPopoverBody")?;
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for("id:bookmarks.panel")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("HideAllPopoverBody", Duration::from_secs(1))?;
+
+        app.press("id:hide-all-theme-dark")?;
+        app.press("id:hide-all-focus-bookmarks")?;
+        app.wait_for("text:/active=tabs\\.bookmarks/")?;
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=none visible=false restore=true proj=false bm=false preview=false run=false term=false.*sess=1/",
+        )?;
+        app.press_key("m")?;
+        app.wait_for("text:/content=.*m/")?;
+
+        // Pressing mod+shift+f12 a second time restores exact layout under Dark theme.
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for(
+            "text:/visible=true restore=false proj=true bm=true preview=true run=true term=true lw=316 bh=232 split=0\\.61/",
+        )?;
+
+        // Find Action exposes Hide All Windows / Restore Windows cleanly with Escape cancel.
+        app.press("id:hide-all-theme-light")?;
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.wait_for("Find Action…")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Hide All Windows")?;
+        app.wait_for("id:workbench.result-0 >> Hide All Windows")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/visible=true restore=false proj=true bm=true/")?;
+
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Hide All Windows")?;
+        app.wait_for("id:workbench.result-0 >> Hide All Windows")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:bookmarks.panel", Duration::from_secs(1))?;
+        app.wait_for("text:/visible=false restore=true/")?;
+
+        // Opening one tool manually while hidden supersedes old snapshot:
+        // next mod+shift+f12 hides and restores only that newly opened tool.
+        app.press_key("alt+1")?;
+        app.wait_for(
+            "text:/visible=true restore=false proj=true bm=false preview=false run=false/",
+        )?;
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for("text:/visible=false restore=true proj=false/")?;
+
+        app.press("Main Menu")?;
+        app.wait_for("Help")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Restore Windows")?;
+        app.wait_for("id:workbench.result-0 >> Restore Windows")?;
+        app.press_key("enter")?;
+        app.wait_for(
+            "text:/visible=true restore=false proj=true bm=false preview=false run=false term=false/",
+        )?;
+
+        // Focused detached Float window obeys mod+shift+f12, closes cleanly, and restores together with docked tools.
+        app.press("id:hide-all-float-previewer")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        app.press("id:preview.zoom-percent")?;
+        app.wait_for("text:/active=tabs\\.previewer.*proj=true.*preview=true/")?;
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for_gone("id:preview.zoom-percent", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/active=none visible=false restore=true proj=false bm=false preview=false/",
+        )?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press_key("n")?;
+        app.wait_for("text:/content=.*n/")?;
+        app.press_key("ctrl+shift+f12")?;
+        app.wait_for("id:preview.zoom-percent")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.previewer")),
+            "expected detached Float Previewer restored in {:?}",
+            app.window_ids()?
+        );
+        app.wait_for("text:/visible=true restore=false proj=true.*preview=true/")?;
+        Ok(())
+    }
+
+    #[test]
+    fn hide_all_windows_isolates_projects_and_detached_tools() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("all-win-a");
+        let root_b = holder.path().join("all-win-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static MULTI_ALL_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *MULTI_ALL_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn MultiWindowHideAllHarness() -> impl IntoElement {
+            let (root_a, root_b) = MULTI_ALL_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("all-win-a".to_owned())
+                        .title(|| "All Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                104,
+                                "all-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let proj = dock::Tool::Left(LeftToolTab::Project);
+                                    let run = dock::Tool::Bottom(BottomTab::Run);
+                                    proj.set_mode(Mode::Dock);
+                                    run.set_mode(Mode::Dock);
+                                    text(move || {
+                                        format!(
+                                            "winA vis={} restore={} proj={} run={}",
+                                            dock::has_visible_tools(),
+                                            dock::can_restore_all_tools(),
+                                            proj.visible(),
+                                            run.visible(),
+                                        )
+                                    })
+                                    .test_id("all-win-a-state")
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("all-win-b".to_owned())
+                        .title(|| "All Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                105,
+                                "all-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let proj = dock::Tool::Left(LeftToolTab::Project);
+                                    let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+                                    let docs = dock::Tool::Right(RightPanelTab::Documentation);
+                                    let plugin = dock::Tool::Plugin(dock::PluginToolId::intern(
+                                        "demo.inspector",
+                                    ));
+                                    proj.set_mode(Mode::DockUnpinned);
+                                    previewer.set_mode(Mode::Float);
+                                    docs.set_mode(Mode::Window);
+                                    plugin.set_mode(Mode::Dock);
+                                    view()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(text(move || {
+                                            format!(
+                                                "winB vis={} restore={} proj={} preview={} docs={} plugin={}",
+                                                dock::has_visible_tools(),
+                                                dock::can_restore_all_tools(),
+                                                proj.visible(),
+                                                previewer.visible(),
+                                                docs.visible(),
+                                                plugin.visible(),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Toggle All B",
+                                                dock::toggle_all_tools,
+                                            )
+                                            .test_id("win-b-toggle-all"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<MultiWindowHideAllHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("multi window hide all harness");
+
+        app.wait_for("id:all-win-a >> text:winA vis=true restore=false proj=true run=true")?;
+        app.wait_for(
+            "id:all-win-b >> text:winB vis=true restore=false proj=true preview=true docs=true plugin=true",
+        )?;
+
+        app.press("id:all-win-b >> id:win-b-toggle-all")?;
+        app.wait_for(
+            "id:all-win-b >> text:winB vis=false restore=true proj=false preview=false docs=false plugin=false",
+        )?;
+        app.wait_for("id:all-win-a >> text:winA vis=true restore=false proj=true run=true")?;
+
+        app.press("id:all-win-b >> id:win-b-toggle-all")?;
+        app.wait_for(
+            "id:all-win-b >> text:winB vis=true restore=false proj=true preview=true docs=true plugin=true",
+        )?;
+        app.wait_for("id:all-win-a >> text:winA vis=true restore=false proj=true run=true")?;
+        Ok(())
+    }
 }

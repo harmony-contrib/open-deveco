@@ -374,10 +374,15 @@ fn score_settings_entry(query: &str, entry: &SettingsSearchEntry) -> Option<usiz
 }
 
 fn action_rank(query: &str, action: &workbench::Action) -> Option<(usize, String, String)> {
-    let label = nsh_core::t!(action.id);
+    let label = workbench::action_label(action.id);
     let group = nsh_core::t!(action.group);
     let rank = score(query, &label)
         .or_else(|| score(query, &format!("{group} {label}")).map(|v| v + 15))
+        .or_else(|| {
+            (action.id == "window.hide_all_tools")
+                .then(|| score(query, &nsh_core::t!(action.id)).map(|v| v + 10))
+                .flatten()
+        })
         .or_else(|| score(query, action.id).map(|v| v + 20))?;
     Some((rank, label, group))
 }

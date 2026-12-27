@@ -1297,7 +1297,8 @@ pub fn back_to_welcome() {
         s.exceptions = Default::default();
         s.native_exceptions = (false, false);
         s.watches.clear();
-        // Do not carry a temporary presentation or zen session across projects.
+        // Do not carry a temporary presentation, zen, or hidden-tools snapshot across projects.
+        s.hidden_tools_snapshot = None;
         s.presentation_mode = None;
         s.zen_mode = None;
     });

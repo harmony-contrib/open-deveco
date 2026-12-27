@@ -144,6 +144,16 @@ pub(crate) fn track_tool_focus(key: &'static str) {
                 }
             });
         }
+        if let Some(shortcut) = crate::workbench::shortcut("window.hide_all_tools") {
+            crate::bind_main_shortcut(&shortcut, move || {
+                if crate::store::current_screen() == crate::store::AppScreen::Workspace
+                    && !crate::controls::any_overlay_open()
+                    && crate::store::dock::can_hide_or_restore_all_tools()
+                {
+                    (crate::workbench::action("window.hide_all_tools").run)();
+                }
+            });
+        }
     });
     cleanup(clear);
 }

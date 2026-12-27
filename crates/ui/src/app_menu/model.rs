@@ -1219,6 +1219,10 @@ mod tests {
         assert_eq!(active.children[0].children[4].checked, Some(true));
 
         terminal.toggle();
+        // Float Previewer stays visible so Active Tool Window remains open for Hide All Windows;
+        // once Previewer is closed as well and no snapshot is stored, the submenu disables.
+        assert!(!active_menu().disabled);
+        previewer.toggle();
         assert!(active_menu().disabled);
         text("Active tool menu")
     }
@@ -4825,15 +4829,19 @@ mod tests {
         assert!(store::BottomTab::Run.visible());
         assert!(previewer.visible());
 
-        // Once no side tools remain visible (with editor focused), submenu and item disable.
+        // Once no side tools remain visible, Hide Side Tool Windows disables while parent menu
+        // stays enabled until Run and Float Previewer are also closed.
         let (menu_disabled, _, _, disabled_item) = side_item(false);
-        assert!(menu_disabled);
+        assert!(!menu_disabled);
         assert!(disabled_item.disabled && disabled_item.run.is_none());
         assert_eq!(
             disabled_item.detail.as_deref(),
             Some("Requires at least one visible side tool window")
         );
         assert!(!(crate::workbench::action("window.hide_side_tools").enabled)());
+        Tool::Bottom(store::BottomTab::Run).toggle();
+        previewer.toggle();
+        assert!(side_item(false).0);
 
         // Keymap override updates custom and native shortcuts immediately.
         let mut keymap = open_deveco_core::KeymapSettings::default();
@@ -4914,5 +4922,192 @@ mod tests {
             app.wait_for(expected)?;
         }
         Ok(())
+    }
+
+    #[component]
+    fn HideAllToolsMenuHarness() -> impl IntoElement {
+        use store::dock::{Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        crate::workbench::apply_keymap(Default::default());
+
+        let custom = menus(false);
+        let native = menus(true);
+        let all_item = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            let hide_all = active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.hide_all_tools"))
+                .expect("Hide All Windows item");
+            (active.disabled, hide_all)
+        };
+
+        let project = Tool::Left(store::LeftToolTab::Project);
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        terminal.set_mode(Mode::Dock);
+        store::dock::set_active_tool(None);
+
+        let (menu_disabled, hide_item) = all_item(false);
+        assert!(!menu_disabled);
+        assert!(!hide_item.disabled && hide_item.run.is_some());
+        assert_eq!(hide_item.label, "Hide All Windows");
+        assert_eq!(hide_item.shortcut.as_deref(), Some("mod+shift+f12"));
+        assert!(hide_item.detail.is_none());
+        assert_eq!(
+            crate::workbench::action_label("window.hide_all_tools"),
+            "Hide All Windows"
+        );
+        assert!((crate::workbench::action("window.hide_all_tools").enabled)());
+        let (native_disabled, native_hide) = all_item(true);
+        assert!(!native_disabled && native_hide.label == "Hide All Windows");
+
+        // Running Hide All Windows closes visible tools and flips menu & Find Action to Restore Windows.
+        (native_hide.run.as_ref().unwrap())();
+        assert!(!project.visible() && !terminal.visible());
+        let (restore_menu_disabled, restore_item) = all_item(false);
+        assert!(!restore_menu_disabled);
+        assert!(!restore_item.disabled && restore_item.run.is_some());
+        assert_eq!(restore_item.label, "Restore Windows");
+        assert_eq!(restore_item.shortcut.as_deref(), Some("mod+shift+f12"));
+        assert!(restore_item.detail.is_none());
+        assert_eq!(
+            crate::workbench::action_label("window.hide_all_tools"),
+            "Restore Windows"
+        );
+        assert_eq!(all_item(true).1.label, "Restore Windows");
+
+        // Running Restore Windows brings tools back cleanly.
+        (restore_item.run.as_ref().unwrap())();
+        assert!(project.visible() && terminal.visible());
+        assert_eq!(all_item(false).1.label, "Hide All Windows");
+
+        // Closing tools without a snapshot disables both submenu and Hide All Windows with detail.
+        terminal.toggle();
+        store::dock::hide_side_tools();
+        let (idle_disabled, idle_item) = all_item(false);
+        assert!(idle_disabled && idle_item.disabled && idle_item.run.is_none());
+        assert_eq!(idle_item.label, "Hide All Windows");
+        assert_eq!(
+            idle_item.detail.as_deref(),
+            Some("Requires at least one visible or restorable tool window")
+        );
+        assert!(!(crate::workbench::action("window.hide_all_tools").enabled)());
+
+        // Keymap override updates custom and native shortcuts immediately, including while hidden.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.hide_all_tools".into(), "ctrl+alt+f12".into());
+        crate::workbench::apply_keymap(keymap);
+        assert_eq!(all_item(false).1.shortcut.as_deref(), Some("ctrl+alt+f12"));
+        assert_eq!(all_item(true).1.shortcut.as_deref(), Some("ctrl+alt+f12"));
+
+        let restore_probe = signal(false);
+        let summary = move || {
+            let _ = restore_probe.get();
+            let custom_item = all_item(false).1;
+            let native_item = all_item(true).1;
+            assert_eq!(custom_item.label, native_item.label);
+            format!(
+                "HideAllMenu:{}:{}",
+                custom_item.label,
+                custom_item.detail.as_deref().unwrap_or("")
+            )
+        };
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Seed Restore",
+                move || {
+                    project.set_mode(Mode::Dock);
+                    store::dock::hide_all_tools();
+                    restore_probe.update(|v| *v = !*v);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Clear Snapshot",
+                move || {
+                    store::dock::restore_all_tools();
+                    store::dock::hide_side_tools();
+                    restore_probe.update(|v| *v = !*v);
+                },
+            ))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn hide_all_windows_menu_tracks_restore_shortcuts_and_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<HideAllToolsMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("hide all windows menu");
+        app.wait_for(
+            "HideAllMenu:Hide All Windows:Requires at least one visible or restorable tool window",
+        )?;
+        for (button, expected) in [
+            (
+                "Lang ZhCn",
+                "HideAllMenu:隐藏所有窗口:至少需要一个可见或可恢复的工具窗口",
+            ),
+            (
+                "Lang ZhTw",
+                "HideAllMenu:隱藏所有視窗:至少需要一個可見或可還原的工具視窗",
+            ),
+            (
+                "Lang Ru",
+                "HideAllMenu:Скрыть все окна:Требуется хотя бы одно видимое или доступное для восстановления окно инструментов",
+            ),
+            (
+                "Lang En",
+                "HideAllMenu:Hide All Windows:Requires at least one visible or restorable tool window",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+
+        app.press("Seed Restore")?;
+        for (button, expected) in [
+            ("Lang En", "HideAllMenu:Restore Windows:"),
+            ("Lang ZhCn", "HideAllMenu:恢复窗口:"),
+            ("Lang ZhTw", "HideAllMenu:還原視窗:"),
+            ("Lang Ru", "HideAllMenu:Восстановить окна:"),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        app.press("Clear Snapshot")?;
+        app.press("Lang En")?;
+        app.wait_for(
+            "HideAllMenu:Hide All Windows:Requires at least one visible or restorable tool window",
+        )
     }
 }

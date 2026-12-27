@@ -1420,6 +1420,25 @@ fn active_tool_menu() -> Item {
         maximize = maximize.detail(tr_string(reason)());
     }
     let can_select = active.is_some() && state.can_select_tabs;
+    let hide_all_key = if !state.has_visible_tools && state.can_restore_all {
+        "window.restore_all_tools"
+    } else {
+        "window.hide_all_tools"
+    };
+    let hide_all_enabled = state.has_visible_tools || state.can_restore_all;
+    let hide_all_action = crate::workbench::action("window.hide_all_tools");
+    let mut hide_all = with_shortcut(
+        command(
+            tr_string(hide_all_key)(),
+            hide_all_enabled,
+            hide_all_action.run,
+        ),
+        "window.hide_all_tools",
+    )
+    .keyed("window.hide_all_tools");
+    if !hide_all_enabled {
+        hide_all = hide_all.detail(tr_string("window.hide_all_tools_unavailable")());
+    }
     menu(
         "window.active_tool",
         [
@@ -1475,9 +1494,10 @@ fn active_tool_menu() -> Item {
                 has_side,
                 "window.hide_side_tools_unavailable",
             ),
+            hide_all,
         ],
     )
-    .disabled(active.is_none() && !has_side)
+    .disabled(active.is_none() && !has_side && !hide_all_enabled)
 }
 
 fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: bool) -> Item {

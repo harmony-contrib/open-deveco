@@ -403,6 +403,13 @@ pub(crate) fn sync_plugin_tools(active_ids: &[String]) {
                 cleared_active = true;
             }
         }
+        if let Some(snapshot) = &mut s.hidden_tools_snapshot
+            && !snapshot.retain_available(|tool| {
+                tool.plugin_id().is_none() || active_keys.contains(tool.key())
+            })
+        {
+            s.hidden_tools_snapshot = None;
+        }
         s.dock
             .recent
             .retain(|t| t.plugin_id().is_none() || active_keys.contains(t.key()));
@@ -448,6 +455,11 @@ pub(crate) fn retire_plugin_tools() {
         s.dock.pending_plugin_open.clear();
         if s.maximized_tool.is_some_and(|t| t.plugin_id().is_some()) {
             s.maximized_tool = None;
+        }
+        if let Some(snapshot) = &mut s.hidden_tools_snapshot
+            && !snapshot.retain_available(|tool| tool.plugin_id().is_none())
+        {
+            s.hidden_tools_snapshot = None;
         }
     });
 }
@@ -565,6 +577,8 @@ pub(crate) enum CloseAction {
 pub(crate) struct MenuState {
     pub active: Option<Tool>,
     pub has_visible_side: bool,
+    pub has_visible_tools: bool,
+    pub can_restore_all: bool,
     pub mode: Option<Mode>,
     pub resize: ResizeState,
     pub maximize: MaximizeAvailability,
@@ -794,6 +808,8 @@ pub(crate) fn menu_state() -> MenuState {
     MenuState {
         active,
         has_visible_side: has_visible_side_tools(),
+        has_visible_tools: has_visible_tools(),
+        can_restore_all: can_restore_all_tools(),
         mode: active.map(Tool::mode),
         resize: resize_state(),
         maximize: maximize_availability_for(active),
@@ -975,6 +991,31 @@ pub(crate) fn can_hide_side_tools() -> bool {
     has_visible_side_tools()
 }
 
+pub(crate) fn has_visible_tools() -> bool {
+    if nsh_core::prelude::try_global::<()>().is_none() || super::distraction_free_layout() {
+        return false;
+    }
+    state().with(|s| s.dock.open.iter().copied().any(|tool| s.tool_visible(tool)))
+}
+
+pub(crate) fn can_restore_all_tools() -> bool {
+    if nsh_core::prelude::try_global::<()>().is_none()
+        || super::distraction_free_layout()
+        || has_visible_tools()
+    {
+        return false;
+    }
+    state().with(|s| {
+        s.hidden_tools_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.open.is_empty())
+    })
+}
+
+pub(crate) fn can_hide_or_restore_all_tools() -> bool {
+    has_visible_tools() || can_restore_all_tools()
+}
+
 fn return_focus_to_editor() {
     crate::projects::after_render(|| {
         if !crate::modals::is_open() {
@@ -1035,6 +1076,111 @@ pub(crate) fn hide_side_tools() {
     {
         set_active_tool(None);
         return_focus_to_editor();
+    }
+}
+
+/// Snapshot and hide every open tool window in the current project while keeping
+/// main chrome and background sessions intact, then return focus to the editor.
+pub(crate) fn hide_all_tools() {
+    if super::distraction_free_layout() {
+        return;
+    }
+    let to_hide: Vec<Tool> = state().with(|s| {
+        if s.dock.open.iter().copied().any(|tool| s.tool_visible(tool)) {
+            s.dock.open.clone()
+        } else {
+            Vec::new()
+        }
+    });
+    if to_hide.is_empty() {
+        return;
+    }
+    let snapshot = state().with_untracked(|s| HiddenToolsSnapshot {
+        placements: to_hide
+            .iter()
+            .copied()
+            .map(|tool| (tool, s.dock.saved.tools.get(tool.key()).copied()))
+            .collect(),
+        open: to_hide.clone(),
+        left_split: s.dock.saved.left_split,
+        right_split: s.dock.saved.right_split,
+        bottom_split: s.dock.saved.bottom_split,
+        active_left_tab: s.active_left_tab,
+        active_right_tab: s.active_right_tab,
+        active_bottom_tab: s.active_bottom_tab,
+        maximized_tool: s.maximized_tool,
+        compact_pane: s.compact_pane,
+    });
+    for &tool in &to_hide {
+        prepare_hide_tool(tool);
+    }
+    state().update(|s| {
+        for &tool in &to_hide {
+            s.hide_tool(tool);
+        }
+        s.hidden_tools_snapshot = Some(snapshot);
+    });
+    for &tool in &to_hide {
+        finish_hide_tool(tool);
+    }
+    set_active_tool(None);
+    return_focus_to_editor();
+}
+
+/// Restore the tool windows and dock layout last collapsed by `hide_all_tools`.
+pub(crate) fn restore_all_tools() {
+    if super::distraction_free_layout() || has_visible_tools() {
+        return;
+    }
+    let mut snapshot = None;
+    state().update(|s| {
+        snapshot = s.hidden_tools_snapshot.take();
+    });
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    if snapshot.open.is_empty() {
+        return;
+    }
+    for &tool in &snapshot.open {
+        prepare_open_tool(tool);
+    }
+    state().update(|s| {
+        for (tool, placement) in snapshot.placements {
+            match placement {
+                Some(p) => {
+                    s.dock.saved.tools.insert(tool.key().into(), p);
+                }
+                None => {
+                    s.dock.saved.tools.remove(tool.key());
+                }
+            }
+        }
+        s.dock.saved.left_split = snapshot.left_split;
+        s.dock.saved.right_split = snapshot.right_split;
+        s.dock.saved.bottom_split = snapshot.bottom_split;
+        for &tool in &snapshot.open {
+            s.open_tool(tool);
+        }
+        s.active_left_tab = snapshot.active_left_tab;
+        s.active_right_tab = snapshot.active_right_tab;
+        s.active_bottom_tab = snapshot.active_bottom_tab;
+        if s.compact_pane.is_some()
+            && let Some(pane) = snapshot.compact_pane
+        {
+            s.compact_pane = Some(pane);
+        }
+        s.maximized_tool = snapshot
+            .maximized_tool
+            .filter(|&tool| s.tool_visible(tool) && s.dock.placement(tool).mode.is_docked());
+    });
+}
+
+pub(crate) fn toggle_all_tools() {
+    if has_visible_tools() {
+        hide_all_tools();
+    } else if can_restore_all_tools() {
+        restore_all_tools();
     }
 }
 
@@ -1175,6 +1321,11 @@ impl Tool {
         }
         state().update(|s| {
             s.hide_tool(self);
+            if let Some(snapshot) = &mut s.hidden_tools_snapshot
+                && !snapshot.retain_available(|tool| tool != self)
+            {
+                s.hidden_tools_snapshot = None;
+            }
             s.dock.recent.retain(|t| *t != self);
             if !s.dock.removed.contains(&self) {
                 s.dock.removed.push(self);
@@ -1212,6 +1363,31 @@ impl Tool {
             s.open_tool(self);
         });
         set_active_tool(Some(self));
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct HiddenToolsSnapshot {
+    open: Vec<Tool>,
+    placements: Vec<(Tool, Option<ToolPlacement>)>,
+    left_split: Option<f32>,
+    right_split: Option<f32>,
+    bottom_split: Option<f32>,
+    active_left_tab: LeftToolTab,
+    active_right_tab: RightPanelTab,
+    active_bottom_tab: BottomTab,
+    maximized_tool: Option<Tool>,
+    compact_pane: Option<CompactPane>,
+}
+
+impl HiddenToolsSnapshot {
+    fn retain_available(&mut self, keep: impl Fn(Tool) -> bool) -> bool {
+        self.open.retain(|&tool| keep(tool));
+        self.placements.retain(|(tool, _)| keep(*tool));
+        if self.maximized_tool.is_some_and(|tool| !keep(tool)) {
+            self.maximized_tool = None;
+        }
+        !self.open.is_empty()
     }
 }
 
@@ -1317,6 +1493,7 @@ impl IdeState {
     // buffers, caret and editor groups intact, even in a narrow workspace.
     pub(super) fn apply_dock(&mut self, saved: WorkspaceDock) {
         self.dock = Layout::restore(saved);
+        self.hidden_tools_snapshot = None;
         self.maximized_tool = None;
         self.active_left_tab = LeftToolTab::Project;
         self.active_right_tab = RightPanelTab::Previewer;
@@ -1351,6 +1528,7 @@ impl IdeState {
     }
     pub(super) fn open_tool(&mut self, t: impl Into<Tool>) {
         let t = t.into();
+        self.hidden_tools_snapshot = None;
         if let (Some(shown), Some(pane)) =
             (&mut self.compact_pane, self.dock.docked(t).and_then(side))
         {
@@ -1821,6 +1999,17 @@ pub fn active_right_tab() -> RightPanelTab {
     }
 }
 
+fn prepare_open_tool(t: Tool) {
+    match t {
+        Tool::Right(RightPanelTab::ApplicationAgent) => super::application_agent::reset_declined(),
+        Tool::Left(LeftToolTab::ProgrammingAgent) => super::programming_agent::reset_declined(),
+        Tool::Ohpm => super::ohpm::prepare_open(),
+        Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(true),
+        Tool::Bottom(BottomTab::MigrateAssistant) => super::migration::prepare_migrate_toggle(true),
+        _ => {}
+    }
+}
+
 fn prepare_hide_tool(t: Tool) {
     match t {
         Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(false),
@@ -1841,18 +2030,7 @@ fn finish_hide_tool(t: Tool) {
 fn toggle(t: Tool) {
     let opening = !state().with(|s| s.tool_visible(t));
     if opening {
-        match t {
-            Tool::Right(RightPanelTab::ApplicationAgent) => {
-                super::application_agent::reset_declined()
-            }
-            Tool::Left(LeftToolTab::ProgrammingAgent) => super::programming_agent::reset_declined(),
-            Tool::Ohpm => super::ohpm::prepare_open(),
-            Tool::Bottom(BottomTab::ApiChange) => super::migration::prepare_api_toggle(true),
-            Tool::Bottom(BottomTab::MigrateAssistant) => {
-                super::migration::prepare_migrate_toggle(true)
-            }
-            _ => {}
-        }
+        prepare_open_tool(t);
     } else {
         prepare_hide_tool(t);
     }
@@ -2716,5 +2894,175 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("hide side tools unit tests")
             .wait_for("hide-side-tools-state-ok")
+    }
+
+    #[test]
+    fn hide_all_tools_snapshots_restores_layout_preserves_sessions_and_handles_overrides()
+    -> Result<(), String> {
+        #[component]
+        fn HideAllStateHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            let project = Tool::Left(LeftToolTab::Project);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+            let docs = Tool::Right(RightPanelTab::Documentation);
+            let notifications = Tool::Right(RightPanelTab::Notifications);
+            let build = Tool::Bottom(BottomTab::BuildOutput);
+            let run = Tool::Bottom(BottomTab::Run);
+            let terminal = Tool::Bottom(BottomTab::Terminal);
+            let ohpm = Tool::Ohpm;
+            let plugin = Tool::Plugin(PluginToolId::intern("demo.inspector"));
+
+            #[cfg(feature = "terminal")]
+            let session_count_before = {
+                crate::store::terminal::reset();
+                crate::store::terminal::new_session();
+                crate::store::terminal::tabs().len()
+            };
+            #[cfg(not(feature = "terminal"))]
+            let session_count_before = 0usize;
+
+            project.set_mode(Mode::Dock);
+            bookmarks.set_mode(Mode::Dock);
+            notifications.move_to(Slot::RightBottom);
+            previewer.set_mode(Mode::DockUnpinned);
+            docs.set_mode(Mode::Float);
+            build.set_mode(Mode::Dock);
+            terminal.move_to(Slot::BottomRight);
+            run.set_mode(Mode::Window);
+            ohpm.set_mode(Mode::Undock);
+            plugin.set_mode(Mode::Float);
+            sync_plugin_tools(&["demo.inspector".into()]);
+            state().update(|s| s.open_tool(plugin));
+
+            resize(Slot::LeftTop, 314.);
+            resize(Slot::RightTop, 438.);
+            resize(Slot::BottomLeft, 246.);
+            set_split(Slot::LeftTop, 0.61);
+            set_split(Slot::RightTop, 0.43);
+            set_split(Slot::BottomLeft, 0.47);
+            toggle_maximize_tool(bookmarks);
+            set_active_tool(Some(bookmarks));
+
+            assert!(has_visible_tools());
+            assert!(!can_restore_all_tools());
+            assert!(can_hide_or_restore_all_tools());
+            assert!(is_tool_maximized(bookmarks));
+
+            // First invocation hides every visible tool without touching background sessions
+            // or non-dock UI chrome preferences, and clears active/maximized state.
+            let toolbar_before = crate::store::toolbar_visible();
+            let status_before = crate::store::status_bar_visible();
+            let bars_before = crate::store::tool_window_bars_visible();
+            toggle_all_tools();
+
+            assert!(!has_visible_tools());
+            assert!(can_restore_all_tools());
+            assert!(can_hide_or_restore_all_tools());
+            assert_eq!(active_tool(), None);
+            assert_eq!(maximized_edge(), None);
+            assert!(!crate::store::distraction_free_layout());
+            assert_eq!(crate::store::toolbar_visible(), toolbar_before);
+            assert_eq!(crate::store::status_bar_visible(), status_before);
+            assert_eq!(crate::store::tool_window_bars_visible(), bars_before);
+            for tool in [
+                project,
+                bookmarks,
+                previewer,
+                docs,
+                notifications,
+                build,
+                run,
+                terminal,
+                ohpm,
+                plugin,
+            ] {
+                assert!(!tool.visible(), "expected {} hidden", tool.key());
+            }
+            #[cfg(feature = "terminal")]
+            assert_eq!(
+                crate::store::terminal::tabs().len(),
+                session_count_before,
+                "Hide All Windows must preserve live terminal sessions"
+            );
+
+            // Second invocation restores exact tool set, modes, slots, sizes, splits, and maximize.
+            toggle_all_tools();
+            assert!(has_visible_tools());
+            assert!(!can_restore_all_tools());
+            for tool in [
+                project,
+                bookmarks,
+                previewer,
+                docs,
+                notifications,
+                build,
+                run,
+                terminal,
+                ohpm,
+            ] {
+                assert!(tool.visible(), "expected {} restored", tool.key());
+            }
+            assert_eq!(previewer.mode(), Mode::DockUnpinned);
+            assert_eq!(docs.mode(), Mode::Float);
+            assert_eq!(run.mode(), Mode::Window);
+            assert_eq!(ohpm.mode(), Mode::Undock);
+            assert_eq!(notifications.slot(), Slot::RightBottom);
+            assert_eq!(terminal.slot(), Slot::BottomRight);
+            assert_eq!(size(Slot::LeftTop), Some(314.));
+            assert_eq!(size(Slot::RightTop), Some(438.));
+            assert_eq!(size(Slot::BottomLeft), Some(246.));
+            assert!((split(Slot::LeftTop) - 0.61).abs() < 0.001);
+            assert!((split(Slot::RightTop) - 0.43).abs() < 0.001);
+            assert!((split(Slot::BottomLeft) - 0.47).abs() < 0.001);
+            assert_eq!(maximized_edge(), Some(DockEdge::Left));
+            assert!(is_tool_maximized(bookmarks));
+            #[cfg(feature = "terminal")]
+            assert_eq!(crate::store::terminal::tabs().len(), session_count_before);
+
+            // Disabling a plugin while tools are hidden skips that plugin cleanly on restore.
+            plugin.set_mode(Mode::Dock);
+            plugin.move_to(Slot::LeftTop);
+            state().update(|s| s.open_tool(plugin));
+            toggle_all_tools();
+            assert!(!has_visible_tools() && can_restore_all_tools());
+            sync_plugin_tools(&[]);
+            toggle_all_tools();
+            assert!(!plugin.visible());
+            assert!(bookmarks.visible() && notifications.visible() && run.visible());
+
+            // Manually opening a tool while hidden supersedes the saved snapshot so the next
+            // Hide All Windows captures only the newly visible tool set.
+            let structure = Tool::Left(LeftToolTab::Structure);
+            toggle_all_tools();
+            assert!(!has_visible_tools() && can_restore_all_tools());
+            structure.toggle();
+            assert!(structure.visible());
+            assert!(!can_restore_all_tools());
+            toggle_all_tools();
+            assert!(!structure.visible() && can_restore_all_tools());
+            toggle_all_tools();
+            assert!(structure.visible());
+            assert!(!bookmarks.visible() && !notifications.visible() && !run.visible());
+
+            // Distraction-free toggles do not erase a stored snapshot; apply_dock does clear it.
+            toggle_all_tools();
+            assert!(can_restore_all_tools());
+            crate::store::toggle_distraction_free();
+            assert!(!can_hide_or_restore_all_tools());
+            crate::store::toggle_distraction_free();
+            assert!(can_restore_all_tools());
+            state().update(|s| s.apply_dock(WorkspaceDock::default()));
+            assert!(!can_restore_all_tools());
+
+            let _ = session_count_before;
+            text("hide-all-tools-state-ok")
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<HideAllStateHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("hide all tools unit tests")
+            .wait_for("hide-all-tools-state-ok")
     }
 }
