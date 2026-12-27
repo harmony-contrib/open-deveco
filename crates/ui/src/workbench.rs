@@ -16,7 +16,10 @@ use crate::store::source::{
 use crate::theme::display;
 use open_deveco_core::source::ArkAction;
 mod keymap;
-pub(crate) use keymap::{assign_plugin_shortcut, assign_shortcut, recording, settings_page};
+pub(crate) use keymap::{
+    assign_plugin_shortcut, assign_shortcut, quick_menu_entries as keymap_quick_menu_entries,
+    recording, settings_page,
+};
 
 pub(crate) struct Action {
     pub id: &'static str,
