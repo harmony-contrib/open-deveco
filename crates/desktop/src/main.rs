@@ -331,6 +331,10 @@ fn main() -> ExitCode {
         assemble_workspace(Arc::new(ProjectManager::new()), log.clone(), ai.clone())
     });
     open_deveco_ui::set_mcp_factory(|services| Arc::new(open_deveco_mcp::Host(services)));
+    // GPUI on Linux shows the host root window at launch (`SHOWN_AS_OPENED = true`)
+    // even under window model v2. Mount WorkspaceId(0) directly in the host window
+    // so Linux does not show an empty duplicate "Open-DevEco" window beside it.
+    open_deveco_ui::set_host_window_visible(cfg!(target_os = "linux"));
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(

@@ -39,6 +39,7 @@ use nsh_core::{
 
 pub use i18n::LanguageOption;
 pub use icons::APP_ICON_SVG;
+pub use projects::set_host_window_visible;
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::mcp::set_mcp_factory;
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};

@@ -650,6 +650,7 @@ pub(crate) fn select_previous_active_tab() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TabRisk {
     Build,
+    #[cfg_attr(not(feature = "terminal"), allow(dead_code))]
     Terminal,
     Session,
     /// Reserved for plugin tool window form drafts once panels are dockable.
