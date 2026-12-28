@@ -707,6 +707,7 @@ fn dialog() -> impl IntoElement {
     )
 }
 
+#[cfg(feature = "terminal")]
 pub(crate) fn terminal_unavailable() -> bool {
     let services = app_services();
     services.build.companion().is_some_and(|node| {
@@ -717,6 +718,7 @@ pub(crate) fn terminal_unavailable() -> bool {
     })
 }
 
+#[cfg(feature = "terminal")]
 pub(crate) fn guide() -> impl IntoElement {
     view()
         .flex_1()

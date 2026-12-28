@@ -369,8 +369,40 @@ pub(crate) fn merge_detached_back() -> bool {
 
 pub(crate) fn desktop() -> impl IntoElement {
     launch::install();
-    view().child(each(
-        || global::<Windows>().with(|s| s.windows.clone()),
+    // GPUI on Linux shows the host root window at launch (`SHOWN_AS_OPENED = true`)
+    // even under window model v2. Mounting WorkspaceId(0) directly in the host
+    // window avoids leaving an empty duplicate "Open-DevEco" window beside it.
+    let host = view().size_full();
+    #[cfg(target_os = "linux")]
+    let host = host.child(when(
+        || global::<Windows>().with(|s| s.windows.iter().any(|w| w.id.0 == 0)),
+        || {
+            let ProjectWindow {
+                id,
+                folders,
+                files,
+                detached_from,
+            } = global::<Windows>()
+                .with_untracked(|s| s.windows.iter().find(|w| w.id.0 == 0).cloned())
+                .expect("initial workspace window");
+            let title = signal(String::from("Open-DevEco"));
+            mount(id, folders, files, title, detached_from.is_some())
+        },
+    ));
+    host.child(each(
+        || {
+            global::<Windows>().with(|s| {
+                if cfg!(target_os = "linux") {
+                    s.windows
+                        .iter()
+                        .filter(|w| w.id.0 != 0)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                } else {
+                    s.windows.clone()
+                }
+            })
+        },
         |item| item.id,
         |item, _| {
             let ProjectWindow {

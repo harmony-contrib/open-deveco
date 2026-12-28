@@ -2461,15 +2461,19 @@ pub fn open_path_in_file_manager(path: &std::path::Path) {
 }
 
 pub fn open_path_in_terminal(path: &std::path::Path) {
-    let dir = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| state().with(|s| s.project.root.clone()))
-    };
     #[cfg(feature = "terminal")]
-    terminal::open(dir);
+    {
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| state().with(|s| s.project.root.clone()))
+        };
+        terminal::open(dir);
+    }
+    #[cfg(not(feature = "terminal"))]
+    let _ = path;
     state().update(|s| {
         s.open_tool(BottomTab::Terminal);
     });
