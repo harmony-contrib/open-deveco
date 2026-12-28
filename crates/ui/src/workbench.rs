@@ -310,6 +310,12 @@ actions! {
         "window.hide_side_tools", "", "", store::dock::can_hide_side_tools, store::dock::hide_side_tools;
         "window.hide_all_tools", "mod+shift+f12", "mod+shift+f12", store::dock::can_hide_or_restore_all_tools, store::dock::toggle_all_tools;
         "window.jump_to_last_tool", "f12", "", store::dock::can_jump_to_last_tool, store::dock::jump_to_last_tool;
+        "window.move_to_left_top", "", "", || store::dock::can_move_active_to(store::dock::Slot::LeftTop), || store::dock::move_active_to(store::dock::Slot::LeftTop);
+        "window.move_to_left_bottom", "", "", || store::dock::can_move_active_to(store::dock::Slot::LeftBottom), || store::dock::move_active_to(store::dock::Slot::LeftBottom);
+        "window.move_to_bottom_left", "", "", || store::dock::can_move_active_to(store::dock::Slot::BottomLeft), || store::dock::move_active_to(store::dock::Slot::BottomLeft);
+        "window.move_to_bottom_right", "", "", || store::dock::can_move_active_to(store::dock::Slot::BottomRight), || store::dock::move_active_to(store::dock::Slot::BottomRight);
+        "window.move_to_right_bottom", "", "", || store::dock::can_move_active_to(store::dock::Slot::RightBottom), || store::dock::move_active_to(store::dock::Slot::RightBottom);
+        "window.move_to_right_top", "", "", || store::dock::can_move_active_to(store::dock::Slot::RightTop), || store::dock::move_active_to(store::dock::Slot::RightTop);
     }
     "menu.view" {
         "appearance.zoom_in", "ctrl+alt+=", "ctrl+alt+=", || display::can_step(1), || display::step(1);
@@ -965,6 +971,9 @@ pub(crate) fn bind(welcome: bool) {
                 crate::bind_main_shortcut(key, || run_dock_shortcut("window.jump_to_last_tool"));
             } else if action.id == "window.maximize_tool" {
                 crate::bind_main_shortcut(key, || run_dock_shortcut("window.maximize_tool"));
+            } else if action.id.starts_with("window.move_to_") {
+                let id = action.id;
+                crate::bind_main_shortcut(key, move || run_dock_shortcut(id));
             } else {
                 crate::bind_main_shortcut(key, move || {
                     if (action.enabled)() {

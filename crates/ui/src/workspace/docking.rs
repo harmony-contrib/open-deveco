@@ -5009,4 +5009,527 @@ mod tests {
         app.wait_for("id:max-win-b >> text:winB edge=Some(Right) max=true active=tabs.previewer")?;
         Ok(())
     }
+
+    #[test]
+    fn move_to_menu_and_shortcuts_traverse_all_six_slots_focus_and_locales() -> Result<(), String> {
+        #[component]
+        fn MoveToHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            store::seed_sample_workspace_tree();
+            crate::store::seed_plugin_editor();
+            store::set_ui_language(LanguageOption::En);
+
+            let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+            let plugin = dock::Tool::Plugin(dock::PluginToolId::intern("demo.move"));
+            let probe = signal(0u32);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    text(move || {
+                        let _ = probe.get();
+                        format!(
+                            "active={} bm_slot={:?} bm_vis={} bm_mode={:?} plugin_slot={:?} plugin_vis={} df={} content={}",
+                            dock::active_tool().map_or("none", |t| t.key()),
+                            bookmarks.slot(),
+                            bookmarks.visible(),
+                            bookmarks.mode(),
+                            plugin.slot(),
+                            plugin.visible(),
+                            store::distraction_free_layout(),
+                            store::active_content().replace('\n', "|"),
+                        )
+                    })
+                    .test_id("move-to-state"),
+                )
+                .child(view().flex_1().w_full().min_h(px(0.)).child(workspace_shell()))
+                .child(
+                    view()
+                        .absolute()
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .flex_row()
+                        .gap_1()
+                        .child(
+                            crate::controls::secondary_button("Focus Editor", || {
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("move-focus-editor"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Bookmarks", move || {
+                                if !bookmarks.visible() {
+                                    bookmarks.toggle();
+                                }
+                                dock::set_active_tool(Some(bookmarks));
+                                crate::panels::bookmarks::request_focus();
+                            })
+                            .test_id("move-focus-bookmarks"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Float Bookmarks", move || {
+                                bookmarks.set_mode(Mode::Float);
+                                dock::set_active_tool(Some(bookmarks));
+                            })
+                            .test_id("move-float-bookmarks"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Unpin Bookmarks", move || {
+                                bookmarks.set_mode(Mode::DockUnpinned);
+                                dock::set_active_tool(Some(bookmarks));
+                                crate::panels::bookmarks::request_focus();
+                            })
+                            .test_id("move-unpin-bookmarks"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Mount Plugin", move || {
+                                let catalog = open_deveco_core::plugin::Catalog {
+                                    extensions: vec![open_deveco_core::plugin::Extension {
+                                        id: "demo.move".into(),
+                                        plugin_id: "demo".into(),
+                                        point: "ui.toolWindow".into(),
+                                        version: 1,
+                                        executable: false,
+                                        config: serde_json::json!({
+                                            "title": "Demo Move",
+                                            "anchor": "left",
+                                            "dockable": true,
+                                            "text": "Demo Move Body"
+                                        }),
+                                    }],
+                                    ..Default::default()
+                                };
+                                crate::plugins::dock_tools::sync_catalog(&catalog);
+                                plugin.set_mode(Mode::Dock);
+                                probe.update(|v| *v += 1);
+                            })
+                            .test_id("move-mount-plugin"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Override Shortcut", || {
+                                let mut keymap = open_deveco_core::KeymapSettings::default();
+                                keymap
+                                    .overrides
+                                    .entry(open_deveco_core::KeymapPreset::DevEco)
+                                    .or_default()
+                                    .insert("window.move_to_left_bottom".into(), "alt+shift+l".into());
+                                crate::workbench::apply_keymap(keymap);
+                            })
+                            .test_id("move-override-shortcut"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Toggle DF", || {
+                                crate::store::toggle_distraction_free();
+                            })
+                            .test_id("move-toggle-df"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Theme Dark", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                            })
+                            .test_id("move-theme-dark"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Theme Light", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                            })
+                            .test_id("move-theme-light"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang ZhCn", || {
+                                store::set_ui_language(LanguageOption::ZhCn);
+                            })
+                            .test_id("move-lang-zhcn"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang ZhTw", || {
+                                store::set_ui_language(LanguageOption::ZhTw);
+                            })
+                            .test_id("move-lang-zhtw"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang Ru", || {
+                                store::set_ui_language(LanguageOption::Ru);
+                            })
+                            .test_id("move-lang-ru"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang En", || {
+                                store::set_ui_language(LanguageOption::En);
+                            })
+                            .test_id("move-lang-en"),
+                        ),
+                )
+                .child(crate::plugins::plugin_window())
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<MoveToHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).expect("move to harness");
+
+        app.wait_for("id:stripe.more")?;
+
+        // 1. Editor focused -> Main Menu -> Window -> Active Tool Window disables Move to,
+        // and Escape progressively dismisses the menus cleanly.
+        app.press("id:move-focus-editor")?;
+        app.press_key("j")?;
+        app.wait_for("text:/active=none.*content=jabc/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Move to")?;
+        assert!(!app.screen().enabled("Move to")?);
+        app.press_key("escape")?;
+        app.wait_for_gone("Move to", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Active Tool Window", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Window", Duration::from_secs(1))?;
+
+        // 2. Focus Bookmarks (LeftBottom) and traverse all 6 slots via Window -> Active Tool Window -> Move to,
+        // verifying the current slot item is disabled and focus stays in the moved tool (not Editor).
+        app.press("id:move-focus-bookmarks")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=LeftBottom bm_vis=true/")?;
+
+        for (label, current_label, expected_slot, expected_dock) in [
+            (
+                "Left Top",
+                "Left Bottom",
+                "LeftTop",
+                "id:dock.LeftTop >> id:bookmarks.panel",
+            ),
+            (
+                "Bottom Left",
+                "Left Top",
+                "BottomLeft",
+                "id:dock.BottomLeft >> id:bookmarks.panel",
+            ),
+            (
+                "Bottom Right",
+                "Bottom Left",
+                "BottomRight",
+                "id:dock.BottomRight >> id:bookmarks.panel",
+            ),
+            (
+                "Right Bottom",
+                "Bottom Right",
+                "RightBottom",
+                "id:dock.RightBottom >> id:bookmarks.panel",
+            ),
+            (
+                "Right Top",
+                "Right Bottom",
+                "RightTop",
+                "id:dock.RightTop >> id:bookmarks.panel",
+            ),
+            (
+                "Left Bottom",
+                "Right Top",
+                "LeftBottom",
+                "id:dock.LeftBottom >> id:bookmarks.panel",
+            ),
+        ] {
+            app.press("Main Menu")?;
+            app.wait_for("Window")?;
+            app.press("Window")?;
+            app.wait_for("Active Tool Window")?;
+            app.press("Active Tool Window")?;
+            app.wait_for("Move to")?;
+            app.press("Move to")?;
+            app.wait_for("Left Top")?;
+            assert!(
+                !app.screen().enabled(current_label)?,
+                "expected current location `{current_label}` to be disabled"
+            );
+            assert!(
+                app.screen().enabled(label)?,
+                "expected target location `{label}` to be enabled"
+            );
+            app.press(label)?;
+            app.wait_for(expected_dock)?;
+            app.wait_for(&format!(
+                "text:/active=tabs\\.bookmarks bm_slot={expected_slot} bm_vis=true bm_mode=Dock/"
+            ))?;
+        }
+        // Keystrokes stay in focused Bookmarks rather than leaking into Editor.
+        app.press_key("z")?;
+        app.press_key("escape")?;
+        app.wait_for("text:/active=none/")?;
+        app.press_key("k")?;
+        app.wait_for("text:/content=jkabc/")?;
+
+        // 3. Keyboard navigation + Escape cancel inside Move to leaves Bookmarks at LeftBottom.
+        app.press("id:move-focus-bookmarks")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=LeftBottom/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.press("Move to")?;
+        app.wait_for("Left Top")?;
+        app.press_key("down")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Left Top", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Move to", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Active Tool Window", Duration::from_secs(1))?;
+        app.wait_for("text:/bm_slot=LeftBottom/")?;
+
+        // 4. Find Action supports Move to commands + Escape cancel + executing move under Dark theme.
+        app.press("id:move-theme-dark")?;
+        app.press("Main Menu")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Move to Right Bottom")?;
+        app.wait_for("id:workbench.result-0 >> Move to Right Bottom")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/bm_slot=LeftBottom/")?;
+
+        app.press("Main Menu")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Move to Right Bottom")?;
+        app.wait_for("id:workbench.result-0 >> Move to Right Bottom")?;
+        app.press_key("enter")?;
+        app.wait_for("id:dock.RightBottom >> id:bookmarks.panel")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=RightBottom/")?;
+
+        // 5. Detached Float tool responds to customized Move to shortcut and docks back to LeftBottom,
+        // DockUnpinned moves cleanly to Mode::Dock, and Distraction Free disables Move to shortcut.
+        app.press("id:move-override-shortcut")?;
+        app.press("id:move-float-bookmarks")?;
+        app.wait_for("id:bookmarks.list-0")?;
+        app.press("id:bookmarks.list-0")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=RightBottom.*bm_mode=Float/")?;
+        assert!(
+            app.window_ids()?
+                .iter()
+                .any(|id| id.starts_with("tabs.bookmarks")),
+            "expected detached Float Bookmarks in {:?}",
+            app.window_ids()?
+        );
+        app.press_key("alt+shift+l")?;
+        app.wait_for("id:dock.LeftBottom >> id:bookmarks.panel")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=LeftBottom.*bm_mode=Dock/")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+
+        app.press("id:move-unpin-bookmarks")?;
+        app.wait_for("text:/bm_mode=DockUnpinned/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.press("Move to")?;
+        app.press("Bottom Right")?;
+        app.wait_for("id:dock.BottomRight >> id:bookmarks.panel")?;
+        app.wait_for("text:/active=tabs\\.bookmarks bm_slot=BottomRight.*bm_mode=Dock/")?;
+
+        app.press("id:move-toggle-df")?;
+        app.wait_for("text:/df=true/")?;
+        app.press_key("alt+shift+l")?;
+        app.wait_for("text:/bm_slot=BottomRight.*df=true/")?;
+        app.press("id:move-toggle-df")?;
+        app.wait_for("text:/df=false/")?;
+
+        // 6. Plugin dock tool moves across slots via Main Menu -> Active Tool Window -> Move to.
+        app.press("id:move-mount-plugin")?;
+        app.wait_for("id:dock.LeftTop >> id:plugin-docked-tool-demo.move")?;
+        app.wait_for("text:/active=plugin:demo\\.move.*plugin_slot=LeftTop plugin_vis=true/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.press("Move to")?;
+        app.press("Right Bottom")?;
+        app.wait_for("id:dock.RightBottom >> id:plugin-docked-tool-demo.move")?;
+        app.wait_for("text:/active=plugin:demo\\.move.*plugin_slot=RightBottom plugin_vis=true/")?;
+
+        // 7. Localized Move to submenu renders all 6 localized slots across Dark/Light & all 4 locales.
+        app.press("id:move-theme-light")?;
+        for (lang_btn, menu_label, window_label, active_label, move_label, sample_slot) in [
+            (
+                "id:move-lang-zhcn",
+                "主菜单",
+                "窗口",
+                "活动工具窗口",
+                "移动至",
+                "底部左侧",
+            ),
+            (
+                "id:move-lang-zhtw",
+                "主選單",
+                "視窗",
+                "使用中工具視窗",
+                "移至",
+                "底部左側",
+            ),
+            (
+                "id:move-lang-ru",
+                "Главное меню",
+                "Окно",
+                "Активное окно инструментов",
+                "Переместить в",
+                "Снизу слева",
+            ),
+            (
+                "id:move-lang-en",
+                "Main Menu",
+                "Window",
+                "Active Tool Window",
+                "Move to",
+                "Bottom Left",
+            ),
+        ] {
+            app.press(lang_btn)?;
+            app.press(menu_label)?;
+            app.wait_for(window_label)?;
+            app.press(window_label)?;
+            app.wait_for(active_label)?;
+            app.press(active_label)?;
+            app.wait_for(move_label)?;
+            app.press(move_label)?;
+            app.wait_for(sample_slot)?;
+            app.press_key("escape")?;
+            app.wait_for_gone(sample_slot, Duration::from_secs(1))?;
+            app.press_key("escape")?;
+            app.wait_for_gone(move_label, Duration::from_secs(1))?;
+            app.press_key("escape")?;
+            app.wait_for_gone(active_label, Duration::from_secs(1))?;
+            app.press_key("escape")?;
+            app.wait_for_gone(window_label, Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn move_to_isolates_projects_across_windows() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("move-win-a");
+        let root_b = holder.path().join("move-win-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static MULTI_MOVE_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *MULTI_MOVE_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn MultiWindowMoveToHarness() -> impl IntoElement {
+            let (root_a, root_b) = MULTI_MOVE_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("move-win-a".to_owned())
+                        .title(|| "Move Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                110,
+                                "move-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let run = dock::Tool::Bottom(BottomTab::Run);
+                                    run.move_to(Slot::BottomLeft);
+                                    dock::set_active_tool(Some(run));
+                                    text(move || {
+                                        format!(
+                                            "winA run_slot={:?} active={} vis={}",
+                                            run.slot(),
+                                            dock::active_tool().map_or("none", |t| t.key()),
+                                            run.visible(),
+                                        )
+                                    })
+                                    .test_id("move-win-a-state")
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("move-win-b".to_owned())
+                        .title(|| "Move Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                111,
+                                "move-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Dark,
+                                || {
+                                    let bookmarks = dock::Tool::Left(LeftToolTab::Bookmarks);
+                                    bookmarks.move_to(Slot::LeftBottom);
+                                    dock::set_active_tool(Some(bookmarks));
+                                    view()
+                                        .flex_col()
+                                        .child(text(move || {
+                                            format!(
+                                                "winB bm_slot={:?} active={} vis={}",
+                                                bookmarks.slot(),
+                                                dock::active_tool().map_or("none", |t| t.key()),
+                                                bookmarks.visible(),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Move B BottomLeft",
+                                                || dock::move_active_to(Slot::BottomLeft),
+                                            )
+                                            .test_id("win-b-move-bl"),
+                                        )
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Move B RightTop",
+                                                || dock::move_active_to(Slot::RightTop),
+                                            )
+                                            .test_id("win-b-move-rt"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<MultiWindowMoveToHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("multi window move to harness");
+
+        app.wait_for("id:move-win-a >> text:winA run_slot=BottomLeft active=tabs.run vis=true")?;
+        app.wait_for(
+            "id:move-win-b >> text:winB bm_slot=LeftBottom active=tabs.bookmarks vis=true",
+        )?;
+
+        app.press("id:move-win-b >> id:win-b-move-bl")?;
+        app.wait_for(
+            "id:move-win-b >> text:winB bm_slot=BottomLeft active=tabs.bookmarks vis=true",
+        )?;
+        app.wait_for("id:move-win-a >> text:winA run_slot=BottomLeft active=tabs.run vis=true")?;
+
+        app.press("id:move-win-b >> id:win-b-move-rt")?;
+        app.wait_for("id:move-win-b >> text:winB bm_slot=RightTop active=tabs.bookmarks vis=true")?;
+        app.wait_for("id:move-win-a >> text:winA run_slot=BottomLeft active=tabs.run vis=true")?;
+        Ok(())
+    }
 }

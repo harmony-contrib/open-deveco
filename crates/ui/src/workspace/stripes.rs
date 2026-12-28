@@ -3,14 +3,6 @@ use super::*;
 use crate::controls::{command_shortcut_label, popup_selection};
 use crate::store::dock::{self, Mode, Slot, Tool};
 
-const LOCATIONS: [(Slot, &str); 6] = [
-    (Slot::LeftTop, "dock.left_top"),
-    (Slot::LeftBottom, "dock.left_bottom"),
-    (Slot::BottomLeft, "dock.bottom_left"),
-    (Slot::BottomRight, "dock.bottom_right"),
-    (Slot::RightBottom, "dock.right_bottom"),
-    (Slot::RightTop, "dock.right_top"),
-];
 const MODES: [(Mode, &str); 5] = [
     (Mode::Dock, "dock.pinned"),
     (Mode::DockUnpinned, "dock.unpinned"),
@@ -255,7 +247,7 @@ fn context_actions(entry: Entry) -> Vec<AnyElement> {
             context_submenu(
                 None,
                 tr("stripe.move_to"),
-                LOCATIONS.map(|(slot, label)| {
+                dock::LOCATIONS.map(|(slot, label)| {
                     context_menu_action(
                         None,
                         tr(label),

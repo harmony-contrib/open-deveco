@@ -185,6 +185,19 @@ pub(crate) fn track_tool_focus(key: &'static str) {
                 }
             });
         }
+        for (slot, _) in crate::store::dock::LOCATIONS {
+            let id = crate::store::dock::move_to_action_key(slot);
+            if let Some(shortcut) = crate::workbench::shortcut(id) {
+                crate::bind_main_shortcut(&shortcut, move || {
+                    if crate::store::current_screen() == crate::store::AppScreen::Workspace
+                        && !crate::controls::any_overlay_open()
+                        && crate::store::dock::can_move_active_to(slot)
+                    {
+                        (crate::workbench::action(id).run)();
+                    }
+                });
+            }
+        }
     });
     cleanup(clear);
 }

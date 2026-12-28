@@ -66,6 +66,26 @@ impl DockEdge {
     }
 }
 
+pub(crate) const LOCATIONS: [(Slot, &str); 6] = [
+    (Slot::LeftTop, "dock.left_top"),
+    (Slot::LeftBottom, "dock.left_bottom"),
+    (Slot::BottomLeft, "dock.bottom_left"),
+    (Slot::BottomRight, "dock.bottom_right"),
+    (Slot::RightBottom, "dock.right_bottom"),
+    (Slot::RightTop, "dock.right_top"),
+];
+
+pub(crate) fn move_to_action_key(slot: Slot) -> &'static str {
+    match slot {
+        Slot::LeftTop => "window.move_to_left_top",
+        Slot::LeftBottom => "window.move_to_left_bottom",
+        Slot::BottomLeft => "window.move_to_bottom_left",
+        Slot::BottomRight => "window.move_to_bottom_right",
+        Slot::RightBottom => "window.move_to_right_bottom",
+        Slot::RightTop => "window.move_to_right_top",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaximizeAvailability {
     Enabled,
@@ -661,6 +681,7 @@ pub(crate) struct MenuState {
     pub can_restore_all: bool,
     pub can_jump_last: bool,
     pub mode: Option<Mode>,
+    pub slot: Option<Slot>,
     pub resize: ResizeState,
     pub maximize: MaximizeAvailability,
     pub maximized: bool,
@@ -885,6 +906,12 @@ pub(crate) fn can_close_all_tabs() -> bool {
 
 pub(crate) fn menu_state() -> MenuState {
     let active = active_tool();
+    let non_df_active =
+        if nsh_core::prelude::try_global::<()>().is_some() && super::distraction_free_layout() {
+            None
+        } else {
+            active
+        };
     let tabs = active.map(tabs_for).unwrap_or_default();
     MenuState {
         active,
@@ -893,6 +920,7 @@ pub(crate) fn menu_state() -> MenuState {
         can_restore_all: can_restore_all_tools(),
         can_jump_last: can_jump_to_last_tool(),
         mode: active.map(Tool::mode),
+        slot: non_df_active.map(Tool::slot),
         resize: resize_state(),
         maximize: maximize_availability_for(active),
         maximized: active.is_some_and(is_tool_maximized),
@@ -1752,6 +1780,30 @@ pub(crate) fn drop_on_slot(dragged: Tool, slot: Slot) {
         return;
     }
     dragged.move_to(slot);
+}
+
+pub(crate) fn move_tool_to(tool: Tool, slot: Slot) {
+    if nsh_core::prelude::try_global::<()>().is_some() && super::distraction_free_layout() {
+        return;
+    }
+    if tool.slot() == slot {
+        return;
+    }
+    tool.move_to(slot);
+    request_ui_focus(tool);
+}
+
+pub(crate) fn can_move_active_to(slot: Slot) -> bool {
+    if nsh_core::prelude::try_global::<()>().is_none() || super::distraction_free_layout() {
+        return false;
+    }
+    active_tool().is_some_and(|tool| tool.slot() != slot)
+}
+
+pub(crate) fn move_active_to(slot: Slot) {
+    if let Some(tool) = active_tool() {
+        move_tool_to(tool, slot);
+    }
 }
 
 pub(crate) fn pair(slot: Slot) -> (Slot, Slot) {
@@ -3476,5 +3528,87 @@ mod tests {
         nsh_testing::Headless::start(config)
             .expect("active tool maximize store tests")
             .wait_for("active-maximize-unit-ok")
+    }
+
+    #[test]
+    fn move_active_to_traverses_six_slots_guards_current_and_distraction_free() -> Result<(), String>
+    {
+        #[component]
+        fn MoveToDockHarness() -> impl IntoElement {
+            let project = Tool::Left(LeftToolTab::Project);
+            let bookmarks = Tool::Left(LeftToolTab::Bookmarks);
+            let previewer = Tool::Right(RightPanelTab::Previewer);
+
+            assert_eq!(active_tool(), None);
+            assert_eq!(menu_state().slot, None);
+            for (slot, _) in LOCATIONS {
+                assert!(!can_move_active_to(slot));
+            }
+            move_active_to(Slot::RightTop);
+            assert_eq!(project.slot(), Slot::LeftTop);
+
+            bookmarks.set_mode(Mode::Dock);
+            assert_eq!(menu_state().slot, Some(bookmarks.slot()));
+            assert!(!can_move_active_to(bookmarks.slot()));
+
+            // Traverse all 6 slots cleanly while guarding against redundant move to current slot.
+            for (target, _) in LOCATIONS {
+                let prev = bookmarks.slot();
+                if target != prev {
+                    assert!(can_move_active_to(target));
+                    move_active_to(target);
+                    assert_eq!(bookmarks.slot(), target);
+                    assert!(bookmarks.visible());
+                    assert_eq!(bookmarks.mode(), Mode::Dock);
+                    assert_eq!(active_tool(), Some(bookmarks));
+                    assert_eq!(menu_state().slot, Some(target));
+                    assert!(!can_move_active_to(target));
+                    assert!(can_move_active_to(prev));
+                    assert!(focus_request().is_some_and(|(t, _)| t == bookmarks));
+                }
+            }
+            // Return to LeftTop from RightTop so LeftTop target is explicitly verified too.
+            move_active_to(Slot::LeftTop);
+            assert_eq!(bookmarks.slot(), Slot::LeftTop);
+            assert!(!can_move_active_to(Slot::LeftTop));
+
+            // Returning focus to editor disables all 6 Move to targets and sets menu slot to None.
+            set_active_tool(None);
+            assert_eq!(menu_state().slot, None);
+            for (slot, _) in LOCATIONS {
+                assert!(!can_move_active_to(slot));
+            }
+
+            // Detached/Float or DockUnpinned tools still respect current slot and dock on move.
+            previewer.set_mode(Mode::Float);
+            let float_slot = previewer.slot();
+            assert!(!can_move_active_to(float_slot));
+            let dock_target = Slot::BottomLeft;
+            assert!(can_move_active_to(dock_target));
+            move_active_to(dock_target);
+            assert_eq!(previewer.slot(), dock_target);
+            assert_eq!(previewer.mode(), Mode::Dock);
+            assert!(previewer.visible());
+
+            // Distraction Free Mode disables Move to menu state and commands despite preserved ActiveTool.
+            crate::store::toggle_distraction_free();
+            assert_eq!(menu_state().slot, None);
+            for (slot, _) in LOCATIONS {
+                assert!(!can_move_active_to(slot));
+            }
+            move_active_to(Slot::RightTop);
+            assert_eq!(previewer.slot(), dock_target);
+            crate::store::toggle_distraction_free();
+            assert_eq!(menu_state().slot, Some(dock_target));
+            assert!(can_move_active_to(Slot::RightTop));
+
+            text("move-to-unit-ok")
+        }
+
+        let config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<MoveToDockHarness>());
+        nsh_testing::Headless::start(config)
+            .expect("move to dock unit tests")
+            .wait_for("move-to-unit-ok")
     }
 }
