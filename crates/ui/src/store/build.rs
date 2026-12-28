@@ -185,9 +185,9 @@ fn spawn_tool_install(kind: ToolInstallKind) {
     let toolchain = state().with_untracked(|s| s.toolchain.clone());
     let (tx, rx) = mpsc::channel::<ToolInstallEvent>();
 
+    build_output::select(build_output::Page::Tools);
     state().update(|s| {
         s.open_tool(BottomTab::BuildOutput);
-        build_output::select(build_output::Page::Tools);
         push_log(s, format!("[{tag}] {}", nsh_core::t!(installing_key)));
     });
 
