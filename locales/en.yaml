@@ -5167,6 +5167,7 @@ maintenance:
   build: "Build"
   development: "Development"
   release: "Release"
+  authors: "Developers"
   license: "License"
   system: "System Settings"
   updates: "Updates"

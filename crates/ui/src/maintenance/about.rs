@@ -43,6 +43,23 @@ fn details() -> String {
     )
 }
 
+const AUTHORS: [(&str, &str); 2] = [
+    ("Ding", "https://github.com/michael-eddy"),
+    ("Richerfu", "https://github.com/richerfu"),
+];
+
+fn authors_text() -> String {
+    format!(
+        "{} · {}",
+        nsh_core::t!("maintenance.authors"),
+        AUTHORS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 fn license() -> String {
     format!(
         "{} · {}",
@@ -79,6 +96,49 @@ fn content() -> impl IntoElement {
                             )
                             .child(text(details).text_size(px(13.)))
                             .child(
+                                view()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        text(move || {
+                                            format!("{} ·", nsh_core::t!("maintenance.authors"))
+                                        })
+                                        .text_size(px(13.)),
+                                    )
+                                    .children(AUTHORS.iter().enumerate().map(
+                                        |(i, &(name, url))| {
+                                            let label = if i + 1 < AUTHORS.len() {
+                                                format!("{name},")
+                                            } else {
+                                                name.to_owned()
+                                            };
+                                            button()
+                                                .test_id(&format!(
+                                                    "about.author.{}",
+                                                    name.to_ascii_lowercase()
+                                                ))
+                                                .cursor_pointer()
+                                                .rounded(px(3.))
+                                                .hover(|s| s.bg(|| theme().accent))
+                                                .focus_visible(|s| {
+                                                    s.outline(px(2.)).outline_color(|| theme().ring)
+                                                })
+                                                .on_press(move || {
+                                                    drop(nsh_core::element::open_url(
+                                                        url.to_owned(),
+                                                    ));
+                                                })
+                                                .child(
+                                                    text(label)
+                                                        .text_size(px(13.))
+                                                        .text_color(crate::theme::link),
+                                                )
+                                        },
+                                    )),
+                            )
+                            .child(
                                 view().flex_row().child(
                                     button()
                                         .test_id("about.license")
@@ -110,7 +170,13 @@ fn content() -> impl IntoElement {
                 .child(secondary_button(tr("modals.close"), close))
                 .child(
                     primary_button(tr("maintenance.copy_close"), move || {
-                        let result = set_clipboard_text(format!("{}\n{}\n{}", product(), details(), license()));
+                        let result = set_clipboard_text(format!(
+                            "{}\n{}\n{}\n{}",
+                            product(),
+                            details(),
+                            authors_text(),
+                            license()
+                        ));
                         copying.set(true);
                         spawn(async move {
                             if matches!(result.await, ClipboardWrite::Failed) {
@@ -133,7 +199,7 @@ pub(crate) fn about_window() -> impl IntoElement {
     tool_window(
         "ide-about",
         WindowKind::Dialog,
-        (720., 300.),
+        (720., 340.),
         tr_string("maintenance.about"),
         is_open,
         |open| {
@@ -173,6 +239,8 @@ mod tests {
             app.press("About")?;
             app.wait_for("id:about.copy")?;
             app.wait_for(&product())?;
+            app.wait_for("text:/Ding/")?;
+            app.wait_for("text:/Richerfu/")?;
             app.wait_for("text:/GPL-3.0/")?;
             assert!(
                 app.screen()

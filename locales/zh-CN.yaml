@@ -5167,6 +5167,7 @@ maintenance:
   build: "构建"
   development: "开发版"
   release: "发布版"
+  authors: "开发者"
   license: "许可证"
   system: "系统设置"
   updates: "更新"

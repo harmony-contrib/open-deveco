@@ -5167,6 +5167,7 @@ maintenance:
   build: "Сборка"
   development: "Для разработки"
   release: "Выпуск"
+  authors: "Разработчики"
   license: "Лицензия"
   system: "Системные настройки"
   updates: "Обновления"

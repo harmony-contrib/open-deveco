@@ -5167,6 +5167,7 @@ maintenance:
   build: "建置"
   development: "開發版"
   release: "發行版"
+  authors: "開發者"
   license: "授權條款"
   system: "系統設定"
   updates: "更新"
