@@ -44,7 +44,7 @@ fn details() -> String {
 }
 
 const AUTHORS: [(&str, &str); 2] = [
-    ("Ding", "https://github.com/michael-eddy"),
+    ("Michael.Ding", "https://github.com/michael-eddy"),
     ("Richerfu", "https://github.com/richerfu"),
 ];
 
@@ -239,7 +239,7 @@ mod tests {
             app.press("About")?;
             app.wait_for("id:about.copy")?;
             app.wait_for(&product())?;
-            app.wait_for("text:/Ding/")?;
+            app.wait_for("text:/Michael\\.Ding/")?;
             app.wait_for("text:/Richerfu/")?;
             app.wait_for("text:/GPL-3.0/")?;
             assert!(
