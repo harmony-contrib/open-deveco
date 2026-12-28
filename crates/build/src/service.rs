@@ -166,6 +166,13 @@ impl BuildRunner {
 }
 
 impl BuildService for BuildRunner {
+    fn install_arkdown(
+        &self,
+        toolchain: &ToolchainSettings,
+        on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        self.install_arkdown_cli(toolchain, on_log)
+    }
     fn hvigor_tasks(
         &self,
         req: &BuildRequest,

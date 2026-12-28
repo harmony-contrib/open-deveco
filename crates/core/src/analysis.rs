@@ -1088,6 +1088,7 @@ impl BuildSyncStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BuildSyncFailure {
     SdkMissing,
+    ArkdownMissing,
     SigningMissing,
     DependenciesMissing,
     CmakeConfig,
@@ -1102,6 +1103,7 @@ pub enum BuildSyncFailure {
 pub enum BuildSyncRepair {
     #[default]
     InstallSdk,
+    InstallArkdown,
     ConfigureSigning,
     InstallDependencies,
     ConfigureCmake,
@@ -1115,6 +1117,7 @@ impl BuildSyncRepair {
     pub fn test_slug(self) -> &'static str {
         match self {
             Self::InstallSdk => "install-sdk",
+            Self::InstallArkdown => "install-arkdown",
             Self::ConfigureSigning => "configure-signing",
             Self::InstallDependencies => "install-dependencies",
             Self::ConfigureCmake => "configure-cmake",

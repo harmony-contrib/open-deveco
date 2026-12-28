@@ -80,6 +80,7 @@ fn issues_only(m: Model) -> bool {
 pub(super) fn repair_label(kind: BuildSyncRepair) -> SharedString {
     let key = match kind {
         BuildSyncRepair::InstallSdk => "build_sync.repair_install_sdk",
+        BuildSyncRepair::InstallArkdown => "build_sync.repair_install_arkdown",
         BuildSyncRepair::ConfigureSigning => "build_sync.repair_configure_signing",
         BuildSyncRepair::InstallDependencies => "build_sync.repair_install_dependencies",
         BuildSyncRepair::ConfigureCmake => "build_sync.repair_configure_cmake",
@@ -94,6 +95,7 @@ pub(super) fn repair_label(kind: BuildSyncRepair) -> SharedString {
 pub(super) fn repair_icon(kind: BuildSyncRepair) -> Lucide {
     match kind {
         BuildSyncRepair::InstallSdk => Lucide::PackageSearch,
+        BuildSyncRepair::InstallArkdown => Lucide::Download,
         BuildSyncRepair::ConfigureSigning => Lucide::Key,
         BuildSyncRepair::InstallDependencies => Lucide::Package,
         BuildSyncRepair::ConfigureCmake => Lucide::Wrench,
@@ -107,6 +109,7 @@ pub(super) fn repair_icon(kind: BuildSyncRepair) -> Lucide {
 pub(super) fn run_repair(action: &BuildSyncAction) {
     match action.kind {
         BuildSyncRepair::InstallSdk => store::open_sdk_manager(),
+        BuildSyncRepair::InstallArkdown => store::install_arkdown(),
         BuildSyncRepair::ConfigureSigning => crate::windows::signing::open_signing_configs(),
         BuildSyncRepair::InstallDependencies => store::trigger_sync(),
         BuildSyncRepair::ConfigureCmake => {
@@ -200,6 +203,7 @@ pub(super) fn sync_phase_title(phase: &BuildSyncPhase) -> String {
 pub(super) fn failure_label(failure: BuildSyncFailure) -> String {
     let key = match failure {
         BuildSyncFailure::SdkMissing => "build_sync.failure_sdk_missing",
+        BuildSyncFailure::ArkdownMissing => "build_sync.failure_arkdown_missing",
         BuildSyncFailure::SigningMissing => "build_sync.failure_signing_missing",
         BuildSyncFailure::DependenciesMissing => "build_sync.failure_dependencies",
         BuildSyncFailure::CmakeConfig => "build_sync.failure_cmake",
@@ -640,32 +644,93 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
         return console::panel(m, wrap);
     }
     let narrow = signal(false);
+    let missing_arkdown = computed(move || {
+        let logs = output::lines(page);
+        m.summary
+            .with(|s| store::output_reports_missing_arkdown(&logs, s.sync.as_ref()))
+    });
     view()
         .test_id("build-content")
         .flex_1()
         .min_h(px(0.))
         .w_full()
-        .flex_row()
-        .on_layout(move |bounds: &Bounds<Points>| narrow.set(bounds.size.width < px(590.)))
-        .child(actions(m))
-        .child(
-            view().flex_1().min_w(px(0.)).h_full().child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+        .flex_col()
+        .child(when(
+            move || missing_arkdown.get(),
+            || {
+                view()
+                    .test_id("build-install-arkdown-banner")
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .bg(|| theme().card)
+                    .border_b_1()
+                    .border_color(|| theme().border)
                     .child(
-                        resizable_panel()
-                            .visible(move || tree.get())
-                            .min_size(px(142.))
-                            .size(Some(px(322.)))
-                            .child(tree::panel(m)),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
+                                color(crate::theme::warning())
+                            }))
+                            .child(
+                                text(tr("build_sync.failure_arkdown_missing"))
+                                    .text_size(px(12.5))
+                                    .text_color(|| theme().foreground),
+                            ),
                     )
                     .child(
-                        resizable_panel()
-                            .visible(move || !narrow.get() || !tree.get())
-                            .min_size(px(180.))
-                            .child(console::panel(m, wrap)),
+                        crate::controls::primary_icon_button(
+                            Lucide::Download,
+                            move || {
+                                if store::arkdown_installing() {
+                                    tr("build_sync.installing_arkdown")()
+                                } else {
+                                    tr("build_sync.repair_install_arkdown")()
+                                }
+                            },
+                            store::install_arkdown,
+                        )
+                        .test_id("build-install-arkdown")
+                        .disabled(store::arkdown_installing),
+                    )
+            },
+        ))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .flex_row()
+                .on_layout(move |bounds: &Bounds<Points>| narrow.set(bounds.size.width < px(590.)))
+                .child(actions(m))
+                .child(
+                    view().flex_1().min_w(px(0.)).h_full().child(
+                        h_resizable()
+                            .handle_class(
+                                "bg-border group-hover:bg-primary group-active:bg-primary",
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(move || tree.get())
+                                    .min_size(px(142.))
+                                    .size(Some(px(322.)))
+                                    .child(tree::panel(m)),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(move || !narrow.get() || !tree.get())
+                                    .min_size(px(180.))
+                                    .child(console::panel(m, wrap)),
+                            ),
                     ),
-            ),
+                ),
         )
 }
 

@@ -150,6 +150,13 @@ pub(crate) fn report(
         if status.is_issue() {
             push_repair(
                 &mut repairs,
+                BuildSyncRepair::InstallArkdown,
+                "",
+                None,
+                failure == Some(BuildSyncFailure::ArkdownMissing),
+            );
+            push_repair(
+                &mut repairs,
                 BuildSyncRepair::InstallSdk,
                 "",
                 None,
@@ -395,6 +402,12 @@ fn classify(text: &str) -> Option<BuildSyncFailure> {
         Some(BuildSyncFailure::SigningMissing)
     } else if lower.contains("cmake") || lower.contains("cmakelists") {
         Some(BuildSyncFailure::CmakeConfig)
+    } else if lower.contains("arkdown")
+        && (lower.contains("not found")
+            || lower.contains("missing")
+            || lower.contains("install arkdown"))
+    {
+        Some(BuildSyncFailure::ArkdownMissing)
     } else if lower.contains("sdk")
         || lower.contains("api version")
         || lower.contains("toolchain")
@@ -718,6 +731,13 @@ fn module_phases(
                 .or_else(|| config_location(&module_prefix, "hvigorfile.ts", &text, diagnostics));
             let mut repairs = Vec::new();
             if status.is_issue() {
+                push_repair(
+                    &mut repairs,
+                    BuildSyncRepair::InstallArkdown,
+                    module,
+                    None,
+                    failure == Some(BuildSyncFailure::ArkdownMissing),
+                );
                 push_repair(
                     &mut repairs,
                     BuildSyncRepair::InstallSdk,
@@ -1065,6 +1085,27 @@ mod tests {
             sync.repairs()
                 .iter()
                 .any(|a| a.kind == BuildSyncRepair::InstallSdk)
+        );
+
+        let arkdown_error =
+            "arkdown not found. Install arkdown or configure its path in Toolchains";
+        let sync = report_sync(
+            root,
+            "entry",
+            None,
+            None,
+            None,
+            Some(arkdown_error),
+            true,
+            false,
+        );
+        let init = sync.phases.iter().find(|p| p.id == "hvigor-init").unwrap();
+        assert_eq!(init.status, BuildSyncStatus::Failed);
+        assert_eq!(init.failure, Some(BuildSyncFailure::ArkdownMissing));
+        assert!(
+            init.repairs
+                .iter()
+                .any(|a| a.kind == BuildSyncRepair::InstallArkdown)
         );
     }
 

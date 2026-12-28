@@ -16,6 +16,111 @@ pub fn clear_output_logs() {
     build_output::clear(build_output::selected());
 }
 
+fn arkdown_install_flag() -> Signal<bool> {
+    crate::projects::local::<ArkdownInstalling>().with_untracked(|s| s.0)
+}
+
+#[derive(Clone)]
+struct ArkdownInstalling(Signal<bool>);
+
+impl Default for ArkdownInstalling {
+    fn default() -> Self {
+        Self(signal(false))
+    }
+}
+
+pub fn arkdown_installing() -> bool {
+    arkdown_install_flag().get()
+}
+
+pub(crate) fn output_reports_missing_arkdown(
+    logs: &[SharedString],
+    sync: Option<&BuildSyncReport>,
+) -> bool {
+    fn phase_missing(phase: &BuildSyncPhase) -> bool {
+        phase.failure == Some(BuildSyncFailure::ArkdownMissing)
+            || phase
+                .repairs
+                .iter()
+                .any(|a| a.kind == BuildSyncRepair::InstallArkdown)
+            || phase.children.iter().any(phase_missing)
+    }
+    if sync.is_some_and(|report| report.phases.iter().any(phase_missing)) {
+        return true;
+    }
+    logs.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("arkdown")
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("install arkdown"))
+    })
+}
+
+pub fn install_arkdown() {
+    let flag = arkdown_install_flag();
+    if flag.get_untracked() {
+        return;
+    }
+    flag.set(true);
+    let services = app_services();
+    let toolchain = state().with_untracked(|s| s.toolchain.clone());
+    let (log_tx, log_rx) = mpsc::channel::<String>();
+
+    state().update(|s| {
+        s.open_tool(BottomTab::BuildOutput);
+        build_output::select(build_output::Page::Tools);
+        push_log(
+            s,
+            format!(
+                "[arkdown] {}",
+                nsh_core::t!("build_sync.installing_arkdown")
+            ),
+        );
+    });
+
+    let save_services = services.clone();
+    spawn(async move {
+        let result = blocking(move || {
+            let mut emit = move |line: String| {
+                let _ = log_tx.send(line);
+            };
+            services
+                .build
+                .install_arkdown(&toolchain, &mut emit)
+                .map_err(|e| e.to_string())
+        })
+        .await;
+        while let Ok(line) = log_rx.try_recv() {
+            state().update(|s| push_log(s, line));
+        }
+        flag.set(false);
+        match result.map_err(|e| e.to_string()).and_then(|r| r) {
+            Ok(resolved) => {
+                state().update(|s| {
+                    if let Some(ref path) = resolved {
+                        let value = path.display().to_string();
+                        s.toolchain.arkdown_path = Some(value.clone());
+                        s.toolchain_draft.arkdown_path = Some(value);
+                        let _ = save_services.project.save_toolchain_settings(&s.toolchain);
+                    }
+                    push_log(
+                        s,
+                        format!("[arkdown] {}", nsh_core::t!("build_sync.installed_arkdown")),
+                    );
+                    s.status_message = StatusText::Key("build_sync.installed_arkdown");
+                });
+            }
+            Err(err) => {
+                state().update(|s| {
+                    push_log(s, format!("[arkdown] {err}"));
+                    s.status_message = StatusText::Custom(err.into());
+                });
+            }
+        }
+    });
+}
+
 pub fn device_summary() -> SharedString {
     state().with(|s| {
         if let Some(targets) = &s.run_devices

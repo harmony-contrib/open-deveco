@@ -47,6 +47,106 @@ impl BuildRunner {
         };
         resolve_tool(tools.arkdown_path.as_deref(), "arkdown", names, dirs)
     }
+
+    pub(super) fn install_arkdown_cli(
+        &self,
+        toolchain: &ToolchainSettings,
+        on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::Ordering;
+
+        let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
+        let npm_names: &[&str] = if cfg!(windows) {
+            &["npm.cmd", "npm.exe", "npm"]
+        } else {
+            &["npm"]
+        };
+        let npm = resolve_executable(None, npm_names, &path_dirs).ok_or_else(|| {
+            CoreError::ProcessFailed(
+                "npm not found. Install Node.js or configure its path in Toolchains".into(),
+            )
+        })?;
+        if let Some(parent) = npm.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            path_dirs.push(parent.to_path_buf());
+        }
+
+        let mut cmd = Command::new(&npm);
+        cmd.args(["install", "-g", "@ohos-rs/arkdown"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in &env_pairs {
+            cmd.env(k, v);
+        }
+        if !path_dirs.is_empty() {
+            let mut merged = path_dirs.clone();
+            if let Some(existing) = std::env::var_os("PATH") {
+                merged.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(merged) {
+                cmd.env("PATH", joined);
+            }
+        }
+
+        on_log(format!("$ {} install -g @ohos-rs/arkdown", npm.display()));
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| CoreError::ProcessFailed(format!("failed to start npm: {e}")))?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let handles: Vec<_> = [
+            stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+            stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|reader: Box<dyn std::io::Read + Send>| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                    let _ = tx.send(line);
+                }
+            })
+        })
+        .collect();
+        drop(tx);
+
+        for line in rx {
+            on_log(line);
+            if self.cancel_flag.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CoreError::ProcessFailed(
+                    "arkdown installation cancelled".into(),
+                ));
+            }
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+        let status = child
+            .wait()
+            .map_err(|e| CoreError::ProcessFailed(format!("failed to wait for npm: {e}")))?;
+        if !status.success() {
+            return Err(CoreError::ProcessFailed(format!(
+                "npm install -g @ohos-rs/arkdown exited with status {status}"
+            )));
+        }
+
+        let resolved = Self::resolve_arkdown(toolchain, &path_dirs).ok();
+        if let Some(ref path) = resolved {
+            on_log(format!("[arkdown] installed at {}", path.display()));
+        } else {
+            on_log("[arkdown] installation completed".into());
+        }
+        Ok(resolved)
+    }
 }
 
 fn resolve_tool(

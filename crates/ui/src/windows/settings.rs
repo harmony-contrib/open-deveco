@@ -589,14 +589,41 @@ fn sdk_toolchain_group(query: Signal<String>) -> impl IntoElement {
                 .child(options::highlight(
                     query,
                     "settings.arkdown_label",
-                    field_row(
-                        Lucide::Hammer,
-                        "settings.arkdown_label",
-                        tr_string("settings.arkdown_placeholder"),
-                        PathPickerKind::File,
-                        store::draft_arkdown_path,
-                        store::set_draft_arkdown_path,
-                    ),
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(field_row(
+                            Lucide::Hammer,
+                            "settings.arkdown_label",
+                            tr_string("settings.arkdown_placeholder"),
+                            PathPickerKind::File,
+                            store::draft_arkdown_path,
+                            store::set_draft_arkdown_path,
+                        ))
+                        .child(when(
+                            || {
+                                validate_path(PathPickerKind::File, &store::draft_arkdown_path())
+                                    != PathValidation::Ready
+                            },
+                            || {
+                                view().flex_row().justify_end().child(
+                                    secondary_icon_button(
+                                        Lucide::Download,
+                                        move || {
+                                            if store::arkdown_installing() {
+                                                tr("build_sync.installing_arkdown")()
+                                            } else {
+                                                tr("build_sync.repair_install_arkdown")()
+                                            }
+                                        },
+                                        store::install_arkdown,
+                                    )
+                                    .test_id("settings-install-arkdown")
+                                    .disabled(store::arkdown_installing),
+                                )
+                            },
+                        )),
                 ))
                 .child(options::highlight(
                     query,

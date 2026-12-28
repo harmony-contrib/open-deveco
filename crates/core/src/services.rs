@@ -2371,6 +2371,15 @@ pub trait CompanionService: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    /// Install `@ohos-rs/arkdown` globally via npm, streaming output lines to
+    /// `on_log`. Returns the resolved executable path when discoverable.
+    fn install_arkdown(
+        &self,
+        _toolchain: &ToolchainSettings,
+        _on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("install_arkdown"))
+    }
     /// Present on hosts that can pair the current project with a build node.
     fn companion(&self) -> Option<&dyn CompanionService> {
         None
