@@ -377,7 +377,7 @@ pub fn set_host_window_visible(visible: bool) {
     HOST_WINDOW_VISIBLE.store(visible, std::sync::atomic::Ordering::Release);
 }
 
-fn host_window_visible() -> bool {
+pub(crate) fn host_window_visible() -> bool {
     HOST_WINDOW_VISIBLE.load(std::sync::atomic::Ordering::Acquire)
 }
 
@@ -475,8 +475,9 @@ fn mount(
             global::<Focused>().set(Focused(id));
         }
     });
-    window.on_close_press(|_| {
-        if global::<Windows>().with_untracked(|s| s.windows.len() == 1) {
+    window.on_close_press(move |_| {
+        let is_last = global::<Windows>().with_untracked(|s| s.windows.len() == 1);
+        if is_last {
             launch::remember();
         }
         crate::theme::restore();
@@ -486,6 +487,9 @@ fn mount(
         }
         store::debug_sessions::reset();
         store::run_output::reset();
+        if host_window_visible() && id.0 == 0 {
+            nsh_core::element::desktop::quit();
+        }
     });
     cleanup(move || {
         global::<Mounted>().update(|m| {

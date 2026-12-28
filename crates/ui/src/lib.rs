@@ -54,7 +54,16 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件，显式声明 NSH 桌面主窗口，默认进入欢迎页。
 #[component]
 pub fn App() -> impl IntoElement {
-    set_quit_mode(QuitMode::LastWindowClosed);
+    // When WorkspaceId(0) renders inside the platform host root window (Linux),
+    // nsh-core's QuitMode::LastWindowClosed does not count ROOT_ID as a user
+    // window, so closing the first sub-window (e.g. Settings) would otherwise
+    // quit the entire app. Use Explicit mode there and quit when the main
+    // project window closes.
+    if projects::host_window_visible() {
+        set_quit_mode(QuitMode::Explicit);
+    } else {
+        set_quit_mode(QuitMode::LastWindowClosed);
+    }
     nsh_core::element::desktop::on_app_quit(|| async { projects::save_all() });
     projects::desktop()
 }
