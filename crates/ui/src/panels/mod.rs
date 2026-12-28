@@ -163,6 +163,10 @@ pub(crate) fn maximize_menu_item(with_icon: bool) -> AnyElement {
         } else {
             (Lucide::Maximize, "terminal.maximize")
         };
+        let shortcut = {
+            let label = crate::controls::command_shortcut_label("window.maximize_tool");
+            (!label.is_empty()).then_some(label)
+        };
         if let Some(reason) = availability
             .reason_key()
             .filter(|_| !availability.enabled())
@@ -182,14 +186,20 @@ pub(crate) fn maximize_menu_item(with_icon: bool) -> AnyElement {
                     .into_element()
             }
         } else if with_icon {
-            crate::controls::icon_menu_action(Some(icon), tr(label_key), None, move || {
+            crate::controls::icon_menu_action(Some(icon), tr(label_key), shortcut, move || {
                 crate::store::dock::toggle_tool_maximize_in(contextual);
+                crate::workspace::presentation_assistant::record_action("window.maximize_tool");
             })
             .into_element()
         } else {
-            crate::controls::menu_action(tr(label_key), move || {
-                crate::store::dock::toggle_tool_maximize_in(contextual);
-            })
+            crate::controls::menu_action_with_shortcut(
+                tr(label_key),
+                shortcut.unwrap_or_default(),
+                move || {
+                    crate::store::dock::toggle_tool_maximize_in(contextual);
+                    crate::workspace::presentation_assistant::record_action("window.maximize_tool");
+                },
+            )
             .into_element()
         }
     })
@@ -205,6 +215,10 @@ pub(crate) fn maximize_context_menu_item(tool: crate::store::dock::Tool) -> AnyE
         } else {
             (Lucide::Maximize, "terminal.maximize")
         };
+        let shortcut = {
+            let label = crate::controls::command_shortcut_label("window.maximize_tool");
+            (!label.is_empty()).then_some(label)
+        };
         if let Some(reason) = availability
             .reason_key()
             .filter(|_| !availability.enabled())
@@ -218,12 +232,15 @@ pub(crate) fn maximize_context_menu_item(tool: crate::store::dock::Tool) -> AnyE
             )
             .into_element()
         } else {
-            crate::controls::context_menu_action(
+            crate::controls::context_menu_action_with_shortcut(
                 Some(icon),
                 tr(label_key),
-                None,
+                shortcut,
                 || false,
-                move || crate::store::dock::toggle_maximize_tool(tool),
+                move || {
+                    crate::store::dock::toggle_maximize_tool(tool);
+                    crate::workspace::presentation_assistant::record_action("window.maximize_tool");
+                },
             )
             .into_element()
         }

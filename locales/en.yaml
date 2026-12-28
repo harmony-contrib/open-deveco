@@ -1200,6 +1200,8 @@ window:
   resize_down: "Stretch to Bottom"
   resize_unavailable_inactive: "Requires an active tool window"
   resize_unavailable_floating: "Dock the tool window to resize it"
+  maximize_tool: "Maximize Tool Window"
+  restore_tool: "Restore Tool Window"
   maximize_unavailable_detached: "Dock the tool window to maximize it"
   resize_unavailable_edge: "This direction is unavailable for the current dock edge"
   resize_unavailable_space: "Not enough space to resize in this direction"

@@ -5316,4 +5316,284 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn MaximizeToolMenuHarness() -> impl IntoElement {
+        use store::dock::{DockEdge, Mode, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let max_item = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.maximize_tool"))
+                .expect("Maximize Tool Window item")
+        };
+
+        // 1. Editor focus -> disabled with localized reason.
+        store::dock::set_active_tool(None);
+        let custom_idle = max_item(false);
+        let native_idle = max_item(true);
+        assert!(custom_idle.disabled && custom_idle.run.is_none());
+        assert!(native_idle.disabled && native_idle.run.is_none());
+        assert_eq!(custom_idle.label, "Maximize Tool Window");
+        assert_eq!(
+            custom_idle.detail.as_deref(),
+            Some("Requires an active tool window")
+        );
+        assert_eq!(custom_idle.shortcut.as_deref(), Some("mod+shift+'"));
+        assert!(!(crate::workbench::action("window.maximize_tool").enabled)());
+
+        // 2. Focus Project (Dock) -> enabled with live shortcut; invoke maximizes & flips label to Restore Tool Window.
+        let project = Tool::Left(store::LeftToolTab::Project);
+        let terminal = Tool::Bottom(store::BottomTab::Terminal);
+        terminal.set_mode(Mode::Dock);
+        store::dock::set_active_tool(Some(project));
+        let custom_ready = max_item(false);
+        let native_ready = max_item(true);
+        assert!(!custom_ready.disabled && custom_ready.detail.is_none());
+        assert_eq!(custom_ready.shortcut.as_deref(), Some("mod+shift+'"));
+        assert_eq!(native_ready.shortcut.as_deref(), Some("mod+shift+'"));
+        assert!((crate::workbench::action("window.maximize_tool").enabled)());
+
+        (native_ready.run.as_ref().unwrap())();
+        assert_eq!(store::dock::maximized_edge(), Some(DockEdge::Left));
+        let restore_item = max_item(false);
+        assert_eq!(restore_item.label, "Restore Tool Window");
+        assert_eq!(max_item(true).label, "Restore Tool Window");
+        assert_eq!(
+            crate::workbench::action_label("window.maximize_tool"),
+            "Restore Tool Window"
+        );
+        (restore_item.run.as_ref().unwrap())();
+        assert_eq!(store::dock::maximized_edge(), None);
+        assert_eq!(max_item(false).label, "Maximize Tool Window");
+        assert_eq!(
+            crate::workbench::action_label("window.maximize_tool"),
+            "Maximize Tool Window"
+        );
+
+        // 3. Switching active tool to DockUnpinned keeps enabled; Undock/Float/Window disable with detached detail.
+        terminal.set_mode(Mode::DockUnpinned);
+        store::dock::set_active_tool(Some(terminal));
+        assert!(!max_item(false).disabled);
+        for mode in [Mode::Undock, Mode::Float, Mode::Window] {
+            terminal.set_mode(mode);
+            let item = max_item(false);
+            assert!(item.disabled && item.run.is_none());
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("Dock the tool window to maximize it")
+            );
+        }
+        terminal.set_mode(Mode::Dock);
+        store::dock::set_active_tool(None);
+
+        // 4. Keymap override updates both custom and native menu items live.
+        let mut keymap = open_deveco_core::KeymapSettings::default();
+        keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.maximize_tool".into(), "ctrl+alt+m".into());
+        crate::workbench::apply_keymap(keymap);
+        assert_eq!(max_item(false).shortcut.as_deref(), Some("ctrl+alt+m"));
+        assert_eq!(max_item(true).shortcut.as_deref(), Some("ctrl+alt+m"));
+
+        // Reactive probe across modes & all 4 locales.
+        let probe = signal(0u32);
+        let summary = move || {
+            let _ = probe.get();
+            let c = max_item(false);
+            let n = max_item(true);
+            assert_eq!(c.label, n.label);
+            assert_eq!(c.detail, n.detail);
+            assert_eq!(c.disabled, n.disabled);
+            assert_eq!(c.disabled, c.run.is_none());
+            assert_eq!(n.disabled, n.run.is_none());
+            assert_eq!(
+                c.label,
+                crate::workbench::action_label("window.maximize_tool")
+            );
+            format!(
+                "MaxMenu:{}:{}:{}:{}",
+                c.disabled,
+                c.label,
+                c.detail.as_deref().unwrap_or(""),
+                c.shortcut.as_deref().unwrap_or("")
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Focus Project",
+                move || {
+                    project.set_mode(Mode::Dock);
+                    store::dock::set_active_tool(Some(project));
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Toggle Distraction Free",
+                move || {
+                    crate::store::toggle_distraction_free();
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Focus Editor",
+                move || {
+                    store::dock::set_active_tool(None);
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Maximize Active",
+                move || {
+                    store::dock::toggle_maximize_active_tool();
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button(
+                "Float Active",
+                move || {
+                    project.set_mode(Mode::Float);
+                    store::dock::set_active_tool(Some(project));
+                    probe.update(|v| *v += 1);
+                },
+            ))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn maximize_tool_window_menu_tracks_active_tool_shortcuts_modes_and_all_locales()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<MaximizeToolMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("maximize tool window menu");
+
+        // Wait for the initial frame before dispatching button clicks.
+        app.wait_for(
+            "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+        )?;
+
+        // Docked active project -> Maximize / Restore labels across all 4 locales.
+        app.press("Focus Project")?;
+        for (button, expected) in [
+            ("Lang En", "MaxMenu:false:Maximize Tool Window::ctrl+alt+m"),
+            ("Lang ZhCn", "MaxMenu:false:最大化工具窗口::ctrl+alt+m"),
+            ("Lang ZhTw", "MaxMenu:false:最大化工具視窗::ctrl+alt+m"),
+            (
+                "Lang Ru",
+                "MaxMenu:false:Развернуть окно инструмента::ctrl+alt+m",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+
+        // Distraction Free mode keeps active tool recorded internally while disabling menu items.
+        app.press("Toggle Distraction Free")?;
+        app.press("Lang En")?;
+        app.wait_for(
+            "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+        )?;
+        app.press("Toggle Distraction Free")?;
+        app.wait_for("MaxMenu:false:Maximize Tool Window::ctrl+alt+m")?;
+
+        app.press("Maximize Active")?;
+        for (button, expected) in [
+            ("Lang En", "MaxMenu:false:Restore Tool Window::ctrl+alt+m"),
+            ("Lang ZhCn", "MaxMenu:false:恢复工具窗口::ctrl+alt+m"),
+            ("Lang ZhTw", "MaxMenu:false:還原工具視窗::ctrl+alt+m"),
+            (
+                "Lang Ru",
+                "MaxMenu:false:Восстановить окно инструмента::ctrl+alt+m",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+
+        // Detached tool -> unavailable detail across all 4 locales.
+        app.press("Float Active")?;
+        for (button, expected) in [
+            (
+                "Lang En",
+                "MaxMenu:true:Maximize Tool Window:Dock the tool window to maximize it:ctrl+alt+m",
+            ),
+            (
+                "Lang ZhCn",
+                "MaxMenu:true:最大化工具窗口:请先停靠工具窗口再最大化:ctrl+alt+m",
+            ),
+            (
+                "Lang ZhTw",
+                "MaxMenu:true:最大化工具視窗:請先停靠工具視窗再最大化:ctrl+alt+m",
+            ),
+            (
+                "Lang Ru",
+                "MaxMenu:true:Развернуть окно инструмента:Закрепите окно инструментов, чтобы развернуть его:ctrl+alt+m",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+
+        // Editor focus -> inactive detail across all 4 locales.
+        app.press("Focus Editor")?;
+        for (button, expected) in [
+            (
+                "Lang En",
+                "MaxMenu:true:Maximize Tool Window:Requires an active tool window:ctrl+alt+m",
+            ),
+            (
+                "Lang ZhCn",
+                "MaxMenu:true:最大化工具窗口:需要活动工具窗口:ctrl+alt+m",
+            ),
+            (
+                "Lang ZhTw",
+                "MaxMenu:true:最大化工具視窗:需要使用中工具視窗:ctrl+alt+m",
+            ),
+            (
+                "Lang Ru",
+                "MaxMenu:true:Развернуть окно инструмента:Требуется активное окно инструментов:ctrl+alt+m",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
+    }
 }

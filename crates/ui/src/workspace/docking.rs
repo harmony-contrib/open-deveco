@@ -4407,4 +4407,606 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn maximize_active_tool_shortcut_menus_search_and_inner_focus_preserve_layout()
+    -> Result<(), String> {
+        #[cfg(feature = "terminal")]
+        static MAX_PTY_INPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        #[cfg(feature = "terminal")]
+        struct MaxPtyTerminalService;
+
+        #[cfg(feature = "terminal")]
+        impl open_deveco_core::TerminalService for MaxPtyTerminalService {
+            fn name(&self) -> &'static str {
+                "max-pty"
+            }
+
+            fn open_session(
+                &self,
+                _: &std::path::Path,
+                _: Option<&std::path::Path>,
+                _: u16,
+                _: u16,
+            ) -> open_deveco_core::CoreResult<u64> {
+                Ok(1)
+            }
+
+            fn write_input(&self, _: u64, data: &[u8]) -> open_deveco_core::CoreResult<()> {
+                MAX_PTY_INPUT
+                    .lock()
+                    .expect("pty lock")
+                    .extend_from_slice(data);
+                Ok(())
+            }
+
+            fn resize_session(&self, _: u64, _: u16, _: u16) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+
+            fn drain_output(&self, _: u64) -> open_deveco_core::CoreResult<Option<Vec<u8>>> {
+                Ok(Some(Vec::new()))
+            }
+
+            fn close_session(&self, _: u64) -> open_deveco_core::CoreResult<()> {
+                Ok(())
+            }
+        }
+
+        let original = crate::services::app_services();
+        let _restore = RestoreAppServices(original.clone());
+        #[cfg(feature = "terminal")]
+        {
+            MAX_PTY_INPUT.lock().expect("pty lock").clear();
+            crate::services::set_app_services(open_deveco_core::AppServices {
+                terminal: std::sync::Arc::new(MaxPtyTerminalService),
+                ..original
+            });
+        }
+
+        #[component]
+        fn WorkspaceMaximizeHarness() -> impl IntoElement {
+            crate::projects::test_scope();
+            crate::projects::test_focus_scope();
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(LanguageOption::En);
+            crate::plugins::initialize();
+            crate::workbench::apply_keymap(Default::default());
+            crate::workbench::bind(false);
+            store::seed_sample_workspace_tree();
+            crate::store::seed_plugin_editor();
+            #[cfg(feature = "terminal")]
+            crate::store::terminal::reset();
+            store::set_ui_language(LanguageOption::En);
+
+            let project = dock::Tool::Left(LeftToolTab::Project);
+            let search = dock::Tool::Left(LeftToolTab::Search);
+            let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+            let api_ref = dock::Tool::Right(RightPanelTab::ApiReference);
+            let build = dock::Tool::Bottom(BottomTab::BuildOutput);
+            #[cfg(feature = "terminal")]
+            let term = dock::Tool::Bottom(BottomTab::Terminal);
+
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text(move || {
+                                #[cfg(feature = "terminal")]
+                                let term_vis = term.visible();
+                                #[cfg(not(feature = "terminal"))]
+                                let term_vis = false;
+                                format!(
+                                    "edge={:?} active={} can={} max={} lw={:.0} rw={:.0} bh={:.0} ls={:.2} bs={:.2} proj={} prev={} bld={} term={} srch_unpin={} content={}",
+                                    dock::maximized_edge(),
+                                    dock::active_tool().map_or("none", |t| t.key()),
+                                    dock::can_maximize_active_tool(),
+                                    dock::is_active_tool_maximized(),
+                                    dock::size(Slot::LeftTop).unwrap_or(0.),
+                                    dock::size(Slot::RightTop).unwrap_or(0.),
+                                    dock::size(Slot::BottomLeft).unwrap_or(0.),
+                                    dock::split(Slot::LeftTop),
+                                    dock::split(Slot::BottomLeft),
+                                    project.visible(),
+                                    previewer.visible(),
+                                    build.visible(),
+                                    term_vis,
+                                    matches!(search.mode(), Mode::DockUnpinned),
+                                    store::active_content().replace('\n', "|"),
+                                )
+                            })
+                            .test_id("max-tool-state"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Setup Layout", move || {
+                                project.move_to(Slot::LeftTop);
+                                search.move_to(Slot::LeftBottom);
+                                previewer.move_to(Slot::RightTop);
+                                api_ref.move_to(Slot::RightBottom);
+                                build.move_to(Slot::BottomRight);
+                                #[cfg(feature = "terminal")]
+                                term.move_to(Slot::BottomLeft);
+                                dock::resize(Slot::LeftTop, 296.);
+                                dock::resize(Slot::RightTop, 328.);
+                                dock::resize(Slot::BottomLeft, 204.);
+                                dock::set_split(Slot::LeftTop, 0.41);
+                                dock::set_split(Slot::BottomLeft, 0.44);
+                                dock::set_active_tool(None);
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("max-setup-layout"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Project", move || {
+                                if !project.visible() {
+                                    project.toggle();
+                                }
+                                dock::set_active_tool(Some(project));
+                            })
+                            .test_id("max-focus-project"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Search", move || {
+                                if !search.visible() {
+                                    search.toggle();
+                                }
+                                dock::set_active_tool(Some(search));
+                                crate::panels::search::focus_panel();
+                            })
+                            .test_id("max-focus-search"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus ApiRef", move || {
+                                if !api_ref.visible() {
+                                    api_ref.toggle();
+                                }
+                                dock::set_active_tool(Some(api_ref));
+                                crate::store::source::reference::request_focus();
+                            })
+                            .test_id("max-focus-api"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Terminal", move || {
+                                #[cfg(feature = "terminal")]
+                                {
+                                    if !term.visible() {
+                                        term.toggle();
+                                    }
+                                    dock::set_active_tool(Some(term));
+                                    crate::store::terminal::request_focus();
+                                }
+                            })
+                            .test_id("max-focus-term"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Focus Editor", || {
+                                crate::plugins::EditorTarget::active().focus_source();
+                            })
+                            .test_id("max-focus-editor"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Unpin Search", move || {
+                                search.set_mode(Mode::DockUnpinned);
+                                dock::set_active_tool(Some(search));
+                                crate::panels::search::focus_panel();
+                            })
+                            .test_id("max-unpin-search"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Undock Search", move || {
+                                search.set_mode(Mode::Undock);
+                            })
+                            .test_id("max-undock-search"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Override Key", || {
+                                let mut keymap = open_deveco_core::KeymapSettings::default();
+                                keymap
+                                    .overrides
+                                    .entry(open_deveco_core::KeymapPreset::DevEco)
+                                    .or_default()
+                                    .insert("window.maximize_tool".into(), "alt+m".into());
+                                crate::workbench::apply_keymap(keymap);
+                            })
+                            .test_id("max-override-key"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Dark Theme", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Dark);
+                            })
+                            .test_id("max-dark-theme"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Light Theme", || {
+                                nsh_core::element::set_color_scheme(crate::Appearance::Light);
+                            })
+                            .test_id("max-light-theme"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang ZhCn", || {
+                                store::set_ui_language(LanguageOption::ZhCn);
+                            })
+                            .test_id("max-lang-zhcn"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang ZhTw", || {
+                                store::set_ui_language(LanguageOption::ZhTw);
+                            })
+                            .test_id("max-lang-zhtw"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang Ru", || {
+                                store::set_ui_language(LanguageOption::Ru);
+                            })
+                            .test_id("max-lang-ru"),
+                        )
+                        .child(
+                            crate::controls::secondary_button("Lang En", || {
+                                store::set_ui_language(LanguageOption::En);
+                            })
+                            .test_id("max-lang-en"),
+                        ),
+                )
+                .child(view().flex_1().w_full().min_h(px(0.)).child(workspace_shell()))
+                .child(crate::plugins::plugin_window())
+        }
+
+        let mut config =
+            EngineConfig::new(nsh_testing::windowed_root::<WorkspaceMaximizeHarness>());
+        config.environment.os = Os::Linux;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(1400.), px(900.));
+        let mut app = Headless::start(config).expect("workspace maximize harness");
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("id:max-setup-layout")?;
+        app.press("id:max-setup-layout")?;
+        app.wait_for("id:search.query")?;
+        app.press("id:max-focus-editor")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for(
+            "text:/edge=None active=none can=false max=false lw=296 rw=328 bh=204 ls=0\\.41 bs=0\\.44 proj=true prev=true bld=true/",
+        )?;
+
+        // 1. Editor focused -> mod+shift+' is a no-op and does not mutate editor text;
+        // Main Menu -> Window -> Active Tool Window disables Maximize Tool Window and
+        // Escape progressively dismisses submenus cleanly.
+        app.press_key("mod+shift+'")?;
+        app.press_key("k")?;
+        app.wait_for("text:/edge=None active=none can=false.*content=kabc/")?;
+
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Maximize Tool Window")?;
+        app.wait_for("Requires an active tool window")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Maximize Tool Window", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Active Tool Window", Duration::from_secs(1))?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Window", Duration::from_secs(1))?;
+        app.wait_for("text:/edge=None/")?;
+
+        // 2. Focus Project -> Main Menu maximizes and restores Left edge preserving sizes & siblings.
+        app.press("id:max-focus-project")?;
+        app.wait_for("text:/active=tabs\\.project can=true max=false/")?;
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Maximize Tool Window")?;
+        app.wait_for("Ctrl+Shift+'")?;
+        app.press("Maximize Tool Window")?;
+        app.wait_for("text:/edge=Some\\(Left\\) active=tabs\\.project can=true max=true/")?;
+        app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+
+        app.press("Main Menu")?;
+        app.press("Window")?;
+        app.press("Active Tool Window")?;
+        app.wait_for("Restore Tool Window")?;
+        app.press("Restore Tool Window")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for(
+            "text:/edge=None active=tabs\\.project can=true max=false lw=296 rw=328 bh=204 ls=0\\.41 bs=0\\.44 proj=true prev=true bld=true/",
+        )?;
+
+        // 3. Inside focused Search text field -> mod+shift+' maximizes and restores cleanly
+        // without typing into id:search.query and without losing layout.
+        app.press("id:max-focus-search")?;
+        app.wait_for("id:search.query")?;
+        app.wait_for("text:/active=tabs\\.search can=true max=false/")?;
+        app.press_key("q")?;
+        app.wait_until("search query typed", Duration::from_secs(5), |screen| {
+            screen.input_text("id:search.query").ok().flatten() == Some("q")
+        })?;
+        app.press_key("mod+shift+'")?;
+        app.wait_for("text:/edge=Some\\(Left\\) active=tabs\\.search can=true max=true/")?;
+        assert_eq!(app.screen().input_text("id:search.query")?, Some("q"));
+        app.press_key("mod+shift+'")?;
+        app.wait_for("id:workspace-editor")?;
+        app.wait_for(
+            "text:/edge=None active=tabs\\.search.*lw=296 rw=328 bh=204 ls=0\\.41 bs=0\\.44/",
+        )?;
+        assert_eq!(app.screen().input_text("id:search.query")?, Some("q"));
+
+        // 4. Inside focused Terminal PTY -> mod+shift+' maximizes and restores cleanly
+        // without leaking keystrokes into PTY bytes.
+        #[cfg(feature = "terminal")]
+        {
+            app.press("id:max-focus-term")?;
+            app.wait_for("id:terminal-surface-1")?;
+            app.wait_for("text:/active=tabs\\.terminal can=true max=false/")?;
+            MAX_PTY_INPUT.lock().expect("pty lock").clear();
+            app.press_key("mod+shift+'")?;
+            app.wait_for("text:/edge=Some\\(Bottom\\) active=tabs\\.terminal can=true max=true/")?;
+            app.wait_for_gone("id:workspace-editor", Duration::from_secs(1))?;
+            app.press_key("mod+shift+'")?;
+            app.wait_for("id:workspace-editor")?;
+            app.wait_for(
+                "text:/edge=None active=tabs\\.terminal.*lw=296 rw=328 bh=204 ls=0\\.41 bs=0\\.44/",
+            )?;
+            assert!(
+                MAX_PTY_INPUT.lock().expect("pty lock").is_empty(),
+                "maximize shortcut must not send raw quote bytes into PTY"
+            );
+            app.press_key("z")?;
+            app.wait_until(
+                "PTY input works after restore",
+                Duration::from_secs(5),
+                |_| String::from_utf8_lossy(&MAX_PTY_INPUT.lock().expect("pty lock")).contains('z'),
+            )?;
+        }
+
+        // 5. Panel options menu shows shortcut and Build Options Escape cancels cleanly.
+        app.wait_for("id:dock.BottomRight >> label:Build Options")?;
+        app.press("id:dock.BottomRight >> label:Build Options")?;
+        app.wait_for("Maximize Tool Window")?;
+        app.wait_for("Ctrl+Shift+'")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("Maximize Tool Window", Duration::from_secs(1))?;
+        app.wait_for("text:/edge=None/")?;
+
+        // 6. Find Action while Right panel (ApiReference) is active -> Escape cancels;
+        // Enter maximizes and restores cleanly, including under Dark theme.
+        app.press("id:max-dark-theme")?;
+        app.press("id:max-focus-api")?;
+        app.wait_for("id:source.query")?;
+        app.wait_for("text:/active=source\\.api can=true max=false/")?;
+
+        app.press("Main Menu")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Maximize Tool Window")?;
+        app.wait_for("id:workbench.result-0 >> Maximize Tool Window")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/edge=None/")?;
+
+        app.press("Main Menu")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Maximize Tool Window")?;
+        app.wait_for("id:workbench.result-0 >> Maximize Tool Window")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for("text:/edge=Some\\(Right\\) active=source\\.api can=true max=true/")?;
+
+        // Re-opening Find Action shows Restore Tool Window (and matches canonical query too).
+        app.press("Main Menu")?;
+        app.press("Help")?;
+        app.press("Find Action…")?;
+        app.wait_for("id:workbench.query")?;
+        app.type_text("id:workbench.query", "Maximize Tool Window")?;
+        app.wait_for("id:workbench.result-0 >> Restore Tool Window")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("id:workbench.query", Duration::from_secs(1))?;
+        app.wait_for(
+            "text:/edge=None active=source\\.api.*lw=296 rw=328 bh=204 ls=0\\.41 bs=0\\.44/",
+        )?;
+        app.press("id:max-light-theme")?;
+
+        // 7. DockUnpinned maximizes & restores preserving DockUnpinned;
+        // focused detached Undock tool window disables maximize and ignores mod+shift+'.
+        app.press("id:max-unpin-search")?;
+        app.wait_for("text:/active=tabs\\.search can=true max=false.*srch_unpin=true/")?;
+        app.press_key("mod+shift+'")?;
+        app.wait_for("text:/edge=Some\\(Left\\) active=tabs\\.search can=true max=true/")?;
+        app.press_key("mod+shift+'")?;
+        app.wait_for("text:/edge=None active=tabs\\.search.*srch_unpin=true/")?;
+
+        app.press("id:max-undock-search")?;
+        app.wait_for("id:detached-dock-tabs.search")?;
+        app.wait_for("id:search.filters")?;
+        app.press("id:search.filters")?;
+        app.wait_for("text:/edge=None active=tabs\\.search can=false max=false/")?;
+        app.press_key("mod+shift+'")?;
+        app.wait_for("text:/edge=None active=tabs\\.search can=false max=false/")?;
+        assert_eq!(app.screen().input_text("id:search.query")?, Some("q"));
+        app.press("id:detached-dock-tabs.search")?;
+        app.wait_for_gone("id:detached-dock-tabs.search", Duration::from_secs(1))?;
+
+        // 8. Custom keymap override + all 4 locales work in live workspace menu & keyboard dispatch.
+        app.press("id:max-focus-project")?;
+        app.press("id:max-override-key")?;
+        app.wait_for("text:/edge=None active=tabs\\.project can=true max=false/")?;
+        app.press_key("alt+m")?;
+        app.wait_for("text:/edge=Some\\(Left\\) active=tabs\\.project can=true max=true/")?;
+        app.press_key("alt+m")?;
+        app.wait_for("text:/edge=None active=tabs\\.project can=true max=false/")?;
+
+        for (button, menu_title, window_title, active_title, label, shortcut_label) in [
+            (
+                "id:max-lang-zhcn",
+                "主菜单",
+                "窗口",
+                "活动工具窗口",
+                "最大化工具窗口",
+                "Alt+M",
+            ),
+            (
+                "id:max-lang-zhtw",
+                "主選單",
+                "視窗",
+                "使用中工具視窗",
+                "最大化工具視窗",
+                "Alt+M",
+            ),
+            (
+                "id:max-lang-ru",
+                "Главное меню",
+                "Окно",
+                "Активное окно инструментов",
+                "Развернуть окно инструмента",
+                "Alt+M",
+            ),
+            (
+                "id:max-lang-en",
+                "Main Menu",
+                "Window",
+                "Active Tool Window",
+                "Maximize Tool Window",
+                "Alt+M",
+            ),
+        ] {
+            app.press(button)?;
+            app.press(menu_title)?;
+            app.press(window_title)?;
+            app.press(active_title)?;
+            app.wait_for(label)?;
+            app.wait_for(shortcut_label)?;
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+            app.press_key("escape")?;
+            app.wait_for_gone(label, Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn maximize_active_tool_isolates_multiple_project_windows() -> Result<(), String> {
+        let holder = tempfile::tempdir().expect("tempdir");
+        let root_a = holder.path().join("max-win-a");
+        let root_b = holder.path().join("max-win-b");
+        std::fs::create_dir_all(&root_a).expect("root_a");
+        std::fs::create_dir_all(&root_b).expect("root_b");
+        static MULTI_MAX_FIXTURE: std::sync::Mutex<
+            Option<(std::path::PathBuf, std::path::PathBuf)>,
+        > = std::sync::Mutex::new(None);
+        *MULTI_MAX_FIXTURE.lock().expect("fixture lock") = Some((root_a, root_b));
+
+        #[component]
+        fn MultiWindowMaximizeHarness() -> impl IntoElement {
+            let (root_a, root_b) = MULTI_MAX_FIXTURE
+                .lock()
+                .expect("fixture lock")
+                .clone()
+                .expect("fixture dirs");
+            let services = crate::services::app_services();
+            let svc_b = services.clone();
+            view()
+                .child(
+                    crate::desktop_window()
+                        .id("max-win-a".to_owned())
+                        .title(|| "Max Win A".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                108,
+                                "max-win-a",
+                                root_a.clone(),
+                                services.clone(),
+                                crate::Appearance::Light,
+                                || {
+                                    let project = dock::Tool::Left(LeftToolTab::Project);
+                                    dock::set_active_tool(Some(project));
+                                    view()
+                                        .flex_col()
+                                        .child(text(move || {
+                                            format!(
+                                                "winA edge={:?} max={} active={}",
+                                                dock::maximized_edge(),
+                                                dock::is_active_tool_maximized(),
+                                                dock::active_tool().map_or("none", |t| t.key()),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Toggle Max A",
+                                                dock::toggle_maximize_active_tool,
+                                            )
+                                            .test_id("win-a-toggle-max"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+                .child(
+                    crate::desktop_window()
+                        .id("max-win-b".to_owned())
+                        .title(|| "Max Win B".to_owned())
+                        .default_size(nsh_core::geometry::size(px(520.), px(420.)))
+                        .content(move || {
+                            crate::projects::mount_test_panel(
+                                109,
+                                "max-win-b",
+                                root_b.clone(),
+                                svc_b.clone(),
+                                crate::Appearance::Dark,
+                                || {
+                                    let previewer = dock::Tool::Right(RightPanelTab::Previewer);
+                                    previewer.set_mode(Mode::Dock);
+                                    dock::set_active_tool(Some(previewer));
+                                    view()
+                                        .flex_col()
+                                        .child(text(move || {
+                                            format!(
+                                                "winB edge={:?} max={} active={}",
+                                                dock::maximized_edge(),
+                                                dock::is_active_tool_maximized(),
+                                                dock::active_tool().map_or("none", |t| t.key()),
+                                            )
+                                        }))
+                                        .child(
+                                            crate::controls::secondary_button(
+                                                "Toggle Max B",
+                                                dock::toggle_maximize_active_tool,
+                                            )
+                                            .test_id("win-b-toggle-max"),
+                                        )
+                                },
+                            )
+                        }),
+                )
+        }
+
+        let mut config = EngineConfig::new(nsh_engine::Root::of::<MultiWindowMaximizeHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        let mut app = Headless::start(config).expect("multi window maximize harness");
+
+        app.wait_for("id:max-win-a >> text:winA edge=None max=false active=tabs.project")?;
+        app.wait_for("id:max-win-b >> text:winB edge=None max=false active=tabs.previewer")?;
+
+        app.press("id:max-win-a >> id:win-a-toggle-max")?;
+        app.wait_for("id:max-win-a >> text:winA edge=Some(Left) max=true active=tabs.project")?;
+        app.wait_for("id:max-win-b >> text:winB edge=None max=false active=tabs.previewer")?;
+
+        app.press("id:max-win-b >> id:win-b-toggle-max")?;
+        app.wait_for("id:max-win-a >> text:winA edge=Some(Left) max=true active=tabs.project")?;
+        app.wait_for("id:max-win-b >> text:winB edge=Some(Right) max=true active=tabs.previewer")?;
+
+        app.press("id:max-win-a >> id:win-a-toggle-max")?;
+        app.wait_for("id:max-win-a >> text:winA edge=None max=false active=tabs.project")?;
+        app.wait_for("id:max-win-b >> text:winB edge=Some(Right) max=true active=tabs.previewer")?;
+        Ok(())
+    }
 }

@@ -1432,10 +1432,24 @@ pub fn menu_action(
     label: impl IntoReactive<SharedString>,
     on_select: impl Fn() + 'static,
 ) -> nsh_base::MenuItemElement {
+    menu_action_with_shortcut(label, "", on_select)
+}
+
+pub(crate) fn menu_action_with_shortcut(
+    label: impl IntoReactive<SharedString>,
+    shortcut: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
+    let shortcut = shortcut.into_reactive();
+    let has_shortcut = shortcut.clone().map(|s| !s.is_empty());
     menu_item()
         .on_select(on_select)
         .px_2p5()
         .py_1p5()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(|s| s.bg(move || theme().accent))
@@ -1447,6 +1461,12 @@ pub fn menu_action(
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().popover_foreground),
         )
+        .child(when(has_shortcut, move || {
+            text(shortcut.clone())
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground)
+        }))
 }
 
 pub(crate) fn menu_action_detail(

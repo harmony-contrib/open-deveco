@@ -300,6 +300,7 @@ actions! {
         "window.resize_right", "ctrl+alt+shift+right", "ctrl+alt+shift+right", || store::dock::can_resize_active(store::dock::ResizeDirection::Right), || store::dock::resize_active(store::dock::ResizeDirection::Right);
         "window.resize_up", "ctrl+alt+shift+up", "ctrl+alt+shift+up", || store::dock::can_resize_active(store::dock::ResizeDirection::Up), || store::dock::resize_active(store::dock::ResizeDirection::Up);
         "window.resize_down", "ctrl+alt+shift+down", "ctrl+alt+shift+down", || store::dock::can_resize_active(store::dock::ResizeDirection::Down), || store::dock::resize_active(store::dock::ResizeDirection::Down);
+        "window.maximize_tool", "mod+shift+'", "", store::dock::can_maximize_active_tool, store::dock::toggle_maximize_active_tool;
         "window.select_next_tab", "mod+shift+]", "", store::dock::can_select_active_tabs, store::dock::select_next_active_tab;
         "window.select_previous_tab", "mod+shift+[", "", store::dock::can_select_active_tabs, store::dock::select_previous_active_tab;
         "window.close_active_tab", "ctrl+shift+f4", "", store::dock::can_close_active_tab, store::dock::close_active_tab;
@@ -734,6 +735,9 @@ pub(crate) fn action_label(id: &str) -> String {
     if id == "window.hide_all_tools" && store::dock::can_restore_all_tools() {
         return nsh_core::t!("window.restore_all_tools");
     }
+    if id == "window.maximize_tool" && store::dock::is_active_tool_maximized() {
+        return nsh_core::t!("window.restore_tool");
+    }
     nsh_core::t!(id)
 }
 
@@ -959,6 +963,8 @@ pub(crate) fn bind(welcome: bool) {
                 crate::bind_main_shortcut(key, || run_dock_shortcut("window.hide_all_tools"));
             } else if action.id == "window.jump_to_last_tool" {
                 crate::bind_main_shortcut(key, || run_dock_shortcut("window.jump_to_last_tool"));
+            } else if action.id == "window.maximize_tool" {
+                crate::bind_main_shortcut(key, || run_dock_shortcut("window.maximize_tool"));
             } else {
                 crate::bind_main_shortcut(key, move || {
                     if (action.enabled)() {
@@ -1388,6 +1394,57 @@ mod tests {
             .insert("tabs.search".into(), String::new());
         for apple in [false, true] {
             assert!(find.keys(&prefs, apple).is_empty());
+        }
+    }
+
+    #[test]
+    fn maximize_tool_window_shortcut_matches_platform_and_respects_presets_and_overrides() {
+        let maximize = ACTIONS
+            .iter()
+            .find(|a| a.id == "window.maximize_tool")
+            .unwrap();
+        let mut prefs = KeymapSettings::default();
+        for (os, apple, expected_label) in [
+            (nsh_core::platform::Os::MacOs, true, "⇧⌘'"),
+            (nsh_core::platform::Os::Windows, false, "Ctrl+Shift+'"),
+            (nsh_core::platform::Os::Linux, false, "Ctrl+Shift+'"),
+        ] {
+            assert_eq!(maximize.keys(&prefs, apple), ["mod+shift+'"]);
+            let stroke = Keystroke::parse_with("mod+shift+'", apple).unwrap();
+            assert!(stroke.reserved(os).is_none());
+            assert_eq!(stroke.label(os, apple), expected_label);
+            let menu_shortcut = nsh_core::desktop::Shortcut::parse("mod+shift+'", apple).unwrap();
+            assert_eq!(menu_shortcut.label_for(os), expected_label);
+        }
+
+        prefs.preset = KeymapPreset::Eclipse;
+        for apple in [false, true] {
+            assert_eq!(maximize.keys(&prefs, apple), ["mod+shift+'"]);
+        }
+
+        for preset in [KeymapPreset::VsCode, KeymapPreset::VisualStudio] {
+            prefs.preset = preset;
+            for apple in [false, true] {
+                assert!(maximize.keys(&prefs, apple).is_empty());
+            }
+        }
+
+        prefs.preset = KeymapPreset::DevEco;
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.maximize_tool".into(), "ctrl+alt+m".into());
+        for apple in [false, true] {
+            assert_eq!(maximize.keys(&prefs, apple), ["ctrl+alt+m"]);
+        }
+        prefs
+            .overrides
+            .entry(KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.maximize_tool".into(), String::new());
+        for apple in [false, true] {
+            assert!(maximize.keys(&prefs, apple).is_empty());
         }
     }
 }
