@@ -367,32 +367,47 @@ pub(crate) fn merge_detached_back() -> bool {
     merged
 }
 
+static HOST_WINDOW_VISIBLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the UI shell whether the platform host root window is always visible
+/// at launch (for example GPUI on Linux, where `SHOWN_AS_OPENED` is true).
+/// Headless tests leave this false so `WorkspaceId(0)` uses `desktop_window("main")`.
+pub fn set_host_window_visible(visible: bool) {
+    HOST_WINDOW_VISIBLE.store(visible, std::sync::atomic::Ordering::Release);
+}
+
+fn host_window_visible() -> bool {
+    HOST_WINDOW_VISIBLE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(crate) fn desktop() -> impl IntoElement {
     launch::install();
-    // GPUI on Linux shows the host root window at launch (`SHOWN_AS_OPENED = true`)
-    // even under window model v2. Mounting WorkspaceId(0) directly in the host
-    // window avoids leaving an empty duplicate "Open-DevEco" window beside it.
+    let inline_main = host_window_visible();
     let host = view().size_full();
-    #[cfg(target_os = "linux")]
-    let host = host.child(when(
-        || global::<Windows>().with(|s| s.windows.iter().any(|w| w.id.0 == 0)),
-        || {
-            let ProjectWindow {
-                id,
-                folders,
-                files,
-                detached_from,
-            } = global::<Windows>()
-                .with_untracked(|s| s.windows.iter().find(|w| w.id.0 == 0).cloned())
-                .expect("initial workspace window");
-            let title = signal(String::from("Open-DevEco"));
-            mount(id, folders, files, title, detached_from.is_some())
-        },
-    ));
+    let host = if inline_main {
+        host.child(when(
+            || global::<Windows>().with(|s| s.windows.iter().any(|w| w.id.0 == 0)),
+            || {
+                let ProjectWindow {
+                    id,
+                    folders,
+                    files,
+                    detached_from,
+                } = global::<Windows>()
+                    .with_untracked(|s| s.windows.iter().find(|w| w.id.0 == 0).cloned())
+                    .expect("initial workspace window");
+                let title = signal(String::from("Open-DevEco"));
+                mount(id, folders, files, title, detached_from.is_some())
+            },
+        ))
+    } else {
+        host
+    };
     host.child(each(
-        || {
+        move || {
             global::<Windows>().with(|s| {
-                if cfg!(target_os = "linux") {
+                if inline_main {
                     s.windows
                         .iter()
                         .filter(|w| w.id.0 != 0)
