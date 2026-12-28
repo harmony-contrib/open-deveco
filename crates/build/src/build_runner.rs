@@ -54,6 +54,18 @@ impl BuildRunner {
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for dir in [
+                home.join(".local/share/fnm/aliases/default/bin"),
+                home.join(".volta/bin"),
+                home.join(".npm-global/bin"),
+                home.join(".local/bin"),
+            ] {
+                if dir.is_dir() && !path_dirs.contains(&dir) {
+                    path_dirs.push(dir);
+                }
+            }
+        }
         let npm_names: &[&str] = if cfg!(windows) {
             &["npm.cmd", "npm.exe", "npm"]
         } else {
@@ -69,14 +81,39 @@ impl BuildRunner {
         {
             path_dirs.push(parent.to_path_buf());
         }
-        self.run_install_command(
-            &npm,
-            &["install", "-g", "@ohos-rs/arkdown"],
-            &env_pairs,
-            &path_dirs,
-            "arkdown",
-            on_log,
-        )?;
+        let mut args = vec!["install", "-g", "@ohos-rs/arkdown"];
+        #[cfg(unix)]
+        let prefix_dir = {
+            // If npm lives under a read-only system/root prefix (such as
+            // DevEco Studio's bundled /opt/devecostudio/tools/node), install
+            // into ~/.local so `npm install -g` succeeds without EACCES.
+            let ro_prefix = npm
+                .parent()
+                .and_then(|bin| bin.parent())
+                .is_some_and(|prefix| {
+                    let lib = prefix.join("lib").join("node_modules");
+                    !is_writable_dir(prefix) || (lib.exists() && !is_writable_dir(&lib))
+                });
+            if ro_prefix {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local"))
+            } else {
+                None
+            }
+        };
+        #[cfg(unix)]
+        let prefix_str = prefix_dir.as_ref().map(|p| {
+            let bin = p.join("bin");
+            if !path_dirs.contains(&bin) {
+                path_dirs.push(bin);
+            }
+            p.display().to_string()
+        });
+        #[cfg(unix)]
+        if let Some(ref prefix) = prefix_str {
+            args.push("--prefix");
+            args.push(prefix.as_str());
+        }
+        self.run_install_command(&npm, &args, &env_pairs, &path_dirs, "arkdown", on_log)?;
         let resolved = Self::resolve_arkdown(toolchain, &path_dirs).ok();
         if let Some(ref path) = resolved {
             on_log(format!("[arkdown] installed at {}", path.display()));
@@ -240,6 +277,22 @@ fn resolve_tool(
             "{tool} not found. Install {tool} or configure its path in Toolchains"
         ))
     })
+}
+
+#[cfg(unix)]
+fn is_writable_dir(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".open-deveco-write-check-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(all(test, unix))]

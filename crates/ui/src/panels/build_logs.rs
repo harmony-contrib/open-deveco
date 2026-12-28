@@ -710,39 +710,53 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
                                 .disabled(store::arkdown_installing),
                             ),
                     )
-                    .child(when(store::arkdown_installing, || {
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                view()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .bg(|| theme().muted)
-                                    .child(
-                                        view()
-                                            .h_full()
-                                            .w(move || {
-                                                relative(
-                                                    (store::arkdown_install_percent() as f32
-                                                        / 100.0)
-                                                        .clamp(0.05, 1.0),
-                                                )
-                                            })
-                                            .bg(|| theme().ring),
-                                    ),
-                            )
-                            .child(
-                                text(store::arkdown_install_detail)
-                                    .w_full()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                    }))
+                    .child(when(
+                        || {
+                            store::arkdown_installing()
+                                || !store::arkdown_install_detail().is_empty()
+                        },
+                        || {
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_1()
+                                .child(when(store::arkdown_installing, || {
+                                    view()
+                                        .w_full()
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(|| theme().muted)
+                                        .child(
+                                            view()
+                                                .h_full()
+                                                .w(move || {
+                                                    relative(
+                                                        (store::arkdown_install_percent() as f32
+                                                            / 100.0)
+                                                            .clamp(0.05, 1.0),
+                                                    )
+                                                })
+                                                .bg(|| theme().ring),
+                                        )
+                                }))
+                                .child(
+                                    text(store::arkdown_install_detail)
+                                        .w_full()
+                                        .whitespace_normal()
+                                        .text_size(px(11.0))
+                                        .text_color(|| {
+                                            if !store::arkdown_installing()
+                                                && store::arkdown_install_percent() == 0
+                                            {
+                                                theme().destructive
+                                            } else {
+                                                theme().muted_foreground
+                                            }
+                                        }),
+                                )
+                        },
+                    ))
             },
         ))
         .child(when(
@@ -792,39 +806,53 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
                                 .disabled(store::ohpm_rs_installing),
                             ),
                     )
-                    .child(when(store::ohpm_rs_installing, || {
-                        view()
-                            .w_full()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                view()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .bg(|| theme().muted)
-                                    .child(
-                                        view()
-                                            .h_full()
-                                            .w(move || {
-                                                relative(
-                                                    (store::ohpm_rs_install_percent() as f32
-                                                        / 100.0)
-                                                        .clamp(0.05, 1.0),
-                                                )
-                                            })
-                                            .bg(|| theme().ring),
-                                    ),
-                            )
-                            .child(
-                                text(store::ohpm_rs_install_detail)
-                                    .w_full()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(|| theme().muted_foreground),
-                            )
-                    }))
+                    .child(when(
+                        || {
+                            store::ohpm_rs_installing()
+                                || !store::ohpm_rs_install_detail().is_empty()
+                        },
+                        || {
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .gap_1()
+                                .child(when(store::ohpm_rs_installing, || {
+                                    view()
+                                        .w_full()
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(|| theme().muted)
+                                        .child(
+                                            view()
+                                                .h_full()
+                                                .w(move || {
+                                                    relative(
+                                                        (store::ohpm_rs_install_percent() as f32
+                                                            / 100.0)
+                                                            .clamp(0.05, 1.0),
+                                                    )
+                                                })
+                                                .bg(|| theme().ring),
+                                        )
+                                }))
+                                .child(
+                                    text(store::ohpm_rs_install_detail)
+                                        .w_full()
+                                        .whitespace_normal()
+                                        .text_size(px(11.0))
+                                        .text_color(|| {
+                                            if !store::ohpm_rs_installing()
+                                                && store::ohpm_rs_install_percent() == 0
+                                            {
+                                                theme().destructive
+                                            } else {
+                                                theme().muted_foreground
+                                            }
+                                        }),
+                                )
+                        },
+                    ))
             },
         ))
         .child(
