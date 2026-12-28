@@ -673,7 +673,8 @@ fn project_menu(max_width: Memo<f32>) -> impl IntoElement {
                 .min_w(px(0.))
                 .overflow_hidden()
                 .max_w(move || px(max_width.get()))
-                .h(px(30.))
+                .min_h(px(30.))
+                .py_1()
                 .px_1()
                 .flex_row()
                 .items_center()
@@ -918,7 +919,8 @@ fn toolbar_selector(
         .label(label.clone())
         .focusable(true)
         .cursor_pointer()
-        .h(px(30.))
+        .min_h(px(30.))
+        .py_1()
         .min_w(px(0.))
         .max_w(max_width)
         .overflow_hidden()
@@ -1018,7 +1020,10 @@ impl ToolbarPopup {
     fn actions(self, id: &'static str, width: f32, content: View) -> impl IntoElement {
         scroll()
             .test_id(id)
-            .w(px(width))
+            .w(move || {
+                let base = width * crate::controls::text_scale().min(2.0);
+                px(base.min((nsh_core::element::window().width.0 - 24.0).max(width)))
+            })
             .max_h(move || {
                 let height = self
                     .room
@@ -1044,7 +1049,8 @@ fn popup_row_action(
         .on_press(move || {
             menu.dispatch(&on_press);
         })
-        .h(px(27.))
+        .min_h(px(27.))
+        .py_1()
         .w_full()
         .px_2()
         .flex_row()
@@ -1067,7 +1073,8 @@ fn popup_row_action(
                 .child(
                     text(label)
                         .min_w(px(0.))
-                        .truncate()
+                        .flex_1()
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .text_color(|| theme().popover_foreground),
                 ),
@@ -1075,6 +1082,9 @@ fn popup_row_action(
         .when_some(shortcut.filter(|s| !s.is_empty()), |v, keys| {
             v.child(
                 text(keys)
+                    .flex_shrink(1.)
+                    .min_w(px(0.))
+                    .whitespace_normal()
                     .text_size(px(11.))
                     .text_color(|| theme().muted_foreground),
             )
@@ -1285,7 +1295,8 @@ fn emulator_menu_row(
     }
     view()
         .test_id(&format!("toolbar.emulator.row-{emu_id}"))
-        .h(px(36.))
+        .min_h(px(36.))
+        .py_1()
         .w_full()
         .px_2()
         .flex_row()
@@ -1475,7 +1486,8 @@ fn simulator_menu_row(
         .test_id(&format!("toolbar.simulator.row-{}", target.id()))
         .focusable(true)
         .accessibility_label(label)
-        .h(px(38.))
+        .min_h(px(38.))
+        .py_1()
         .w_full()
         .px_2()
         .flex_row()
@@ -1607,7 +1619,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                             store::group_online_devices(&online_devs, &platforms);
                         let empty_row = |key: &'static str| -> AnyElement {
                             view()
-                                .h(px(30.))
+                                .min_h(px(30.))
+                                .py_1()
                                 .px_2()
                                 .flex_row()
                                 .items_center()
@@ -1643,7 +1656,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                 .on_press(move || {
                                     menu.dispatch(|| store::select_device(id.clone()))
                                 })
-                                .h(px(38.))
+                                .min_h(px(38.))
+                                .py_1()
                                 .w_full()
                                 .px_2()
                                 .flex_row()
@@ -1766,7 +1780,8 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                                 };
                                 items.push(
                                     view()
-                                        .h(px(30.))
+                                        .min_h(px(30.))
+                                        .py_1()
                                         .w_full()
                                         .px_2()
                                         .flex_row()
@@ -3044,11 +3059,21 @@ fn module_config_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl I
         ))
 }
 
+fn status_bar_height() -> f32 {
+    let base = crate::theme::display::status_bar_height();
+    let scale = crate::controls::text_scale();
+    if scale > 1.0 {
+        base.max(12.0 * scale * 1.2 + 12.0)
+    } else {
+        base
+    }
+}
+
 fn status_bar() -> impl IntoElement {
     let width = signal(px(0.));
     view()
         .test_id("workspace-footer")
-        .h(move || px(crate::theme::display::status_bar_height()))
+        .h(move || px(crate::theme::display::status_bar_height().max(status_bar_height())))
         .w_full()
         .flex_shrink_0()
         .child(
@@ -3064,7 +3089,7 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
     let compact = move || width.get() < px(700.);
     let spacing = move || px(if compact() { 0. } else { 4. });
     view()
-        .h(move || px(crate::theme::display::status_bar_height()))
+        .h(move || px(crate::theme::display::status_bar_height().max(status_bar_height())))
         .flex_shrink_0()
         .min_w(move || width.get())
         .px(move || px(crate::theme::display::status_bar_padding_x(compact())))
@@ -3110,8 +3135,9 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
                             .tooltip(hint_tooltip(tr("tabs.problems")))
                             .cursor_pointer()
                             .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
-                            .h(px(18.0))
-                            .px_1()
+                            .min_h(px(18.0))
+                            .py_0p5()
+                            .px_1p5()
                             .flex_shrink_0()
                             .flex_row()
                             .items_center()
@@ -3186,8 +3212,9 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
                             .cursor_pointer()
                             .tooltip(hint_tooltip(|| store::sdk_notice().unwrap_or_default()))
                             .on_press(store::open_sdk_manager)
-                            .h(px(18.0))
-                            .px_1()
+                            .min_h(px(18.0))
+                            .py_0p5()
+                            .px_1p5()
                             .flex_shrink_0()
                             .flex_row()
                             .items_center()
@@ -3252,7 +3279,8 @@ fn status_items(width: Signal<Points>) -> impl IntoElement {
                                 .items_center()
                                 .gap_1()
                                 .px_1p5()
-                                .h(px(22.))
+                                .min_h(px(22.))
+                                .py_0p5()
                                 .rounded(px(3.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(|| theme().accent))

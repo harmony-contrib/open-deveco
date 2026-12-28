@@ -100,6 +100,17 @@ pub(crate) fn any_overlay_open() -> bool {
         || floating_menu_state().with(|state| state.current.is_some())
 }
 
+/// Current interface text multiplier (1.0 at the default 14 pt text size).
+/// Controls keep their desktop minimum at 1.0 and grow with larger text.
+pub(crate) fn text_scale() -> f32 {
+    font_scale().max(1.0)
+}
+
+/// Caps a popup at the current window's width so wrapped rows stay on screen.
+fn popup_width_limit(min_width: f32) -> impl Fn() -> Points + Copy + 'static {
+    move || px((nsh_core::element::window().width.0 - 16.0).max(min_width))
+}
+
 /// NSH buttons own keyboard activation but leave the visible focus style to the IDE.
 pub(crate) fn button() -> ButtonElement {
     nsh_base::button().focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
@@ -295,6 +306,9 @@ fn action_button(
     }
     action.child(
         text(label)
+            .min_w(px(0.0))
+            .flex_shrink(1.)
+            .whitespace_normal()
             .text_size(px(12.5))
             .line_height(LineHeight::Normal)
             .font_weight(FontWeight::MEDIUM)
@@ -385,7 +399,7 @@ fn field_frame_shell() -> View {
 }
 
 pub(crate) fn field_frame() -> View {
-    field_frame_shell().h(px(30.0))
+    field_frame_flex(30.0)
 }
 
 /// A field frame whose height follows its text at larger interface font sizes
@@ -685,7 +699,8 @@ fn tab_face(
             ..Default::default()
         })
         .focusable(focusable)
-        .h(px(26.0))
+        .min_h(px(26.0))
+        .py_1()
         .px_2p5()
         .items_center()
         .justify_center()
@@ -712,7 +727,8 @@ pub fn tab_item(
     tab()
         .selected(selected)
         .on_press(move |_: &()| on_press())
-        .h(px(26.0))
+        .min_h(px(26.0))
+        .py_1()
         .px_2p5()
         .items_center()
         .justify_center()
@@ -813,6 +829,7 @@ impl TabList {
             .role(AccessibilityRole::Tablist)
             .accessibility_orientation(Some(nsh_core::geometry::Axis::Horizontal))
             .flex_row()
+            .flex_wrap()
             .items_center();
         for (index, spec) in specs.into_iter().enumerate() {
             let node = element_ref();
@@ -1091,7 +1108,8 @@ pub(crate) fn grouped_tabs(
                 .accessibility_description(crate::i18n::tr("window.group_tabs"))
                 .focusable(true)
                 .cursor_pointer()
-                .h(px(28.))
+                .min_h(px(28.))
+                .py_1()
                 .px_2()
                 .flex_row()
                 .items_center()
@@ -1104,7 +1122,9 @@ pub(crate) fn grouped_tabs(
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .child(
                     text(active)
-                        .max_w(px(168.))
+                        .min_w(px(0.))
+                        .flex_shrink(1.)
+                        .max_w(move || px(168. * text_scale()))
                         .truncate()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
@@ -1176,7 +1196,7 @@ fn grouped_tab_row(
                     text(label)
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate()
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(|| theme().popover_foreground),
@@ -1295,6 +1315,7 @@ pub(crate) fn config_menu_with_state(
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(220.0))
+                .max_w(popup_width_limit(220.0))
                 .rounded(move || theme().radius)
                 .bg(move || theme().popover)
                 .border_1()
@@ -1311,7 +1332,8 @@ pub(crate) fn config_menu_with_state(
 /// 只读状态胶囊。
 pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     view()
-        .h(px(28.0))
+        .min_h(px(28.0))
+        .py_1()
         .px_2p5()
         .items_center()
         .justify_center()
@@ -1331,6 +1353,7 @@ pub(crate) fn popup_menu() -> nsh_base::MenuElement {
     track_menu(menu()).offset(px(3.)).popup_style(|s| {
         s.p_1()
             .min_w(px(196.))
+            .max_w(popup_width_limit(196.))
             .rounded(|| theme().radius)
             .bg(|| theme().popover)
             .border_1()
@@ -1355,6 +1378,7 @@ pub(crate) fn icon_menu_with_state(
         view()
             .w(px(size))
             .h(px(size))
+            .flex_shrink_0()
             .disabled(disabled)
             .disabled_style(|s| s.opacity(0.45))
             .accessible(true)
@@ -1392,6 +1416,7 @@ pub(crate) fn top_menu_with_state(
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(176.0))
+                .max_w(popup_width_limit(176.0))
                 .rounded(move || theme().radius)
                 .bg(move || theme().popover)
                 .border_1()
@@ -1457,6 +1482,8 @@ pub(crate) fn menu_action_with_shortcut(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
+                .min_w(px(0.0))
+                .whitespace_normal()
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().popover_foreground),
@@ -1524,6 +1551,8 @@ pub(crate) fn menu_action_row<E: IntoElement>(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -1531,12 +1560,16 @@ pub(crate) fn menu_action_row<E: IntoElement>(
                     view()
                         .w(px(15.0))
                         .h(px(15.0))
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .child(leading),
                 )
                 .child(
                     text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
@@ -1544,6 +1577,9 @@ pub(crate) fn menu_action_row<E: IntoElement>(
         )
         .child(when(has_shortcut, move || {
             text(shortcut.clone())
+                .flex_shrink(1.)
+                .min_w(px(0.0))
+                .whitespace_normal()
                 .text_size(px(11.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground)
@@ -1589,12 +1625,16 @@ pub(crate) fn menu_action_row_detail<E: IntoElement>(
                 .flex_col()
                 .child(
                     text(label)
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
                 )
                 .child(
                     text(detail)
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(11.0))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
@@ -1654,7 +1694,13 @@ fn menu_choice_action_row(
             move || mark.get(),
             || lucide_icon(Lucide::Check, 13.0, move || color(theme().ring)),
         ))
-        .indicator_style(|s| s.size(px(15.0)).mr(px(8.0)).items_center().justify_center())
+        .indicator_style(|s| {
+            s.size(px(15.0))
+                .flex_shrink_0()
+                .mr(px(8.0))
+                .items_center()
+                .justify_center()
+        })
         .on_select(on_select)
         .min_h(px(26.0))
         .py_1()
@@ -1676,12 +1722,18 @@ fn menu_choice_action_row(
                 .gap_4()
                 .child(
                     text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
                 )
                 .child(when(has_shortcut, move || {
                     text(shortcut.clone())
+                        .flex_shrink(1.)
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground)
@@ -1709,7 +1761,13 @@ fn menu_choice_action_row_detail(
             move || mark.get(),
             || lucide_icon(Lucide::Check, 13.0, move || color(theme().ring)),
         ))
-        .indicator_style(|s| s.size(px(15.0)).mr(px(8.0)).items_center().justify_center())
+        .indicator_style(|s| {
+            s.size(px(15.0))
+                .flex_shrink_0()
+                .mr(px(8.0))
+                .items_center()
+                .justify_center()
+        })
         .on_select(on_select)
         .min_h(px(38.0))
         .px_2()
@@ -1728,12 +1786,16 @@ fn menu_choice_action_row_detail(
                 .flex_col()
                 .child(
                     text(label)
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
                 )
                 .child(
                     text(detail)
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(11.0))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
@@ -1901,6 +1963,7 @@ pub fn with_context_menu(
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(218.0))
+                .max_w(popup_width_limit(218.0))
                 .rounded(move || theme().radius)
                 .bg(move || theme().popover)
                 .border_1()
@@ -1952,6 +2015,8 @@ pub(crate) fn context_menu_action_with_shortcut(
         .style_when(disabled, |s| s.opacity(0.45))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -1959,6 +2024,7 @@ pub(crate) fn context_menu_action_with_shortcut(
                     view()
                         .w(px(15.0))
                         .h(px(15.0))
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .when_some(icon, |v, icon| {
@@ -1969,6 +2035,9 @@ pub(crate) fn context_menu_action_with_shortcut(
                 )
                 .child(
                     text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
@@ -1977,6 +2046,9 @@ pub(crate) fn context_menu_action_with_shortcut(
         .when_some(shortcut, |v, key_hint| {
             v.child(
                 text(key_hint)
+                    .flex_shrink(1.)
+                    .min_w(px(0.0))
+                    .whitespace_normal()
                     .text_size(px(11.5))
                     .line_height(LineHeight::Normal)
                     .text_color(move || theme().muted_foreground),
@@ -2069,6 +2141,8 @@ fn context_submenu_trigger(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -2076,6 +2150,7 @@ fn context_submenu_trigger(
                     view()
                         .w(px(15.0))
                         .h(px(15.0))
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .when_some(icon, |v, icon| {
@@ -2086,6 +2161,9 @@ fn context_submenu_trigger(
                 )
                 .child(
                     text(label)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_normal()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().popover_foreground),
@@ -2422,7 +2500,8 @@ pub fn badge_pill(
     tint: impl Fn() -> AdaptiveColor + Copy + 'static,
 ) -> impl IntoElement {
     view()
-        .h(px(20.0))
+        .min_h(px(20.0))
+        .py_0p5()
         .px_2()
         .flex_row()
         .items_center()
@@ -2441,7 +2520,8 @@ pub fn badge_pill(
 /// 版本号 / 标签只读徽章（如 `1.2.0`、`API 12`）。
 pub fn version_badge(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     view()
-        .h(px(20.0))
+        .min_h(px(20.0))
+        .py_0p5()
         .px_1p5()
         .flex_row()
         .items_center()
@@ -2469,8 +2549,10 @@ pub fn scope_chip(
     button()
         .selected(move || active.get())
         .on_press(on_press)
-        .h(px(24.0))
+        .min_h(px(24.0))
+        .py_1()
         .px_2p5()
+        .flex_row()
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
@@ -2495,6 +2577,8 @@ pub fn scope_chip(
         .disabled_style(|s| s.opacity(0.45))
         .child(
             text(label)
+                .min_w(px(0.0))
+                .whitespace_normal()
                 .text_size(px(12.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::MEDIUM)
@@ -2717,6 +2801,7 @@ pub(crate) fn state_checkbox(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .indicator_style(|s| {
             s.size(px(16.))
+                .flex_shrink_0()
                 .rounded(px(3.))
                 .border_1()
                 .items_center()
@@ -2744,6 +2829,10 @@ pub(crate) fn state_checkbox(
         ))
         .child(
             text(label)
+                .flex_1()
+                .min_w(px(0.0))
+                .whitespace_normal()
+                .line_height(LineHeight::Normal)
                 .text_size(px(13.))
                 .text_color(|| theme().foreground),
         )
@@ -2817,7 +2906,12 @@ pub(crate) fn confirm_delete(
         })
         .child(
             view()
-                .w(px(308.))
+                .w(move || {
+                    px((308.0 * text_scale().min(2.0))
+                        .min(nsh_core::element::window().width.0 - 32.0)
+                        .max(220.0))
+                })
+                .max_w(relative(1.0))
                 .flex_col()
                 .p_3()
                 .gap_2()
@@ -2828,10 +2922,16 @@ pub(crate) fn confirm_delete(
                 .border_color(|| theme().border)
                 .child(
                     text(options.title.unwrap_or_default())
+                        .line_height(LineHeight::Normal)
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(text(options.description.unwrap_or_default()).text_size(px(13.)))
+                .child(
+                    text(options.description.unwrap_or_default())
+                        .whitespace_normal()
+                        .line_height(LineHeight::Normal)
+                        .text_size(px(13.)),
+                )
                 .child(buttons),
         )
 }
@@ -2867,13 +2967,13 @@ pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
         })
         .value(move || Some(SharedString::from(active().to_string())))
         .trigger(
-            select_trigger()
-                .h(px(25.))
+            select_trigger_flex(25.)
                 .element_ref(&field)
                 .child(
                     text(move || tr(entries[active()].1)())
                         .truncate()
                         .flex_1()
+                        .min_w(px(0.))
                         .text_size(px(12.)),
                 )
                 .child(lucide_icon(Lucide::ChevronDown, 12., || {
@@ -2883,6 +2983,7 @@ pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
         .popup_style(|s| {
             s.p_1()
                 .min_w(px(196.))
+                .max_w(popup_width_limit(196.))
                 .bg(|| theme().popover)
                 .rounded_md()
                 .border_1()
@@ -2891,7 +2992,11 @@ pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
         })
         .item_class("focus:bg-accent hover:bg-accent")
         .render_item(|e: &nsh_base::SelectEntry| {
-            text(e.title.clone()).text_size(px(13.)).px_2().py_1()
+            text(e.title.clone())
+                .line_height(LineHeight::Normal)
+                .text_size(px(13.))
+                .px_2()
+                .py_1()
         })
         .on_change(move |v: &Option<SharedString>| {
             if let Some(i) = v.as_ref().and_then(|s| s.parse::<usize>().ok())
@@ -3756,6 +3861,226 @@ mod tests {
                 .accessibility_state("role:menuitemradio[Size]")?
                 .checked,
             Some(Checked::True)
+        );
+        Ok(())
+    }
+
+    #[component]
+    fn LargeTextShowcase() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        view()
+            .size_full()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                view()
+                    .test_id("button-row")
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(primary_button("Применить", || {}).test_id("primary-long"))
+                    .child(secondary_button("取消", || {}).test_id("secondary-zh"))
+                    .child(secondary_button("Cancel", || {}).test_id("secondary-en")),
+            )
+            .child(
+                popup_menu()
+                    .trigger(
+                        view()
+                            .test_id("menu-trigger")
+                            .accessible(true)
+                            .label("Menu")
+                            .focusable(true)
+                            .cursor_pointer()
+                            .min_h(px(24.))
+                            .py_1()
+                            .px_2()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                            .child(text("Menu")),
+                    )
+                    .child(
+                        icon_menu_check_action(
+                            || true,
+                            "Настроить цвета для людей с нарушением восприятия красного и зелёного",
+                            || {},
+                        )
+                        .test_id("menu-check-long")
+                        .close_on_select(false),
+                    )
+                    .child(
+                        icon_menu_radio_action(|| true, "为红绿色觉障碍调整颜色", || {})
+                            .test_id("menu-radio-zh")
+                            .close_on_select(false),
+                    )
+                    .child(
+                        icon_menu_action(
+                            Some(Lucide::FolderOpen),
+                            "Adjust colors for red-green vision deficiency",
+                            Some("Ctrl+Alt+Shift+F".into()),
+                            || {},
+                        )
+                        .test_id("menu-action-en")
+                        .close_on_select(false),
+                    ),
+            )
+            .child(
+                view()
+                    .test_id("pill-slot")
+                    .flex_row()
+                    .gap_2()
+                    .child(status_pill("API 12"))
+                    .child(badge_pill("Beta", || theme().ring)),
+            )
+            .child(
+                view()
+                    .test_id("checkbox-slot")
+                    .w(px(420.))
+                    .child(state_checkbox(
+                        || "为红绿色觉障碍调整颜色".into(),
+                        || nsh_core::Checked::True,
+                        || false,
+                        |_| {},
+                    )),
+            )
+    }
+
+    fn layout_bounds(
+        app: &Headless,
+        test_id: &str,
+    ) -> Result<nsh_core::geometry::Bounds<Points>, String> {
+        let nodes = app.screen().layout_nodes();
+        let target = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(test_id))
+            .ok_or_else(|| format!("missing layout for {test_id}"))?;
+        let mut contained = 0;
+        for node in nodes.iter().filter(|node| node.text.is_some()) {
+            let mut parent = node.parent;
+            let mut belongs = false;
+            for _ in 0..64 {
+                if parent == target.id {
+                    belongs = true;
+                    break;
+                }
+                if parent == nsh_core::ROOT_ID {
+                    break;
+                }
+                let Some(ancestor) = nodes.iter().find(|candidate| candidate.id == parent) else {
+                    break;
+                };
+                parent = ancestor.parent;
+            }
+            if !belongs {
+                continue;
+            }
+            if node.bounds.left() + px(0.5) < target.bounds.left()
+                || node.bounds.right() - px(0.5) > target.bounds.right()
+                || node.bounds.top() + px(0.5) < target.bounds.top()
+                || node.bounds.bottom() - px(0.5) > target.bounds.bottom()
+            {
+                return Err(format!(
+                    "text escapes {test_id}: text {:?} in {:?}",
+                    node.bounds, target.bounds
+                ));
+            }
+            contained += 1;
+        }
+        if contained == 0 {
+            return Err(format!("{test_id} rendered no text"));
+        }
+        Ok(target.bounds)
+    }
+
+    #[test]
+    fn large_interface_text_grows_buttons_menu_rows_and_pills() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<LargeTextShowcase>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = Size::new(px(900.), px(1100.));
+        let mut app = Headless::start(config).expect("large text controls");
+        app.wait_for("id:primary-long")?;
+        let desktop_button_height = layout_bounds(&app, "primary-long")?.size.height;
+
+        for size in [14_u16, 36, 72] {
+            let scale = f32::from(size) / 14.;
+            app.set_environment("interface font size", |env| env.font_scale = scale)?;
+            app.wait_until(
+                &format!("button text at {size}pt"),
+                std::time::Duration::from_secs(2),
+                |screen| {
+                    screen
+                        .span_style("text:/Применить/")
+                        .is_ok_and(|style| (style.font_size.0 - 12.5 * scale).abs() < 0.2)
+                },
+            )?;
+
+            for id in [
+                "primary-long",
+                "secondary-zh",
+                "secondary-en",
+                "pill-slot",
+                "checkbox-slot",
+            ] {
+                let bounds = layout_bounds(&app, id)?;
+                assert!(
+                    bounds.size.height.0 + 0.5 >= 11.0 * scale,
+                    "{id} is shorter than its scaled text at {size}pt: {bounds:?}"
+                );
+            }
+            let button = layout_bounds(&app, "primary-long")?;
+            if size == 14 {
+                assert!(
+                    (button.size.height.0 - desktop_button_height.0).abs() < 0.5
+                        && button.size.height <= px(34.),
+                    "default density changed: {button:?}"
+                );
+            } else {
+                assert!(
+                    button.size.height > desktop_button_height,
+                    "button did not grow at {size}pt: {button:?}"
+                );
+            }
+
+            app.press("id:menu-trigger")?;
+            app.wait_for("id:menu-check-long")?;
+            let mut previous = None;
+            for id in ["menu-check-long", "menu-radio-zh", "menu-action-en"] {
+                let bounds = layout_bounds(&app, id)?;
+                assert!(
+                    bounds.size.height.0 + 0.5 >= 11.0 * scale,
+                    "{id} row is shorter than its scaled text at {size}pt: {bounds:?}"
+                );
+                if let Some(before) = previous {
+                    assert!(
+                        bounds.top() + px(0.5) >= before,
+                        "menu rows overlap at {size}pt: {:?} then {bounds:?}",
+                        before
+                    );
+                }
+                previous = Some(bounds.bottom());
+            }
+            app.press_key("escape")?;
+            app.wait_for_gone("id:menu-check-long", std::time::Duration::from_secs(1))?;
+        }
+
+        // Returning to the default text size restores desktop density.
+        app.set_environment("interface font size", |env| env.font_scale = 1.0)?;
+        app.wait_until(
+            "button text back at 14pt",
+            std::time::Duration::from_secs(2),
+            |screen| {
+                screen
+                    .span_style("text:/Применить/")
+                    .is_ok_and(|style| (style.font_size.0 - 12.5).abs() < 0.2)
+            },
+        )?;
+        let restored = layout_bounds(&app, "primary-long")?;
+        assert!(
+            (restored.size.height.0 - desktop_button_height.0).abs() < 0.5,
+            "button did not return to desktop height: {restored:?} vs {desktop_button_height:?}"
         );
         Ok(())
     }

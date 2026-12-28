@@ -74,6 +74,18 @@ fn tab_id(group: GroupId, name: &str) -> String {
     format!("{}{name}", group.prefix())
 }
 
+/// Desktop tab height at the default text size, growing with large interface
+/// text so the tab label never overflows its row.
+fn tab_row_height() -> f32 {
+    let base = crate::theme::display::editor_tab_bar_height();
+    let scale = crate::controls::text_scale();
+    if scale > 1.0 {
+        base.max(13.5 * scale * 1.2 + 12.0)
+    } else {
+        base
+    }
+}
+
 fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement {
     let Tab { index, group } = tab;
     let active =
@@ -116,7 +128,7 @@ fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement 
         })
         .relative()
         .when(vertical, |v| v.w_full().pr_2())
-        .h(move || px(crate::theme::display::editor_tab_height()))
+        .h(move || px(crate::theme::display::editor_tab_height().max(tab_row_height() - 1.0)))
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -426,11 +438,11 @@ fn tab_bar_inner(group: GroupId, vertical: bool, right: bool) -> impl IntoElemen
         .when(!vertical, |v| {
             v.w_full()
                 .h(move || {
-                    let bar_h = crate::theme::display::editor_tab_bar_height();
+                    let row = crate::theme::display::editor_tab_bar_height().max(tab_row_height());
                     px(if layout.get() == TabsLayout::MultipleRows {
-                        height.get().clamp(bar_h, 120.)
+                        height.get().clamp(row, row * 3.0)
                     } else {
-                        bar_h
+                        row
                     })
                 })
                 .flex_row()
