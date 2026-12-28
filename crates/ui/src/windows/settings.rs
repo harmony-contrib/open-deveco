@@ -1763,6 +1763,13 @@ mod tests {
 
         // Chrome text follows the interface size command...
         wait_span_font(&mut app, "text:/UI font size|界面字号/", 27.)?;
+        // Reveal the font-size control inside the scrolling body after the
+        // larger interface font makes the stacked footer taller.
+        reveal_in_scroll(
+            &mut app,
+            "id:settings-page-scroll",
+            "id:appearance.font_size",
+        )?;
         // ...and the appearance rows reflow without clipping or overlap.
         let bounds = |id: &str| -> Result<nsh_core::geometry::Bounds<Points>, String> {
             let layout = app

@@ -3060,7 +3060,13 @@ fn module_config_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl I
 }
 
 fn status_bar_height() -> f32 {
-    32.0_f32.max(12.0 * crate::controls::text_scale() * 1.2 + 12.0)
+    let base = crate::theme::display::status_bar_height();
+    let scale = crate::controls::text_scale();
+    if scale > 1.0 {
+        base.max(12.0 * scale * 1.2 + 12.0)
+    } else {
+        base
+    }
 }
 
 fn status_bar() -> impl IntoElement {

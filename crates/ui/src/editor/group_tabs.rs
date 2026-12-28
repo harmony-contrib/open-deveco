@@ -77,7 +77,13 @@ fn tab_id(group: GroupId, name: &str) -> String {
 /// Desktop tab height at the default text size, growing with large interface
 /// text so the tab label never overflows its row.
 fn tab_row_height() -> f32 {
-    40.0_f32.max(13.5 * crate::controls::text_scale() * 1.2 + 12.0)
+    let base = crate::theme::display::editor_tab_bar_height();
+    let scale = crate::controls::text_scale();
+    if scale > 1.0 {
+        base.max(13.5 * scale * 1.2 + 12.0)
+    } else {
+        base
+    }
 }
 
 fn tab_item(tab: Tab, max_title: Memo<f32>, vertical: bool) -> impl IntoElement {
