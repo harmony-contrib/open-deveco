@@ -47,16 +47,9 @@ pub(crate) fn api_window(tool: Tool) -> Window {
                 .text_color(|| theme().foreground)
                 .child(
                     viewport::title_bar(34.)
-                        .child(viewport::centered_title().child(section("source.api"))),
-                )
-                .child(
-                    row()
-                        .h(px(38.))
-                        .px_3()
-                        .flex_shrink_0()
                         .border_b_1()
                         .border_color(|| theme().border)
-                        .child(section("source.api")),
+                        .child(viewport::centered_title().child(section("source.api"))),
                 )
                 .child(body(true))
         },
