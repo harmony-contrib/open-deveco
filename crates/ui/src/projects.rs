@@ -385,6 +385,26 @@ pub(crate) fn confirm_exit_enabled() -> bool {
 #[derive(Clone, Default)]
 struct ExitConfirm(bool);
 
+pub(crate) fn request_exit_confirm() {
+    let target = global::<Focused>().get_untracked().0;
+    let owner = global::<Mounted>().with_untracked(|m| {
+        m.0.get(&target)
+            .or_else(|| m.0.get(&WorkspaceId(0)))
+            .or_else(|| m.0.values().next())
+            .map(|(owner, _)| *owner)
+    });
+    if let Some(owner) = owner {
+        owner.run(|| local::<ExitConfirm>().set(ExitConfirm(true)));
+    } else {
+        nsh_core::element::desktop::quit();
+    }
+}
+
+fn dismiss_exit_confirm() {
+    local::<ExitConfirm>().set(ExitConfirm(false));
+    nsh_core::element::desktop::cancel_quit_request();
+}
+
 /// Tells the UI shell whether the platform host root window is always visible
 /// at launch (for example GPUI on Linux, where `SHOWN_AS_OPENED` is true).
 /// Headless tests leave this false so `WorkspaceId(0)` uses `desktop_window("main")`.
@@ -546,7 +566,7 @@ fn exit_confirm_overlay(id: WorkspaceId, window: WindowRef) -> impl IntoElement 
         || local::<ExitConfirm>().with(|s| s.0),
         move || {
             let confirm_window = window.clone();
-            crate::modals::dismiss_on_escape(|| local::<ExitConfirm>().set(ExitConfirm(false)));
+            crate::modals::dismiss_on_escape(dismiss_exit_confirm);
             view()
                 .test_id("exit-confirm-dialog")
                 .absolute()
@@ -583,7 +603,7 @@ fn exit_confirm_overlay(id: WorkspaceId, window: WindowRef) -> impl IntoElement 
                                     .child(
                                         crate::controls::secondary_button(
                                             crate::i18n::tr("modals.cancel"),
-                                            || local::<ExitConfirm>().set(ExitConfirm(false)),
+                                            dismiss_exit_confirm,
                                         )
                                         .test_id("exit-confirm-cancel"),
                                     )
@@ -593,6 +613,7 @@ fn exit_confirm_overlay(id: WorkspaceId, window: WindowRef) -> impl IntoElement 
                                             move || {
                                                 local::<ExitConfirm>().set(ExitConfirm(false));
                                                 finish_close(id, &confirm_window);
+                                                nsh_core::element::desktop::quit();
                                             },
                                         )
                                         .test_id("exit-confirm-ok"),

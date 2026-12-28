@@ -64,6 +64,9 @@ pub fn App() -> impl IntoElement {
     } else {
         set_quit_mode(QuitMode::LastWindowClosed);
     }
+    if projects::confirm_exit_enabled() {
+        nsh_core::element::desktop::on_quit_request(projects::request_exit_confirm);
+    }
     nsh_core::element::desktop::on_app_quit(|| async { projects::save_all() });
     projects::desktop()
 }
