@@ -5166,6 +5166,8 @@ tips:
 maintenance:
   about: "关于 Open-DevEco"
   exit: "退出"
+  exit_confirm_title: "确认退出 Open-DevEco？"
+  exit_confirm_message: "确定要关闭当前窗口并退出 Open-DevEco 吗？"
   copy_close: "复制并关闭"
   copy_hint: "复制文本到剪贴板"
   copy_failed: "复制失败，请重试。"

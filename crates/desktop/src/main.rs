@@ -335,12 +335,17 @@ fn main() -> ExitCode {
     // even under window model v2. Mount WorkspaceId(0) directly in the host window
     // so Linux does not show an empty duplicate "Open-DevEco" window beside it.
     open_deveco_ui::set_host_window_visible(cfg!(target_os = "linux"));
+    open_deveco_ui::set_confirm_exit(true);
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
+    let mut root = platform::Root::of::<open_deveco_ui::App>().url_schemes(["file"]);
+    if cfg!(target_os = "linux") {
+        let mut main_window = nsh_core::desktop::MainWindowOptions::default();
+        main_window.attributes.close_on_press = Some(false);
+        root = root.main_window(main_window);
+    }
     let status = platform::run_app(
-        platform::AppSource::Rust(
-            platform::Root::of::<open_deveco_ui::App>().url_schemes(["file"]),
-        ),
+        platform::AppSource::Rust(root),
         zoom::options(platform::AppOptions {
             // NSH uses the host title in native About, Hide and Quit labels.
             // The visible window sets its own localized title.

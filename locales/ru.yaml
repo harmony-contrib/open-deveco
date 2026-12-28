@@ -5166,6 +5166,8 @@ tips:
 maintenance:
   about: "Об Open-DevEco"
   exit: "Выход"
+  exit_confirm_title: "Выйти из Open-DevEco?"
+  exit_confirm_message: "Вы уверены, что хотите закрыть это окно и выйти из Open-DevEco?"
   copy_close: "Копировать и закрыть"
   copy_hint: "Скопировать текст в буфер обмена"
   copy_failed: "Не удалось скопировать. Повторите попытку."

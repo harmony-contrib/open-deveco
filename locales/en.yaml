@@ -5166,6 +5166,8 @@ tips:
 maintenance:
   about: "About Open-DevEco"
   exit: "Exit"
+  exit_confirm_title: "Exit Open-DevEco?"
+  exit_confirm_message: "Are you sure you want to close this window and exit Open-DevEco?"
   copy_close: "Copy and Close"
   copy_hint: "Copy text to clipboard"
   copy_failed: "Copy failed. Please try again."

@@ -369,6 +369,21 @@ pub(crate) fn merge_detached_back() -> bool {
 
 static HOST_WINDOW_VISIBLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static CONFIRM_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enables the "Exit Open-DevEco?" confirmation prompt on main window close.
+/// Enabled by the desktop host; headless tests leave it off so existing
+/// close-lifecycle tests keep closing immediately.
+pub fn set_confirm_exit(enabled: bool) {
+    CONFIRM_EXIT.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn confirm_exit_enabled() -> bool {
+    CONFIRM_EXIT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[derive(Clone, Default)]
+struct ExitConfirm(bool);
 
 /// Tells the UI shell whether the platform host root window is always visible
 /// at launch (for example GPUI on Linux, where `SHOWN_AS_OPENED` is true).
@@ -475,21 +490,15 @@ fn mount(
             global::<Focused>().set(Focused(id));
         }
     });
+    let on_close_window = window.clone();
     window.on_close_press(move |_| {
-        let is_last = global::<Windows>().with_untracked(|s| s.windows.len() == 1);
-        if is_last {
-            launch::remember();
+        if confirm_exit_enabled()
+            && (id.0 == 0 || global::<Windows>().with_untracked(|s| s.windows.len() == 1))
+        {
+            local::<ExitConfirm>().set(ExitConfirm(true));
+            return;
         }
-        crate::theme::restore();
-        store::session::save();
-        if store::build_busy() {
-            store::cancel_active_build();
-        }
-        store::debug_sessions::reset();
-        store::run_output::reset();
-        if host_window_visible() && id.0 == 0 {
-            nsh_core::element::desktop::quit();
-        }
+        finish_close(id, &on_close_window);
     });
     cleanup(move || {
         global::<Mounted>().update(|m| {
@@ -502,7 +511,97 @@ fn mount(
         launch::documents(files);
     }
     effect(move || title.set(store::window_title()));
-    crate::root_content()
+    let close_win = window.clone();
+    view()
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .relative()
+        .child(crate::root_content())
+        .child(exit_confirm_overlay(id, close_win))
+}
+
+fn finish_close(id: WorkspaceId, window: &WindowRef) {
+    let is_last = global::<Windows>().with_untracked(|s| s.windows.len() == 1);
+    if is_last {
+        launch::remember();
+    }
+    crate::theme::restore();
+    store::session::save();
+    if store::build_busy() {
+        store::cancel_active_build();
+    }
+    store::debug_sessions::reset();
+    store::run_output::reset();
+    if host_window_visible() && id.0 == 0 {
+        nsh_core::element::desktop::quit();
+    } else if !is_last || !host_window_visible() {
+        global::<Windows>().update(|s| s.windows.retain(|w| w.id != id));
+        window.close();
+    }
+}
+
+fn exit_confirm_overlay(id: WorkspaceId, window: WindowRef) -> impl IntoElement {
+    when(
+        || local::<ExitConfirm>().with(|s| s.0),
+        move || {
+            let confirm_window = window.clone();
+            crate::modals::dismiss_on_escape(|| local::<ExitConfirm>().set(ExitConfirm(false)));
+            view()
+                .test_id("exit-confirm-dialog")
+                .absolute()
+                .inset_0()
+                .z_index(200)
+                .items_center()
+                .justify_center()
+                .bg(|| nsh_base::theme().background.opacity(0.65))
+                .child(
+                    view()
+                        .w(px(400.))
+                        .max_w(relative(0.9))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(|| nsh_base::theme().border)
+                        .bg(|| nsh_base::theme().popover)
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .child(
+                            crate::modals::dialogs::dialog_surface(
+                                crate::icons::Lucide::Info,
+                                "maintenance.exit_confirm_title",
+                            )
+                            .child(
+                                view().w_full().p_4().child(
+                                    text(crate::i18n::tr("maintenance.exit_confirm_message"))
+                                        .text_size(px(13.))
+                                        .whitespace_normal()
+                                        .text_color(|| nsh_base::theme().popover_foreground),
+                                ),
+                            )
+                            .child(
+                                crate::modals::dialogs::dialog_footer()
+                                    .child(
+                                        crate::controls::secondary_button(
+                                            crate::i18n::tr("modals.cancel"),
+                                            || local::<ExitConfirm>().set(ExitConfirm(false)),
+                                        )
+                                        .test_id("exit-confirm-cancel"),
+                                    )
+                                    .child(
+                                        crate::controls::primary_button(
+                                            crate::i18n::tr("maintenance.exit"),
+                                            move || {
+                                                local::<ExitConfirm>().set(ExitConfirm(false));
+                                                finish_close(id, &confirm_window);
+                                            },
+                                        )
+                                        .test_id("exit-confirm-ok"),
+                                    ),
+                            ),
+                        ),
+                )
+        },
+    )
 }
 
 #[derive(Clone, Default)]
