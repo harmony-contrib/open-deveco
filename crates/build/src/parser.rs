@@ -327,6 +327,14 @@ pub(crate) fn output_header(line: &str) -> bool {
     line.trim().starts_with("Build outputs (")
 }
 
+fn strip_output_status(line: &str) -> &str {
+    let trimmed = line.trim();
+    trimmed
+        .strip_suffix(" [unsigned]")
+        .or_else(|| trimmed.strip_suffix(" [signed]"))
+        .unwrap_or(trimmed)
+}
+
 /// Arkdown reports outputs for dependencies too. Restrict the summary to the selected
 /// module, product, target and extension. Quiet builds can only return a new/modified file.
 pub fn discover_artifact(
@@ -339,7 +347,12 @@ pub fn discover_artifact(
         lines[i + 1..]
             .iter()
             .take_while(|line| line.starts_with("  "))
-            .filter_map(|line| req.workspace_root.join(line.trim()).canonicalize().ok())
+            .filter_map(|line| {
+                req.workspace_root
+                    .join(strip_output_status(line))
+                    .canonicalize()
+                    .ok()
+            })
             .collect::<HashSet<_>>()
     });
     candidates(req).into_iter().find(|path| match &reported {

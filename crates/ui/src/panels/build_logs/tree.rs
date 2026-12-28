@@ -328,10 +328,8 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
             let item = rows
                 .node(move || rank, 2, anchor, || None, || {})
                 .on_press(move || {
-                    if m.selection.get_untracked() == key {
-                        open(&issue);
-                    }
                     m.selection.set(key);
+                    open(&issue);
                 });
             let menu_diag = d.clone();
             let menu_message = message.clone();

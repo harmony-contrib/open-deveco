@@ -53,3 +53,33 @@ fn source_arrows_only_apply_to_the_preceding_compiler_header() {
     assert_eq!(results[0].message, "unused variable");
     assert_eq!(results[0].file, Path::new("workspace/src/actual.rs"));
 }
+
+#[test]
+fn discover_artifact_strips_signing_status_suffixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let out_dir = root.join("entry/build/default/outputs/default");
+    fs::create_dir_all(&out_dir).unwrap();
+    let hap = out_dir.join("entry-default-unsigned.hap");
+    fs::write(&hap, b"hap").unwrap();
+    let req = BuildRequest {
+        workspace_root: root.to_path_buf(),
+        module_name: "entry".into(),
+        product_name: "default".into(),
+        target_name: "default".into(),
+        target: Some(BuildTarget::Hap),
+        ..Default::default()
+    };
+    for suffix in [" [unsigned]", " [signed]", ""] {
+        let lines = vec![
+            "Build outputs (2):".to_owned(),
+            format!("  {}{}", hap.display(), suffix),
+            format!("  {}", out_dir.join("pack.info").display()),
+        ];
+        assert_eq!(
+            discover_artifact(&req, &lines, std::time::SystemTime::UNIX_EPOCH),
+            Some(hap.clone()),
+            "failed for suffix {suffix:?}"
+        );
+    }
+}
