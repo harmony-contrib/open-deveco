@@ -81,6 +81,7 @@ pub(super) fn repair_label(kind: BuildSyncRepair) -> SharedString {
     let key = match kind {
         BuildSyncRepair::InstallSdk => "build_sync.repair_install_sdk",
         BuildSyncRepair::InstallArkdown => "build_sync.repair_install_arkdown",
+        BuildSyncRepair::InstallOhpmRs => "build_sync.repair_install_ohpm_rs",
         BuildSyncRepair::ConfigureSigning => "build_sync.repair_configure_signing",
         BuildSyncRepair::InstallDependencies => "build_sync.repair_install_dependencies",
         BuildSyncRepair::ConfigureCmake => "build_sync.repair_configure_cmake",
@@ -95,7 +96,7 @@ pub(super) fn repair_label(kind: BuildSyncRepair) -> SharedString {
 pub(super) fn repair_icon(kind: BuildSyncRepair) -> Lucide {
     match kind {
         BuildSyncRepair::InstallSdk => Lucide::PackageSearch,
-        BuildSyncRepair::InstallArkdown => Lucide::Download,
+        BuildSyncRepair::InstallArkdown | BuildSyncRepair::InstallOhpmRs => Lucide::Download,
         BuildSyncRepair::ConfigureSigning => Lucide::Key,
         BuildSyncRepair::InstallDependencies => Lucide::Package,
         BuildSyncRepair::ConfigureCmake => Lucide::Wrench,
@@ -110,6 +111,7 @@ pub(super) fn run_repair(action: &BuildSyncAction) {
     match action.kind {
         BuildSyncRepair::InstallSdk => store::open_sdk_manager(),
         BuildSyncRepair::InstallArkdown => store::install_arkdown(),
+        BuildSyncRepair::InstallOhpmRs => store::install_ohpm_rs(),
         BuildSyncRepair::ConfigureSigning => crate::windows::signing::open_signing_configs(),
         BuildSyncRepair::InstallDependencies => store::trigger_sync(),
         BuildSyncRepair::ConfigureCmake => {
@@ -204,6 +206,7 @@ pub(super) fn failure_label(failure: BuildSyncFailure) -> String {
     let key = match failure {
         BuildSyncFailure::SdkMissing => "build_sync.failure_sdk_missing",
         BuildSyncFailure::ArkdownMissing => "build_sync.failure_arkdown_missing",
+        BuildSyncFailure::OhpmRsMissing => "build_sync.failure_ohpm_rs_missing",
         BuildSyncFailure::SigningMissing => "build_sync.failure_signing_missing",
         BuildSyncFailure::DependenciesMissing => "build_sync.failure_dependencies",
         BuildSyncFailure::CmakeConfig => "build_sync.failure_cmake",
@@ -649,6 +652,11 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
         m.summary
             .with(|s| store::output_reports_missing_arkdown(&logs, s.sync.as_ref()))
     });
+    let missing_ohpm_rs = computed(move || {
+        let logs = output::lines(page);
+        m.summary
+            .with(|s| store::output_reports_missing_ohpm_rs(&logs, s.sync.as_ref()))
+    });
     view()
         .test_id("build-content")
         .flex_1()
@@ -699,6 +707,53 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
                         )
                         .test_id("build-install-arkdown")
                         .disabled(store::arkdown_installing),
+                    )
+            },
+        ))
+        .child(when(
+            move || missing_ohpm_rs.get(),
+            || {
+                view()
+                    .test_id("build-install-ohpm-rs-banner")
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .bg(|| theme().card)
+                    .border_b_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
+                                color(crate::theme::warning())
+                            }))
+                            .child(
+                                text(tr("build_sync.failure_ohpm_rs_missing"))
+                                    .text_size(px(12.5))
+                                    .text_color(|| theme().foreground),
+                            ),
+                    )
+                    .child(
+                        crate::controls::primary_icon_button(
+                            Lucide::Download,
+                            move || {
+                                if store::ohpm_rs_installing() {
+                                    tr("build_sync.installing_ohpm_rs")()
+                                } else {
+                                    tr("build_sync.repair_install_ohpm_rs")()
+                                }
+                            },
+                            store::install_ohpm_rs,
+                        )
+                        .test_id("build-install-ohpm-rs")
+                        .disabled(store::ohpm_rs_installing),
                     )
             },
         ))

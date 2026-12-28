@@ -53,10 +53,6 @@ impl BuildRunner {
         toolchain: &ToolchainSettings,
         on_log: &mut (dyn FnMut(String) + Send),
     ) -> CoreResult<Option<PathBuf>> {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        use std::sync::atomic::Ordering;
-
         let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
         let npm_names: &[&str] = if cfg!(windows) {
             &["npm.cmd", "npm.exe", "npm"]
@@ -73,17 +69,97 @@ impl BuildRunner {
         {
             path_dirs.push(parent.to_path_buf());
         }
+        self.run_install_command(
+            &npm,
+            &["install", "-g", "@ohos-rs/arkdown"],
+            &env_pairs,
+            &path_dirs,
+            "arkdown",
+            on_log,
+        )?;
+        let resolved = Self::resolve_arkdown(toolchain, &path_dirs).ok();
+        if let Some(ref path) = resolved {
+            on_log(format!("[arkdown] installed at {}", path.display()));
+        } else {
+            on_log("[arkdown] installation completed".into());
+        }
+        Ok(resolved)
+    }
 
-        let mut cmd = Command::new(&npm);
-        cmd.args(["install", "-g", "@ohos-rs/arkdown"])
+    pub(super) fn install_ohpm_rs_cli(
+        &self,
+        toolchain: &ToolchainSettings,
+        on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        let (env_pairs, mut path_dirs) = crate::runner::toolchain_env_and_paths(toolchain);
+        if let Some(cargo_home) = toolchain
+            .cargo_home
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            path_dirs.push(PathBuf::from(cargo_home).join("bin"));
+        }
+        let cargo_names: &[&str] = if cfg!(windows) {
+            &["cargo.exe", "cargo"]
+        } else {
+            &["cargo"]
+        };
+        let cargo = resolve_executable(None, cargo_names, &path_dirs).ok_or_else(|| {
+            CoreError::ProcessFailed(
+                "cargo not found. Install Rust/Cargo or configure CARGO_HOME in Toolchains".into(),
+            )
+        })?;
+        if let Some(parent) = cargo.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            path_dirs.push(parent.to_path_buf());
+        }
+        let args = [
+            "install",
+            "--git",
+            "https://github.com/harmony-contrib/ohpm-rs.git",
+            "--tag",
+            "ohpm-cli-v0.7.0",
+            "ohpm-cli",
+        ];
+        self.run_install_command(&cargo, &args, &env_pairs, &path_dirs, "ohpm-rs", on_log)?;
+        let names: &[&str] = if cfg!(windows) {
+            &["ohpm-rs.exe", "ohpmrs.exe"]
+        } else {
+            &["ohpm-rs", "ohpmrs"]
+        };
+        let resolved = resolve_executable(None, names, &path_dirs);
+        if let Some(ref path) = resolved {
+            on_log(format!("[ohpm-rs] installed at {}", path.display()));
+        } else {
+            on_log("[ohpm-rs] installation completed".into());
+        }
+        Ok(resolved)
+    }
+
+    fn run_install_command(
+        &self,
+        program: &std::path::Path,
+        args: &[&str],
+        env_pairs: &[(String, String)],
+        path_dirs: &[PathBuf],
+        label: &str,
+        on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<()> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::Ordering;
+
+        let mut cmd = Command::new(program);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (k, v) in &env_pairs {
+        for (k, v) in env_pairs {
             cmd.env(k, v);
         }
         if !path_dirs.is_empty() {
-            let mut merged = path_dirs.clone();
+            let mut merged = path_dirs.to_vec();
             if let Some(existing) = std::env::var_os("PATH") {
                 merged.extend(std::env::split_paths(&existing));
             }
@@ -92,11 +168,11 @@ impl BuildRunner {
             }
         }
 
-        on_log(format!("$ {} install -g @ohos-rs/arkdown", npm.display()));
+        on_log(format!("$ {} {}", program.display(), args.join(" ")));
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| CoreError::ProcessFailed(format!("failed to start npm: {e}")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            CoreError::ProcessFailed(format!("failed to start {}: {e}", program.display()))
+        })?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -106,7 +182,7 @@ impl BuildRunner {
         ]
         .into_iter()
         .flatten()
-        .map(|reader: Box<dyn std::io::Read + Send>| {
+        .map(|reader| {
             let tx = tx.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
@@ -122,30 +198,25 @@ impl BuildRunner {
             if self.cancel_flag.load(Ordering::SeqCst) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(CoreError::ProcessFailed(
-                    "arkdown installation cancelled".into(),
-                ));
+                return Err(CoreError::ProcessFailed(format!(
+                    "{label} installation cancelled"
+                )));
             }
         }
         for handle in handles {
             let _ = handle.join();
         }
-        let status = child
-            .wait()
-            .map_err(|e| CoreError::ProcessFailed(format!("failed to wait for npm: {e}")))?;
+        let status = child.wait().map_err(|e| {
+            CoreError::ProcessFailed(format!("failed to wait for {}: {e}", program.display()))
+        })?;
         if !status.success() {
             return Err(CoreError::ProcessFailed(format!(
-                "npm install -g @ohos-rs/arkdown exited with status {status}"
+                "{} {} exited with status {status}",
+                program.display(),
+                args.join(" ")
             )));
         }
-
-        let resolved = Self::resolve_arkdown(toolchain, &path_dirs).ok();
-        if let Some(ref path) = resolved {
-            on_log(format!("[arkdown] installed at {}", path.display()));
-        } else {
-            on_log("[arkdown] installation completed".into());
-        }
-        Ok(resolved)
+        Ok(())
     }
 }
 

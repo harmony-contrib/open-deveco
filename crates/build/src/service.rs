@@ -173,6 +173,13 @@ impl BuildService for BuildRunner {
     ) -> CoreResult<Option<PathBuf>> {
         self.install_arkdown_cli(toolchain, on_log)
     }
+    fn install_ohpm_rs(
+        &self,
+        toolchain: &ToolchainSettings,
+        on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        self.install_ohpm_rs_cli(toolchain, on_log)
+    }
     fn hvigor_tasks(
         &self,
         req: &BuildRequest,

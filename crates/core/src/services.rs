@@ -2380,6 +2380,15 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<Option<PathBuf>> {
         Err(crate::CoreError::NotImplemented("install_arkdown"))
     }
+    /// Install `ohpm-rs` (`ohpm-cli-v0.7.0`) via Cargo, streaming output lines
+    /// to `on_log`. Returns the resolved executable path when discoverable.
+    fn install_ohpm_rs(
+        &self,
+        _toolchain: &ToolchainSettings,
+        _on_log: &mut (dyn FnMut(String) + Send),
+    ) -> CoreResult<Option<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("install_ohpm_rs"))
+    }
     /// Present on hosts that can pair the current project with a build node.
     fn companion(&self) -> Option<&dyn CompanionService> {
         None

@@ -33,6 +33,112 @@ pub fn arkdown_installing() -> bool {
     arkdown_install_flag().get()
 }
 
+fn ohpm_rs_install_flag() -> Signal<bool> {
+    crate::projects::local::<OhpmRsInstalling>().with_untracked(|s| s.0)
+}
+
+#[derive(Clone)]
+struct OhpmRsInstalling(Signal<bool>);
+
+impl Default for OhpmRsInstalling {
+    fn default() -> Self {
+        Self(signal(false))
+    }
+}
+
+pub fn ohpm_rs_installing() -> bool {
+    ohpm_rs_install_flag().get()
+}
+
+pub(crate) fn output_reports_missing_ohpm_rs(
+    logs: &[SharedString],
+    sync: Option<&BuildSyncReport>,
+) -> bool {
+    fn phase_missing(phase: &BuildSyncPhase) -> bool {
+        phase.failure == Some(BuildSyncFailure::OhpmRsMissing)
+            || phase
+                .repairs
+                .iter()
+                .any(|a| a.kind == BuildSyncRepair::InstallOhpmRs)
+            || phase.children.iter().any(phase_missing)
+    }
+    if sync.is_some_and(|report| report.phases.iter().any(phase_missing)) {
+        return true;
+    }
+    logs.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        (lower.contains("ohpm-rs") || lower.contains("ohpmrs"))
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("required")
+                || lower.contains("invalid ohpm-rs path"))
+    })
+}
+
+pub fn install_ohpm_rs() {
+    let flag = ohpm_rs_install_flag();
+    if flag.get_untracked() {
+        return;
+    }
+    flag.set(true);
+    let services = app_services();
+    let toolchain = state().with_untracked(|s| s.toolchain.clone());
+    let (log_tx, log_rx) = mpsc::channel::<String>();
+
+    state().update(|s| {
+        s.open_tool(BottomTab::BuildOutput);
+        build_output::select(build_output::Page::Tools);
+        push_log(
+            s,
+            format!(
+                "[ohpm-rs] {}",
+                nsh_core::t!("build_sync.installing_ohpm_rs")
+            ),
+        );
+    });
+
+    let save_services = services.clone();
+    spawn(async move {
+        let result = blocking(move || {
+            let mut emit = move |line: String| {
+                let _ = log_tx.send(line);
+            };
+            services
+                .build
+                .install_ohpm_rs(&toolchain, &mut emit)
+                .map_err(|e| e.to_string())
+        })
+        .await;
+        while let Ok(line) = log_rx.try_recv() {
+            state().update(|s| push_log(s, line));
+        }
+        flag.set(false);
+        match result.map_err(|e| e.to_string()).and_then(|r| r) {
+            Ok(resolved) => {
+                state().update(|s| {
+                    if let Some(ref path) = resolved {
+                        let value = path.display().to_string();
+                        s.toolchain.ohpm_path = Some(value.clone());
+                        s.toolchain_draft.ohpm_path = Some(value);
+                        let _ = save_services.project.save_toolchain_settings(&s.toolchain);
+                    }
+                    push_log(
+                        s,
+                        format!("[ohpm-rs] {}", nsh_core::t!("build_sync.installed_ohpm_rs")),
+                    );
+                    s.status_message = StatusText::Key("build_sync.installed_ohpm_rs");
+                });
+            }
+            Err(err) => {
+                state().update(|s| {
+                    push_log(s, format!("[ohpm-rs] {err}"));
+                    s.status_message = StatusText::Custom(err.into());
+                });
+            }
+        }
+    });
+}
+
 pub(crate) fn output_reports_missing_arkdown(
     logs: &[SharedString],
     sync: Option<&BuildSyncReport>,

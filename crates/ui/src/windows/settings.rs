@@ -737,14 +737,41 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
                 .child(options::highlight(
                     query,
                     "settings.rust_build_label",
-                    field_row(
-                        Lucide::Code,
-                        "settings.rust_build_label",
-                        tr_string("settings.rust_build_placeholder"),
-                        PathPickerKind::File,
-                        store::draft_ohpm_path,
-                        store::set_draft_ohpm_path,
-                    ),
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(field_row(
+                            Lucide::Code,
+                            "settings.rust_build_label",
+                            tr_string("settings.rust_build_placeholder"),
+                            PathPickerKind::File,
+                            store::draft_ohpm_path,
+                            store::set_draft_ohpm_path,
+                        ))
+                        .child(when(
+                            || {
+                                validate_path(PathPickerKind::File, &store::draft_ohpm_path())
+                                    != PathValidation::Ready
+                            },
+                            || {
+                                view().flex_row().justify_end().child(
+                                    secondary_icon_button(
+                                        Lucide::Download,
+                                        move || {
+                                            if store::ohpm_rs_installing() {
+                                                tr("build_sync.installing_ohpm_rs")()
+                                            } else {
+                                                tr("build_sync.repair_install_ohpm_rs")()
+                                            }
+                                        },
+                                        store::install_ohpm_rs,
+                                    )
+                                    .test_id("settings-install-ohpm-rs")
+                                    .disabled(store::ohpm_rs_installing),
+                                )
+                            },
+                        )),
                 ))
                 .child(options::highlight(
                     query,

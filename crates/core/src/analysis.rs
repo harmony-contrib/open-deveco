@@ -1089,6 +1089,7 @@ impl BuildSyncStatus {
 pub enum BuildSyncFailure {
     SdkMissing,
     ArkdownMissing,
+    OhpmRsMissing,
     SigningMissing,
     DependenciesMissing,
     CmakeConfig,
@@ -1104,6 +1105,7 @@ pub enum BuildSyncRepair {
     #[default]
     InstallSdk,
     InstallArkdown,
+    InstallOhpmRs,
     ConfigureSigning,
     InstallDependencies,
     ConfigureCmake,
@@ -1118,6 +1120,7 @@ impl BuildSyncRepair {
         match self {
             Self::InstallSdk => "install-sdk",
             Self::InstallArkdown => "install-arkdown",
+            Self::InstallOhpmRs => "install-ohpm-rs",
             Self::ConfigureSigning => "configure-signing",
             Self::InstallDependencies => "install-dependencies",
             Self::ConfigureCmake => "configure-cmake",
