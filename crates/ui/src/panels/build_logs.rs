@@ -671,43 +671,78 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
                     .w_full()
                     .px_3()
                     .py_2()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1p5()
                     .bg(|| theme().card)
                     .border_b_1()
                     .border_color(|| theme().border)
                     .child(
                         view()
+                            .w_full()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
-                                color(crate::theme::warning())
-                            }))
                             .child(
-                                text(tr("build_sync.failure_arkdown_missing"))
-                                    .text_size(px(12.5))
-                                    .text_color(|| theme().foreground),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(
+                                        Lucide::TriangleExclamationPoint,
+                                        14.,
+                                        || color(crate::theme::warning()),
+                                    ))
+                                    .child(
+                                        text(tr("build_sync.failure_arkdown_missing"))
+                                            .text_size(px(12.5))
+                                            .text_color(|| theme().foreground),
+                                    ),
+                            )
+                            .child(
+                                crate::controls::primary_icon_button(
+                                    Lucide::Download,
+                                    store::arkdown_install_label,
+                                    store::install_arkdown,
+                                )
+                                .test_id("build-install-arkdown")
+                                .disabled(store::arkdown_installing),
                             ),
                     )
-                    .child(
-                        crate::controls::primary_icon_button(
-                            Lucide::Download,
-                            move || {
-                                if store::arkdown_installing() {
-                                    tr("build_sync.installing_arkdown")()
-                                } else {
-                                    tr("build_sync.repair_install_arkdown")()
-                                }
-                            },
-                            store::install_arkdown,
-                        )
-                        .test_id("build-install-arkdown")
-                        .disabled(store::arkdown_installing),
-                    )
+                    .child(when(store::arkdown_installing, || {
+                        view()
+                            .w_full()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(|| theme().muted)
+                                    .child(
+                                        view()
+                                            .h_full()
+                                            .w(move || {
+                                                relative(
+                                                    (store::arkdown_install_percent() as f32
+                                                        / 100.0)
+                                                        .clamp(0.05, 1.0),
+                                                )
+                                            })
+                                            .bg(|| theme().ring),
+                                    ),
+                            )
+                            .child(
+                                text(store::arkdown_install_detail)
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                    }))
             },
         ))
         .child(when(
@@ -718,43 +753,78 @@ fn content(page: Page, tree: Signal<bool>, warnings: Signal<bool>, wrap: Signal<
                     .w_full()
                     .px_3()
                     .py_2()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1p5()
                     .bg(|| theme().card)
                     .border_b_1()
                     .border_color(|| theme().border)
                     .child(
                         view()
+                            .w_full()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 14., || {
-                                color(crate::theme::warning())
-                            }))
                             .child(
-                                text(tr("build_sync.failure_ohpm_rs_missing"))
-                                    .text_size(px(12.5))
-                                    .text_color(|| theme().foreground),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(
+                                        Lucide::TriangleExclamationPoint,
+                                        14.,
+                                        || color(crate::theme::warning()),
+                                    ))
+                                    .child(
+                                        text(tr("build_sync.failure_ohpm_rs_missing"))
+                                            .text_size(px(12.5))
+                                            .text_color(|| theme().foreground),
+                                    ),
+                            )
+                            .child(
+                                crate::controls::primary_icon_button(
+                                    Lucide::Download,
+                                    store::ohpm_rs_install_label,
+                                    store::install_ohpm_rs,
+                                )
+                                .test_id("build-install-ohpm-rs")
+                                .disabled(store::ohpm_rs_installing),
                             ),
                     )
-                    .child(
-                        crate::controls::primary_icon_button(
-                            Lucide::Download,
-                            move || {
-                                if store::ohpm_rs_installing() {
-                                    tr("build_sync.installing_ohpm_rs")()
-                                } else {
-                                    tr("build_sync.repair_install_ohpm_rs")()
-                                }
-                            },
-                            store::install_ohpm_rs,
-                        )
-                        .test_id("build-install-ohpm-rs")
-                        .disabled(store::ohpm_rs_installing),
-                    )
+                    .child(when(store::ohpm_rs_installing, || {
+                        view()
+                            .w_full()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(|| theme().muted)
+                                    .child(
+                                        view()
+                                            .h_full()
+                                            .w(move || {
+                                                relative(
+                                                    (store::ohpm_rs_install_percent() as f32
+                                                        / 100.0)
+                                                        .clamp(0.05, 1.0),
+                                                )
+                                            })
+                                            .bg(|| theme().ring),
+                                    ),
+                            )
+                            .child(
+                                text(store::ohpm_rs_install_detail)
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                    }))
             },
         ))
         .child(

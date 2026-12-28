@@ -610,13 +610,7 @@ fn sdk_toolchain_group(query: Signal<String>) -> impl IntoElement {
                                 view().flex_row().justify_end().child(
                                     secondary_icon_button(
                                         Lucide::Download,
-                                        move || {
-                                            if store::arkdown_installing() {
-                                                tr("build_sync.installing_arkdown")()
-                                            } else {
-                                                tr("build_sync.repair_install_arkdown")()
-                                            }
-                                        },
+                                        store::arkdown_install_label,
                                         store::install_arkdown,
                                     )
                                     .test_id("settings-install-arkdown")
@@ -758,13 +752,7 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
                                 view().flex_row().justify_end().child(
                                     secondary_icon_button(
                                         Lucide::Download,
-                                        move || {
-                                            if store::ohpm_rs_installing() {
-                                                tr("build_sync.installing_ohpm_rs")()
-                                            } else {
-                                                tr("build_sync.repair_install_ohpm_rs")()
-                                            }
-                                        },
+                                        store::ohpm_rs_install_label,
                                         store::install_ohpm_rs,
                                     )
                                     .test_id("settings-install-ohpm-rs")
