@@ -5596,4 +5596,259 @@ mod tests {
         }
         Ok(())
     }
+
+    #[component]
+    fn MoveToMenuHarness() -> impl IntoElement {
+        use store::dock::{LOCATIONS, Mode, Slot, Tool};
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::En);
+        crate::plugins::initialize();
+        crate::workbench::apply_keymap(Default::default());
+        store::seed_plugin_editor();
+
+        let native = menus(true);
+        let custom = menus(false);
+        let move_menu = move |is_native: bool| {
+            let items = if is_native { native() } else { custom() };
+            let window_menu = items
+                .into_iter()
+                .find(|item| item.key == Some("menu.window"))
+                .expect("Window menu");
+            let active = window_menu
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("window.active_tool"))
+                .expect("Active Tool Window menu");
+            active
+                .children
+                .into_iter()
+                .find(|item| item.key == Some("stripe.move_to"))
+                .expect("Move to submenu")
+        };
+
+        // 1. Editor focused -> Move to submenu and all 6 slot children are disabled with run == None.
+        let idle_custom = move_menu(false);
+        let idle_native = move_menu(true);
+        assert!(idle_custom.disabled && idle_native.disabled);
+        assert_eq!(idle_custom.label, "Move to");
+        assert_eq!(idle_native.label, "Move to");
+        assert_eq!(
+            idle_custom
+                .children
+                .iter()
+                .map(|c| c.key.unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "window.move_to_left_top",
+                "window.move_to_left_bottom",
+                "window.move_to_bottom_left",
+                "window.move_to_bottom_right",
+                "window.move_to_right_bottom",
+                "window.move_to_right_top",
+            ]
+        );
+        assert_eq!(
+            idle_custom
+                .children
+                .iter()
+                .map(|c| (c.label.as_str(), c.disabled, c.run.is_none()))
+                .collect::<Vec<_>>(),
+            [
+                ("Left Top", true, true),
+                ("Left Bottom", true, true),
+                ("Bottom Left", true, true),
+                ("Bottom Right", true, true),
+                ("Right Bottom", true, true),
+                ("Right Top", true, true),
+            ]
+        );
+        for (slot, _) in LOCATIONS {
+            assert!(!(crate::workbench::action(
+                store::dock::move_to_action_key(slot)
+            )
+            .enabled)());
+        }
+
+        // 2. Focus Bookmarks -> Move to submenu enables, current slot disables, other 5 slots move cleanly.
+        let bookmarks = Tool::Left(store::LeftToolTab::Bookmarks);
+        bookmarks.set_mode(Mode::Dock);
+        let mut sequence = [
+            Slot::LeftTop,
+            Slot::LeftBottom,
+            Slot::BottomLeft,
+            Slot::BottomRight,
+            Slot::RightBottom,
+            Slot::RightTop,
+            Slot::LeftTop,
+        ]
+        .into_iter();
+        let initial_target = sequence.next().unwrap();
+        let first_menu = move_menu(false);
+        assert!(!first_menu.disabled);
+        let initial_idx = LOCATIONS
+            .iter()
+            .position(|(s, _)| *s == bookmarks.slot())
+            .unwrap();
+        assert!(first_menu.children[initial_idx].disabled);
+        assert!(first_menu.children[initial_idx].run.is_none());
+
+        for target in std::iter::once(initial_target).chain(sequence) {
+            if bookmarks.slot() == target {
+                continue;
+            }
+            let target_key = store::dock::move_to_action_key(target);
+            let menu_now = move_menu(false);
+            let item = menu_now
+                .children
+                .iter()
+                .find(|c| c.key == Some(target_key))
+                .expect("target move slot item");
+            assert!(!item.disabled && item.run.is_some());
+            (item.run.as_ref().unwrap())();
+
+            assert_eq!(bookmarks.slot(), target);
+            assert!(bookmarks.visible());
+            assert_eq!(bookmarks.mode(), Mode::Dock);
+            assert_eq!(store::dock::active_tool(), Some(bookmarks));
+
+            let updated_custom = move_menu(false);
+            let updated_native = move_menu(true);
+            for (i, (slot, _)) in LOCATIONS.iter().enumerate() {
+                let is_current = *slot == target;
+                assert_eq!(updated_custom.children[i].disabled, is_current);
+                assert_eq!(updated_custom.children[i].run.is_none(), is_current);
+                assert_eq!(updated_native.children[i].disabled, is_current);
+                assert_eq!(updated_native.children[i].run.is_none(), is_current);
+                assert_eq!(
+                    (crate::workbench::action(store::dock::move_to_action_key(*slot)).enabled)(),
+                    !is_current
+                );
+            }
+        }
+
+        // 3. Returning focus to Editor disables Move to submenu; re-focusing Bookmarks + Distraction Free
+        // disables both custom & native Move to submenus cleanly without changing slot.
+        store::dock::set_active_tool(None);
+        assert!(move_menu(false).disabled && move_menu(true).disabled);
+        store::dock::set_active_tool(Some(bookmarks));
+        assert!(!move_menu(false).disabled);
+        crate::store::toggle_distraction_free();
+        assert!(move_menu(false).disabled && move_menu(true).disabled);
+        assert!(!(crate::workbench::action("window.move_to_right_top").enabled)());
+        crate::store::toggle_distraction_free();
+        assert!(!move_menu(false).disabled);
+
+        // 4. Custom keymap override reflects immediately on custom & native Move to sub-items.
+        let mut override_keymap = open_deveco_core::KeymapSettings::default();
+        override_keymap
+            .overrides
+            .entry(open_deveco_core::KeymapPreset::DevEco)
+            .or_default()
+            .insert("window.move_to_right_top".into(), "alt+shift+r".into());
+        crate::workbench::apply_keymap(override_keymap);
+        assert_eq!(
+            move_menu(false)
+                .children
+                .last()
+                .unwrap()
+                .shortcut
+                .as_deref(),
+            Some("alt+shift+r")
+        );
+        assert_eq!(
+            move_menu(true).children.last().unwrap().shortcut.as_deref(),
+            Some("alt+shift+r")
+        );
+
+        let probe = signal(false);
+        let summary = move || {
+            let _ = probe.get();
+            let custom_sub = move_menu(false);
+            let native_sub = move_menu(true);
+            assert_eq!(custom_sub.label, native_sub.label);
+            let labels = custom_sub
+                .children
+                .iter()
+                .map(|c| c.label.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "MoveTo:{}:{}:{}:{labels}",
+                custom_sub.disabled,
+                custom_sub.label,
+                crate::workbench::action_label("window.move_to_right_top"),
+            )
+        };
+
+        view()
+            .flex_col()
+            .child(text(summary))
+            .child(crate::controls::secondary_button(
+                "Focus Editor",
+                move || {
+                    store::dock::set_active_tool(None);
+                    probe.update(|v| *v = !*v);
+                },
+            ))
+            .child(crate::controls::secondary_button("Focus BM", move || {
+                store::dock::set_active_tool(Some(bookmarks));
+                probe.update(|v| *v = !*v);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhCn", || {
+                store::set_ui_language(crate::LanguageOption::ZhCn);
+            }))
+            .child(crate::controls::secondary_button("Lang ZhTw", || {
+                store::set_ui_language(crate::LanguageOption::ZhTw);
+            }))
+            .child(crate::controls::secondary_button("Lang Ru", || {
+                store::set_ui_language(crate::LanguageOption::Ru);
+            }))
+            .child(crate::controls::secondary_button("Lang En", || {
+                store::set_ui_language(crate::LanguageOption::En);
+            }))
+    }
+
+    #[test]
+    fn move_to_menu_tracks_six_slots_disables_current_editor_distraction_free_and_all_locales()
+    -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<MoveToMenuHarness>());
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.viewport = nsh_engine::Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("move to menu");
+        app.wait_for(
+            "MoveTo:false:Move to:Move to Right Top:Left Top,Left Bottom,Bottom Left,Bottom Right,Right Bottom,Right Top",
+        )?;
+        for (button, expected) in [
+            (
+                "Lang ZhCn",
+                "MoveTo:false:移动至:移动至右上:左上,左下,底部左侧,底部右侧,右下,右上",
+            ),
+            (
+                "Lang ZhTw",
+                "MoveTo:false:移至:移至右上:左上,左下,底部左側,底部右側,右下,右上",
+            ),
+            (
+                "Lang Ru",
+                "MoveTo:false:Переместить в:Переместить в: Справа вверху:Слева вверху,Слева внизу,Снизу слева,Снизу справа,Справа внизу,Справа вверху",
+            ),
+            (
+                "Lang En",
+                "MoveTo:false:Move to:Move to Right Top:Left Top,Left Bottom,Bottom Left,Bottom Right,Right Bottom,Right Top",
+            ),
+        ] {
+            app.press(button)?;
+            app.wait_for(expected)?;
+        }
+        app.press("Focus Editor")?;
+        app.wait_for(
+            "MoveTo:true:Move to:Move to Right Top:Left Top,Left Bottom,Bottom Left,Bottom Right,Right Bottom,Right Top",
+        )?;
+        app.press("Focus BM")?;
+        app.wait_for(
+            "MoveTo:false:Move to:Move to Right Top:Left Top,Left Bottom,Bottom Left,Bottom Right,Right Bottom,Right Top",
+        )?;
+        Ok(())
+    }
 }

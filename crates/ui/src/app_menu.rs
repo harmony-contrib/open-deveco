@@ -1374,6 +1374,30 @@ fn resize_menu(resize: store::dock::ResizeState) -> Item {
     )
 }
 
+fn move_to_menu(
+    active: Option<store::dock::Tool>,
+    current_slot: Option<store::dock::Slot>,
+) -> Item {
+    menu(
+        "stripe.move_to",
+        store::dock::LOCATIONS.map(|(target_slot, label_key)| {
+            let action_key = store::dock::move_to_action_key(target_slot);
+            let enabled = current_slot.is_some_and(|slot| slot != target_slot);
+            with_shortcut(
+                command(tr_string(label_key)(), enabled, move || {
+                    if let Some(tool) = active {
+                        store::dock::move_tool_to(tool, target_slot);
+                        crate::workspace::presentation_assistant::record_action(action_key);
+                    }
+                }),
+                action_key,
+            )
+            .keyed(action_key)
+        }),
+    )
+    .disabled(current_slot.is_none())
+}
+
 fn active_tool_menu() -> Item {
     use store::dock::Mode;
     let state = store::dock::menu_state();
@@ -1454,6 +1478,7 @@ fn active_tool_menu() -> Item {
                 ],
             )
             .disabled(active.is_none()),
+            move_to_menu(active, state.slot),
             group_tabs,
             resize_menu(state.resize).disabled(active.is_none()),
             maximize,
