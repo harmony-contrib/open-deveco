@@ -161,14 +161,45 @@ impl LanguageOption {
     }
 
     pub fn from_tag(raw: &str) -> Option<Self> {
-        let norm = raw.trim().replace('_', "-").to_ascii_lowercase();
-        match norm.as_str() {
-            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" | "zh-sg" => Some(Self::ZhCn),
-            "zh-tw" | "zh-hk" | "zh-hant" | "zh-hant-tw" | "zh-hant-hk" => Some(Self::ZhTw),
-            "en" | "en-us" | "en-gb" => Some(Self::En),
-            "ru" | "ru-ru" => Some(Self::Ru),
+        let base = raw
+            .trim()
+            .split(['.', '@'])
+            .next()
+            .unwrap_or_default()
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        if base.is_empty() || base == "c" || base == "posix" {
+            return None;
+        }
+        match base.as_str() {
+            "zh" | "zh-cn" | "zh-sg" => Some(Self::ZhCn),
+            "zh-tw" | "zh-hk" | "zh-mo" => Some(Self::ZhTw),
+            tag if tag.starts_with("zh-hans") => Some(Self::ZhCn),
+            tag if tag.starts_with("zh-hant") => Some(Self::ZhTw),
+            tag if tag == "en" || tag.starts_with("en-") => Some(Self::En),
+            tag if tag == "ru" || tag.starts_with("ru-") => Some(Self::Ru),
             _ => None,
         }
+    }
+
+    /// Detect the user's preferred UI language from the OS locale environment,
+    /// falling back to English when unset or unsupported.
+    pub fn system() -> Self {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var)
+                && let Some(lang) = Self::from_tag(&val)
+            {
+                return lang;
+            }
+        }
+        if let Ok(list) = std::env::var("LANGUAGE") {
+            for item in list.split(':') {
+                if let Some(lang) = Self::from_tag(item) {
+                    return lang;
+                }
+            }
+        }
+        Self::En
     }
 
     fn embedded_yaml(self) -> &'static str {
