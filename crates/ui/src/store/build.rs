@@ -279,15 +279,16 @@ fn spawn_tool_install(kind: ToolInstallKind) {
                             });
                         }
                         Err(err) => {
+                            let msg = crate::i18n::localize_build_error(&err);
                             host.update(|s| {
                                 let entry = entry_mut(s, kind);
                                 entry.installing = false;
                                 entry.percent = 0;
-                                entry.detail = err.clone().into();
+                                entry.detail = msg.clone().into();
                             });
                             state().update(|s| {
-                                push_log(s, format!("[{tag}] {err}"));
-                                s.status_message = StatusText::Custom(err.into());
+                                push_log(s, format!("[{tag}] {msg}"));
+                                s.status_message = StatusText::Custom(msg.into());
                             });
                         }
                     }
@@ -1489,18 +1490,14 @@ pub fn poll_runtime_streams() {
                     }
                 }
                 Err(err) => {
+                    let msg = crate::i18n::localize_build_error(&format_err_detail(&err));
                     s.status_message = StatusText::Custom(
-                        format!(
-                            "{}{}",
-                            nsh_core::t!("status.pipeline_error"),
-                            format_err_detail(&err)
-                        )
-                        .into(),
+                        format!("{}{}", nsh_core::t!("status.pipeline_error"), msg).into(),
                     );
                     if !launch_only {
                         push_log(
                             s,
-                            format!("[build] {}: {err}", nsh_core::t!("status.build_failed")),
+                            format!("[build] {}: {msg}", nsh_core::t!("status.build_failed")),
                         );
                         s.output.finish(false, false, None);
                     }

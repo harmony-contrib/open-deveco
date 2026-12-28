@@ -43,6 +43,42 @@ pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
     }
 }
 
+pub(crate) fn localize_build_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix("process failed: ").unwrap_or(trimmed);
+    if let Some(rest) = body.strip_prefix("Arkdown did not report a .")
+        && let Some((ext, dir)) = rest.split_once(" artifact in ")
+    {
+        return tr_string("build_sync.err_arkdown_no_artifact")()
+            .replace("{ext}", ext)
+            .replace("{dir}", dir);
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower.starts_with("npm not found") {
+        return tr_string("build_sync.err_npm_not_found")();
+    }
+    if lower.starts_with("cargo not found") {
+        return tr_string("build_sync.err_cargo_not_found")();
+    }
+    if lower.starts_with("arkdown not found") || lower.starts_with("configured arkdown executable")
+    {
+        return tr_string("build_sync.failure_arkdown_missing")();
+    }
+    if lower.contains("ohpm-rs >= 0.7.0 required") {
+        return tr_string("build_sync.failure_ohpm_rs_missing")();
+    }
+    if lower == "arkdown installation cancelled" {
+        return tr_string("build_sync.err_arkdown_install_cancelled")();
+    }
+    if lower == "ohpm-rs installation cancelled" {
+        return tr_string("build_sync.err_ohpm_rs_install_cancelled")();
+    }
+    if lower == "installer channel disconnected" {
+        return tr_string("build_sync.err_installer_disconnected")();
+    }
+    body.to_owned()
+}
+
 pub(crate) fn localize_resource_action(action: &mut open_deveco_core::CodeAction) {
     if action.kind.as_deref() == Some("quickfix.suppress")
         && let Some(rule) = action.title.strip_prefix("Suppress ")
