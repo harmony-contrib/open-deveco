@@ -16,27 +16,17 @@ pub fn clear_output_logs() {
     build_output::clear(build_output::selected());
 }
 
-#[derive(Clone, Default)]
-struct ToolInstallSignals {
-    arkdown: Option<ToolInstallSlot>,
-    ohpm_rs: Option<ToolInstallSlot>,
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ToolInstallEntry {
+    installing: bool,
+    percent: u8,
+    detail: SharedString,
 }
 
-#[derive(Clone, Copy)]
-struct ToolInstallSlot {
-    installing: Signal<bool>,
-    percent: Signal<u8>,
-    detail: Signal<SharedString>,
-}
-
-impl ToolInstallSlot {
-    fn new() -> Self {
-        Self {
-            installing: signal(false),
-            percent: signal(0),
-            detail: signal(SharedString::default()),
-        }
-    }
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ToolInstallState {
+    arkdown: ToolInstallEntry,
+    ohpm_rs: ToolInstallEntry,
 }
 
 #[derive(Clone, Copy)]
@@ -45,20 +35,18 @@ enum ToolInstallKind {
     OhpmRs,
 }
 
-fn tool_install_slot(kind: ToolInstallKind) -> ToolInstallSlot {
-    let host = crate::projects::local::<ToolInstallSignals>();
-    host.with_untracked(|s| match kind {
-        ToolInstallKind::Arkdown => s.arkdown,
-        ToolInstallKind::OhpmRs => s.ohpm_rs,
-    })
-    .unwrap_or_else(|| {
-        let slot = ToolInstallSlot::new();
-        host.update(|s| match kind {
-            ToolInstallKind::Arkdown => s.arkdown = Some(slot),
-            ToolInstallKind::OhpmRs => s.ohpm_rs = Some(slot),
-        });
-        slot
-    })
+fn entry_ref(state: &ToolInstallState, kind: ToolInstallKind) -> &ToolInstallEntry {
+    match kind {
+        ToolInstallKind::Arkdown => &state.arkdown,
+        ToolInstallKind::OhpmRs => &state.ohpm_rs,
+    }
+}
+
+fn entry_mut(state: &mut ToolInstallState, kind: ToolInstallKind) -> &mut ToolInstallEntry {
+    match kind {
+        ToolInstallKind::Arkdown => &mut state.arkdown,
+        ToolInstallKind::OhpmRs => &mut state.ohpm_rs,
+    }
 }
 
 fn update_install_progress(kind: ToolInstallKind, line: &str, current: u8, steps: &mut u32) -> u8 {
@@ -113,24 +101,26 @@ fn format_install_button_label(
     installing_key: &'static str,
     idle_key: &'static str,
 ) -> SharedString {
-    let slot = tool_install_slot(kind);
-    if slot.installing.get() {
-        format!("{} {}%", nsh_core::t!(installing_key), slot.percent.get()).into()
-    } else {
-        nsh_core::t!(idle_key).into()
-    }
+    crate::projects::local::<ToolInstallState>().with(|s| {
+        let entry = entry_ref(s, kind);
+        if entry.installing {
+            format!("{} {}%", nsh_core::t!(installing_key), entry.percent).into()
+        } else {
+            nsh_core::t!(idle_key).into()
+        }
+    })
 }
 
 pub fn arkdown_installing() -> bool {
-    tool_install_slot(ToolInstallKind::Arkdown).installing.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.installing)
 }
 
 pub fn arkdown_install_percent() -> u8 {
-    tool_install_slot(ToolInstallKind::Arkdown).percent.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.percent)
 }
 
 pub fn arkdown_install_detail() -> SharedString {
-    tool_install_slot(ToolInstallKind::Arkdown).detail.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.detail.clone())
 }
 
 pub fn arkdown_install_label() -> SharedString {
@@ -142,15 +132,15 @@ pub fn arkdown_install_label() -> SharedString {
 }
 
 pub fn ohpm_rs_installing() -> bool {
-    tool_install_slot(ToolInstallKind::OhpmRs).installing.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.installing)
 }
 
 pub fn ohpm_rs_install_percent() -> u8 {
-    tool_install_slot(ToolInstallKind::OhpmRs).percent.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.percent)
 }
 
 pub fn ohpm_rs_install_detail() -> SharedString {
-    tool_install_slot(ToolInstallKind::OhpmRs).detail.get()
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.detail.clone())
 }
 
 pub fn ohpm_rs_install_label() -> SharedString {
@@ -167,8 +157,8 @@ enum ToolInstallEvent {
 }
 
 fn spawn_tool_install(kind: ToolInstallKind) {
-    let slot = tool_install_slot(kind);
-    if slot.installing.get_untracked() {
+    let host = crate::projects::local::<ToolInstallState>();
+    if host.with_untracked(|s| entry_ref(s, kind).installing) {
         return;
     }
     let (tag, installing_key, installed_key) = match kind {
@@ -183,9 +173,12 @@ fn spawn_tool_install(kind: ToolInstallKind) {
             "build_sync.installed_ohpm_rs",
         ),
     };
-    slot.installing.set(true);
-    slot.percent.set(5);
-    slot.detail.set(nsh_core::t!(installing_key).into());
+    host.update(|s| {
+        let entry = entry_mut(s, kind);
+        entry.installing = true;
+        entry.percent = 5;
+        entry.detail = nsh_core::t!(installing_key).into();
+    });
 
     let services = app_services();
     let save_services = services.clone();
@@ -217,6 +210,8 @@ fn spawn_tool_install(kind: ToolInstallKind) {
             let mut steps = 0u32;
             loop {
                 let mut done = None;
+                let mut new_lines = Vec::new();
+                let mut latest_detail = None;
                 loop {
                     match rx.try_recv() {
                         Ok(ToolInstallEvent::Log(line)) => {
@@ -224,11 +219,10 @@ fn spawn_tool_install(kind: ToolInstallKind) {
                             if !trimmed.is_empty() {
                                 progress =
                                     update_install_progress(kind, trimmed, progress, &mut steps);
-                                slot.percent.set(progress);
-                                slot.detail
-                                    .set(trimmed.chars().take(120).collect::<String>().into());
+                                latest_detail =
+                                    Some(trimmed.chars().take(120).collect::<String>().into());
                             }
-                            state().update(|s| push_log(s, line));
+                            new_lines.push(line);
                         }
                         Ok(ToolInstallEvent::Done(res)) => {
                             done = Some(res);
@@ -241,12 +235,29 @@ fn spawn_tool_install(kind: ToolInstallKind) {
                         }
                     }
                 }
+                if let Some(detail) = latest_detail {
+                    host.update(|s| {
+                        let entry = entry_mut(s, kind);
+                        entry.percent = progress;
+                        entry.detail = detail;
+                    });
+                }
+                if !new_lines.is_empty() {
+                    state().update(|s| {
+                        for line in new_lines {
+                            push_log(s, line);
+                        }
+                    });
+                }
                 if let Some(result) = done {
-                    slot.installing.set(false);
                     match result {
                         Ok(resolved) => {
-                            slot.percent.set(100);
-                            slot.detail.set(nsh_core::t!(installed_key).into());
+                            host.update(|s| {
+                                let entry = entry_mut(s, kind);
+                                entry.installing = false;
+                                entry.percent = 100;
+                                entry.detail = nsh_core::t!(installed_key).into();
+                            });
                             state().update(|s| {
                                 if let Some(ref path) = resolved {
                                     let value = path.display().to_string();
@@ -268,8 +279,12 @@ fn spawn_tool_install(kind: ToolInstallKind) {
                             });
                         }
                         Err(err) => {
-                            slot.percent.set(0);
-                            slot.detail.set(err.clone().into());
+                            host.update(|s| {
+                                let entry = entry_mut(s, kind);
+                                entry.installing = false;
+                                entry.percent = 0;
+                                entry.detail = err.clone().into();
+                            });
                             state().update(|s| {
                                 push_log(s, format!("[{tag}] {err}"));
                                 s.status_message = StatusText::Custom(err.into());
