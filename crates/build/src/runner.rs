@@ -383,13 +383,34 @@ fn redact(mut line: String, secrets: &[String]) -> String {
         return HVIGOR_LOCAL_SIGNING_REQUIRED.into();
     }
     let lower = line.to_ascii_lowercase();
-    if lower.contains("password") {
+    if lower.contains("password") && !is_unset_env_password_hint(&line) {
         return "[sign] [redacted]".into();
     }
     for secret in secrets {
         line = line.replace(secret, "[redacted]")
     }
     line
+}
+
+fn is_unset_env_password_hint(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains('=') {
+        return false;
+    }
+    lower.split_once(" is not set").is_some_and(|(before, _)| {
+        let orig_before = &line[..before.len()];
+        orig_before
+            .trim_end()
+            .rsplit([' ', '\t', ':', '(', '[', '\'', '"', '`'])
+            .next()
+            .is_some_and(|token| {
+                token.len() >= 3
+                    && token.contains("PASSWORD")
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            })
+    })
 }
 
 #[test]
@@ -401,6 +422,27 @@ fn normalizes_hvigor_colors_before_credential_filtering() {
     assert_eq!(
         redact("storePass\x1b[1;31mword=hidden".into(), &[]),
         "[sign] [redacted]"
+    );
+}
+
+#[test]
+fn preserves_unset_env_password_hint_while_redacting_values() {
+    let hint = "Error: OHOS_STORE_PASSWORD is not set. Export the plaintext debug keystore password, then re-run the build.";
+    assert_eq!(redact(hint.into(), &[]), hint);
+    assert_eq!(
+        redact("storePassword=secret123 is not set".into(), &[]),
+        "[sign] [redacted]"
+    );
+    assert_eq!(
+        redact("password: secret123".into(), &[]),
+        "[sign] [redacted]"
+    );
+    assert_eq!(
+        redact(
+            "OHOS_STORE_PASSWORD is not set (secret123)".into(),
+            &["secret123".to_owned()]
+        ),
+        "OHOS_STORE_PASSWORD is not set ([redacted])"
     );
 }
 
