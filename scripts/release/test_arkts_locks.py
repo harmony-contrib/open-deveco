@@ -52,6 +52,24 @@ dependencies = ["oxc_span 1.0.0"]
         result = self.check_lock(self.ide)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_independent_crates_io_utility_versions_may_differ(self):
+        server_lock = (self.server / "Cargo.lock").read_text() + (
+            '\n[[package]]\nname = "oxc_index"\nversion = "5.0.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "191884bee6c3744909a51acc7d78d4ae370d817b25875b10642f632327b6296e"\n'
+        )
+        (self.server / "Cargo.lock").write_text(server_lock)
+        ide_lock = self.ide.replace(
+            'dependencies = ["oxc_allocator", "oxc_formatter", "oxc_parser"]',
+            'dependencies = ["oxc_allocator", "oxc_formatter", "oxc_index 5.0.1", "oxc_parser"]',
+        ) + (
+            '\n[[package]]\nname = "oxc_index"\nversion = "5.0.1"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "c448ca664753487e107221c172cb54ac55b500d6a8d7d126507a837f626c1f26"\n'
+        )
+        result = self.check_lock(ide_lock)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_compiler_edges_must_unambiguously_pin_the_same_fork(self):
         for edge, error in (("oxc_span", "cannot uniquely resolve"),
                             ("oxc_span 1.0.0", "must use the OHOS OXC fork"),
