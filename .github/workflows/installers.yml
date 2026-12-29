@@ -1,0 +1,357 @@
+name: Cross-platform installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional version tag (e.g. v0.1.0). Defaults to crates/desktop/nsh.json version.
+        required: false
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && github.ref_name || '') }}
+
+jobs:
+  macos-dmg:
+    name: macOS (.dmg)
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
+      - name: Check native language server lockfile
+        shell: bash
+        run: |
+          echo "ARKTS_LSP_SOURCE_CACHE=$RUNNER_TEMP/arkts-source" >> "$GITHUB_ENV"
+          ARKTS_LSP_SOURCE_CACHE="$RUNNER_TEMP/arkts-source" scripts/build-arkts-lsp.sh --check-locks
+      - name: Build desktop app and language server
+        shell: bash
+        run: |
+          cargo build --release --locked -p open-deveco-desktop
+          scripts/build-arkts-lsp.sh --profile release
+      - name: Build macOS DMG installer
+        env:
+          MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          sys.path.insert(0, str(Path("scripts/release").resolve()))
+          import layout
+          import macos
+
+          layout.DIST.mkdir(parents=True, exist_ok=True)
+          source = layout.ROOT / "target/release"
+          with TemporaryDirectory(prefix="open-deveco-dmg-") as tmp:
+              macos.package(source, Path(tmp), "macos-arm64")
+          # Keep only the requested .dmg artifact.
+          for zip_file in layout.DIST.glob("*.app.zip"):
+              zip_file.unlink()
+          PY
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-deveco-macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  linux-deb:
+    name: Linux (.deb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
+      - name: Check native language server lockfile
+        shell: bash
+        run: |
+          echo "ARKTS_LSP_SOURCE_CACHE=$RUNNER_TEMP/arkts-source" >> "$GITHUB_ENV"
+          ARKTS_LSP_SOURCE_CACHE="$RUNNER_TEMP/arkts-source" scripts/build-arkts-lsp.sh --check-locks
+      - name: Build desktop app and language server
+        shell: bash
+        run: |
+          cargo build --release --locked -p open-deveco-desktop
+          scripts/build-arkts-lsp.sh --profile release
+      - name: Build Linux DEB installer
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import shutil
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          sys.path.insert(0, str(Path("scripts/release").resolve()))
+          import layout
+          import linux
+
+          target = "linux-x86_64"
+          layout.DIST.mkdir(parents=True, exist_ok=True)
+          source = layout.ROOT / "target/release"
+          with TemporaryDirectory(prefix="open-deveco-deb-") as tmp:
+              scratch = Path(tmp)
+              appdir = scratch / "Open-DevEco.AppDir"
+              app = layout.stage(source, appdir / "usr/lib/open-deveco", target)
+              layout.smoke(app)
+
+              icon = layout.DESKTOP / layout.CONFIG["icon"]["linux"]
+              share = appdir / "usr/share"
+              icons = share / "icons/hicolor/1024x1024/apps"
+              icons.mkdir(parents=True)
+              shutil.copyfile(icon, icons / "open-deveco.png")
+              linux.desktop_entry(share / "applications", "open-deveco")
+              mime = share / "mime/packages"
+              mime.mkdir(parents=True)
+              (mime / "open-deveco.xml").write_text(
+                  '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">'
+                  '<mime-type type="text/x-arkts"><comment>ArkTS source</comment>'
+                  '<sub-class-of type="text/plain"/><glob pattern="*.ets"/>'
+                  '</mime-type></mime-info>\n',
+                  encoding="utf-8",
+              )
+              commands = appdir / "usr/bin"
+              commands.mkdir()
+              (commands / "open-deveco").symlink_to("../lib/open-deveco/open-deveco")
+
+              control = appdir / "DEBIAN"
+              control.mkdir(mode=0o755)
+              (control / "control").write_text(
+                  f"Package: open-deveco\nVersion: {layout.version().replace('-', '~', 1)}\n"
+                  "Architecture: amd64\nSection: devel\nPriority: optional\n"
+                  "Maintainer: Open-DevEco contributors <harmony-contrib@users.noreply.github.com>\n"
+                  "Homepage: https://github.com/harmony-contrib/open-deveco\n"
+                  "Depends: libc6, libstdc++6, libfontconfig1, libx11-6, libxcb1, libwayland-client0, "
+                  "libxkbcommon0, libxkbcommon-x11-0, libvulkan1\n"
+                  "Description: Open-DevEco desktop IDE for OpenHarmony and HarmonyOS\n",
+                  encoding="utf-8",
+              )
+              deb = layout.DIST / layout.artifact(target, "deb")
+              layout.run("dpkg-deb", "--root-owner-group", "--build", appdir, deb)
+              layout.run("dpkg-deb", "--extract", deb, scratch / "deb")
+              layout.smoke(scratch / "deb/usr/lib/open-deveco")
+          PY
+      - name: Upload Linux DEB
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-deveco-linux-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  windows-nsis:
+    name: Windows (NSIS .exe)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-desktop
+      - name: Ensure NSIS is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $nsis) {
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install nsis --no-progress -y
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          makensis.exe /VERSION
+      - name: Check native language server lockfile
+        shell: bash
+        run: |
+          echo "ARKTS_LSP_SOURCE_CACHE=$RUNNER_TEMP/arkts-source" >> "$GITHUB_ENV"
+          ARKTS_LSP_SOURCE_CACHE="$RUNNER_TEMP/arkts-source" scripts/build-arkts-lsp.sh --check-locks
+      - name: Build desktop app and language server
+        shell: bash
+        run: |
+          cargo build --release --locked -p open-deveco-desktop
+          scripts/build-arkts-lsp.sh --profile release
+      - name: Build Windows icon (.ico)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $src = [System.Drawing.Image]::FromFile((Resolve-Path "assets/app-icon-windows.png"))
+          $bmp = New-Object System.Drawing.Bitmap(256, 256)
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+          $gfx.DrawImage($src, 0, 0, 256, 256)
+          $ms = New-Object System.IO.MemoryStream
+          $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+          $pngBytes = $ms.ToArray()
+          $gfx.Dispose(); $bmp.Dispose(); $src.Dispose(); $ms.Dispose()
+
+          $outDir = Join-Path $env:RUNNER_TEMP "open-deveco-nsis"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $icoPath = Join-Path $outDir "app-icon.ico"
+          $fs = [System.IO.File]::Create($icoPath)
+          $bw = New-Object System.IO.BinaryWriter($fs)
+          # ICONDIR header (6 bytes)
+          $bw.Write([uint16]0)
+          $bw.Write([uint16]1)
+          $bw.Write([uint16]1)
+          # ICONDIRENTRY (16 bytes): width=0(256), height=0(256), colors=0, reserved=0, planes=1, bpp=32
+          $bw.Write([byte]0)
+          $bw.Write([byte]0)
+          $bw.Write([byte]0)
+          $bw.Write([byte]0)
+          $bw.Write([uint16]1)
+          $bw.Write([uint16]32)
+          $bw.Write([uint32]$pngBytes.Length)
+          $bw.Write([uint32]22)
+          $bw.Write($pngBytes)
+          $bw.Close(); $fs.Close()
+          "OPEN_DEVECO_ICO=$icoPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build Windows NSIS installer
+        env:
+          WINDOWS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE || '' }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          sys.path.insert(0, str(Path("scripts/release").resolve()))
+          import layout
+          import windows
+
+          target = "windows-x86_64"
+          ver = layout.version()
+          numeric_ver = ver.split("-")[0]
+          vi_ver = numeric_ver + ".0" if numeric_ver.count(".") == 2 else numeric_ver
+          layout.DIST.mkdir(parents=True, exist_ok=True)
+          source = layout.ROOT / "target/release"
+          ico = os.environ["OPEN_DEVECO_ICO"]
+          installer = layout.DIST / f"{layout.NAME}-v{ver}-{target}-setup.exe"
+
+          with TemporaryDirectory(prefix="open-deveco-nsis-") as tmp:
+              scratch = Path(tmp)
+              staged = layout.stage(source, scratch / layout.NAME, target)
+              for binary in ("open-deveco.exe", "arkts-lsp.exe"):
+                  windows.sign(staged / binary)
+              layout.smoke(staged)
+
+              nsi = scratch / "installer.nsi"
+              nsi_lines = [
+                  '!include "MUI2.nsh"',
+                  "",
+                  f'Name "{layout.NAME}"',
+                  f'OutFile "{installer}"',
+                  f'InstallDir "$PROGRAMFILES64\\{layout.NAME}"',
+                  f'InstallDirRegKey HKLM "Software\\{layout.NAME}" "InstallDir"',
+                  "RequestExecutionLevel admin",
+                  "SetCompressor /SOLID lzma",
+                  "Unicode true",
+                  "",
+                  f'VIProductVersion "{vi_ver}"',
+                  f'VIAddVersionKey "ProductName" "{layout.NAME}"',
+                  f'VIAddVersionKey "CompanyName" "{layout.NAME}"',
+                  f'VIAddVersionKey "FileDescription" "{layout.NAME} Desktop IDE Installer"',
+                  f'VIAddVersionKey "FileVersion" "{ver}"',
+                  f'VIAddVersionKey "ProductVersion" "{ver}"',
+                  'VIAddVersionKey "LegalCopyright" "GPL-3.0"',
+                  "",
+                  f'!define MUI_ICON "{ico}"',
+                  f'!define MUI_UNICON "{ico}"',
+                  "!define MUI_ABORTWARNING",
+                  '!define MUI_FINISHPAGE_RUN "$INSTDIR\\open-deveco.exe"',
+                  "",
+                  "!insertmacro MUI_PAGE_WELCOME",
+                  "!insertmacro MUI_PAGE_DIRECTORY",
+                  "!insertmacro MUI_PAGE_INSTFILES",
+                  "!insertmacro MUI_PAGE_FINISH",
+                  "",
+                  "!insertmacro MUI_UNPAGE_CONFIRM",
+                  "!insertmacro MUI_UNPAGE_INSTFILES",
+                  "",
+                  '!insertmacro MUI_LANGUAGE "English"',
+                  '!insertmacro MUI_LANGUAGE "SimpChinese"',
+                  "",
+                  'Section "Install"',
+                  '  SetOutPath "$INSTDIR"',
+                  f'  File /r "{staged}\\*.*"',
+                  "",
+                  f'  WriteRegStr HKLM "Software\\{layout.NAME}" "InstallDir" "$INSTDIR"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "DisplayName" "{layout.NAME}"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "DisplayVersion" "{ver}"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "Publisher" "{layout.NAME}"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "InstallLocation" "$INSTDIR"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "DisplayIcon" "$INSTDIR\\open-deveco.exe"',
+                  f'  WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "UninstallString" \'"$INSTDIR\\Uninstall.exe"\'',
+                  f'  WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "NoModify" 1',
+                  f'  WriteRegDWORD HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}" "NoRepair" 1',
+                  "",
+                  "  ; Offer Open With without overriding the user's default editor.",
+                  '  WriteRegStr HKLM "Software\\Classes\\.ets\\OpenWithProgids" "OpenDevEco.Source" ""',
+                  '  WriteRegStr HKLM "Software\\Classes\\.ts\\OpenWithProgids" "OpenDevEco.Source" ""',
+                  '  WriteRegStr HKLM "Software\\Classes\\.js\\OpenWithProgids" "OpenDevEco.Source" ""',
+                  '  WriteRegStr HKLM "Software\\Classes\\.json5\\OpenWithProgids" "OpenDevEco.Source" ""',
+                  '  WriteRegStr HKLM "Software\\Classes\\.json\\OpenWithProgids" "OpenDevEco.Source" ""',
+                  '  WriteRegStr HKLM "Software\\Classes\\OpenDevEco.Source\\shell\\open\\command" "" \'"$INSTDIR\\open-deveco.exe" "%1"\'',
+                  "",
+                  f'  CreateDirectory "$SMPROGRAMS\\{layout.NAME}"',
+                  f'  CreateShortcut "$SMPROGRAMS\\{layout.NAME}\\{layout.NAME}.lnk" "$INSTDIR\\open-deveco.exe"',
+                  f'  CreateShortcut "$DESKTOP\\{layout.NAME}.lnk" "$INSTDIR\\open-deveco.exe"',
+                  "",
+                  '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
+                  "SectionEnd",
+                  "",
+                  'Section "Uninstall"',
+                  f'  Delete "$SMPROGRAMS\\{layout.NAME}\\{layout.NAME}.lnk"',
+                  f'  RMDir "$SMPROGRAMS\\{layout.NAME}"',
+                  f'  Delete "$DESKTOP\\{layout.NAME}.lnk"',
+                  "",
+                  f'  DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{layout.NAME}"',
+                  f'  DeleteRegKey HKLM "Software\\{layout.NAME}"',
+                  '  DeleteRegValue HKLM "Software\\Classes\\.ets\\OpenWithProgids" "OpenDevEco.Source"',
+                  '  DeleteRegValue HKLM "Software\\Classes\\.ts\\OpenWithProgids" "OpenDevEco.Source"',
+                  '  DeleteRegValue HKLM "Software\\Classes\\.js\\OpenWithProgids" "OpenDevEco.Source"',
+                  '  DeleteRegValue HKLM "Software\\Classes\\.json5\\OpenWithProgids" "OpenDevEco.Source"',
+                  '  DeleteRegValue HKLM "Software\\Classes\\.json\\OpenWithProgids" "OpenDevEco.Source"',
+                  '  DeleteRegKey HKLM "Software\\Classes\\OpenDevEco.Source"',
+                  "",
+                  '  RMDir /r "$INSTDIR"',
+                  "SectionEnd",
+              ]
+              nsi.write_text("\n".join(nsi_lines) + "\n", encoding="utf-8")
+
+              layout.run("makensis.exe", "/INPUTCHARSET", "UTF8", str(nsi))
+              windows.sign(installer)
+          PY
+      - name: Upload Windows NSIS installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-deveco-windows-nsis-exe
+          path: dist/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
