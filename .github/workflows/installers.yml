@@ -74,7 +74,7 @@ jobs:
           retention-days: 14
 
   linux-deb:
-    name: Linux (.deb)
+    name: Linux (.deb & .rpm)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -82,6 +82,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-desktop
+      - name: Install RPM packaging tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
       - name: Check native language server lockfile
         shell: bash
         run: |
@@ -92,7 +97,7 @@ jobs:
         run: |
           cargo build --release --locked -p open-deveco-desktop
           scripts/build-arkts-lsp.sh --profile release
-      - name: Build Linux DEB installer
+      - name: Build Linux DEB and RPM installers
         shell: bash
         run: |
           python3 - <<'PY'
@@ -106,9 +111,11 @@ jobs:
           import linux
 
           target = "linux-x86_64"
+          ver = layout.version()
+          pkg_ver = ver.replace("-", "~", 1)
           layout.DIST.mkdir(parents=True, exist_ok=True)
           source = layout.ROOT / "target/release"
-          with TemporaryDirectory(prefix="open-deveco-deb-") as tmp:
+          with TemporaryDirectory(prefix="open-deveco-linux-") as tmp:
               scratch = Path(tmp)
               appdir = scratch / "Open-DevEco.AppDir"
               app = layout.stage(source, appdir / "usr/lib/open-deveco", target)
@@ -136,7 +143,7 @@ jobs:
               control = appdir / "DEBIAN"
               control.mkdir(mode=0o755)
               (control / "control").write_text(
-                  f"Package: open-deveco\nVersion: {layout.version().replace('-', '~', 1)}\n"
+                  f"Package: open-deveco\nVersion: {pkg_ver}\n"
                   "Architecture: amd64\nSection: devel\nPriority: optional\n"
                   "Maintainer: Open-DevEco contributors <harmony-contrib@users.noreply.github.com>\n"
                   "Homepage: https://github.com/harmony-contrib/open-deveco\n"
@@ -149,12 +156,67 @@ jobs:
               layout.run("dpkg-deb", "--root-owner-group", "--build", appdir, deb)
               layout.run("dpkg-deb", "--extract", deb, scratch / "deb")
               layout.smoke(scratch / "deb/usr/lib/open-deveco")
+              shutil.rmtree(control)
+
+              rpm_root = scratch / "rpmbuild"
+              for sub in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+                  (rpm_root / sub).mkdir(parents=True)
+              spec = rpm_root / "SPECS/open-deveco.spec"
+              spec_lines = [
+                  "%define _build_id_links none",
+                  "%global debug_package %{nil}",
+                  "",
+                  "Name:           open-deveco",
+                  f"Version:        {pkg_ver}",
+                  "Release:        1",
+                  "Summary:        Open-DevEco desktop IDE for OpenHarmony and HarmonyOS",
+                  "License:        GPL-3.0",
+                  "URL:            https://github.com/harmony-contrib/open-deveco",
+                  "BuildArch:      x86_64",
+                  "AutoReqProv:    no",
+                  "",
+                  "%description",
+                  "Open-DevEco desktop IDE for OpenHarmony and HarmonyOS.",
+                  "",
+                  "%install",
+                  "mkdir -p %{buildroot}/usr",
+                  f'cp -a "{appdir}/usr/." "%{{buildroot}}/usr/"',
+                  "",
+                  "%files",
+                  "/usr/bin/open-deveco",
+                  "/usr/lib/open-deveco",
+                  "/usr/share/applications/open-deveco.desktop",
+                  "/usr/share/icons/hicolor/1024x1024/apps/open-deveco.png",
+                  "/usr/share/mime/packages/open-deveco.xml",
+              ]
+              spec.write_text("\n".join(spec_lines) + "\n", encoding="utf-8")
+              layout.run(
+                  "rpmbuild", "-bb",
+                  "--define", f"_topdir {rpm_root}",
+                  "--define", f"_rpmdir {rpm_root / 'RPMS'}",
+                  "--target", "x86_64",
+                  str(spec),
+              )
+              built_rpms = list((rpm_root / "RPMS").rglob("*.rpm"))
+              if len(built_rpms) != 1:
+                  raise RuntimeError(f"Expected 1 built RPM, found {built_rpms}")
+              rpm_out = layout.DIST / f"{layout.NAME}-v{ver}-{target}.rpm"
+              shutil.copyfile(built_rpms[0], rpm_out)
+              print("Built RPM:", rpm_out)
           PY
       - name: Upload Linux DEB
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: open-deveco-linux-deb
           path: dist/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload Linux RPM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-deveco-linux-rpm
+          path: dist/*.rpm
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
