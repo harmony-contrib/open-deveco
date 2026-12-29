@@ -568,18 +568,25 @@ impl Panel {
 pub fn previewer_body() -> impl IntoElement {
     let panel = Panel::new();
     let target_request = store::preview::target_request();
+    // Narrow reactive dependencies so unrelated IdeState mutations (selection,
+    // panel toggles, unrelated files) do not re-sync and re-parse Previewer.
+    let active_key = computed(store::active_file_snapshot);
+    let root_key = computed(store::current_project_root);
+    let revision_key = computed(store::preview_revision);
+    let toolchain_key = computed(store::current_toolchain);
+    let variant_key = computed(|| PreviewVariant {
+        product: store::active_product(),
+        targets: store::configurations::module_variants()
+            .into_iter()
+            .map(|(module, selected, _)| (module, selected))
+            .collect(),
+    });
     effect(move || {
-        let root = store::current_project_root();
-        let revision = store::preview_revision();
-        let toolchain = store::current_toolchain();
-        let active = store::active_file_snapshot();
-        let variant = PreviewVariant {
-            product: store::active_product(),
-            targets: store::configurations::module_variants()
-                .into_iter()
-                .map(|(module, selected, _)| (module, selected))
-                .collect(),
-        };
+        let root = root_key.get();
+        let revision = revision_key.get();
+        let toolchain = toolchain_key.get();
+        let active = active_key.get();
+        let variant = variant_key.get();
         let source_request = store::preview::take_request();
         let target_request = target_request.get();
         untracked(|| {

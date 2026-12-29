@@ -558,19 +558,25 @@ fn position(source: &str) -> Point {
 /// Tree-sitter columns count bytes. The common prefix and suffix must each
 /// stop on a scalar boundary, even for edits between similar CJK characters.
 fn change(old: &str, new: &str) -> InputEdit {
-    let start = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    let tail = old[start..]
-        .chars()
+    let ob = old.as_bytes();
+    let nb = new.as_bytes();
+    let mut start = ob.iter().zip(nb.iter()).take_while(|(a, b)| a == b).count();
+    while start > 0 && (!old.is_char_boundary(start) || !new.is_char_boundary(start)) {
+        start -= 1;
+    }
+    let old_tail = &ob[start..];
+    let new_tail = &nb[start..];
+    let mut tail = old_tail
+        .iter()
         .rev()
-        .zip(new[start..].chars().rev())
+        .zip(new_tail.iter().rev())
         .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
+        .count();
+    while tail > 0
+        && (!old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail))
+    {
+        tail -= 1;
+    }
     let left = old.len() - tail;
     let right = new.len() - tail;
     InputEdit {

@@ -1800,8 +1800,22 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
             return;
         }
     };
-    let resources = services.project.index_resources(&root).unwrap_or_default();
-    services.lsp.update_resource_index(resources.clone());
+    let resources_changed = paths.is_empty()
+        || paths.iter().any(|p| {
+            p.components()
+                .any(|c| c.as_os_str() == "resources" || c.as_os_str() == "oh_modules")
+                || matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some("build-profile.json5" | "module.json5" | "app.json5" | "oh-package.json5")
+                )
+        });
+    let resources = if resources_changed {
+        let indexed = services.project.index_resources(&root).unwrap_or_default();
+        services.lsp.update_resource_index(indexed.clone());
+        Some(indexed)
+    } else {
+        None
+    };
     let disk_candidates: Vec<(PathBuf, open_deveco_core::FileEncoding)> =
         state().with_untracked(|s| {
             s.open_tabs
@@ -1953,7 +1967,9 @@ fn refresh_changed_files(log_msg: &str, paths: &[PathBuf]) {
             reveal_active_ancestors(s);
             refresh_active_lsp_analysis(&services, s);
         }
-        replace_resources(s, resources);
+        if let Some(resources) = resources {
+            replace_resources(s, resources);
+        }
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.refactoring = None;
         s.refactor_preview = None;

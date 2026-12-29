@@ -9,15 +9,27 @@ pub fn folding_ranges_arkts(content: &str) -> Vec<FoldingRange> {
 }
 
 fn tree_sitter_folding(content: &str) -> Option<Vec<FoldingRange>> {
+    use std::cell::RefCell;
+    thread_local! {
+        static ARKTS_PARSER: RefCell<Option<tree_sitter::Parser>> = const { RefCell::new(None) };
+    }
     let line_count = content.lines().count();
     if line_count == 0 {
         return Some(Vec::new());
     }
     let max_line = line_count.saturating_sub(1) as u32;
-    let mut parser = tree_sitter::Parser::new();
-    let language: tree_sitter::Language = tree_sitter_arkts::LANGUAGE.into();
-    parser.set_language(&language).ok()?;
-    let tree = parser.parse(content, None)?;
+    let tree = ARKTS_PARSER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let mut parser = tree_sitter::Parser::new();
+            let language: tree_sitter::Language = tree_sitter_arkts::LANGUAGE.into();
+            if parser.set_language(&language).is_err() {
+                return None;
+            }
+            *slot = Some(parser);
+        }
+        slot.as_mut()?.parse(content, None)
+    })?;
 
     let mut out = Vec::new();
 
