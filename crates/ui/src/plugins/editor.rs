@@ -759,6 +759,22 @@ pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Poin
             ));
         }
         items.push(FloatingMenuItem::action(
+            Some(Lucide::BookOpen),
+            nsh_core::t!("source.show_api"),
+            editor_shortcut("source.show_api"),
+            false,
+            store::source::reference::open_selection,
+        ));
+        if let Some(path) = store::active_file_snapshot().map(|(p, _)| p) {
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::GitCompare),
+                nsh_core::t!("compare.with_clipboard"),
+                None,
+                false,
+                move || crate::editor::compare::compare_with_clipboard(path.clone()),
+            ));
+        }
+        items.push(FloatingMenuItem::action(
             Some(Lucide::CodeXml),
             nsh_core::t!("context.toggle_comment"),
             None,

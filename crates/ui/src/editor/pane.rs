@@ -1324,6 +1324,23 @@ fn code_editor_pane(
                         false,
                         move || store::toggle_breakpoint_at_line(line),
                     ));
+                    items.push(FloatingMenuItem::action(
+                        Some(Lucide::Bookmark),
+                        nsh_core::t!("navigation.mark"),
+                        None,
+                        false,
+                        move || {
+                            store::set_editor_cursor(line, 0);
+                            store::navigation::toggle_bookmark();
+                        },
+                    ));
+                    items.push(FloatingMenuItem::action(
+                        None,
+                        nsh_core::t!("editor.soft_wrap"),
+                        None,
+                        false,
+                        store::toggle_soft_wrap,
+                    ));
                     items.push(FloatingMenuItem::divider());
                     items.extend(super::gutter::sticky_menu_items());
                     show_floating_context_menu(pos, items);
