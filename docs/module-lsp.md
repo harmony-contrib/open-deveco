@@ -375,7 +375,7 @@ Clang-Tidy 通过 `.clang-tidy` 配置启用。语言服务启动 clangd 时附�
 - `signature_help` 在本地 `(` / `,` 触发之外支持光标位于任意实参位置的手动查询；本地开放文档未命中时使用索引中的声明与重载集合，并解析参数文档。
 ## Gutter 语义标记
 
-`LspService::gutter_tests`、`gutter_previews` 与 `gutter_navigation` 返回当前内存缓冲区的行号栏标记，不依赖已保存文件或外部语言服务。`crates/lsp/src/source/gutter.rs` 使用 OXC 索引解析 ArkTS/TypeScript 的 Override、Implemented、Subclass 与 Supermethod 关系；`crates/lsp/src/cpp/gutter.rs` 使用 Tree-sitter C++ 解析头文件/源文件的声明与定义配对、类继承与方法重写。每个目标携带文件与 UTF-16 范围，UI 在单目标时直跳，多目标时弹出选择器。
+`LspService::gutter_tests`、`gutter_previews` 与 `gutter_navigation` 返回当前内存缓冲区的行号栏标记，不依赖已保存文件或外部语言服务。`crates/lsp/src/source/gutter.rs` 使用 OXC 索引解析 ArkTS/TypeScript 的 Override、Implemented、Subclass 与 Supermethod 关系，并在查询时先解析当前文档，若无类型声明则立即返回；随后按类型与父级标识符子串预过滤候选工作区文件，再调用 `Model::parse`。`crates/lsp/src/cpp/gutter.rs` 使用 Tree-sitter C++ 解析头文件/源文件的声明与定义配对、类继承与方法重写。`crates/lsp/src/gutter.rs` 与 `crates/lsp/src/oxc_engine/folding.rs` 通过线程局部 `tree_sitter::Parser` 复用解析器实例以降低重复初始化开销。每个目标携带文件与 UTF-16 范围，UI 在单目标时直跳，多目标时弹出选择器。
 
 ## 深度插件 CodeInsight 扩展点
 

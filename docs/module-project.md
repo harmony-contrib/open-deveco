@@ -67,7 +67,7 @@
 
 ### 项目清单与外部库
 
-[目录扫描](../crates/project/src/scanner/files.rs)保留常规工程目录的完整清单，并根据 `build-profile.json5` / `module.json5` 标记 Entry/Feature HAP、HSP、HAR 模块根以及 Source、Test、Resources、Generated、Excluded 目录根，供工程树徽章与着色使用。排除目录和外部库通过单层目录接口按需读取。外部库按实际安装位置聚合 OHPM 包、SDK 声明和 NDK 头文件，解析依赖链接时限制在对应库根之内。草稿文件保存在应用配置目录的 `scratches/` 下，只接受扁平文件名校验，创建不覆盖、重命名不覆盖、删除只处理目录内的普通文件。
+[目录扫描](../crates/project/src/scanner/files.rs)保留常规工程目录的完整清单，并根据 `build-profile.json5` / `module.json5` 标记 Entry/Feature HAP、HSP、HAR 模块根以及 Source、Test、Resources、Generated、Excluded 目录根，供工程树徽章与着色使用。项目树视图（`View::ProjectTree`）默认展示 `.idea`、`.hvigor` 与 `oh_modules` 以对齐 DevEco Studio，同时继续隐藏 `build`、`target`、`.cxx`、`.preview`、`.test`、`node_modules`、`.git` 与 `.DS_Store`；`list_project_files` 与工作区全文检索继续跳过这些构建与依赖目录。排除目录和外部库通过单层目录接口按需读取。外部库按实际安装位置聚合 OHPM 包、SDK 声明和 NDK 头文件，解析依赖链接时限制在对应库根之内。草稿文件保存在应用配置目录的 `scratches/` 下，只接受扁平文件名校验，创建不覆盖、重命名不覆盖、删除只处理目录内的普通文件。
 
 [批量文件操作](../crates/project/src/scanner/entries.rs)使用同一工程根下的相对路径。移动和复制先校验整个批次，拒绝重叠源、越界路径和已有目标。复制通过临时目录准备内容，发布过程中目标发生冲突时回退已移动的条目。
 
