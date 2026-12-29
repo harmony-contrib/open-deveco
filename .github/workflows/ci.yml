@@ -42,6 +42,7 @@ jobs:
       mode: ${{ steps.scope.outputs.mode }}
       packages: ${{ steps.scope.outputs.packages }}
       package_args: ${{ steps.scope.outputs.package_args }}
+      test_filters: ${{ steps.scope.outputs.test_filters }}
       run_desktop: ${{ steps.scope.outputs.run_desktop }}
       run_scripts: ${{ steps.scope.outputs.run_scripts }}
       matrix_os: ${{ steps.scope.outputs.matrix_os }}
@@ -143,18 +144,23 @@ jobs:
               ".github/workflows/ci.yml",
           }
 
-          def emit(mode, packages=(), run_desktop=False, run_scripts=False):
+          def emit(mode, packages=(), run_desktop=False, run_scripts=False, test_filters=()):
               pkgs = sorted(set(packages))
               pkg_args = " ".join(f"-p {p}" for p in pkgs)
+              filters = " ".join(sorted(set(test_filters)))
               out_path = os.environ["GITHUB_OUTPUT"]
               with open(out_path, "a", encoding="utf-8") as fh:
                   fh.write(f"mode={mode}\n")
                   fh.write(f"packages={' '.join(pkgs)}\n")
                   fh.write(f"package_args={pkg_args}\n")
+                  fh.write(f"test_filters={filters}\n")
                   fh.write(f"run_desktop={'true' if run_desktop else 'false'}\n")
                   fh.write(f"run_scripts={'true' if run_scripts else 'false'}\n")
                   fh.write(f"matrix_os={json.dumps(matrix_os)}\n")
-              print(f"Scope: mode={mode} packages={pkgs} run_desktop={run_desktop} run_scripts={run_scripts} os={matrix_os}")
+              print(
+                  f"Scope: mode={mode} packages={pkgs} test_filters={filters!r} "
+                  f"run_desktop={run_desktop} run_scripts={run_scripts} os={matrix_os}"
+              )
 
           if event_name == "workflow_dispatch":
               if not input_packages or input_packages.lower() == "all":
@@ -195,6 +201,8 @@ jobs:
 
               run_scripts = False
               selected = set()
+              test_filters = set()
+              narrow_tests = True
               for path in changed:
                   if path in full_trigger_files or path.startswith(full_trigger_prefixes):
                       emit("full", run_desktop=True, run_scripts=True)
@@ -204,12 +212,22 @@ jobs:
                       continue
                   if path.startswith("locales/"):
                       selected.add("open-deveco-ui")
+                      test_filters.add("i18n::tests")
                       continue
                   matched_member = False
                   for member_dir, pkg_name in dir_to_pkg.items():
                       if path == member_dir or path.startswith(member_dir + "/"):
                           selected.add(pkg_name)
                           matched_member = True
+                          rel = path[len(member_dir) + 1:] if path.startswith(member_dir + "/") else ""
+                          if rel.startswith("src/") and rel.endswith(".rs"):
+                              mod = rel[len("src/"):-len(".rs")]
+                              if mod in {"lib", "main"} or mod.endswith("/mod"):
+                                  narrow_tests = False
+                              else:
+                                  test_filters.add(mod.replace("/", "::"))
+                          else:
+                              narrow_tests = False
                           break
                   if not matched_member:
                       # Docs/markdown/repo metadata don't require recompiling Rust crates.
@@ -225,6 +243,7 @@ jobs:
                       packages=selected,
                       run_desktop="open-deveco-desktop" in selected,
                       run_scripts=run_scripts,
+                      test_filters=test_filters if narrow_tests else (),
                   )
               elif run_scripts:
                   emit("none", run_desktop=False, run_scripts=True)
@@ -263,6 +282,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       MODE: ${{ needs.detect.outputs.mode }}
       PACKAGE_ARGS: ${{ needs.detect.outputs.package_args }}
+      TEST_FILTERS: ${{ needs.detect.outputs.test_filters }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,7 +308,13 @@ jobs:
       - name: Run selected crate tests
         if: env.MODE == 'packages'
         shell: bash
-        run: cargo test $PACKAGE_ARGS --locked --no-fail-fast -- --test-threads=1
+        run: |
+          if [ -n "$TEST_FILTERS" ]; then
+            echo "Running scoped PR tests: $TEST_FILTERS"
+            cargo test $PACKAGE_ARGS --locked --no-fail-fast -- --test-threads=1 $TEST_FILTERS
+          else
+            cargo test $PACKAGE_ARGS --locked --no-fail-fast -- --test-threads=1
+          fi
       - name: Build desktop host
         if: needs.detect.outputs.run_desktop == 'true'
         run: cargo build -p open-deveco-desktop --locked
