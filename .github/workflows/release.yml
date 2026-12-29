@@ -1,15 +1,7 @@
 name: Desktop packages
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - .github/actions/setup-desktop/**
-      - scripts/release/**
-      - scripts/build-arkts-lsp.sh
 
 permissions:
   contents: read
