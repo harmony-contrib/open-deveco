@@ -71,9 +71,27 @@ pub(crate) fn should_skip_entry(name: &str, is_dir: bool) -> bool {
     }
 }
 
+/// Project tree default visibility matches DevEco Studio's Project view:
+/// `.idea`, `.hvigor`, and `oh_modules` are visible as top-level/module rows,
+/// while generated build/test/preview artifacts remain hidden by default.
+fn should_skip_tree_entry(name: &str, is_dir: bool) -> bool {
+    if name == ".git" {
+        return true;
+    }
+    if is_dir {
+        matches!(
+            name,
+            ".cxx" | ".preview" | ".test" | "node_modules" | "build" | "target"
+        )
+    } else {
+        matches!(name, ".DS_Store")
+    }
+}
+
 #[derive(Clone, Copy)]
 enum View<'a> {
     Project,
+    ProjectTree,
     IncludeExcluded,
     Library {
         root: &'a Path,
@@ -85,6 +103,7 @@ impl View<'_> {
     fn skip(self, name: &str, dir: bool) -> bool {
         match self {
             Self::Project => should_skip_entry(name, dir),
+            Self::ProjectTree => should_skip_tree_entry(name, dir),
             Self::IncludeExcluded => name == ".git",
             Self::Library { root, visited } => {
                 matches!(name, ".git" | ".DS_Store")
@@ -242,7 +261,7 @@ pub(crate) fn project_children(
     let view = if show_excluded {
         View::IncludeExcluded
     } else {
-        View::Project
+        View::ProjectTree
     };
     let mut folder = root.clone();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
@@ -308,12 +327,15 @@ fn children(
         } else {
             format!("{parent}/{name}")
         };
-        let (directory_role, module_kind) =
-            if is_dir && matches!(view, View::Project | View::IncludeExcluded) {
-                classify_directory(&relative_path, modules)
-            } else {
-                (None, None)
-            };
+        let (directory_role, module_kind) = if is_dir
+            && matches!(
+                view,
+                View::Project | View::ProjectTree | View::IncludeExcluded
+            ) {
+            classify_directory(&relative_path, modules)
+        } else {
+            (None, None)
+        };
         let modified = entry.metadata().ok().as_ref().and_then(modified_ms);
         rows.push(ProjectTreeItem {
             relative_path,
