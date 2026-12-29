@@ -8,6 +8,24 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static USE_SYSTEM_LANGUAGE: AtomicBool = AtomicBool::new(false);
+
+/// Enables defaulting the UI language to the OS locale when no explicit
+/// language setting is persisted. Desktop hosts enable this at startup;
+/// headless tests keep the historical `zh-CN` default.
+pub fn set_use_system_language(enabled: bool) {
+    USE_SYSTEM_LANGUAGE.store(enabled, Ordering::Release);
+}
+
+pub(crate) fn default_language() -> LanguageOption {
+    if USE_SYSTEM_LANGUAGE.load(Ordering::Acquire) {
+        LanguageOption::system()
+    } else {
+        LanguageOption::ZhCn
+    }
+}
 
 use nsh_core::platform::Locale;
 use nsh_core::prelude::*;

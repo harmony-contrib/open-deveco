@@ -37,7 +37,7 @@ use nsh_core::{
     prelude::*,
 };
 
-pub use i18n::LanguageOption;
+pub use i18n::{LanguageOption, set_use_system_language};
 pub use icons::APP_ICON_SVG;
 pub use projects::{set_confirm_exit, set_host_window_visible};
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};

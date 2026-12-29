@@ -336,6 +336,7 @@ fn main() -> ExitCode {
     // so Linux does not show an empty duplicate "Open-DevEco" window beside it.
     open_deveco_ui::set_host_window_visible(cfg!(target_os = "linux"));
     open_deveco_ui::set_confirm_exit(true);
+    open_deveco_ui::set_use_system_language(true);
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let mut root = platform::Root::of::<open_deveco_ui::App>().url_schemes(["file"]);

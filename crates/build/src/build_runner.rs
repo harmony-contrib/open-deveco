@@ -81,6 +81,7 @@ impl BuildRunner {
         {
             path_dirs.push(parent.to_path_buf());
         }
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut args = vec!["install", "-g", "@ohos-rs/arkdown"];
         #[cfg(unix)]
         let prefix_dir = {
