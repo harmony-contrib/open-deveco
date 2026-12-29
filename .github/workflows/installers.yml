@@ -23,9 +23,17 @@ env:
 
 jobs:
   macos-dmg:
-    name: macOS (.dmg)
-    runs-on: macos-latest
+    name: macOS (${{ matrix.target }} .dmg)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,11 +51,13 @@ jobs:
           scripts/build-arkts-lsp.sh --profile release
       - name: Build macOS DMG installer
         env:
-          MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          TARGET_ID: ${{ matrix.target }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
         shell: bash
         run: |
           python3 - <<'PY'
+          import os
           import sys
           from pathlib import Path
           from tempfile import TemporaryDirectory
@@ -56,10 +66,11 @@ jobs:
           import layout
           import macos
 
+          target = os.environ["TARGET_ID"]
           layout.DIST.mkdir(parents=True, exist_ok=True)
           source = layout.ROOT / "target/release"
           with TemporaryDirectory(prefix="open-deveco-dmg-") as tmp:
-              macos.package(source, Path(tmp), "macos-arm64")
+              macos.package(source, Path(tmp), target)
           # Keep only the requested .dmg artifact.
           for zip_file in layout.DIST.glob("*.app.zip"):
               zip_file.unlink()
@@ -67,16 +78,28 @@ jobs:
       - name: Upload macOS DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-deveco-macos-dmg
+          name: open-deveco-${{ matrix.target }}-dmg
           path: dist/*.dmg
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
-  linux-deb:
-    name: Linux (.deb & .rpm)
-    runs-on: ubuntu-latest
+  linux-packages:
+    name: Linux (${{ matrix.target }} .deb & .rpm)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            deb_arch: arm64
+            rpm_arch: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,9 +121,14 @@ jobs:
           cargo build --release --locked -p open-deveco-desktop
           scripts/build-arkts-lsp.sh --profile release
       - name: Build Linux DEB and RPM installers
+        env:
+          TARGET_ID: ${{ matrix.target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
         shell: bash
         run: |
           python3 - <<'PY'
+          import os
           import shutil
           import sys
           from pathlib import Path
@@ -110,7 +138,9 @@ jobs:
           import layout
           import linux
 
-          target = "linux-x86_64"
+          target = os.environ["TARGET_ID"]
+          deb_arch = os.environ["DEB_ARCH"]
+          rpm_arch = os.environ["RPM_ARCH"]
           ver = layout.version()
           pkg_ver = ver.replace("-", "~", 1)
           layout.DIST.mkdir(parents=True, exist_ok=True)
@@ -144,7 +174,7 @@ jobs:
               control.mkdir(mode=0o755)
               (control / "control").write_text(
                   f"Package: open-deveco\nVersion: {pkg_ver}\n"
-                  "Architecture: amd64\nSection: devel\nPriority: optional\n"
+                  f"Architecture: {deb_arch}\nSection: devel\nPriority: optional\n"
                   "Maintainer: Open-DevEco contributors <harmony-contrib@users.noreply.github.com>\n"
                   "Homepage: https://github.com/harmony-contrib/open-deveco\n"
                   "Depends: libc6, libstdc++6, libfontconfig1, libx11-6, libxcb1, libwayland-client0, "
@@ -152,7 +182,7 @@ jobs:
                   "Description: Open-DevEco desktop IDE for OpenHarmony and HarmonyOS\n",
                   encoding="utf-8",
               )
-              deb = layout.DIST / layout.artifact(target, "deb")
+              deb = layout.DIST / f"{layout.NAME}-v{ver}-{target}.deb"
               layout.run("dpkg-deb", "--root-owner-group", "--build", appdir, deb)
               layout.run("dpkg-deb", "--extract", deb, scratch / "deb")
               layout.smoke(scratch / "deb/usr/lib/open-deveco")
@@ -172,7 +202,7 @@ jobs:
                   "Summary:        Open-DevEco desktop IDE for OpenHarmony and HarmonyOS",
                   "License:        GPL-3.0",
                   "URL:            https://github.com/harmony-contrib/open-deveco",
-                  "BuildArch:      x86_64",
+                  f"BuildArch:      {rpm_arch}",
                   "AutoReqProv:    no",
                   "",
                   "%description",
@@ -194,7 +224,7 @@ jobs:
                   "rpmbuild", "-bb",
                   "--define", f"_topdir {rpm_root}",
                   "--define", f"_rpmdir {rpm_root / 'RPMS'}",
-                  "--target", "x86_64",
+                  "--target", rpm_arch,
                   str(spec),
               )
               built_rpms = list((rpm_root / "RPMS").rglob("*.rpm"))
@@ -207,7 +237,7 @@ jobs:
       - name: Upload Linux DEB
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-deveco-linux-deb
+          name: open-deveco-${{ matrix.target }}-deb
           path: dist/*.deb
           if-no-files-found: error
           compression-level: 0
@@ -215,16 +245,24 @@ jobs:
       - name: Upload Linux RPM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-deveco-linux-rpm
+          name: open-deveco-${{ matrix.target }}-rpm
           path: dist/*.rpm
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
   windows-nsis:
-    name: Windows (NSIS .exe)
-    runs-on: windows-latest
+    name: Windows (${{ matrix.target }} NSIS .exe)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: windows-11-arm
+            target: windows-arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,8 +328,9 @@ jobs:
           "OPEN_DEVECO_ICO=$icoPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build Windows NSIS installer
         env:
-          WINDOWS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE || '' }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+          TARGET_ID: ${{ matrix.target }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE || '' }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         shell: bash
         run: |
           python - <<'PY'
@@ -304,7 +343,7 @@ jobs:
           import layout
           import windows
 
-          target = "windows-x86_64"
+          target = os.environ["TARGET_ID"]
           ver = layout.version()
           numeric_ver = ver.split("-")[0]
           vi_ver = numeric_ver + ".0" if numeric_ver.count(".") == 2 else numeric_ver
@@ -410,7 +449,7 @@ jobs:
       - name: Upload Windows NSIS installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-deveco-windows-nsis-exe
+          name: open-deveco-${{ matrix.target }}-nsis-exe
           path: dist/*-setup.exe
           if-no-files-found: error
           compression-level: 0
