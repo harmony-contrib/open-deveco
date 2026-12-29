@@ -340,6 +340,7 @@ fn file(workspace: bool, document: bool, native: bool) -> Item {
             ),
             registered_action("editor.reopen_tab"),
             action("menu.reload_all", store::reload_all_from_disk),
+            action_if(!store::build_busy(), "build_sync.sync", store::trigger_sync),
             menu(
                 "menu.manage_settings",
                 [
@@ -1558,6 +1559,75 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
         items.push(action_if(split, "editor.close_split", store::close_split));
     }
     if workspace {
+        let has_active_tab = document || crate::editor::covered_active();
+        let tab_items = vec![
+            action_if(
+                document && store::can_split_active(),
+                "editor.split_right",
+                move || {
+                    if let Some(idx) = store::active_file_index() {
+                        store::split_tab(idx, SplitDirection::Right);
+                    }
+                },
+            ),
+            action_if(
+                document && store::can_split_active(),
+                "editor.split_down",
+                move || {
+                    if let Some(idx) = store::active_file_index() {
+                        store::split_tab(idx, SplitDirection::Down);
+                    }
+                },
+            ),
+            action_if(split, "editor.close_split", store::close_split),
+            Item::separator(),
+            action_if(has_active_tab, "editor.close_tab", store::close_active_tab),
+            action_if(
+                store::active_file_index().is_some_and(|idx| {
+                    store::can_close_target_other_tabs(
+                        store::focused_group(),
+                        store::TabTarget::File(idx),
+                    )
+                }),
+                "tab_menu.close_others",
+                || {
+                    if let Some(idx) = store::active_file_index() {
+                        store::close_target_other_tabs(
+                            store::focused_group(),
+                            store::TabTarget::File(idx),
+                        );
+                    }
+                },
+            ),
+            action_if(
+                store::can_close_all_tabs(store::focused_group()),
+                "tab_menu.close_all",
+                || store::close_group_all_tabs(store::focused_group()),
+            ),
+            registered_action("editor.reopen_tab"),
+            Item::separator(),
+            action("settings.editor_tabs", || {
+                store::select_settings_page(store::SettingsPage::EditorTabs);
+                store::set_settings_window_open(true);
+            }),
+        ];
+        items.push(menu("settings.editor_tabs", tab_items));
+        let has_live_toast = store::notices::has_live();
+        items.push(menu(
+            "tabs.notifications",
+            [
+                action_if(
+                    has_live_toast,
+                    "modals.close",
+                    store::notices::dismiss_live_first,
+                ),
+                action_if(
+                    has_live_toast,
+                    "tab_menu.close_all",
+                    store::notices::dismiss_live_all,
+                ),
+            ],
+        ));
         items.push(menu(
             "tasks.title",
             [action("tasks.show", crate::workspace::tasks::show)],
