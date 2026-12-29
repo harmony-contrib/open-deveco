@@ -50,8 +50,18 @@ pub(crate) fn cancel_search_text() {
     super::requests::Query::SearchText.cancel();
 }
 
+fn display_project_name(project: &ProjectInfo) -> String {
+    if let Some(folder) = project.root.file_name().and_then(|n| n.to_str())
+        && !folder.is_empty()
+        && folder.eq_ignore_ascii_case(&project.name)
+    {
+        return folder.to_owned();
+    }
+    project.name.clone()
+}
+
 pub fn project_name() -> SharedString {
-    state().with(|s| s.project.name.clone().into())
+    state().with(|s| display_project_name(&s.project).into())
 }
 
 pub fn window_title() -> String {
@@ -59,7 +69,7 @@ pub fn window_title() -> String {
         AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
         AppScreen::Workspace => format!(
             "Open-DevEco — {}{} ({})",
-            s.project.name,
+            display_project_name(&s.project),
             if s.project.arkui_x.is_some() {
                 " [ArkUI-X]"
             } else {

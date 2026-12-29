@@ -202,6 +202,11 @@ pub(crate) fn track_tool_focus(key: &'static str) {
     cleanup(clear);
 }
 
+/// Marker context telling `window_title_bar` to draw an explicit close button
+/// on borderless macOS `WindowKind::Dialog` windows (which hide traffic lights).
+#[derive(Clone, Copy)]
+struct DialogCloseButton;
+
 /// 创建统一样式的独立工具窗口（带隐藏系统标题栏与默认尺寸记忆）。
 pub fn tool_window<F, E>(
     id: &'static str,
@@ -274,6 +279,9 @@ where
                     }
                 });
             }
+            if dialog && os() == nsh_core::platform::Os::MacOs {
+                provide_context(DialogCloseButton);
+            }
             let container = if inline_host() {
                 view()
                     .absolute()
@@ -307,6 +315,8 @@ pub fn window_title_bar(
     title: impl IntoReactive<SharedString>,
     subtitle: Option<Box<dyn Fn() -> SharedString>>,
 ) -> impl IntoElement {
+    let show_close = use_context::<DialogCloseButton>().is_some();
+    let close_win = show_close.then(current_window);
     crate::controls::viewport::title_bar(34.)
         .bg(move || theme().sidebar)
         .border_b_1()
@@ -327,4 +337,17 @@ pub fn window_title_bar(
                         .text_color(|| theme().muted_foreground)
                 })),
         )
+        .when_some(close_win, |bar, win| {
+            bar.child(
+                view().pr_2().flex_shrink_0().items_center().child(
+                    crate::controls::icon_button(
+                        Lucide::X,
+                        crate::i18n::tr("modals.close"),
+                        || false,
+                        move || win.close(),
+                    )
+                    .test_id("dialog-window-close"),
+                ),
+            )
+        })
 }

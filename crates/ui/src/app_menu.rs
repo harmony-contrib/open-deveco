@@ -1801,6 +1801,11 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         entry(Dialog::Worktrees),
                         Item::separator(),
                     ]);
+                } else {
+                    items.extend([
+                        action("vcs.init", || plugins::vcs::graph::open(None)),
+                        Item::separator(),
+                    ]);
                 }
                 items.push(action("vcs.open", plugins::vcs::graph::toggle));
                 if git {
@@ -1824,6 +1829,18 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                         ),
                         Item::separator(),
                         entry(Dialog::Remotes),
+                        entry(Dialog::Operations),
+                    ]);
+                } else {
+                    items.extend([
+                        menu(
+                            "vcs.patch_group",
+                            [
+                                entry(Dialog::Apply),
+                                action("vcs.clipboard", workflows::clipboard),
+                            ],
+                        ),
+                        Item::separator(),
                         entry(Dialog::Operations),
                     ]);
                 }
