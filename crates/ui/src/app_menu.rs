@@ -1043,6 +1043,25 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 action_if(store::cpp::cmake(), "cpp.insert", store::cpp::insert),
                 action_if(document, "menu.code_format", store::format_active_file),
                 registered_action("menu.reformat_file"),
+                action_if(document, "reformat.rearrange_entries", || {
+                    store::reformat_file(
+                        open_deveco_core::SaveActions::default(),
+                        store::ReformatScope::WholeFile,
+                        None,
+                        true,
+                    );
+                }),
+                action_if(document, "reformat.code_cleanup", || {
+                    store::reformat_file(
+                        open_deveco_core::SaveActions {
+                            cleanup: true,
+                            ..Default::default()
+                        },
+                        store::ReformatScope::WholeFile,
+                        None,
+                        false,
+                    );
+                }),
                 action_if(document, "vision.optimize", store::optimize_imports),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
