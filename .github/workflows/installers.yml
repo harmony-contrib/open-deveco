@@ -252,17 +252,11 @@ jobs:
           retention-days: 14
 
   windows-nsis:
-    name: Windows (${{ matrix.target }} NSIS .exe)
-    runs-on: ${{ matrix.os }}
+    name: Windows (windows-x86_64 NSIS .exe)
+    runs-on: windows-latest
     timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: windows-x86_64
-          - os: windows-11-arm
-            target: windows-arm64
+    env:
+      TARGET_ID: windows-x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -328,7 +322,6 @@ jobs:
           "OPEN_DEVECO_ICO=$icoPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build Windows NSIS installer
         env:
-          TARGET_ID: ${{ matrix.target }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE || '' }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         shell: bash
@@ -449,7 +442,7 @@ jobs:
       - name: Upload Windows NSIS installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: open-deveco-${{ matrix.target }}-nsis-exe
+          name: open-deveco-windows-x86_64-nsis-exe
           path: dist/*-setup.exe
           if-no-files-found: error
           compression-level: 0
