@@ -428,6 +428,11 @@ fn edit(workspace: bool) -> Item {
                     ),
                 ],
             ),
+            action_if(
+                store::active_file_index().is_some(),
+                "menu.references",
+                store::find_references_at_cursor,
+            ),
             menu(
                 "compare.title",
                 [
@@ -438,6 +443,15 @@ fn edit(workspace: bool) -> Item {
                     action(
                         "compare.directories",
                         crate::editor::compare::compare_directories_dialog,
+                    ),
+                    action_if(
+                        store::active_file_index().is_some(),
+                        "compare.with_clipboard",
+                        || {
+                            if let Some((path, _)) = store::active_file_snapshot() {
+                                crate::editor::compare::compare_with_clipboard(path);
+                            }
+                        },
                     ),
                 ],
             ),
@@ -1957,6 +1971,7 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                             "maintenance.memory_settings",
                             crate::maintenance::open_system,
                         ),
+                        action("health.sdk_manager", store::open_sdk_manager),
                     ]
                     .into_iter()
                     .chain((!native).then(Item::separator))
