@@ -736,6 +736,20 @@ fn layout_from(r: &ProfileReport, focus: Option<usize>, width: f32) -> Vec<Block
     }
     blocks
 }
+const MAX_FLAME_BLOCKS: usize = 1200;
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 fn flame(
     r: Arc<ProfileReport>,
     width: f32,
@@ -743,7 +757,17 @@ fn flame(
     focus: Option<usize>,
     host: ElementRef,
 ) -> impl IntoElement {
-    let blocks = layout_from(&r, focus, width);
+    let mut blocks = layout_from(&r, focus, width);
+    let total_blocks = blocks.len();
+    if blocks.len() > MAX_FLAME_BLOCKS {
+        blocks.sort_by(|a, b| {
+            b.width
+                .total_cmp(&a.width)
+                .then_with(|| a.depth.cmp(&b.depth))
+        });
+        blocks.truncate(MAX_FLAME_BLOCKS);
+    }
+    let truncated = total_blocks.saturating_sub(blocks.len());
     let levels = 1 + blocks.iter().map(|n| n.depth).max().unwrap_or(0);
     let total = focus
         .and_then(|i| r.flame_nodes.get(i))
@@ -764,7 +788,7 @@ fn flame(
         let report_menu = r.clone();
         let label = describe(n, total);
         let label_menu = label.clone();
-        let matched = !q.is_empty() && n.symbol.to_lowercase().contains(&q);
+        let matched = !q.is_empty() && contains_ignore_case(&n.symbol, &q);
         let is_active = move || selection().with(|s| s.active_node == Some(i));
         let shade = (i + depth * 3) % 13;
         let show_symbol = w > 18.;
@@ -853,6 +877,24 @@ fn flame(
                 .into_element(),
             ],
         ));
+    }
+    if truncated > 0 {
+        canvas = canvas.child(
+            view()
+                .test_id("profile-flame-truncated")
+                .absolute()
+                .right(px(4.))
+                .top(px(2.))
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(3.))
+                .bg(|| theme().muted)
+                .child(
+                    text(format!("+{truncated} hidden"))
+                        .text_size(px(10.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
     }
     let key_report = r.clone();
     chart_keys(

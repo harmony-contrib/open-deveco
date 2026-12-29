@@ -108,7 +108,6 @@ pub fn workspace_shell() -> impl IntoElement {
     let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
-    let _emulator_poll = set_interval(Duration::from_millis(200), store::emulator::poll);
 
     view()
         .can_drop(crate::editor::group_tabs::accepts_tab)

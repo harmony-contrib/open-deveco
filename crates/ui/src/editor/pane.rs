@@ -3,7 +3,9 @@
 mod completion;
 mod expression;
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+#[cfg(test)]
+use std::time::Duration;
+use std::{cell::RefCell, rc::Rc};
 
 use nsh_base::editor::{
     EditorApi, EditorCodeActionRequest, EditorCompletionItem, EditorCompletionKind,
@@ -1245,29 +1247,35 @@ fn code_editor_pane(
         debug_marks.with(|(points, _)| !points.is_empty())
     });
     let jump_ref = editor_ref;
-    let _jump_poll = set_interval(Duration::from_millis(60), move || {
-        if active()
-            && let Some((line, col, focus)) = store::take_editor_jump()
-        {
-            // A source location must never transfer focus to a hidden buffer.
-            if group.is_primary() {
-                if !super::manifest::apply_if_open() {
-                    return;
-                }
-                plugins::show_source();
-            }
-            if !target.visible() {
+    effect(move || {
+        if !store::has_editor_jump() {
+            return;
+        }
+        let is_active = untracked(active);
+        if !is_active {
+            return;
+        }
+        let Some((line, col, focus)) = untracked(store::take_editor_jump) else {
+            return;
+        };
+        // A source location must never transfer focus to a hidden buffer.
+        if group.is_primary() {
+            if !super::manifest::apply_if_open() {
                 return;
             }
-            store::set_editor_cursor(line, col);
-            store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
-            if let Some(api) = jump_ref.api::<EditorApi>() {
-                if focus {
-                    api.focus();
-                }
-                api.scroll_to_line(line);
-                api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
+            plugins::show_source();
+        }
+        if !untracked(|| target.visible()) {
+            return;
+        }
+        store::set_editor_cursor(line, col);
+        store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
+        if let Some(api) = jump_ref.api::<EditorApi>() {
+            if focus {
+                api.focus();
             }
+            api.scroll_to_line(line);
+            api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
         }
     });
     let completions = stored(completion::Menu::default());

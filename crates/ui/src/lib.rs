@@ -161,10 +161,13 @@ fn root_content() -> impl IntoElement {
 fn shell() -> impl IntoElement {
     store::notices::start_clock();
     maintenance::start_monitor();
-    let _ohpm_poll = set_interval(
-        std::time::Duration::from_millis(120),
-        store::poll_ohpm_streams,
-    );
+    // On Workspace, `poll_runtime_streams` already polls OHPM streams every
+    // 120ms; only poll here on the Welcome screen to avoid duplicate polling.
+    let _ohpm_poll = set_interval(std::time::Duration::from_millis(120), || {
+        if store::current_screen() != store::AppScreen::Workspace {
+            store::poll_ohpm_streams();
+        }
+    });
     let inline = !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal;
     if inline {
         provide_context(windows::InlineHost);

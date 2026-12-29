@@ -599,11 +599,26 @@ fn parse_previews(tree: &Tree, text: &str) -> Vec<GutterPreviewMarker> {
 }
 
 fn parse_tree(language_id: tree_sitter::Language, text: &str) -> CoreResult<Option<Tree>> {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&language_id)
-        .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
-    Ok(parser.parse(text, None))
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static PARSERS: RefCell<HashMap<tree_sitter::Language, tree_sitter::Parser>> =
+            RefCell::new(HashMap::new());
+    }
+    PARSERS.with(|cell| {
+        let mut parsers = cell.borrow_mut();
+        let parser = match parsers.entry(language_id.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut parser = tree_sitter::Parser::new();
+                parser
+                    .set_language(&language_id)
+                    .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+                entry.insert(parser)
+            }
+        };
+        Ok(parser.parse(text, None))
+    })
 }
 
 pub(crate) fn tests(

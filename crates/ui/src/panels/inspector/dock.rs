@@ -576,7 +576,7 @@ fn bindings() -> impl IntoElement {
             let entry = e.clone();
             let label = format!("{} {} = {}", e.decorator, e.name, e.value);
             let targets = format!("#{} → {}", e.owner_id, e.component_ids.join(", "));
-            let location = binding_location(&entry);
+            let location = binding_location_hint(&entry);
             let activate_entry = entry.clone();
             let menu_entry = entry.clone();
             let mut row = button()

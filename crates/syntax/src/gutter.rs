@@ -604,7 +604,7 @@ impl SyntaxManager {
         text: &str,
         read: impl FnOnce(&Tree, &str) -> T,
     ) -> CoreResult<Option<T>> {
-        let value = self.with_document(language, text, |parser, _| {
+        let value = self.with_document_tree(language, text, |parser| {
             let Parser::Native(engine) = parser else {
                 return Ok(None);
             };
