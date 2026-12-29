@@ -91,6 +91,23 @@ pub(crate) fn navigation(
     file: &Path,
     text: &str,
 ) -> CoreResult<Vec<GutterNavigationMarker>> {
+    let current_model = Model::parse(file, text);
+    if current_model.types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let needles: Vec<String> = current_model
+        .types
+        .iter()
+        .flat_map(|ty| {
+            let name = text.get(ty.name.clone()).unwrap_or_default().trim();
+            let self_name = (!name.is_empty()).then(|| name.to_owned());
+            let parents = ty.parents.iter().filter(|p| !p.is_empty()).cloned();
+            self_name.into_iter().chain(parents)
+        })
+        .collect();
+    if needles.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut sources: Vec<(PathBuf, String)> = vec![(file.to_path_buf(), text.to_owned())];
     let mut paths = manager
         .root_for(file)
@@ -111,15 +128,17 @@ pub(crate) fn navigation(
             && p != file
     });
     paths.sort();
+    let mut models: Vec<Model> = vec![current_model];
     for path in paths.into_iter().take(512) {
-        if let Ok(source) = manager.source_text(&path) {
+        if let Ok(source) = manager.source_text(&path)
+            && needles
+                .iter()
+                .any(|needle| source.contains(needle.as_str()))
+        {
+            models.push(Model::parse(&path, &source));
             sources.push((path, source));
         }
     }
-    let models: Vec<Model> = sources
-        .iter()
-        .map(|(path, source)| Model::parse(path, source))
-        .collect();
     let parsed: Vec<Parsed<'_>> = sources
         .iter()
         .zip(&models)

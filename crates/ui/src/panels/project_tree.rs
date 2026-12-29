@@ -924,6 +924,28 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
                 move || store::split_tab(idx, SplitDirection::Down),
             )
             .into_element(),
+            context_menu_action(
+                Some(Lucide::WandSparkles),
+                tr("menu.code_format"),
+                None,
+                || false,
+                move || {
+                    open_in_editor(idx);
+                    store::format_active_file();
+                },
+            )
+            .into_element(),
+            context_menu_action(
+                Some(Lucide::ListFilter),
+                tr("vision.optimize"),
+                None,
+                || false,
+                move || {
+                    open_in_editor(idx);
+                    store::optimize_imports();
+                },
+            )
+            .into_element(),
             menu_divider().into_element(),
         ]);
     }
