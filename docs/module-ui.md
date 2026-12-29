@@ -707,3 +707,16 @@ Profiler 首页在报告区显示场景模板库，每张模板卡列出泳道�
 编辑器右键菜单与标签页菜单均提供 `Copy Path -> Path with Line Number`。`Cmd+Alt+Shift+L` 打开 Reformat File 弹窗，可选择整个文件、选中文本或仅版本库未提交更改，并勾选优化导入、重排条目与代码清理；实时模板与格式化弹窗的界面文案同步维护在四种语言资源中。
 
 Refactor / Generate 菜单新增 Wrap With、Remove Wrap、Generate ArkTSDoc、Introduce Parameter Object、Apply Code Linter Code Style 与 Create Resource 入口；Create Resource 弹窗可选择资源名称、类型（string / color / float）和目标限定词目录，提交后写入元素 JSON 并原位替换为 `$r('app.*.*')`。
+
+## 桌面窗口生命周期、菜单与性能优化
+
+- **退出确认与系统语言**：桌面宿主在 Linux 内联窗口下使用 `QuitMode::Explicit`。通过 `open_deveco_ui::set_confirm_exit(bool)` 在关闭主窗口或点击退出菜单时弹出确认框（基于 `on_quit_request` / `cancel_quit_request()`），避免误退出；通过 `open_deveco_ui::set_use_system_language(bool)` 让桌面端默认跟随系统语言（无头测试保持默认 `zh-CN`）。关于弹窗提供可点击的开发者链接。
+- **独立弹窗与 API 参考窗口**：macOS 无边框 `WindowKind::Dialog` 窗口在标题栏渲染显式关闭按钮（`dialog-window-close`）。API 参考窗口（`panels/source/api.rs`）统一为单一标题栏，恢复工程会话时不再自动弹出独立的 `Mode::Window` API 参考窗口。
+- **渲染与轮询性能**：普通源码保存触发 `refresh_changed_files` 时跳过全量 `index_resources()`；移除重复的 `ohpm`（工作区级）与 `emulator::poll` 定时器；Previewer 通过 `computed` 键收窄响应式依赖；Profiler 火焰图将单屏渲染块数限制为 `1200`（超出部分显示 `+N` 标记）并避免逐块 `to_lowercase()` 分配。
+- **工程与设备显示**：当工程目录名与 `oh-package.json5` 中的 `name` 仅在 ASCII 大小写上不同时，界面标题优先显示目录名。`discover_devices` 在后台线程调用 `DeviceService::device_hardware` 回填设备的 API 版本与兜底名称。非 Git 目录下的 `vcs.git` 菜单保留初始化仓库、补丁分组与操作入口。
+- **同步失败横幅**：编辑窗格顶部新增 `BannerProvider::SyncFailed` 横幅，展示 `IdeState.sync_error` 详情并提供「重试」与「打开日志」操作。
+- **菜单与上下文操作扩展**：
+  - **编辑器上下文菜单**：新增「API 参考」（`source.show_api`）与「与剪贴板对比」（`compare.with_clipboard`）。
+  - **行号槽上下文菜单**：新增书签标记（`navigation.mark`）与软换行切换（`editor.soft_wrap`）。
+  - **项目树文件上下文菜单**：新增格式化（`menu.code_format`）与视觉优化（`vision.optimize`）。
+  - **工作台主菜单**：「文件」新增「同步工程」；「编辑」新增「查找用法」与「与剪贴板对比」；「代码」新增「重排条目」与「代码清理」；「运行」新增「停止后台进程」（`tasks.cancel_all`）与「测试历史」；「窗口」新增「编辑器标签页」「通知」（仅清除实时气泡）、「上/下一个工程窗口」与「合并独立窗口」；「帮助」新增「SDK 管理」。

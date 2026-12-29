@@ -91,3 +91,5 @@ cargo test --workspace -- --test-threads=1
 cargo build -p open-deveco-desktop
 ./target/debug/open-deveco --headless
 ```
+
+> **CI 测试范围说明**：PR 流水线在 `.github/workflows/ci.yml` 中按变更的 `crates/*/src/<mod>.rs` 自动计算 `test_filters`（改动 `locales/` 时追加 `i18n::tests`），仅针对受影响模块运行单元测试，同时对受影响 crate 执行完整 `check` / `clippy`；合入 `main` 后仍运行全工作区测试。

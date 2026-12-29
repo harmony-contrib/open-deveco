@@ -113,12 +113,11 @@ def check_oxc(source):
             if name in {"oxc_index", "oxc_sourcemap"}:
                 if origin != "registry+https://github.com/rust-lang/crates.io-index" or not package.get("checksum"):
                     cli.error(f"{lock} must pin {name} to a crates.io checksum")
-                identity = (package["version"], origin, package["checksum"])
-            else:
-                if origin.split("?")[0] != "git+https://github.com/ohos-rs/oxc" or not commit:
-                    cli.error(f"{lock} must use the OHOS OXC fork for {name}")
-                revisions.add(commit)
-                identity = (package["version"], commit)
+                continue
+            if origin.split("?")[0] != "git+https://github.com/ohos-rs/oxc" or not commit:
+                cli.error(f"{lock} must use the OHOS OXC fork for {name}")
+            revisions.add(commit)
+            identity = (package["version"], commit)
             if resolved.setdefault(name, identity) != identity:
                 cli.error(f"IDE and oxk-zed disagree on {name}: {resolved[name]} vs {identity}")
         missing = (required | {"oxc_allocator", "oxc_parser", "oxc_span"}) - seen

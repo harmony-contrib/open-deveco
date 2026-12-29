@@ -64,7 +64,7 @@ textobjects = "queries/textobjects.scm"
 
 ## 生命周期与限制
 
-[引擎](../crates/syntax/src/engine.rs) 复用编译后的查询和上一棵语法树。变更按公共前后缀计算 UTF-8 安全的 `InputEdit`。相同文本的多个查询复用快照。按最近使用顺序最多缓存 12 个语法实例。内置语法输入上限为 2 MiB，插件为 512 KiB。每份查询结果最多 32,768 个着色区间、4,096 个折叠和 4,096 个大纲符号。
+[引擎](../crates/syntax/src/engine.rs) 复用编译后的查询和上一棵语法树。变更按字节级公共前后缀扫描并回退至 UTF-8 标量边界，计算安全的 `InputEdit`。相同文本的多个查询复用快照。按最近使用顺序最多缓存 12 个语法实例。内置语法输入上限为 2 MiB，插件为 512 KiB。每份查询结果最多 32,768 个着色区间、4,096 个折叠和 4,096 个大纲符号。
 
 宿主校验相对路径、摘要、授权和目录代号。插件语法模块最大 12 MiB。宿主只以当前 IDE 程序和 `--syntax-worker` 参数运行[子进程](../crates/syntax/src/worker.rs)，经长度帧发送语法、查询和文档。初始化限时 30 秒，单次解析限时 3 秒。协议错误和超时会终止子进程。重新加载插件后重建相应缓存。工作进程隔离故障，不提供操作系统级文件系统沙箱。
 
@@ -90,4 +90,4 @@ scripts/test-plugin.sh
 
 ## Gutter 测试与预览解析
 
-`SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。
+`SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，内部通过 `with_document_tree` 仅读取增量语法树而跳过完整查询集合，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。
