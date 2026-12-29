@@ -2047,7 +2047,13 @@ tasks:
   show: "显示"
   hide: "隐藏"
   cancel: "取消任务"
+  cancel_all: "停止后台进程"
   done: "所有后台任务已完成"
+
+project_window:
+  next: "下一个工程窗口"
+  previous: "上一个工程窗口"
+  merge: "合并独立窗口"
 
 status:
   clipboard_requested: "已请求复制到剪贴板"
