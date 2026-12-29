@@ -51,6 +51,7 @@ impl BannerLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BannerProvider {
     DiskConflict,
+    SyncFailed,
     CompileError,
     ConfigFileChanged,
     PackageLockChanged,
@@ -72,6 +73,7 @@ impl BannerProvider {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::DiskConflict => "disk-conflict",
+            Self::SyncFailed => "sync-failed",
             Self::CompileError => "compile-error",
             Self::ConfigFileChanged => "config-file-changed",
             Self::PackageLockChanged => "package-lock-changed",
@@ -93,6 +95,7 @@ impl BannerProvider {
     fn priority(self) -> u8 {
         match self {
             Self::DiskConflict => 5,
+            Self::SyncFailed => 8,
             Self::CompileError => 10,
             Self::CppAttachSources => 15,
             Self::ConfigFileChanged => 20,
@@ -136,6 +139,7 @@ pub(crate) struct ResourceTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BannerActionKind {
     SyncNow,
+    OpenLogs,
     OpenProjectStructure,
     IgnoreConfigChanges(PathBuf),
     ReloadCmake(PathBuf),
@@ -310,6 +314,7 @@ pub(crate) struct ProviderContext {
     pub libraries: Vec<(String, PathBuf)>,
     pub sdk_version: String,
     pub config_changes: Vec<PathBuf>,
+    pub sync_error: Option<String>,
     pub cmake_changes: Vec<PathBuf>,
     pub cmake_root: Option<PathBuf>,
     pub diagnostics: Vec<Diagnostic>,
@@ -827,6 +832,33 @@ pub(crate) fn evaluate(ctx: &ProviderContext) -> BannerStack {
     let is_cpp = path.is_some_and(is_cpp_path);
     let parse_failure = ctx.parse_failure || ctx.diagnostics.iter().any(is_parse_failure_diag);
 
+    if let Some(detail) = ctx.sync_error.as_deref() {
+        let message = if detail.trim().is_empty() {
+            BannerMessage::new("status.sync_failed", None)
+        } else {
+            BannerMessage::from_literal(format!(
+                "{}: {}",
+                nsh_core::t!("status.sync_failed"),
+                detail.trim()
+            ))
+        };
+        banners.push(Banner {
+            id: BannerProvider::SyncFailed.id().to_owned(),
+            provider: BannerProvider::SyncFailed,
+            level: BannerLevel::Error,
+            message,
+            actions: vec![
+                BannerAction::new(
+                    "sync-retry",
+                    "editor.banner.sync_now",
+                    BannerActionKind::SyncNow,
+                ),
+                BannerAction::new("sync-logs", "maintenance.logs", BannerActionKind::OpenLogs),
+            ],
+            persistent_dismiss: false,
+            dismissible: true,
+        });
+    }
     if let Some(path) = path {
         if is_config_file(path) {
             let changed = |filter: fn(&Path) -> bool| ctx.config_changes.iter().any(|p| filter(p));

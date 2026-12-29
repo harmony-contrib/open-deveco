@@ -117,6 +117,7 @@ fn context(s: &IdeState, group: GroupId) -> ProviderContext {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
+        sync_error: s.sync_error.clone(),
         cmake_changes: s
             .cmake_changes
             .iter()
@@ -215,6 +216,7 @@ pub(crate) fn perform(split: impl Into<GroupId>, action: BannerActionKind) {
     let group = split.into();
     match action {
         BannerActionKind::SyncNow => super::trigger_sync(),
+        BannerActionKind::OpenLogs => crate::maintenance::logs(),
         BannerActionKind::OpenProjectStructure => crate::windows::signing::open_structure(),
         BannerActionKind::IgnoreConfigChanges(path) => {
             let config = format!("config-file-changed:{}", path.display());
@@ -334,6 +336,8 @@ pub(crate) fn sync_started(s: &mut IdeState) {
         })
         .collect::<Vec<_>>();
     s.config_changes.clear();
+    s.sync_error = None;
+    s.banner_dismissed.remove("sync-failed");
     s.banner_dismissed.extend(ids);
 }
 

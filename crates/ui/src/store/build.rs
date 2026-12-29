@@ -1318,6 +1318,7 @@ pub fn poll_runtime_streams() {
                         BuildJobKind::Sync => {
                             if rep.success {
                                 super::banners::sync_started(s);
+                                s.sync_error = None;
                                 s.status_message = StatusText::Custom(
                                     format!(
                                         "{} ({} ms)",
@@ -1327,6 +1328,14 @@ pub fn poll_runtime_streams() {
                                     .into(),
                                 );
                             } else {
+                                let detail = s
+                                    .diagnostics
+                                    .iter()
+                                    .find(|d| d.severity == DiagnosticSeverity::Error)
+                                    .map(|d| d.message.clone())
+                                    .unwrap_or_default();
+                                s.sync_error = Some(detail);
+                                s.banner_dismissed.remove("sync-failed");
                                 s.status_message = StatusText::Key("status.sync_failed");
                             }
                         }
