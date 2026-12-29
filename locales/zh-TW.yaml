@@ -2047,7 +2047,13 @@ tasks:
   show: "顯示"
   hide: "隱藏"
   cancel: "取消工作"
+  cancel_all: "停止背景程序"
   done: "所有背景工作已完成"
+
+project_window:
+  next: "下一個專案視窗"
+  previous: "上一個專案視窗"
+  merge: "合併獨立視窗"
 
 status:
   clipboard_requested: "已要求複製到剪貼簿"

@@ -327,6 +327,18 @@ pub(crate) fn pending() -> Vec<Task> {
     tasks
 }
 
+pub(crate) fn has_cancellable() -> bool {
+    pending().into_iter().any(|t| t.cancellable)
+}
+
+pub(crate) fn cancel_all() {
+    for task in pending() {
+        if task.cancellable {
+            cancel(task.id);
+        }
+    }
+}
+
 pub(crate) fn cancel(id: Id) {
     if !untracked(pending)
         .iter()

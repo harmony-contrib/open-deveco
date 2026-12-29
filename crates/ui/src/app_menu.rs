@@ -1114,6 +1114,14 @@ fn workspace_menus(document: bool, can_rename: bool, busy: bool, refactor: bool)
                 ),
                 registered_action("run_tabs.rerun"),
                 running_list(),
+                action_if(
+                    store::tasks::has_cancellable(),
+                    "tasks.cancel_all",
+                    store::tasks::cancel_all,
+                ),
+                action("testing.history_title", || {
+                    store::select_bottom_stripe_tab(BottomTab::Tests);
+                }),
                 menu(
                     "debugger.actions",
                     [
@@ -1630,8 +1638,32 @@ fn window_menu(layouts: Option<store::layouts::Entries>, document: bool, split: 
         ));
         items.push(menu(
             "tasks.title",
-            [action("tasks.show", crate::workspace::tasks::show)],
+            [
+                action("tasks.show", crate::workspace::tasks::show),
+                action_if(
+                    store::tasks::has_cancellable(),
+                    "tasks.cancel_all",
+                    store::tasks::cancel_all,
+                ),
+            ],
         ));
+        let multiple_windows = crate::projects::window_count() > 1;
+        items.push(Item::separator());
+        items.push(action_if(multiple_windows, "project_window.next", || {
+            crate::projects::focus_adjacent_window(true);
+        }));
+        items.push(action_if(
+            multiple_windows,
+            "project_window.previous",
+            || {
+                crate::projects::focus_adjacent_window(false);
+            },
+        ));
+        if crate::projects::detached_origin().is_some() {
+            items.push(action("project_window.merge", || {
+                crate::projects::merge_detached_back();
+            }));
+        }
     }
     items.extend([Item::separator(), Item::role(Role::Close)]);
     menu("menu.window", items)

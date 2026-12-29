@@ -334,6 +334,34 @@ pub(crate) fn detached_origin() -> Option<(PathBuf, u32)> {
     })
 }
 
+pub(crate) fn window_count() -> usize {
+    global::<Windows>().with(|s| s.windows.len())
+}
+
+pub(crate) fn focus_adjacent_window(forward: bool) {
+    let current = global::<Focused>().get_untracked().0;
+    let target = global::<Windows>().with_untracked(|s| {
+        if s.windows.len() <= 1 {
+            return None;
+        }
+        let pos = s.windows.iter().position(|w| w.id == current).unwrap_or(0);
+        let len = s.windows.len();
+        let next = if forward {
+            (pos + 1) % len
+        } else {
+            (pos + len - 1) % len
+        };
+        Some(s.windows[next].id)
+    });
+    if let Some(target_id) = target {
+        visit(|window_id, window| {
+            if window_id == target_id {
+                window.focus();
+            }
+        });
+    }
+}
+
 /// Return the detached tab to its originating window and close this one.
 pub(crate) fn merge_detached_back() -> bool {
     let current = id();

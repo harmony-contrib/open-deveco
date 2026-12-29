@@ -2047,7 +2047,13 @@ tasks:
   show: "Show"
   hide: "Hide"
   cancel: "Cancel Task"
+  cancel_all: "Stop Background Processes"
   done: "All background tasks completed"
+
+project_window:
+  next: "Next Project Window"
+  previous: "Previous Project Window"
+  merge: "Merge Detached Window"
 
 status:
   clipboard_requested: "Copy requested"
