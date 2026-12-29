@@ -688,6 +688,36 @@ pub(crate) fn pause(paused: bool) {
 pub(crate) fn dismiss(id: u64) {
     crate::projects::local::<Center>().update(|c| c.dismiss_toast(id, now()));
 }
+
+pub(crate) fn has_live() -> bool {
+    crate::projects::local::<Center>().with(|c| c.manager.visible(1).next().is_some())
+}
+
+/// Dismiss the first visible toast without clearing Timeline history or unread counts.
+pub(crate) fn dismiss_live_first() {
+    let at = now();
+    crate::projects::local::<Center>().update(|c| {
+        let first = c.manager.visible(1).next().map(|(_, n, _)| n.id);
+        if let Some(id) = first {
+            c.dismiss_toast(id, at);
+        }
+    });
+}
+
+/// Dismiss all currently visible toasts without clearing Timeline history or unread counts.
+pub(crate) fn dismiss_live_all() {
+    let at = now();
+    crate::projects::local::<Center>().update(|c| {
+        let ids: Vec<u64> = c
+            .manager
+            .visible(usize::MAX)
+            .map(|(_, n, _)| n.id)
+            .collect();
+        for id in ids {
+            c.dismiss_toast(id, at);
+        }
+    });
+}
 pub(crate) fn mark_read(id: u64) {
     crate::projects::local::<Center>().update(|c| {
         c.fresh.remove(&id);
