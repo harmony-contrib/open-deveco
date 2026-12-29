@@ -479,12 +479,6 @@ pub(super) fn binding_location_hint(entry: &StateBindingEntry) -> Option<String>
     Some(format!("{}:{}:{}", hint.file, hint.line, hint.column))
 }
 
-#[cfg(test)]
-pub(super) fn binding_location(entry: &StateBindingEntry) -> Option<String> {
-    resolve_binding_source(entry)
-        .map(|source| format!("{}:{}:{}", source.relative, source.line, source.column))
-}
-
 fn declaration_position(
     content: &str,
     entry: &StateBindingEntry,
