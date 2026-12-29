@@ -2296,11 +2296,6 @@ pub(crate) fn preview_stack_frame(frame: &DebugStackFrame, focused: Signal<bool>
     });
 }
 
-pub(crate) fn has_editor_jump() -> bool {
-    let pending = crate::projects::local::<Option<FramePreview>>();
-    has_pending_jump() || pending.with(|p| p.is_some())
-}
-
 pub(crate) fn take_editor_jump() -> Option<(u32, u32, bool)> {
     let pending = crate::projects::local::<Option<FramePreview>>();
     let preview = pending.get_untracked();

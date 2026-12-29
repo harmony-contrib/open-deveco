@@ -472,11 +472,9 @@ fn resolve_binding_source(entry: &StateBindingEntry) -> Option<BindingSource> {
     })
 }
 
-/// Lightweight hint-only location for rendering the bindings list without
-/// performing synchronous file reads or full-workspace searches during render.
-pub(super) fn binding_location_hint(entry: &StateBindingEntry) -> Option<String> {
-    let hint = binding_source_hint(entry)?;
-    Some(format!("{}:{}:{}", hint.file, hint.line, hint.column))
+pub(super) fn binding_location(entry: &StateBindingEntry) -> Option<String> {
+    resolve_binding_source(entry)
+        .map(|source| format!("{}:{}:{}", source.relative, source.line, source.column))
 }
 
 fn declaration_position(

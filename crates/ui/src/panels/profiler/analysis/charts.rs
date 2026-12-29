@@ -890,7 +890,7 @@ fn flame(
                 .rounded(px(3.))
                 .bg(|| theme().muted)
                 .child(
-                    text(format!("+{truncated} hidden"))
+                    text(format!("+{truncated}"))
                         .text_size(px(10.))
                         .text_color(|| theme().muted_foreground),
                 ),
