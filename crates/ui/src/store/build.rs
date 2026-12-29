@@ -16,6 +16,347 @@ pub fn clear_output_logs() {
     build_output::clear(build_output::selected());
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ToolInstallEntry {
+    installing: bool,
+    percent: u8,
+    detail: SharedString,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct ToolInstallState {
+    arkdown: ToolInstallEntry,
+    ohpm_rs: ToolInstallEntry,
+}
+
+#[derive(Clone, Copy)]
+enum ToolInstallKind {
+    Arkdown,
+    OhpmRs,
+}
+
+fn entry_ref(state: &ToolInstallState, kind: ToolInstallKind) -> &ToolInstallEntry {
+    match kind {
+        ToolInstallKind::Arkdown => &state.arkdown,
+        ToolInstallKind::OhpmRs => &state.ohpm_rs,
+    }
+}
+
+fn entry_mut(state: &mut ToolInstallState, kind: ToolInstallKind) -> &mut ToolInstallEntry {
+    match kind {
+        ToolInstallKind::Arkdown => &mut state.arkdown,
+        ToolInstallKind::OhpmRs => &mut state.ohpm_rs,
+    }
+}
+
+fn update_install_progress(kind: ToolInstallKind, line: &str, current: u8, steps: &mut u32) -> u8 {
+    let lower = line.to_ascii_lowercase();
+    let candidate = match kind {
+        ToolInstallKind::Arkdown => {
+            if lower.contains("installed at") || lower.contains("installation completed") {
+                100
+            } else if lower.contains("added ")
+                || lower.contains("changed ")
+                || lower.contains("up to date")
+            {
+                88
+            } else if lower.contains("reify:") || lower.contains("http fetch") {
+                *steps = steps.saturating_add(1);
+                (30 + (*steps).min(52)) as u8
+            } else if lower.contains("idealtree") || lower.contains("resolve") {
+                20
+            } else {
+                *steps = steps.saturating_add(1);
+                (10 + (*steps / 2).min(25)) as u8
+            }
+        }
+        ToolInstallKind::OhpmRs => {
+            if lower.contains("installed at") || lower.contains("installation completed") {
+                100
+            } else if lower.contains("installing ") || lower.contains("replacing ") {
+                95
+            } else if lower.contains("finished ") {
+                92
+            } else if lower.contains("compiling ") {
+                *steps = steps.saturating_add(1);
+                (40 + (*steps).min(50)) as u8
+            } else if lower.contains("downloaded ") || lower.contains("downloading ") {
+                *steps = steps.saturating_add(1);
+                (25 + (*steps).min(15)) as u8
+            } else if lower.contains("updating git repository") || lower.contains("fetching") {
+                15
+            } else if lower.contains("locking ") {
+                30
+            } else {
+                *steps = steps.saturating_add(1);
+                (10 + (*steps / 2).min(15)) as u8
+            }
+        }
+    };
+    current.max(candidate.min(99))
+}
+
+fn format_install_button_label(
+    kind: ToolInstallKind,
+    installing_key: &'static str,
+    idle_key: &'static str,
+) -> SharedString {
+    crate::projects::local::<ToolInstallState>().with(|s| {
+        let entry = entry_ref(s, kind);
+        if entry.installing {
+            format!("{} {}%", nsh_core::t!(installing_key), entry.percent).into()
+        } else {
+            nsh_core::t!(idle_key).into()
+        }
+    })
+}
+
+pub fn arkdown_installing() -> bool {
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.installing)
+}
+
+pub fn arkdown_install_percent() -> u8 {
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.percent)
+}
+
+pub fn arkdown_install_detail() -> SharedString {
+    crate::projects::local::<ToolInstallState>().with(|s| s.arkdown.detail.clone())
+}
+
+pub fn arkdown_install_label() -> SharedString {
+    format_install_button_label(
+        ToolInstallKind::Arkdown,
+        "build_sync.installing_arkdown",
+        "build_sync.repair_install_arkdown",
+    )
+}
+
+pub fn ohpm_rs_installing() -> bool {
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.installing)
+}
+
+pub fn ohpm_rs_install_percent() -> u8 {
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.percent)
+}
+
+pub fn ohpm_rs_install_detail() -> SharedString {
+    crate::projects::local::<ToolInstallState>().with(|s| s.ohpm_rs.detail.clone())
+}
+
+pub fn ohpm_rs_install_label() -> SharedString {
+    format_install_button_label(
+        ToolInstallKind::OhpmRs,
+        "build_sync.installing_ohpm_rs",
+        "build_sync.repair_install_ohpm_rs",
+    )
+}
+
+enum ToolInstallEvent {
+    Log(String),
+    Done(Result<Option<PathBuf>, String>),
+}
+
+fn spawn_tool_install(kind: ToolInstallKind) {
+    let host = crate::projects::local::<ToolInstallState>();
+    if host.with_untracked(|s| entry_ref(s, kind).installing) {
+        return;
+    }
+    let (tag, installing_key, installed_key) = match kind {
+        ToolInstallKind::Arkdown => (
+            "arkdown",
+            "build_sync.installing_arkdown",
+            "build_sync.installed_arkdown",
+        ),
+        ToolInstallKind::OhpmRs => (
+            "ohpm-rs",
+            "build_sync.installing_ohpm_rs",
+            "build_sync.installed_ohpm_rs",
+        ),
+    };
+    host.update(|s| {
+        let entry = entry_mut(s, kind);
+        entry.installing = true;
+        entry.percent = 5;
+        entry.detail = nsh_core::t!(installing_key).into();
+    });
+
+    let services = app_services();
+    let save_services = services.clone();
+    let toolchain = state().with_untracked(|s| s.toolchain.clone());
+    let (tx, rx) = mpsc::channel::<ToolInstallEvent>();
+
+    build_output::select(build_output::Page::Tools);
+    state().update(|s| {
+        s.open_tool(BottomTab::BuildOutput);
+        push_log(s, format!("[{tag}] {}", nsh_core::t!(installing_key)));
+    });
+
+    std::thread::spawn(move || {
+        let tx_log = tx.clone();
+        let mut emit = move |line: String| {
+            let _ = tx_log.send(ToolInstallEvent::Log(line));
+        };
+        let result = match kind {
+            ToolInstallKind::Arkdown => services.build.install_arkdown(&toolchain, &mut emit),
+            ToolInstallKind::OhpmRs => services.build.install_ohpm_rs(&toolchain, &mut emit),
+        }
+        .map_err(|e| e.to_string());
+        let _ = tx.send(ToolInstallEvent::Done(result));
+    });
+
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let mut progress = 5u8;
+            let mut steps = 0u32;
+            loop {
+                let mut done = None;
+                let mut new_lines = Vec::new();
+                let mut latest_detail = None;
+                loop {
+                    match rx.try_recv() {
+                        Ok(ToolInstallEvent::Log(line)) => {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                progress =
+                                    update_install_progress(kind, trimmed, progress, &mut steps);
+                                latest_detail =
+                                    Some(trimmed.chars().take(120).collect::<String>().into());
+                            }
+                            new_lines.push(line);
+                        }
+                        Ok(ToolInstallEvent::Done(res)) => {
+                            done = Some(res);
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            done = Some(Err("installer channel disconnected".into()));
+                            break;
+                        }
+                    }
+                }
+                if let Some(detail) = latest_detail {
+                    host.update(|s| {
+                        let entry = entry_mut(s, kind);
+                        entry.percent = progress;
+                        entry.detail = detail;
+                    });
+                }
+                if !new_lines.is_empty() {
+                    state().update(|s| {
+                        for line in new_lines {
+                            push_log(s, line);
+                        }
+                    });
+                }
+                if let Some(result) = done {
+                    match result {
+                        Ok(resolved) => {
+                            host.update(|s| {
+                                let entry = entry_mut(s, kind);
+                                entry.installing = false;
+                                entry.percent = 100;
+                                entry.detail = nsh_core::t!(installed_key).into();
+                            });
+                            state().update(|s| {
+                                if let Some(ref path) = resolved {
+                                    let value = path.display().to_string();
+                                    match kind {
+                                        ToolInstallKind::Arkdown => {
+                                            s.toolchain.arkdown_path = Some(value.clone());
+                                            s.toolchain_draft.arkdown_path = Some(value);
+                                        }
+                                        ToolInstallKind::OhpmRs => {
+                                            s.toolchain.ohpm_path = Some(value.clone());
+                                            s.toolchain_draft.ohpm_path = Some(value);
+                                        }
+                                    }
+                                    let _ =
+                                        save_services.project.save_toolchain_settings(&s.toolchain);
+                                }
+                                push_log(s, format!("[{tag}] {}", nsh_core::t!(installed_key)));
+                                s.status_message = StatusText::Key(installed_key);
+                            });
+                        }
+                        Err(err) => {
+                            let msg = crate::i18n::localize_build_error(&err);
+                            host.update(|s| {
+                                let entry = entry_mut(s, kind);
+                                entry.installing = false;
+                                entry.percent = 0;
+                                entry.detail = msg.clone().into();
+                            });
+                            state().update(|s| {
+                                push_log(s, format!("[{tag}] {msg}"));
+                                s.status_message = StatusText::Custom(msg.into());
+                            });
+                        }
+                    }
+                    return;
+                }
+                nsh_core::element::timer(Duration::from_millis(80)).await;
+            }
+        });
+    });
+}
+
+pub(crate) fn output_reports_missing_ohpm_rs(
+    logs: &[SharedString],
+    sync: Option<&BuildSyncReport>,
+) -> bool {
+    fn phase_missing(phase: &BuildSyncPhase) -> bool {
+        phase.failure == Some(BuildSyncFailure::OhpmRsMissing)
+            || phase
+                .repairs
+                .iter()
+                .any(|a| a.kind == BuildSyncRepair::InstallOhpmRs)
+            || phase.children.iter().any(phase_missing)
+    }
+    if sync.is_some_and(|report| report.phases.iter().any(phase_missing)) {
+        return true;
+    }
+    logs.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        (lower.contains("ohpm-rs") || lower.contains("ohpmrs"))
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("required")
+                || lower.contains("invalid ohpm-rs path"))
+    })
+}
+
+pub fn install_ohpm_rs() {
+    spawn_tool_install(ToolInstallKind::OhpmRs);
+}
+
+pub(crate) fn output_reports_missing_arkdown(
+    logs: &[SharedString],
+    sync: Option<&BuildSyncReport>,
+) -> bool {
+    fn phase_missing(phase: &BuildSyncPhase) -> bool {
+        phase.failure == Some(BuildSyncFailure::ArkdownMissing)
+            || phase
+                .repairs
+                .iter()
+                .any(|a| a.kind == BuildSyncRepair::InstallArkdown)
+            || phase.children.iter().any(phase_missing)
+    }
+    if sync.is_some_and(|report| report.phases.iter().any(phase_missing)) {
+        return true;
+    }
+    logs.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("arkdown")
+            && (lower.contains("not found")
+                || lower.contains("missing")
+                || lower.contains("install arkdown"))
+    })
+}
+
+pub fn install_arkdown() {
+    spawn_tool_install(ToolInstallKind::Arkdown);
+}
+
 pub fn device_summary() -> SharedString {
     state().with(|s| {
         if let Some(targets) = &s.run_devices
@@ -1149,18 +1490,14 @@ pub fn poll_runtime_streams() {
                     }
                 }
                 Err(err) => {
+                    let msg = crate::i18n::localize_build_error(&format_err_detail(&err));
                     s.status_message = StatusText::Custom(
-                        format!(
-                            "{}{}",
-                            nsh_core::t!("status.pipeline_error"),
-                            format_err_detail(&err)
-                        )
-                        .into(),
+                        format!("{}{}", nsh_core::t!("status.pipeline_error"), msg).into(),
                     );
                     if !launch_only {
                         push_log(
                             s,
-                            format!("[build] {}: {err}", nsh_core::t!("status.build_failed")),
+                            format!("[build] {}: {msg}", nsh_core::t!("status.build_failed")),
                         );
                         s.output.finish(false, false, None);
                     }

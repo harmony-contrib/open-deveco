@@ -8,6 +8,24 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static USE_SYSTEM_LANGUAGE: AtomicBool = AtomicBool::new(false);
+
+/// Enables defaulting the UI language to the OS locale when no explicit
+/// language setting is persisted. Desktop hosts enable this at startup;
+/// headless tests keep the historical `zh-CN` default.
+pub fn set_use_system_language(enabled: bool) {
+    USE_SYSTEM_LANGUAGE.store(enabled, Ordering::Release);
+}
+
+pub(crate) fn default_language() -> LanguageOption {
+    if USE_SYSTEM_LANGUAGE.load(Ordering::Acquire) {
+        LanguageOption::system()
+    } else {
+        LanguageOption::ZhCn
+    }
+}
 
 use nsh_core::platform::Locale;
 use nsh_core::prelude::*;
@@ -41,6 +59,42 @@ pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
     } else {
         title
     }
+}
+
+pub(crate) fn localize_build_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix("process failed: ").unwrap_or(trimmed);
+    if let Some(rest) = body.strip_prefix("Arkdown did not report a .")
+        && let Some((ext, dir)) = rest.split_once(" artifact in ")
+    {
+        return tr_string("build_sync.err_arkdown_no_artifact")()
+            .replace("{ext}", ext)
+            .replace("{dir}", dir);
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower.starts_with("npm not found") {
+        return tr_string("build_sync.err_npm_not_found")();
+    }
+    if lower.starts_with("cargo not found") {
+        return tr_string("build_sync.err_cargo_not_found")();
+    }
+    if lower.starts_with("arkdown not found") || lower.starts_with("configured arkdown executable")
+    {
+        return tr_string("build_sync.failure_arkdown_missing")();
+    }
+    if lower.contains("ohpm-rs >= 0.7.0 required") {
+        return tr_string("build_sync.failure_ohpm_rs_missing")();
+    }
+    if lower == "arkdown installation cancelled" {
+        return tr_string("build_sync.err_arkdown_install_cancelled")();
+    }
+    if lower == "ohpm-rs installation cancelled" {
+        return tr_string("build_sync.err_ohpm_rs_install_cancelled")();
+    }
+    if lower == "installer channel disconnected" {
+        return tr_string("build_sync.err_installer_disconnected")();
+    }
+    body.to_owned()
 }
 
 pub(crate) fn localize_resource_action(action: &mut open_deveco_core::CodeAction) {
@@ -125,14 +179,45 @@ impl LanguageOption {
     }
 
     pub fn from_tag(raw: &str) -> Option<Self> {
-        let norm = raw.trim().replace('_', "-").to_ascii_lowercase();
-        match norm.as_str() {
-            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" | "zh-sg" => Some(Self::ZhCn),
-            "zh-tw" | "zh-hk" | "zh-hant" | "zh-hant-tw" | "zh-hant-hk" => Some(Self::ZhTw),
-            "en" | "en-us" | "en-gb" => Some(Self::En),
-            "ru" | "ru-ru" => Some(Self::Ru),
+        let base = raw
+            .trim()
+            .split(['.', '@'])
+            .next()
+            .unwrap_or_default()
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        if base.is_empty() || base == "c" || base == "posix" {
+            return None;
+        }
+        match base.as_str() {
+            "zh" | "zh-cn" | "zh-sg" => Some(Self::ZhCn),
+            "zh-tw" | "zh-hk" | "zh-mo" => Some(Self::ZhTw),
+            tag if tag.starts_with("zh-hans") => Some(Self::ZhCn),
+            tag if tag.starts_with("zh-hant") => Some(Self::ZhTw),
+            tag if tag == "en" || tag.starts_with("en-") => Some(Self::En),
+            tag if tag == "ru" || tag.starts_with("ru-") => Some(Self::Ru),
             _ => None,
         }
+    }
+
+    /// Detect the user's preferred UI language from the OS locale environment,
+    /// falling back to English when unset or unsupported.
+    pub fn system() -> Self {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var)
+                && let Some(lang) = Self::from_tag(&val)
+            {
+                return lang;
+            }
+        }
+        if let Ok(list) = std::env::var("LANGUAGE") {
+            for item in list.split(':') {
+                if let Some(lang) = Self::from_tag(item) {
+                    return lang;
+                }
+            }
+        }
+        Self::En
     }
 
     fn embedded_yaml(self) -> &'static str {

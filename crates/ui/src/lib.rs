@@ -37,9 +37,9 @@ use nsh_core::{
     prelude::*,
 };
 
-pub use i18n::LanguageOption;
+pub use i18n::{LanguageOption, set_use_system_language};
 pub use icons::APP_ICON_SVG;
-pub use projects::set_host_window_visible;
+pub use projects::{set_confirm_exit, set_host_window_visible};
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::mcp::set_mcp_factory;
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
@@ -54,7 +54,19 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件，显式声明 NSH 桌面主窗口，默认进入欢迎页。
 #[component]
 pub fn App() -> impl IntoElement {
-    set_quit_mode(QuitMode::LastWindowClosed);
+    // When WorkspaceId(0) renders inside the platform host root window (Linux),
+    // nsh-core's QuitMode::LastWindowClosed does not count ROOT_ID as a user
+    // window, so closing the first sub-window (e.g. Settings) would otherwise
+    // quit the entire app. Use Explicit mode there and quit when the main
+    // project window closes.
+    if projects::host_window_visible() {
+        set_quit_mode(QuitMode::Explicit);
+    } else {
+        set_quit_mode(QuitMode::LastWindowClosed);
+    }
+    if projects::confirm_exit_enabled() {
+        nsh_core::element::desktop::on_quit_request(projects::request_exit_confirm);
+    }
     nsh_core::element::desktop::on_app_quit(|| async { projects::save_all() });
     projects::desktop()
 }
@@ -70,6 +82,9 @@ fn project_window(
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar);
     attrs.min_size = Some(Some(size(Points(460.0), Points(360.0))));
+    if projects::confirm_exit_enabled() {
+        attrs.close_on_press = Some(false);
+    }
 
     desktop_window()
         .id(id)

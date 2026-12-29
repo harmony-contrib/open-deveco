@@ -783,7 +783,7 @@ impl Default for IdeState {
             .ok()
             .flatten()
             .and_then(|tag| LanguageOption::from_tag(&tag))
-            .unwrap_or(LanguageOption::ZhCn);
+            .unwrap_or_else(crate::i18n::default_language);
         let mut notice: Option<SharedString> = None;
         let recent_projects = match services.project.list_recent_projects() {
             Ok(records) => records.into_iter().map(record_to_recent).collect(),

@@ -589,14 +589,90 @@ fn sdk_toolchain_group(query: Signal<String>) -> impl IntoElement {
                 .child(options::highlight(
                     query,
                     "settings.arkdown_label",
-                    field_row(
-                        Lucide::Hammer,
-                        "settings.arkdown_label",
-                        tr_string("settings.arkdown_placeholder"),
-                        PathPickerKind::File,
-                        store::draft_arkdown_path,
-                        store::set_draft_arkdown_path,
-                    ),
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(field_row(
+                            Lucide::Hammer,
+                            "settings.arkdown_label",
+                            tr_string("settings.arkdown_placeholder"),
+                            PathPickerKind::File,
+                            store::draft_arkdown_path,
+                            store::set_draft_arkdown_path,
+                        ))
+                        .child(when(
+                            || {
+                                validate_path(PathPickerKind::File, &store::draft_arkdown_path())
+                                    != PathValidation::Ready
+                            },
+                            || {
+                                view()
+                                    .w_full()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        view().flex_row().justify_end().child(
+                                            secondary_icon_button(
+                                                Lucide::Download,
+                                                store::arkdown_install_label,
+                                                store::install_arkdown,
+                                            )
+                                            .test_id("settings-install-arkdown")
+                                            .disabled(store::arkdown_installing),
+                                        ),
+                                    )
+                                    .child(when(
+                                        || {
+                                            store::arkdown_installing()
+                                                || !store::arkdown_install_detail().is_empty()
+                                        },
+                                        || {
+                                            view()
+                                                .w_full()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(when(store::arkdown_installing, || {
+                                                    view()
+                                                        .w_full()
+                                                        .h(px(4.))
+                                                        .rounded_full()
+                                                        .overflow_hidden()
+                                                        .bg(|| theme().muted)
+                                                        .child(
+                                                            view()
+                                                                .h_full()
+                                                                .w(move || {
+                                                                    relative(
+                                                                        (store::arkdown_install_percent()
+                                                                            as f32
+                                                                            / 100.0)
+                                                                            .clamp(0.05, 1.0),
+                                                                    )
+                                                                })
+                                                                .bg(|| theme().ring),
+                                                        )
+                                                }))
+                                                .child(
+                                                    text(store::arkdown_install_detail)
+                                                        .w_full()
+                                                        .whitespace_normal()
+                                                        .text_size(px(11.0))
+                                                        .text_color(|| {
+                                                            if !store::arkdown_installing()
+                                                                && store::arkdown_install_percent()
+                                                                    == 0
+                                                            {
+                                                                theme().destructive
+                                                            } else {
+                                                                theme().muted_foreground
+                                                            }
+                                                        }),
+                                                )
+                                        },
+                                    ))
+                            },
+                        )),
                 ))
                 .child(options::highlight(
                     query,
@@ -710,14 +786,90 @@ fn runtime_toolchain_group(query: Signal<String>) -> impl IntoElement {
                 .child(options::highlight(
                     query,
                     "settings.rust_build_label",
-                    field_row(
-                        Lucide::Code,
-                        "settings.rust_build_label",
-                        tr_string("settings.rust_build_placeholder"),
-                        PathPickerKind::File,
-                        store::draft_ohpm_path,
-                        store::set_draft_ohpm_path,
-                    ),
+                    view()
+                        .w_full()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(field_row(
+                            Lucide::Code,
+                            "settings.rust_build_label",
+                            tr_string("settings.rust_build_placeholder"),
+                            PathPickerKind::File,
+                            store::draft_ohpm_path,
+                            store::set_draft_ohpm_path,
+                        ))
+                        .child(when(
+                            || {
+                                validate_path(PathPickerKind::File, &store::draft_ohpm_path())
+                                    != PathValidation::Ready
+                            },
+                            || {
+                                view()
+                                    .w_full()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        view().flex_row().justify_end().child(
+                                            secondary_icon_button(
+                                                Lucide::Download,
+                                                store::ohpm_rs_install_label,
+                                                store::install_ohpm_rs,
+                                            )
+                                            .test_id("settings-install-ohpm-rs")
+                                            .disabled(store::ohpm_rs_installing),
+                                        ),
+                                    )
+                                    .child(when(
+                                        || {
+                                            store::ohpm_rs_installing()
+                                                || !store::ohpm_rs_install_detail().is_empty()
+                                        },
+                                        || {
+                                            view()
+                                                .w_full()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(when(store::ohpm_rs_installing, || {
+                                                    view()
+                                                        .w_full()
+                                                        .h(px(4.))
+                                                        .rounded_full()
+                                                        .overflow_hidden()
+                                                        .bg(|| theme().muted)
+                                                        .child(
+                                                            view()
+                                                                .h_full()
+                                                                .w(move || {
+                                                                    relative(
+                                                                        (store::ohpm_rs_install_percent()
+                                                                            as f32
+                                                                            / 100.0)
+                                                                            .clamp(0.05, 1.0),
+                                                                    )
+                                                                })
+                                                                .bg(|| theme().ring),
+                                                        )
+                                                }))
+                                                .child(
+                                                    text(store::ohpm_rs_install_detail)
+                                                        .w_full()
+                                                        .whitespace_normal()
+                                                        .text_size(px(11.0))
+                                                        .text_color(|| {
+                                                            if !store::ohpm_rs_installing()
+                                                                && store::ohpm_rs_install_percent()
+                                                                    == 0
+                                                            {
+                                                                theme().destructive
+                                                            } else {
+                                                                theme().muted_foreground
+                                                            }
+                                                        }),
+                                                )
+                                        },
+                                    ))
+                            },
+                        )),
                 ))
                 .child(options::highlight(
                     query,

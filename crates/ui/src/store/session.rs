@@ -213,6 +213,10 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         layout
     });
     s.dock = dock::Layout::restore(layout);
+    let api_tool = dock::Tool::Right(RightPanelTab::ApiReference);
+    if s.dock.placement(api_tool).mode == dock::Mode::Window {
+        s.hide_tool(api_tool);
+    }
     s.split_ratio = saved.split_ratio.filter(|ratio| *ratio > 0. && *ratio < 1.);
     if let Some((dir, path)) = &saved.split {
         let direction = match dir {
@@ -484,5 +488,28 @@ mod tests {
         nsh_testing::Headless::start(config)
             .unwrap()
             .wait_for("Layout restored")
+    }
+
+    #[test]
+    fn restore_layout_does_not_auto_open_detached_api_reference_window() {
+        let mut s = IdeState::default();
+        let api = dock::Tool::Right(RightPanelTab::ApiReference);
+        let mut saved_dock = open_deveco_core::WorkspaceDock::default();
+        saved_dock.open.push(api.key().to_owned());
+        saved_dock.tools.insert(
+            api.key().to_owned(),
+            open_deveco_core::ToolPlacement {
+                slot: None,
+                mode: dock::Mode::Window,
+                width: None,
+                height: None,
+            },
+        );
+        let saved = WorkspaceSession {
+            dock: Some(saved_dock),
+            ..Default::default()
+        };
+        restore_layout(&mut s, Some(&saved));
+        assert!(!s.tool_visible(api));
     }
 }

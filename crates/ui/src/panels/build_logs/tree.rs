@@ -325,13 +325,20 @@ fn list(m: Model, summary: Arc<Summary>, rows: Rows) -> View {
                 |location| format!("{location}\n{message}"),
             );
             let issue = d.clone();
+            let last_click = std::cell::Cell::new(None::<std::time::Instant>);
             let item = rows
                 .node(move || rank, 2, anchor, || None, || {})
                 .on_press(move || {
-                    if m.selection.get_untracked() == key {
+                    let now = std::time::Instant::now();
+                    let double = m.selection.get_untracked() == key
+                        && last_click.get().is_some_and(|t| {
+                            now.duration_since(t) <= std::time::Duration::from_millis(500)
+                        });
+                    last_click.set(Some(now));
+                    m.selection.set(key);
+                    if double {
                         open(&issue);
                     }
-                    m.selection.set(key);
                 });
             let menu_diag = d.clone();
             let menu_message = message.clone();
