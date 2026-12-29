@@ -53,6 +53,50 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
                     apply_devices(s, result, announce);
                 });
                 super::view_debugging::sync();
+                let missing: Vec<String> = state().with_untracked(|s| {
+                    s.devices
+                        .iter()
+                        .filter(|d| {
+                            d.state == DeviceState::Online && !s.device_versions.contains_key(&d.id)
+                        })
+                        .map(|d| d.id.clone())
+                        .collect()
+                });
+                if !missing.is_empty() {
+                    let meta_service = device.clone();
+                    let fetched = blocking(move || {
+                        missing
+                            .into_iter()
+                            .filter_map(|id| {
+                                let hw = meta_service.device_hardware(&id).ok()?;
+                                Some((id, hw))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                    if let Ok(rows) = fetched
+                        && !rows.is_empty()
+                    {
+                        state().update(|s| {
+                            for (id, hw) in rows {
+                                if hw.api.is_some() {
+                                    s.device_versions.entry(id.clone()).or_insert_with(|| {
+                                        DeviceVersionMeta {
+                                            os_version: None,
+                                            api: hw.api,
+                                        }
+                                    });
+                                }
+                                if !hw.model.is_empty()
+                                    && let Some(dev) = s.devices.iter_mut().find(|d| d.id == id)
+                                    && (dev.name.trim().is_empty() || dev.name == dev.id)
+                                {
+                                    dev.name = hw.model;
+                                }
+                            }
+                        });
+                    }
+                }
                 break;
             }
         });
