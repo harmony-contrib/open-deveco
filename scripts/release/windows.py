@@ -14,7 +14,7 @@ def installer_xml(directory):
                             UpgradeCode="1A8170DB-1185-4B76-8AB0-B294A9A658E3")
     ET.SubElement(product, "Package", InstallerVersion="500", Compressed="yes",
                   InstallScope="perMachine", Platform="x64")
-    ET.SubElement(product, "MajorUpgrade", AllowSameVersionUpgrades="yes",
+    ET.SubElement(product, "MajorUpgrade",
                   DowngradeErrorMessage="A newer Open-DevEco version is installed.")
     ET.SubElement(product, "MediaTemplate", EmbedCab="yes")
     root = ET.SubElement(product, "Directory", Id="TARGETDIR", Name="SourceDir")
