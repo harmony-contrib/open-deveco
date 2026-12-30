@@ -1438,6 +1438,8 @@ settings:
   code_style_preview: "实时预览"
   inspections: "代码检查"
   inspections_desc: "按分类启用或禁用 code-linter.json5 规则并调整严重级别。"
+  inspections_disable_new: "默认禁用新增检查"
+  inspections_disable_new_hint: "此方案中后续版本新增的检查默认处于禁用状态。已有规则保持当前设置，新增检查仍可单独启用。"
   inspections_filter: "按规则编码或分类筛选..."
   inspections_unavailable: "当前工作区暂不可用规则元数据。"
   modified_only: "仅看已修改项"
