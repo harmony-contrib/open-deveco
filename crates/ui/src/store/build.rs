@@ -568,7 +568,7 @@ fn try_trigger_sync_inner() -> bool {
             s.initial_sync_status = super::trust::InitialSyncStatus::Idle;
         }
         super::banners::sync_started(s);
-        build_output::begin(s, Some(build_output::Rerun::Sync), true);
+        build_output::begin(s, Some(build_output::Rerun::Sync), OutputActivation::Show);
         s.status_message = StatusText::Key("status.syncing");
         push_log(
             s,
@@ -674,7 +674,11 @@ pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
         if task != BuildTask::HotReload {
             s.reload = None;
         }
-        build_output::begin(s, Some(build_output::Rerun::Task(req.clone())), true);
+        build_output::begin(
+            s,
+            Some(build_output::Rerun::Task(req.clone())),
+            OutputActivation::Show,
+        );
         s.status_message = match task {
             BuildTask::HotReload => StatusText::Key("run_config.hot_reload"),
             BuildTask::Clean => StatusText::Key("run_config.clean"),
@@ -970,9 +974,10 @@ pub(super) fn trigger_plugin_execution(
     });
     let cancel = job.token();
     let mut output_tx = None;
+    let output = OutputActivation::from_config(&cfg);
     state().update(|s| {
         s.job = Some(job);
-        build_output::begin(s, None, cfg.activate_output);
+        build_output::begin(s, None, output);
         s.status_message = StatusText::Custom(format!("[plugin] {}…", cfg.name).into());
         push_log(
             s,
@@ -988,7 +993,7 @@ pub(super) fn trigger_plugin_execution(
             &cfg.name,
             &cfg.module_name,
             &cfg.plugin_type,
-            cfg.activate_output,
+            output,
             debug,
         );
         output_tx = Some(channel);
@@ -1422,7 +1427,11 @@ pub fn poll_runtime_streams() {
                         s.diagnostics = rep.diagnostics;
                     }
                     let mut kind = outcome.kind;
-                    if let BuildJobKind::Debug { peers, .. } = &mut kind {
+                    let mut debug_reveal = None;
+                    if let BuildJobKind::Debug { peers, output, .. } = &mut kind {
+                        if !peers.is_empty() {
+                            debug_reveal = Some(*output);
+                        }
                         debug_sessions::register_peers(s, std::mem::take(peers));
                     }
                     match kind {
@@ -1556,6 +1565,7 @@ pub fn poll_runtime_streams() {
                         },
                         BuildJobKind::Debug {
                             peers: _,
+                            output,
                             device_id,
                             bundle_name,
                             ability_name,
@@ -1591,7 +1601,7 @@ pub fn poll_runtime_streams() {
                                     .into(),
                                 );
                                 s.record_session(snap);
-                                s.open_tool(BottomTab::Debug);
+                                debug_reveal = Some(output);
                             }
                             Some(Err(err)) => {
                                 s.status_message = StatusText::Custom(
@@ -1610,7 +1620,7 @@ pub fn poll_runtime_streams() {
                                     s,
                                     format!("[dap] {}: {err}", nsh_core::t!("status.debug_failed")),
                                 );
-                                s.open_tool(BottomTab::Debug);
+                                debug_reveal = Some(output);
                             }
                             None => {
                                 let note = outcome
@@ -1629,6 +1639,9 @@ pub fn poll_runtime_streams() {
                                 }
                             }
                         },
+                    }
+                    if let Some(activation) = debug_reveal {
+                        s.reveal_output(BottomTab::Debug, activation);
                     }
                 }
                 Err(err) => {
@@ -2083,7 +2096,7 @@ pub(crate) fn release_products(
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
-        build_output::begin(s, None, true);
+        build_output::begin(s, None, OutputActivation::Show);
         s.status_message = StatusText::Key("release.running");
         push_log(s, format!("[release] {}", products.join(", ")));
     });

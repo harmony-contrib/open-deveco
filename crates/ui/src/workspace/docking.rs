@@ -227,6 +227,7 @@ fn slot_content(slot: Slot, focus: ElementRef) -> View {
             return;
         }
         dock::clear_focus_request(seq);
+        dock::set_active_tool(Some(target));
         host.focus();
         let has_inner_focus = matches!(
             target,

@@ -81,9 +81,6 @@ pub(in crate::store) fn register_peers(s: &mut IdeState, peers: Vec<Peer>) {
     let Some(target) = s.debug_tabs.current().and_then(|t| t.launch.clone()) else {
         return;
     };
-    if !peers.is_empty() {
-        s.open_tool(BottomTab::Debug);
-    }
     for mut peer in peers {
         let mut target = target.clone();
         target.device.clone_from(&peer.device);

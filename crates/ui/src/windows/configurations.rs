@@ -8,7 +8,7 @@ use open_deveco_core::{BuildTarget, Deployment};
 use crate::controls::{
     button, icon_button, icon_menu_action, icon_menu_radio_action, lucide_icon, menu_action,
     option_checkbox, popup_menu, primary_button, secondary_button, secondary_icon_button,
-    select_trigger, text_field,
+    select_trigger, state_checkbox, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -1993,6 +1993,122 @@ mod tests {
             saved.lock().unwrap().last().unwrap().items[0].attach_process,
             ""
         );
+        Ok(())
+    }
+
+    #[test]
+    fn focus_output_is_independent_and_persisted_with_activate_off_behavior() -> Result<(), String>
+    {
+        let (_guard, saved) = install_memory_project();
+
+        #[component]
+        fn OutputFocusHarness() -> impl IntoElement {
+            untracked(|| {
+                crate::theme::apply_ide_theme();
+                crate::i18n::init_i18n(LanguageOption::En);
+                let project = open_deveco_core::ProjectInfo {
+                    arkui_x: None,
+                    name: "Demo".into(),
+                    root: "demo".into(),
+                    bundle_name: Some("com.example.demo".into()),
+                    modules: vec![open_deveco_core::ModuleInfo {
+                        name: "entry".into(),
+                        kind: open_deveco_core::ModuleKind::Entry,
+                        root: "entry".into(),
+                        targets: vec![open_deveco_core::ModuleTargetInfo {
+                            name: "default".into(),
+                            apply_to_products: vec!["default".into()],
+                        }],
+                        abilities: vec!["EntryAbility".into()],
+                        device_types: vec![],
+                    }],
+                    products: vec![open_deveco_core::ProductInfo {
+                        name: "default".into(),
+                        ..Default::default()
+                    }],
+                    build_modes: vec!["debug".into(), "release".into()],
+                };
+                profiles::seed_profiles_for_test(
+                    project,
+                    open_deveco_core::RunConfigurations {
+                        items: vec![open_deveco_core::RunConfiguration::default()],
+                        active: 0,
+                    },
+                );
+                profiles::open();
+            });
+            view().size_full().child(when(profiles::is_open, content))
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OutputFocusHarness>());
+        config.viewport = Size::new(px(960.), px(1500.));
+        let mut app = Headless::start(config).unwrap();
+
+        app.wait_for("id:run_config.activate")?;
+        app.wait_for("id:run_config.focus")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.activate")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.focus")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert!(app.screen().enabled("id:run_config.focus")?);
+
+        app.press("id:run_config.focus")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.focus")?
+                .checked,
+            Some(nsh_core::Checked::True)
+        );
+        app.press("id:run_config.activate")?;
+        assert_eq!(
+            app.screen()
+                .accessibility_state("id:run_config.activate")?
+                .checked,
+            Some(nsh_core::Checked::False)
+        );
+        assert!(app.screen().enabled("id:run_config.focus")?);
+        app.wait_until(
+            "focus behavior is clarified when activation is off",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.contains("Focus tool window still shows the output window"))
+            },
+        )?;
+        app.press("id:apply-profile")?;
+        app.wait_until(
+            "activate/focus are persisted",
+            Duration::from_secs(2),
+            |_| {
+                let recorded = saved.lock().unwrap();
+                recorded.len() == 1
+                    && !recorded[0].items[0].activate_output
+                    && recorded[0].items[0].focus_output
+            },
+        )?;
+
+        app.press("id:run_config.activate")?;
+        app.press("id:apply-profile")?;
+        app.wait_until(
+            "both tool window choices persist",
+            Duration::from_secs(2),
+            |_| {
+                let recorded = saved.lock().unwrap();
+                recorded.len() == 2
+                    && recorded[1].items[0].activate_output
+                    && recorded[1].items[0].focus_output
+            },
+        )?;
         Ok(())
     }
 }

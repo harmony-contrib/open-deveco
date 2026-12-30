@@ -423,6 +423,8 @@ run_config:
   sync_first: "先同步依赖并检查项目"
   clean_first: "构建前清理项目"
   activate: "激活工具窗口"
+  focus: "聚焦工具窗口"
+  focus_hint: "关闭“激活工具窗口”时，勾选“聚焦工具窗口”仍会显示输出窗口并移动键盘焦点。"
   build_settings: "Arkdown 构建"
   hvigor_build: "Hvigor 构建"
   sign_hint: "安装到设备时必须签名。未勾选时，普通构建遵循产品和构建工具的签名设置。"

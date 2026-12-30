@@ -478,13 +478,14 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
     });
     let cancel = job.token();
     let operation = if debug { "debug" } else { "run" };
+    let output_activation = OutputActivation::from_config(&config);
     let events = (!debug).then(|| {
         run_output::begin(
             &config,
             &config.name,
             &bundle_name,
             &ability_name,
-            config.activate_output,
+            output_activation,
             !install,
         )
     });
@@ -495,7 +496,7 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
         s.job = Some(job);
         s.reload = None;
         if debug || install {
-            build_output::begin(s, None, config.activate_output);
+            build_output::begin(s, None, output_activation);
         }
         if debug {
             s.clear_debug_session();
@@ -771,6 +772,7 @@ fn deploy_app_config(config: RunConfiguration, debug: bool) -> Result<(), String
                 additional,
                 launch_pid,
                 profile: config.name,
+                output: output_activation,
             }
         } else {
             BuildJobKind::Run {

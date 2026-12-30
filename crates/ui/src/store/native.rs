@@ -329,7 +329,7 @@ fn launch(
             language: project.language,
         });
         s.native_diagnostics.clear();
-        build_output::begin(s, rerun, true);
+        build_output::begin(s, rerun, OutputActivation::Show);
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.building"), project.label).into(),
         );
@@ -603,7 +603,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         state().update(|s| {
             s.screen = AppScreen::Workspace;
-            build_output::begin(s, None, true);
+            build_output::begin(s, None, OutputActivation::Show);
             s.native_job = Some(Job {
                 action: LanguageBuildAction::Build,
                 cancel: Default::default(),

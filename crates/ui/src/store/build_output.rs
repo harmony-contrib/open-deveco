@@ -204,7 +204,7 @@ pub(crate) fn restore_history(index: usize) {
     });
 }
 
-pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
+pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activation: OutputActivation) {
     let page = if matches!(rerun, Some(Rerun::Sync)) {
         Page::Sync
     } else {
@@ -236,10 +236,10 @@ pub(super) fn begin(s: &mut IdeState, rerun: Option<Rerun>, activate: bool) {
         }),
         ..Default::default()
     };
-    if activate {
+    if activation.show() {
         output.selected = page;
         s.analysis.select_output();
-        s.open_tool(BottomTab::BuildOutput);
+        s.reveal_output(BottomTab::BuildOutput, activation);
     }
 }
 
@@ -374,7 +374,7 @@ pub(crate) fn rerun() {
 
 #[cfg(test)]
 pub(crate) fn test_start_running_sync() {
-    state().update(|s| begin(s, Some(Rerun::Sync), true));
+    state().update(|s| begin(s, Some(Rerun::Sync), OutputActivation::Show));
 }
 
 #[cfg(test)]
