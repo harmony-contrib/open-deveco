@@ -58,11 +58,13 @@ pub fn assemble_with_terminal(
         Arc::new(LspManager::in_process()),
         terminal,
     ));
+    let syntax: Arc<dyn open_deveco_core::SyntaxService> = Arc::new(SyntaxManager::default());
+    project.attach_syntax(syntax.clone());
     Ok(AppServices {
         ai: Some(Arc::new(assistant)),
         plugins: Arc::new(plugins),
         plugin_tools: Arc::new(NoTools),
-        syntax: Arc::new(SyntaxManager::default()),
+        syntax,
         lsp: client.clone(),
         sdk: sandbox,
         project,

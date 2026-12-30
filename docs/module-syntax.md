@@ -90,4 +90,4 @@ scripts/test-plugin.sh
 
 ## Gutter 测试与预览解析
 
-`SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，内部通过 `with_document_tree` 仅读取增量语法树而跳过完整查询集合，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。
+`SyntaxService::lexical_ranges` 为工作区文本搜索返回注释与字符串字面量的 UTF-8 字节区间，模板插值仍按代码处理；无语法支持的文件路径返回 `None`。内置 Tree-sitter 语法与 TextMate 语法分别从语法树和作用域 token 提取区间，`SyntaxManager` 通过 `SyntaxService::gutter_tests` 和 `gutter_previews` 在现有增量 Tree-sitter 文档上提取行号栏标记，内部通过 `with_document_tree` 仅读取增量语法树而跳过完整查询集合，不读取磁盘快照。ArkTS/TypeScript 解析 `describe`/`it` 及 `@Entry`/`@Preview` 装饰器，Rust 解析 `#[test]` 等测试属性，C/C++ 解析 `TEST`/`TEST_F`/`TEST_CASE` 等宏。行号和列使用零基行列，未保存的编辑在同一解析快照上持续更新。

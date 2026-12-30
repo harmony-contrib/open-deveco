@@ -1810,6 +1810,7 @@ pub trait ProjectService: Send + Sync {
             || !options.include_globs.is_empty()
             || !options.exclude_globs.is_empty()
             || !options.respect_gitignore
+            || options.lexical_scope.requires_lexical_ranges()
         {
             return Err(crate::CoreError::NotImplemented(
                 "advanced workspace search",

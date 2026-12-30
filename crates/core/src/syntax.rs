@@ -9,6 +9,31 @@ pub struct SyntaxRegion {
     pub name: String,
 }
 
+/// UTF-8 byte ranges of comments and string literals in one exact document.
+/// Ranges are sorted, non-overlapping and exclude template interpolations.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LexicalRanges {
+    pub comments: Vec<Range<usize>>,
+    pub strings: Vec<Range<usize>>,
+}
+
+impl LexicalRanges {
+    /// Whether `range` is fully contained in one comment/string literal range.
+    pub fn classify(&self, range: Range<usize>) -> (bool, bool) {
+        (
+            contains_range(&self.comments, &range),
+            contains_range(&self.strings, &range),
+        )
+    }
+}
+
+fn contains_range(ranges: &[Range<usize>], target: &Range<usize>) -> bool {
+    let index = ranges.partition_point(|range| range.end <= target.start);
+    ranges
+        .get(index)
+        .is_some_and(|range| range.start <= target.start && target.end <= range.end)
+}
+
 #[derive(Default)]
 pub struct SyntaxStructure {
     pub has_syntax_errors: bool,
@@ -81,6 +106,13 @@ pub trait SyntaxService: Send + Sync {
     fn highlight(&self, _language: &str, _text: &str) -> CoreResult<Vec<PluginHighlight>> {
         Ok(Vec::new())
     }
+    /// Classify comments and string literals for workspace text search.
+    ///
+    /// `None` means the path/content has no language with a lexical scanner;
+    /// callers must treat such files as plain code for scope filters.
+    fn lexical_ranges(&self, _path: &Path, _text: &str) -> CoreResult<Option<LexicalRanges>> {
+        Ok(None)
+    }
     fn structure(&self, _language: &str, _path: &Path, _text: &str) -> CoreResult<SyntaxStructure> {
         Ok(SyntaxStructure::default())
     }
@@ -104,3 +136,29 @@ pub trait SyntaxService: Send + Sync {
 
 pub struct NoSyntax;
 impl SyntaxService for NoSyntax {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexical_ranges_match_only_fully_contained_byte_ranges() {
+        let strings = std::iter::once(50..60).collect();
+        let ranges = LexicalRanges {
+            comments: vec![10..20, 30..40],
+            strings,
+        };
+        assert_eq!(ranges.classify(10..20), (true, false));
+        assert_eq!(ranges.classify(12..18), (true, false));
+        assert_eq!(ranges.classify(15..25), (false, false));
+        assert_eq!(
+            ranges.classify(25..35),
+            (false, false),
+            "gap is not a comment"
+        );
+        assert_eq!(ranges.classify(30..40), (true, false));
+        assert_eq!(ranges.classify(55..60), (false, true));
+        assert_eq!(ranges.classify(45..55), (false, false));
+        assert_eq!(LexicalRanges::default().classify(0..1), (false, false));
+    }
+}

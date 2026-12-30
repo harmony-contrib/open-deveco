@@ -291,7 +291,7 @@
 ### 查找、替换与资源管理
 
 - 在主编辑器或分栏按 `Ctrl+F` 或 `Ctrl+H`（macOS 默认 DevEco 键位使用 `⌘F` 或 `⌘R`）打开[查找条](../crates/ui/src/editor/find.rs)，单行选区自动带入。用 Enter 和 Shift+Enter 在匹配间移动，Esc 关闭。替换进入编辑器撤销栈。
-- 在编辑菜单打开[文件搜索](../crates/ui/src/panels/search.rs)。可组合大小写、全词、正则与包含、排除模式。多个模式以逗号或分号分隔。点击文件名折叠结果，点击匹配项定位。列表最多显示 200 项，全部替换会预览完整查询。请核对文件和匹配总数再确认。涉及未保存文件时会阻止写入。
+- 在编辑菜单打开[文件搜索](../crates/ui/src/panels/search.rs)。可组合大小写、全词、正则、范围（Anywhere、In Comments、In String Literals、Except Comments、Except String Literals、Except Comments and String Literals）与包含、排除模式。范围过滤仅适用于有语法支持的文件，其余文件按代码处理，界面会明确提示。多个模式以逗号或分号分隔。点击文件名折叠结果，点击匹配项定位。列表最多显示 200 项，全部替换会预览完整查询。请核对文件和匹配总数再确认。涉及未保存文件时会阻止写入。
 - 在[资源面板](../crates/ui/src/panels/resource_index.rs)选择模块资源目录与类型，按名称或内容筛选。选择条目对照各限定符的值，点击铅笔编辑或用加号补充新值。缺失翻译依据工程中已有的语言目录判断。未引用提示依据静态扫描结果，刷新可重新计算。
 - 资源面板工具栏的表格按钮打开[资源对照表](../crates/ui/src/windows/resources/matrix.rs)，以限定符为列展示 string/color/float 条目，支持筛选、单元格编辑、保存与删除；媒体目录右键可打开[分层图标向导](../crates/ui/src/windows/resources/icon.rs)，选择前景图与可选背景图或背景色后生成前景、背景 PNG 与 `layered_image.json`。
 - 工程树中单个/多选 PNG、JPG、WebP 文件或 `media` 目录右键提供「转换为 WebP…」与「转换为 PNG…」，打开[图片转换对话框](../crates/ui/src/windows/resources/convert.rs)。WebP 模式可切换有损/无损与 1–100 编码质量（无损时质量滑块禁用），并可跳过不会变小的转换；对话框实时显示单文件与总体节省字节数、原图与转换结果双栏预览，确认后一次写入成功项并单独报告失败文件，不会覆盖已有目标文件。

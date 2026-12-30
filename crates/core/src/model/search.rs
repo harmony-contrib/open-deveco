@@ -8,6 +8,52 @@ pub struct SearchScope {
     pub paths: std::collections::BTreeSet<PathBuf>,
 }
 
+/// Lexical context filter for workspace text search.
+///
+/// Files whose language has no syntax support are treated as plain code:
+/// they never match comment or string literal filters.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchLexicalScope {
+    #[default]
+    Anywhere,
+    InComments,
+    InStringLiterals,
+    ExceptComments,
+    ExceptStringLiterals,
+    ExceptCommentsAndStringLiterals,
+}
+
+impl SearchLexicalScope {
+    pub const ALL: [Self; 6] = [
+        Self::Anywhere,
+        Self::InComments,
+        Self::InStringLiterals,
+        Self::ExceptComments,
+        Self::ExceptStringLiterals,
+        Self::ExceptCommentsAndStringLiterals,
+    ];
+
+    /// Whether this filter needs comment/string literal ranges at all.
+    pub fn requires_lexical_ranges(self) -> bool {
+        self != Self::Anywhere
+    }
+
+    /// Whether a match located inside comments or string literals is included.
+    pub fn matches(self, in_comments: bool, in_strings: bool) -> bool {
+        match self {
+            Self::Anywhere => true,
+            Self::InComments => in_comments,
+            Self::InStringLiterals => in_strings,
+            Self::ExceptComments => !in_comments,
+            Self::ExceptStringLiterals => !in_strings,
+            Self::ExceptCommentsAndStringLiterals => !in_comments && !in_strings,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceSearchOptions {
     pub query: String,
@@ -21,6 +67,9 @@ pub struct WorkspaceSearchOptions {
     pub scope: Option<std::collections::BTreeSet<PathBuf>>,
     /// Restrict directory scopes to immediate children.
     pub direct_children: bool,
+    /// Restrict matches by comments and string literals when the language
+    /// service can classify the file.
+    pub lexical_scope: SearchLexicalScope,
     /// Maximum search rows. A replace-all preview always counts every occurrence.
     pub limit: usize,
 }
@@ -36,6 +85,7 @@ impl Default for WorkspaceSearchOptions {
             respect_gitignore: true,
             scope: None,
             direct_children: false,
+            lexical_scope: SearchLexicalScope::Anywhere,
             limit: 1001,
         }
     }
@@ -189,4 +239,48 @@ pub struct LayeredIconRequest {
 pub struct LayeredIconResult {
     pub config_path: std::path::PathBuf,
     pub files: Vec<std::path::PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SearchLexicalScope;
+
+    #[test]
+    fn lexical_scope_filters_select_comment_and_string_matches() {
+        let cases = [
+            (SearchLexicalScope::Anywhere, true, true, true),
+            (SearchLexicalScope::InComments, true, false, true),
+            (SearchLexicalScope::InComments, false, false, false),
+            (SearchLexicalScope::InStringLiterals, false, true, true),
+            (SearchLexicalScope::InStringLiterals, false, false, false),
+            (SearchLexicalScope::ExceptComments, true, false, false),
+            (SearchLexicalScope::ExceptComments, false, false, true),
+            (SearchLexicalScope::ExceptStringLiterals, false, true, false),
+            (SearchLexicalScope::ExceptStringLiterals, false, false, true),
+            (
+                SearchLexicalScope::ExceptCommentsAndStringLiterals,
+                true,
+                false,
+                false,
+            ),
+            (
+                SearchLexicalScope::ExceptCommentsAndStringLiterals,
+                false,
+                true,
+                false,
+            ),
+            (
+                SearchLexicalScope::ExceptCommentsAndStringLiterals,
+                false,
+                false,
+                true,
+            ),
+        ];
+        for (scope, comments, strings, expected) in cases {
+            assert_eq!(scope.matches(comments, strings), expected, "{scope:?}");
+        }
+        assert!(!SearchLexicalScope::Anywhere.requires_lexical_ranges());
+        assert!(SearchLexicalScope::InComments.requires_lexical_ranges());
+        assert_eq!(SearchLexicalScope::ALL.len(), 6);
+    }
 }

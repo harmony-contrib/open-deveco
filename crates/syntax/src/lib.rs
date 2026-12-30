@@ -12,9 +12,9 @@ mod textmate;
 #[cfg(not(target_env = "ohos"))]
 mod worker;
 
-use engine::{Engine, Snapshot};
+use engine::{Engine, Snapshot, normalize_ranges};
 use open_deveco_core::{
-    CoreError, CoreResult, PluginHighlight, SyntaxService, SyntaxStructure,
+    CoreError, CoreResult, LexicalRanges, PluginHighlight, SyntaxService, SyntaxStructure,
     plugin::{
         Language, NoPlugins, PluginService,
         host::{
@@ -28,6 +28,7 @@ use open_deveco_core::{
 use std::path::PathBuf;
 use std::{
     collections::VecDeque,
+    ops::Range,
     path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -292,23 +293,11 @@ impl SyntaxManager {
         })
     }
 
-    fn with_parser<T>(
+    fn with_cached_document<T>(
         &self,
         language: &str,
-        text: &str,
-        collect_snapshot: bool,
-        read: impl FnOnce(&mut Parser, Option<Arc<Snapshot>>) -> Result<T, String>,
+        read: impl FnOnce(&mut Document) -> Result<T, String>,
     ) -> CoreResult<T> {
-        let limit = if language.starts_with("plugin:") {
-            512 * 1024
-        } else {
-            2 * 1024 * 1024
-        };
-        if text.len() > limit {
-            return Err(CoreError::InvalidInput(
-                "Syntax input exceeds document size limit".into(),
-            ));
-        }
         let catalog = self.plugins.catalog();
         let registration = if let Some(id) = language.strip_prefix("plugin:") {
             let item = catalog
@@ -348,20 +337,80 @@ impl SyntaxManager {
             .as_ref()
             .map_err(|error| CoreError::InvalidInput(error.clone()))?;
         let mut document = document.lock().unwrap();
-        let snapshot = if collect_snapshot {
-            Some(document.parse(text).map_err(CoreError::ProcessFailed)?)
-        } else {
-            document
-                .ensure_tree(text)
-                .map_err(CoreError::ProcessFailed)?;
-            None
-        };
-        let output = read(&mut document.parser, snapshot).map_err(CoreError::ProcessFailed)?;
+        let output = read(&mut document).map_err(CoreError::ProcessFailed)?;
         drop(document);
         if generation.is_some_and(|g| g != self.plugins.catalog().generation) {
             return Err(inactive());
         }
         Ok(output)
+    }
+
+    fn with_parser<T>(
+        &self,
+        language: &str,
+        text: &str,
+        collect_snapshot: bool,
+        read: impl FnOnce(&mut Parser, Option<Arc<Snapshot>>) -> Result<T, String>,
+    ) -> CoreResult<T> {
+        let limit = if language.starts_with("plugin:") {
+            512 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if text.len() > limit {
+            return Err(CoreError::InvalidInput(
+                "Syntax input exceeds document size limit".into(),
+            ));
+        }
+        self.with_cached_document(language, |document| {
+            let snapshot = if collect_snapshot {
+                Some(document.parse(text)?)
+            } else {
+                document.ensure_tree(text)?;
+                None
+            };
+            read(&mut document.parser, snapshot)
+        })
+    }
+
+    /// Comment and string literal ranges for workspace search scope filters.
+    /// Returns `None` when the document's language has no lexical grammar.
+    pub fn lexical_ranges(&self, path: &Path, text: &str) -> CoreResult<Option<LexicalRanges>> {
+        let Some(language) = self.language_for_content(path, text) else {
+            return Ok(None);
+        };
+        let limit = if language.starts_with("plugin:") {
+            512 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if text.len() > limit {
+            return Ok(None);
+        }
+        let ranges =
+            self.with_cached_document(&language, |document| match &mut document.parser {
+                Parser::Native(engine) => {
+                    engine.ensure_tree(text)?;
+                    engine.lexical_ranges()
+                }
+                #[cfg(not(target_env = "ohos"))]
+                Parser::Guest(worker) => {
+                    worker.ensure_tree(text)?;
+                    worker.lexical_ranges()
+                }
+                Parser::TextMate(grammar) => {
+                    let tokens = grammar.scan(text)?;
+                    Ok(lexical_ranges_from_scopes(
+                        tokens.into_iter().map(|token| (token.range, token.scope)),
+                    ))
+                }
+                Parser::Interface(dialect) => {
+                    let snapshot = interfaces::snapshot(*dialect, text);
+                    Ok(lexical_ranges_from_scopes(snapshot.tokens))
+                }
+                Parser::Empty => Ok(LexicalRanges::default()),
+            })?;
+        Ok(Some(ranges))
     }
 
     fn scopes(
@@ -496,6 +545,27 @@ impl SyntaxManager {
             return Some(format!("plugin:{}", plugin_lang.id));
         }
         builtin_first_line(first_line).map(str::to_owned)
+    }
+}
+
+fn lexical_ranges_from_scopes(
+    tokens: impl IntoIterator<Item = (Range<usize>, String)>,
+) -> LexicalRanges {
+    let mut comments = Vec::new();
+    let mut strings = Vec::new();
+    for (range, scope) in tokens {
+        if range.is_empty() {
+            continue;
+        }
+        if scope == "comment" || scope.starts_with("comment.") {
+            comments.push(range);
+        } else if scope == "string" || scope.starts_with("string.") {
+            strings.push(range);
+        }
+    }
+    LexicalRanges {
+        comments: normalize_ranges(comments),
+        strings: normalize_ranges(strings),
     }
 }
 
@@ -651,6 +721,10 @@ impl SyntaxService for SyntaxManager {
 
     fn language_for_content(&self, path: &Path, text: &str) -> Option<String> {
         SyntaxManager::language_for_content(self, path, text)
+    }
+
+    fn lexical_ranges(&self, path: &Path, text: &str) -> CoreResult<Option<LexicalRanges>> {
+        SyntaxManager::lexical_ranges(self, path, text)
     }
 
     fn highlight(&self, language: &str, text: &str) -> CoreResult<Vec<PluginHighlight>> {

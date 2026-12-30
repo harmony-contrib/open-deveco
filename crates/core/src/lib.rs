@@ -144,7 +144,7 @@ pub use workbench::{
 #[cfg(feature = "ide")]
 mod syntax;
 #[cfg(feature = "ide")]
-pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
+pub use syntax::{LexicalRanges, NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 
 #[cfg(feature = "ide")]
 pub use editor_support::{
@@ -199,8 +199,8 @@ pub use model::{
     ResourceEntry, ResourceOrientation, ResourceQualifier, ResourceTable, ResourceTableCell,
     ResourceTableRow, ResourceThumbnail, RunConfiguration, RunConfigurationKind, RunConfigurations,
     Sanitizer, SaveActions, ScaffoldResult, ScratchFile, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SemanticToken,
-    SignatureHelp, SignatureInfo, SignatureVerification, SigningApp, SigningConfig,
+    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SearchLexicalScope,
+    SemanticToken, SignatureHelp, SignatureInfo, SignatureVerification, SigningApp, SigningConfig,
     SigningSettings, SigningTeam, SourceBreakpoint, StepTarget, SysCapDiagnostic, TemplateContext,
     TemplateTabstop, TestCase, TestEvent, TestEvidence, TestId, TestKind, TestOptions,
     TestReportFormat, TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit,

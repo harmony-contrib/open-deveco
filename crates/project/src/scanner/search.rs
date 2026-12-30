@@ -4,8 +4,9 @@ use super::{
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use open_deveco_core::{
-    CoreResult, ProjectService, WorkspaceFilePreview, WorkspaceReplacePreview as Preview,
-    WorkspaceReplaceReport, WorkspaceReplaceRequest as Request, WorkspaceSearchMatch as Hit,
+    CoreResult, LexicalRanges, ProjectService, SearchLexicalScope, SyntaxService,
+    WorkspaceFilePreview, WorkspaceReplacePreview as Preview, WorkspaceReplaceReport,
+    WorkspaceReplaceRequest as Request, WorkspaceSearchMatch as Hit,
     WorkspaceSearchOptions as Options,
 };
 use regex::{Regex, RegexBuilder};
@@ -36,6 +37,36 @@ fn globs(patterns: &[String]) -> CoreResult<GlobSet> {
         );
     }
     set.build().map_err(invalid)
+}
+
+fn document_lexical_ranges(
+    syntax: Option<&dyn SyntaxService>,
+    path: &Path,
+    text: &str,
+    scope: SearchLexicalScope,
+) -> CoreResult<Option<LexicalRanges>> {
+    if !scope.requires_lexical_ranges() {
+        return Ok(None);
+    }
+    let Some(syntax) = syntax else {
+        return Ok(None);
+    };
+    syntax.lexical_ranges(path, text)
+}
+
+fn scope_includes(
+    scope: SearchLexicalScope,
+    ranges: Option<&LexicalRanges>,
+    matched: std::ops::Range<usize>,
+) -> bool {
+    if !scope.requires_lexical_ranges() {
+        return true;
+    }
+    // Files without language support have no known comments or strings and
+    // are treated as plain code for every scope filter.
+    let (in_comments, in_strings) =
+        ranges.map_or((false, false), |ranges| ranges.classify(matched));
+    scope.matches(in_comments, in_strings)
 }
 
 fn pattern(options: &Options) -> CoreResult<Regex> {
@@ -203,6 +234,7 @@ pub(crate) fn matched_line(
     options: &Options,
     hit: &Hit,
     buffer: Option<&str>,
+    syntax: Option<&dyn SyntaxService>,
 ) -> CoreResult<Option<String>> {
     let root = root.canonicalize().map_err(io)?;
     let path = &hit.full_path;
@@ -236,8 +268,12 @@ pub(crate) fn matched_line(
         &disk
     };
     let text = body(text);
+    let ranges = document_lexical_ranges(syntax, path, text, options.lexical_scope)?;
     let mut position = Position::default();
     for m in pattern(options)?.find_iter(text) {
+        if !scope_includes(options.lexical_scope, ranges.as_ref(), m.start()..m.end()) {
+            continue;
+        }
         let at = m.start();
         position.advance(text, at);
         let current = (position.line + 1, position.column + 1);
@@ -254,14 +290,19 @@ pub(crate) fn matched_line(
     Ok(None)
 }
 
-pub(crate) fn search(root: &Path, options: &Options) -> CoreResult<Vec<Hit>> {
-    with_buffers(root, options, &Default::default())
+pub(crate) fn search(
+    root: &Path,
+    options: &Options,
+    syntax: Option<&dyn SyntaxService>,
+) -> CoreResult<Vec<Hit>> {
+    with_buffers(root, options, &Default::default(), syntax)
 }
 
 pub(crate) fn with_buffers(
     root: &Path,
     options: &Options,
     buffers: &std::collections::BTreeMap<PathBuf, String>,
+    syntax: Option<&dyn SyntaxService>,
 ) -> CoreResult<Vec<Hit>> {
     if options.query.is_empty() || options.limit == 0 {
         return Ok(vec![]);
@@ -289,8 +330,17 @@ pub(crate) fn with_buffers(
                         std::borrow::Cow::Owned(text)
                     };
                     let text = body(&text);
+                    let ranges =
+                        document_lexical_ranges(syntax, path, text, options.lexical_scope)?;
                     let mut position = Position::default();
                     for m in matcher.find_iter(text) {
+                        if !scope_includes(
+                            options.lexical_scope,
+                            ranges.as_ref(),
+                            m.start()..m.end(),
+                        ) {
+                            continue;
+                        }
                         rows.push(position.hit(root, path, text, m.start()));
                         if rows.len() >= options.limit {
                             return Ok(rows);
@@ -309,7 +359,12 @@ pub(crate) fn with_buffers(
     Ok(results)
 }
 
-fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec<Change>)> {
+fn plan(
+    root: &Path,
+    request: &Request,
+    apply: bool,
+    syntax: Option<&dyn SyntaxService>,
+) -> CoreResult<(Preview, Vec<Change>)> {
     let options = &request.options;
     if options.query.is_empty() {
         return Err(invalid("Empty search query"));
@@ -329,6 +384,7 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
         let Some(text) = read(&path)? else { continue };
         let source = body(&text);
         let prefix = text.len() - source.len();
+        let ranges = document_lexical_ranges(syntax, &path, source, options.lexical_scope)?;
         let mut next = String::from(&text[..prefix]);
         let mut last = 0;
         let mut count = 0;
@@ -336,6 +392,9 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
         let mut position = Position::default();
         for caps in matcher.captures_iter(source) {
             let m = caps.get(0).expect("complete capture");
+            if !scope_includes(options.lexical_scope, ranges.as_ref(), m.start()..m.end()) {
+                continue;
+            }
             if let Some(selected) = &request.selection
                 && position.hit(root, &path, source, m.start()) != *selected
             {
@@ -394,17 +453,22 @@ fn plan(root: &Path, request: &Request, apply: bool) -> CoreResult<(Preview, Vec
     Ok((preview, changes))
 }
 
-pub(crate) fn preview(root: &Path, request: &Request) -> CoreResult<Preview> {
-    plan(&root.canonicalize().map_err(io)?, request, false).map(|(preview, _)| preview)
+pub(crate) fn preview(
+    root: &Path,
+    request: &Request,
+    syntax: Option<&dyn SyntaxService>,
+) -> CoreResult<Preview> {
+    plan(&root.canonicalize().map_err(io)?, request, false, syntax).map(|(preview, _)| preview)
 }
 pub(crate) fn replace(
     service: &dyn ProjectService,
     root: &Path,
     request: &Request,
     preview: &Preview,
+    syntax: Option<&dyn SyntaxService>,
 ) -> CoreResult<WorkspaceReplaceReport> {
     let root = root.canonicalize().map_err(io)?;
-    let (current, changes) = plan(&root, request, true)?;
+    let (current, changes) = plan(&root, request, true, syntax)?;
     if current != *preview {
         return Err(invalid(
             "Search results changed. Preview the replacement again.",
@@ -488,9 +552,13 @@ mod scoped_tests {
             (file.clone(), "no matches".to_string()),
             (root.join("missing.ets"), "item".to_string()),
         ]);
-        assert!(with_buffers(&root, &options, &buffers).unwrap().is_empty());
+        assert!(
+            with_buffers(&root, &options, &buffers, None)
+                .unwrap()
+                .is_empty()
+        );
         buffers.insert(file.clone(), "Hello\n🌳 item updated".into());
-        let result = with_buffers(&root, &options, &buffers).unwrap();
+        let result = with_buffers(&root, &options, &buffers, None).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!((result[0].line, result[0].column), (2, 4));
         assert_eq!(result[0].preview, "🌳 item updated");
@@ -517,26 +585,26 @@ mod scoped_tests {
             scope: Some(BTreeSet::from(["entry".into()])),
             ..Default::default()
         };
-        let first = search(&root, &opts).unwrap();
+        let first = search(&root, &opts, None).unwrap();
         assert!(first.len() > 200);
         assert_eq!(first.len(), opts.limit);
         opts.limit = 2001;
-        let all = search(&root, &opts).unwrap();
+        let all = search(&root, &opts, None).unwrap();
         assert_eq!(all.len(), 1102);
         assert!(all.iter().all(|m| m.relative_path.starts_with("entry/")));
         opts.direct_children = true;
-        assert_eq!(search(&root, &opts).unwrap().len(), 1101);
+        assert_eq!(search(&root, &opts, None).unwrap().len(), 1101);
         opts.limit = 2;
         let request = Request {
             options: opts.clone(),
             replacement: "value".into(),
             selection: None,
         };
-        let plan = preview(&root, &request).unwrap();
+        let plan = preview(&root, &request, None).unwrap();
         assert_eq!(plan.occurrences, 1101);
         let manager = crate::ProjectManager::with_db_path(root.join("local.db"));
         assert_eq!(
-            replace(&manager, &root, &request, &plan)
+            replace(&manager, &root, &request, &plan, None)
                 .unwrap()
                 .replacements,
             1101
@@ -550,12 +618,12 @@ mod scoped_tests {
         }
         opts.direct_children = false;
         opts.scope = Some(BTreeSet::new());
-        assert!(search(&root, &opts).unwrap().is_empty());
+        assert!(search(&root, &opts, None).unwrap().is_empty());
         opts.scope = Some(BTreeSet::from(["../shared".into()]));
-        assert!(search(&root, &opts).is_err());
+        assert!(search(&root, &opts, None).is_err());
         opts.scope = Some(BTreeSet::from(["shared/Index.ets".into()]));
         assert_eq!(
-            search(&root, &opts).unwrap()[0].relative_path,
+            search(&root, &opts, None).unwrap()[0].relative_path,
             "shared/Index.ets"
         );
     }

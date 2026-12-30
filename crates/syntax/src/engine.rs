@@ -1,5 +1,5 @@
 use open_deveco_core::{
-    SyntaxRegion,
+    LexicalRanges, SyntaxRegion,
     plugin::{
         GrammarQueries,
         host::{
@@ -187,6 +187,63 @@ impl Engine {
     /// Last parsed Tree-sitter tree for cached, incremental gutter queries.
     pub(crate) fn tree(&self) -> Option<&Tree> {
         self.tree.as_ref()
+    }
+
+    /// Comment and string literal ranges for workspace text search filters.
+    /// Template substitutions and other interpolations stay code so matches
+    /// inside executable expressions are classified separately.
+    pub fn lexical_ranges(&self) -> Result<LexicalRanges, String> {
+        let tree = self.tree.as_ref().ok_or("Missing syntax tree")?;
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut comments = Vec::new();
+        let mut strings = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if check_time(deadline).is_break() {
+                return Err("Lexical range scan timed out".into());
+            }
+            let kind = node.kind();
+            if is_comment_kind(kind) {
+                push_range(&mut comments, node.byte_range());
+                continue;
+            }
+            if is_string_kind(kind) {
+                let mut holes = Vec::new();
+                for index in 0..node.named_child_count() {
+                    if let Some(child) = node.named_child(index as u32)
+                        && is_interpolation_kind(child.kind())
+                    {
+                        holes.push(child);
+                    }
+                }
+                if holes.is_empty() {
+                    push_range(&mut strings, node.byte_range());
+                    continue;
+                }
+                holes.sort_by_key(|child| (child.start_byte(), child.end_byte()));
+                let mut cursor_pos = node.start_byte();
+                for hole in &holes {
+                    if hole.start_byte() > cursor_pos {
+                        push_range(&mut strings, cursor_pos..hole.start_byte());
+                    }
+                    cursor_pos = cursor_pos.max(hole.end_byte());
+                    stack.push(*hole);
+                }
+                if cursor_pos < node.end_byte() {
+                    push_range(&mut strings, cursor_pos..node.end_byte());
+                }
+                continue;
+            }
+            for index in (0..node.named_child_count()).rev() {
+                if let Some(child) = node.named_child(index as u32) {
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(LexicalRanges {
+            comments: normalize_ranges(comments),
+            strings: normalize_ranges(strings),
+        })
     }
 
     /// Ensure the syntax tree matches `text` using incremental parsing when available,
@@ -913,6 +970,68 @@ fn is_comment_or_extra(node: tree_sitter::Node<'_>) -> bool {
             node.kind(),
             "comment" | "line_comment" | "block_comment" | "doc_comment"
         )
+}
+
+pub(crate) fn is_comment_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "line_comment"
+            | "block_comment"
+            | "doc_comment"
+            | "html_comment"
+            | "js_comment"
+            | "hash_bang_line"
+    ) || kind.ends_with("_comment")
+}
+
+fn is_string_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "string"
+            | "string_literal"
+            | "raw_string_literal"
+            | "interpreted_string_literal"
+            | "template_string"
+            | "template_literal_type"
+            | "double_quote_scalar"
+            | "single_quote_scalar"
+            | "block_scalar"
+            | "string_scalar"
+            | "string_value"
+            | "raw_string"
+            | "translated_string"
+            | "ansi_c_string"
+    ) || (kind.ends_with("_string_literal") && kind != "concatenated_string")
+}
+
+fn is_interpolation_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "template_substitution" | "interpolation" | "string_interpolation" | "template_expression"
+    )
+}
+
+fn push_range(ranges: &mut Vec<Range<usize>>, range: Range<usize>) {
+    if range.start < range.end {
+        ranges.push(range);
+    }
+}
+
+pub(crate) fn normalize_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|range| range.start < range.end);
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
 }
 
 fn node_info(
